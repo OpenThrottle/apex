@@ -41,6 +41,9 @@ pub(crate) fn start(
                 );
             }
             let next = script.next(view.peek().as_ref(), Instant::now());
+            for note in script.take_notes() {
+                eprintln!("ot-app script: {note}");
+            }
             let log = |steps: Vec<String>| {
                 for step in steps {
                     eprintln!(

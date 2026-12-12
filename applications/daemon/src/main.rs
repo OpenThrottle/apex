@@ -11,8 +11,8 @@ use clap::Parser;
 use ot_service::TextGenMode;
 use ot_service::path_env;
 use ot_service::{
-    BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, ModelSource,
-    SecretStore, Service, TcpListen,
+    BuiltinMcp, Config, Drivers, ForgeChoice, HookConfig, Listeners, MemorySecretStore,
+    ModelSource, ScriptedDriver, SecretStore, Service, TcpListen,
 };
 use tokio::sync::watch;
 
@@ -130,6 +130,10 @@ struct Args {
     /// in Settings: `automatic` (the first signed-in agent CLI) or `off`.
     #[arg(long, env = "OTD_TEXTGEN", default_value = "automatic", value_parser = ["automatic", "off"])]
     textgen: String,
+    /// Add the `scripted` agent driver (no CLI, no network, no model: it writes a file and answers
+    /// a review with one canned line) beside the real ones. For `cargo xtask verify-app`'s sandbox.
+    #[arg(long, hide = true)]
+    scripted_driver: bool,
 }
 
 /// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
@@ -462,6 +466,9 @@ async fn run(
         } else {
             TextGenMode::Automatic
         },
+        drivers: args
+            .scripted_driver
+            .then(|| Drivers::standard().with("scripted", ScriptedDriver::shared("scripted"))),
         ..Config::default()
     };
     let config = Config {

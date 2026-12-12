@@ -23,6 +23,7 @@ mod prompt;
 mod reaper;
 mod routing;
 mod runner;
+mod scripted;
 mod search;
 mod share;
 mod stub;
@@ -65,6 +66,7 @@ pub use pr_watch::{
 pub use prompt::{CONTEXT_BUDGET, PromptInput, build_prompt};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};
+pub use scripted::{FIX_LINE, SCRIPTED_FILE, ScriptedDriver};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};
 pub use stub::StubPlanRunner;
 

@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use ot_agents::{AccountResolver, Session};
 use ot_jobs::{Handler, HandlerError, Job};
-use ot_loop::{Drivers, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig, StartOptions};
+use ot_loop::{
+    Drivers, FIX_LINE, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig, SCRIPTED_FILE,
+    ScriptedDriver, StartOptions,
+};
 use ot_store::domain::{
     AgentAccount, NewTask, NewTaskReviewComment, PlanId, ReviewSide, RunId, RunStatus, Task,
     TaskId, TaskReviewState, UnattributedReason, WorkStatus,
@@ -445,5 +448,51 @@ async fn nothing_is_sent_behind_a_run_that_is_finishing_or_has_shipped() -> anyh
         shipped.is_err_and(|err| err.to_string().contains("pull request")),
         "review is on the pull request now"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_scripted_driver_answers_a_review_with_a_commit() -> anyhow::Result<()> {
+    let mut rig = Rig::gated().await?;
+    // Swap in the scripted driver as `claude`: no agent CLI is run or needed.
+    rig.runner = PlanRunner::new(
+        rig.fx.store.clone(),
+        RunnerConfig {
+            cancel_poll: Duration::from_millis(10),
+            ..RunnerConfig::new(rig.fx.worktrees())
+        },
+        Drivers::default().with("claude", ScriptedDriver::shared("claude")),
+        Arc::new(ForgeRegistry::fake(rig.fx.store.clone(), None)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    let live = rig.start().await?;
+    let id = rig.at_gate(rig.task().await?.id).await?.id;
+    assert_eq!(rig.states(id).await?, [TaskReviewState::Awaiting]);
+
+    rig.send(id, "Please fix this.").await?;
+    rig.until(id, |_| true).await?;
+    for _ in 0..2_000 {
+        if rig.states(id).await? == [TaskReviewState::Addressed, TaskReviewState::Awaiting] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        rig.states(id).await?,
+        [TaskReviewState::Addressed, TaskReviewState::Awaiting]
+    );
+    let commits = rig.fx.store.task_commits(id).await?;
+    assert_eq!(commits.len(), 2, "the fix is its own commit");
+    let repo = rig.fx.root.join("repo");
+    let shown = git_out(
+        &repo,
+        &["show", &format!("{}:{SCRIPTED_FILE}", commits[1].sha)],
+    )?;
+    assert!(shown.contains(FIX_LINE), "{shown}");
+
+    rig.fx.store.approve_task_review(id).await?;
+    assert_eq!(rig.end(live).await?, RunStatus::Completed);
     Ok(())
 }

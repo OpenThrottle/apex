@@ -22,6 +22,8 @@ mod test_bins;
 mod test_layout;
 mod tokens;
 mod validate_task;
+mod verify_app;
+mod verify_sandbox;
 mod workspace;
 
 use std::path::PathBuf;
@@ -179,6 +181,31 @@ enum Command {
         /// Leave the copy installed and running afterwards.
         #[arg(long)]
         keep: bool,
+    },
+    /// Run a scripted scenario in the Dioxus app built from this worktree, against a seeded
+    /// sandbox daemon, and write one window-only PNG per `shot` step to `--out` (`list` lists the
+    /// scenarios). Fails, naming the step, when one fails or Screen Recording is not allowed.
+    VerifyApp {
+        scenario: String,
+        /// Where the screenshots go: `<n>-<name>.png`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Use the binaries the last debug build left.
+        #[arg(long)]
+        no_build: bool,
+        /// Run these steps instead of the scenario's (to try a broken one).
+        #[arg(long)]
+        script: Option<String>,
+    },
+    /// Start the sandbox `verify-app` drives (a daemon built from this worktree, with the scripted
+    /// driver, seeded from a fixture repository) and print the ids it seeded, then stop it.
+    VerifySandbox {
+        /// Use the `otd` and `ot` the last debug build left.
+        #[arg(long)]
+        no_build: bool,
+        /// Start from an empty sandbox instead of the last run's.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Run a profiling scenario (OT plans f7745a8b, 01a25c16) in the Dioxus app against a copy of
     /// the database and print app, webview and otd CPU and main-thread busy time (`list` lists the
@@ -360,6 +387,21 @@ fn main() -> anyhow::Result<()> {
                 keep,
             },
         ),
+        Command::VerifyApp {
+            scenario,
+            out,
+            no_build,
+            script,
+        } => verify_app::run(
+            &root,
+            &verify_app::Options {
+                scenario,
+                out,
+                no_build,
+                script,
+            },
+        ),
+        Command::VerifySandbox { no_build, fresh } => verify_sandbox::run(&root, no_build, fresh),
         Command::TerminalTiming { file } => terminal_timing::run(file.as_deref()),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {

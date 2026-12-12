@@ -1,0 +1,363 @@
+//! `cargo xtask verify-app <scenario> --out <dir>`: run the Dioxus app from this worktree against
+//! the seeded verification sandbox ([`verify_sandbox`]), drive it with a scenario's `OT_APP_SCRIPT`
+//! and write one window-only PNG per `shot:<name>` step (OT plan 01a26879's first user).
+//!
+//! The app logs `ot-app script: shot <name>` and waits for `<name>.done` in `OT_APP_SHOT_DIR`; this
+//! finds the app's window, captures just it (`screencapture -l <window id>`, never the screen) to
+//! `<dir>/<n>-<name>.png` and then writes the marker, so the step is released only once the image
+//! exists. A step that fails ends the app with status 3 and a `FAILED` line: the command exits
+//! non-zero naming it. Without Screen Recording access a capture is a blank image, so access is
+//! checked first and the error names the process that needs the grant.
+//!
+//! The window and the access check need CoreGraphics, so a small Swift helper is compiled once
+//! with `swiftc` into the sandbox (macOS only).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+
+use crate::apple::BuildProfile;
+use crate::codegen::target_dir;
+use crate::verify_sandbox::{self, Sandbox, Seeded};
+use crate::workspace;
+
+/// A scripted run to verify: what the app opens and the steps it runs.
+struct Scenario {
+    name: &'static str,
+    about: &'static str,
+    /// Opens the seeded task on its Changes tab (`OT_APP_OPEN_PLAN`, `OT_APP_OPEN_TASK`,
+    /// `OT_APP_TASK_TAB=changes`) before the script starts.
+    open_task: bool,
+    script: &'static str,
+}
+
+const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "changes-tab",
+        about: "the seeded task's Changes tab, and its first file's diff",
+        open_task: true,
+        script: "sleep:1500,shot:changes-tab",
+    },
+    Scenario {
+        name: "review-round-trip",
+        about: "comment on a diff line, send it, wait for the scripted fix turn, approve",
+        open_task: true,
+        script: "sleep:1500,shot:diff,comment:scripted.txt:1:Please say more here.,\
+                 shot:comment,sendreview,reviewwait:requested,shot:requested,\
+                 reviewwait:addressed,reviewwait:awaiting,shot:fixed,approve,shot:approved",
+    },
+];
+
+/// The helper: `preflight` exits 0 when Screen Recording is allowed, `window <pid>` prints the id
+/// of that process's largest on-screen window.
+const HELPER: &str = r#"
+import CoreGraphics
+import Foundation
+
+let args = CommandLine.arguments
+if args.count >= 2, args[1] == "preflight" {
+    exit(CGPreflightScreenCaptureAccess() ? 0 : 1)
+}
+if args.count >= 3, args[1] == "window", let pid = Int32(args[2]) {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    var best: (Int, Double)? = nil
+    for window in list {
+        guard (window[kCGWindowOwnerPID as String] as? Int32) == pid,
+              (window[kCGWindowLayer as String] as? Int) == 0,
+              let number = window[kCGWindowNumber as String] as? Int,
+              let bounds = window[kCGWindowBounds as String] as? [String: Double]
+        else { continue }
+        let area = (bounds["Width"] ?? 0) * (bounds["Height"] ?? 0)
+        if best == nil || area > best!.1 { best = (number, area) }
+    }
+    if let best = best { print(best.0); exit(0) }
+    exit(1)
+}
+exit(2)
+"#;
+
+pub(crate) struct Options {
+    pub(crate) scenario: String,
+    pub(crate) out: Option<PathBuf>,
+    pub(crate) no_build: bool,
+    /// Steps to run instead of the scenario's (to try a broken one).
+    pub(crate) script: Option<String>,
+}
+
+pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
+    if options.scenario == "list" {
+        for scenario in SCENARIOS {
+            println!("{:<18} {}", scenario.name, scenario.about);
+        }
+        return Ok(());
+    }
+    let Some(scenario) = SCENARIOS.iter().find(|s| s.name == options.scenario) else {
+        bail!(
+            "no scenario `{}`; `cargo xtask verify-app list` lists them",
+            options.scenario
+        );
+    };
+    let Some(out) = &options.out else {
+        bail!("verify-app needs --out <dir> for the screenshots");
+    };
+    if !cfg!(target_os = "macos") {
+        bail!("verify-app captures the macOS app's window, so it runs on macOS only");
+    }
+    fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    let out = out.canonicalize()?;
+
+    // Before the build: a missing grant is no reason to wait for one.
+    let sandbox_dir = PathBuf::from(verify_sandbox::SANDBOX);
+    fs::create_dir_all(&sandbox_dir)?;
+    let helper = build_helper(&sandbox_dir)?;
+    check_screen_recording(&helper)?;
+
+    if !options.no_build {
+        // The gate's build units: dev profile, whole workspace.
+        workspace::run(
+            workspace::cargo()
+                .current_dir(root)
+                .args(["build", "--workspace"]),
+        )?;
+    }
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let app = target_dir(root)?
+        .join(BuildProfile::Dev.target_subdir())
+        .join("ot-app");
+    if !app.is_file() {
+        bail!("{} is missing; run without --no-build", app.display());
+    }
+
+    // Each run starts from the seed: a scenario may approve the task.
+    let sandbox = verify_sandbox::start(&binaries, true)?;
+    let result = drive(&sandbox, &app, &helper, scenario, options, &out);
+    sandbox.stop();
+    let shots = result?;
+    for shot in &shots {
+        println!("{}", shot.display());
+    }
+    Ok(())
+}
+
+fn build_helper(dir: &Path) -> anyhow::Result<PathBuf> {
+    let source = dir.join("window.swift");
+    let binary = dir.join("window-helper");
+    if fs::read_to_string(&source).ok().as_deref() != Some(HELPER) || !binary.is_file() {
+        fs::write(&source, HELPER)?;
+        workspace::run(
+            Command::new("swiftc")
+                .arg("-O")
+                .arg(&source)
+                .arg("-o")
+                .arg(&binary),
+        )
+        .context("compiling the window helper with swiftc (Xcode's command line tools)")?;
+    }
+    Ok(binary)
+}
+
+/// Fail, naming the process that needs the grant, when Screen Recording is not allowed.
+fn check_screen_recording(helper: &Path) -> anyhow::Result<()> {
+    let allowed = Command::new(helper)
+        .arg("preflight")
+        .status()
+        .context("running the window helper")?
+        .success();
+    if allowed {
+        return Ok(());
+    }
+    bail!(
+        "Screen Recording is not allowed for {}: a capture would be a blank image. Allow it in \
+         System Settings > Privacy & Security > Screen & System Audio Recording, then start \
+         the command again",
+        grant_process()
+    );
+}
+
+/// The process macOS asks for the grant: the outermost app this command runs under (a terminal,
+/// or `otd` for a loop run), found by walking up the parents.
+fn grant_process() -> String {
+    let mut pid = std::process::id();
+    let mut names = Vec::new();
+    for _ in 0..16 {
+        let Ok(line) = workspace::output(Command::new("ps").args([
+            "-o",
+            "ppid=,comm=",
+            "-p",
+            &pid.to_string(),
+        ])) else {
+            break;
+        };
+        let line = line.trim();
+        let Some((ppid, comm)) = line.split_once(' ') else {
+            break;
+        };
+        names.push(comm.trim().to_owned());
+        match ppid.trim().parse::<u32>() {
+            Ok(parent) if parent > 1 => pid = parent,
+            _ => break,
+        }
+    }
+    match names.last() {
+        Some(outer) => format!("`{outer}` (the outermost process this command runs under)"),
+        None => "the process running this command".to_owned(),
+    }
+}
+
+fn drive(
+    sandbox: &Sandbox,
+    app: &Path,
+    helper: &Path,
+    scenario: &Scenario,
+    options: &Options,
+    out: &Path,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let markers = sandbox.dir.join("shots");
+    let _ = fs::remove_dir_all(&markers);
+    fs::create_dir_all(&markers)?;
+    let log_path = sandbox.dir.join("app.log");
+    let log = fs::File::create(&log_path).context("creating the app's log")?;
+    let script = options.script.as_deref().unwrap_or(scenario.script);
+    let Seeded { plan, task, .. } = &sandbox.seeded;
+
+    let mut launch = Command::new(app);
+    launch
+        .env("OT_SOURCE", "daemon")
+        .env("OTD_SOCKET", &sandbox.socket)
+        .env("OT_APP_CACHE_DIR", sandbox.dir.join("app-cache"))
+        .env("OT_APP_SHOT_DIR", &markers)
+        .env("OT_APP_SCRIPT", script)
+        .env_remove("OT_APP_WINDOW_SIZE")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    if scenario.open_task {
+        launch
+            .env("OT_APP_OPEN_PLAN", plan)
+            .env("OT_APP_OPEN_TASK", task)
+            .env("OT_APP_TASK_TAB", "changes");
+    }
+    let mut child = launch.spawn().context("launching the app")?;
+    let result = watch(&mut child, &log_path, helper, &markers, out);
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+/// Capture each shot the app asks for until the script is done; fail with the step that failed.
+fn watch(
+    child: &mut Child,
+    log: &Path,
+    helper: &Path,
+    markers: &Path,
+    out: &Path,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let started = Instant::now();
+    let mut shots: Vec<PathBuf> = Vec::new();
+    loop {
+        let text = fs::read_to_string(log).unwrap_or_default();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("ot-app"))
+            .collect();
+        let names = shot_names(&lines);
+        for name in &names[shots.len()..] {
+            let file = out.join(format!("{}-{name}.png", shots.len() + 1));
+            capture(child.id(), helper, &file).with_context(|| format!("step `shot:{name}`"))?;
+            fs::write(markers.join(format!("{name}.done")), "")?;
+            shots.push(file);
+        }
+        if let Some(failed) = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("ot-app script: FAILED "))
+        {
+            bail!("step failed: {failed}\n{}", tail(&lines));
+        }
+        if lines.iter().any(|line| line.contains("script: done at"))
+            && shots.len() >= shot_names(&lines).len()
+        {
+            return Ok(shots);
+        }
+        if let Some(status) = child.try_wait()? {
+            bail!(
+                "the app exited ({status}) before its script was done:\n{}",
+                tail(&lines)
+            );
+        }
+        if started.elapsed() > Duration::from_secs(300) {
+            bail!("the script took over 300 s:\n{}", tail(&lines));
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
+/// The names of the shots the app has asked for, in order.
+fn shot_names<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("ot-app script: shot "))
+        .map(str::trim)
+        .collect()
+}
+
+fn tail(lines: &[&str]) -> String {
+    lines[lines.len().saturating_sub(10)..].join("\n")
+}
+
+/// Capture the app's window (not the screen) to `file`.
+fn capture(pid: u32, helper: &Path, file: &Path) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let id = loop {
+        let output = Command::new(helper)
+            .args(["window", &pid.to_string()])
+            .output()
+            .context("running the window helper")?;
+        if output.status.success() {
+            break String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        }
+        if started.elapsed() > Duration::from_secs(15) {
+            bail!("the app has no window on screen");
+        }
+        sleep(Duration::from_millis(200));
+    };
+    // A beat for the frame the step waited for to be on screen.
+    sleep(Duration::from_millis(300));
+    workspace::run(
+        Command::new("screencapture")
+            .args(["-x", "-o", "-l"])
+            .arg(&id)
+            .arg(file),
+    )?;
+    if fs::metadata(file).map_or(true, |meta| meta.len() == 0) {
+        bail!("screencapture wrote no image to {}", file.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shots_are_read_in_order_from_the_app_log() {
+        let lines = [
+            "ot-app script: first view at 0 ms",
+            "ot-app script: shot diff",
+            "ot-app: something else",
+            "ot-app script: shot fixed ",
+        ];
+        assert_eq!(shot_names(&lines), ["diff", "fixed"]);
+    }
+
+    #[test]
+    fn every_scenario_name_is_unique() {
+        let mut names: Vec<_> = SCENARIOS.iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), SCENARIOS.len());
+    }
+}
