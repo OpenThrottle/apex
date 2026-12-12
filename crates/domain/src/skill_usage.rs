@@ -314,8 +314,9 @@ pub struct SkillCallEntry {
     pub chat: Option<SkillCallChat>,
     /// The plan run that started the session.
     pub run: Option<SkillCallRun>,
-    /// Why the call did not end well, when apex knows: its plan run was stopped or failed with
-    /// this as the run's last call. A transcript gives no reason of its own.
+    /// How the call's plan run ended, when it was stopped or failed: the same on every call of
+    /// that run, since nothing ties the run's ending to one call. A transcript gives no reason
+    /// of its own.
     #[serde(default)]
     pub note: Option<String>,
 }

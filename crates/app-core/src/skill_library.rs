@@ -78,7 +78,8 @@ pub struct SkillRangeChoiceView {
 pub enum SkillChip {
     /// The agent that called it.
     Agent,
-    /// The repository that carries it and that it was called in.
+    /// A repository whose runs can load it (its own, the user's and plugins' skills), or that it
+    /// was called in.
     Repository,
     /// How it was called.
     Path,
@@ -349,8 +350,9 @@ pub struct SkillLibraryScreen {
     catalog: Load<SkillCatalog>,
     /// The calls the chips keep.
     usage: Load<SkillUsageSummary>,
-    /// While a chip narrows `usage`: the last usage of every call, which the badge counts.
-    whole: Option<SkillUsageSummary>,
+    /// The "Worth a look" count the list last showed, which the badge keeps while a new answer is
+    /// read.
+    worth_a_look: usize,
     page: Option<Page>,
     /// Kept while stepping from skill to skill.
     page_tab: SkillPageTab,
@@ -420,6 +422,14 @@ impl SkillLibraryScreen {
 
     /// `repositories` finds a repository to read a skill's files through.
     pub(crate) fn update(&mut self, event: Event, repositories: &Catalog) -> Vec<Effect> {
+        let effects = self.apply(event, repositories);
+        if let Some(count) = list::worth_a_look(self) {
+            self.worth_a_look = count;
+        }
+        effects
+    }
+
+    fn apply(&mut self, event: Event, repositories: &Catalog) -> Vec<Effect> {
         match event {
             Event::Opened => {
                 let mut effects = Vec::new();
@@ -473,9 +483,6 @@ impl SkillLibraryScreen {
                 generation,
                 outcome,
             } => {
-                if generation == self.usage.generation && !self.choices.narrowed.any() {
-                    self.whole = None;
-                }
                 self.usage.answer(generation, outcome);
                 Vec::new()
             }
@@ -613,24 +620,10 @@ impl SkillLibraryScreen {
         if narrowed == self.choices.narrowed {
             return Vec::new();
         }
-        if !self.choices.narrowed.any()
-            && let Some(usage) = self.usage.good()
-        {
-            self.whole = Some(usage.clone());
-        }
         self.choices.narrowed = narrowed;
         // Never show some calls' numbers as another choice's.
         self.usage.clear();
         self.load_usage().into_iter().collect()
-    }
-
-    /// The last usage of every call: what the list reads, unless a chip narrows it.
-    fn whole_usage(&self) -> Option<&SkillUsageSummary> {
-        if self.choices.narrowed.any() {
-            self.whole.as_ref()
-        } else {
-            self.usage.good().or(self.whole.as_ref())
-        }
     }
 
     /// How the copy at `path` differs from the reference, for the page's skill.
@@ -894,10 +887,10 @@ impl SkillLibraryScreen {
         self.skill(name).is_some()
     }
 
-    /// "2 to check": how many skills are worth a look, whatever the chips narrow the list to;
-    /// `None` for none, or before both reads.
+    /// "2 to check": the "Worth a look" tab's count under the chips, so it matches the list; while
+    /// a new answer is read, the count last shown. `None` for none, or before both reads.
     pub(crate) fn badge(&self) -> Option<String> {
-        let count = list::worth_a_look(self);
+        let count = list::worth_a_look(self).unwrap_or(self.worth_a_look);
         (count > 0).then(|| format!("{count} to check"))
     }
 

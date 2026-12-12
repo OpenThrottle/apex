@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ot_api::{
-    ApiError, DiffHunk, DiffLine, DiffLineKind, SKILL_FILE_MAX_BYTES, SKILL_OLDER_HOURS, SkillCopy,
+    ApiError, DiffHunk, DiffLine, DiffLineKind, SKILL_FILE_MAX_BYTES, SkillCopy,
     SkillCopyDifference, SkillDifferences, SkillFileComparison, SkillFileDifference,
     SkillLineDifference,
 };
@@ -22,7 +22,8 @@ const DIFF_DEADLINE: Duration = Duration::from_millis(250);
 /// The unchanged lines around a hunk, as git shows.
 const CONTEXT_LINES: usize = 3;
 
-/// How `copies` differ from the one holding the most recently modified file (the first on a tie).
+/// How `copies` differ from a reference copy: the one the most others are behind (see
+/// [`is_behind`]), then the one holding the most recently modified file, then the first.
 pub(crate) fn differences(copies: &[SkillCopy]) -> SkillDifferences {
     // Two repositories' project plugin can be one folder.
     let mut seen = HashSet::new();
@@ -30,29 +31,43 @@ pub(crate) fn differences(copies: &[SkillCopy]) -> SkillDifferences {
         .iter()
         .filter(|copy| seen.insert(copy.path.as_str()))
         .collect();
-    let mut newest = (0, None);
-    for (index, copy) in rest.iter().enumerate() {
-        let time = copy
-            .files
-            .iter()
-            .filter_map(|file| modified(&in_copy(copy, &file.path)))
-            .max();
-        if time > newest.1 {
-            newest = (index, time);
-        }
-    }
     if rest.is_empty() {
         return SkillDifferences {
             reference: String::new(),
             copies: Vec::new(),
         };
     }
-    let reference = rest.remove(newest.0);
+    let mut best: Option<(usize, (usize, Option<SystemTime>))> = None;
+    for (index, copy) in rest.iter().enumerate() {
+        let holds = rest
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .filter(|(_, other)| {
+                let found = difference(copy, other);
+                is_behind(copy, other, &found) || is_same(&found)
+            })
+            .count();
+        let time = copy
+            .files
+            .iter()
+            .filter_map(|file| modified(&in_copy(copy, &file.path)))
+            .max();
+        let rank = (holds, time);
+        if best.as_ref().is_none_or(|(_, top)| rank > *top) {
+            best = Some((index, rank));
+        }
+    }
+    let reference = rest.remove(best.map_or(0, |(index, _)| index));
     SkillDifferences {
         reference: reference.path.clone(),
         copies: rest
             .into_iter()
-            .map(|copy| difference(reference, copy))
+            .map(|copy| {
+                let mut found = difference(reference, copy);
+                found.older = is_behind(reference, copy, &found);
+                found
+            })
             .collect(),
     }
 }
@@ -89,30 +104,25 @@ fn difference(reference: &SkillCopy, copy: &SkillCopy) -> SkillCopyDifference {
             .zip(text(&in_copy(copy, SKILL_FILE)))
             .map(|(old, new)| count(&LineDiff::new(&old, &new)));
     }
-    out.older = is_older(reference, copy, &out);
     out
 }
 
-/// The rule of [`SkillCopyDifference::older`].
-fn is_older(reference: &SkillCopy, copy: &SkillCopy, found: &SkillCopyDifference) -> bool {
-    let times = |copy: &SkillCopy, also: &[String]| -> Option<Vec<SystemTime>> {
-        found
-            .differing
-            .iter()
-            .chain(also)
-            .map(|path| modified(&in_copy(copy, path)))
-            .collect()
-    };
-    let (Some(ours), Some(theirs)) = (times(reference, &found.missing), times(copy, &found.extra))
-    else {
+fn is_same(found: &SkillCopyDifference) -> bool {
+    found.differing.is_empty() && found.missing.is_empty() && found.extra.is_empty()
+}
+
+/// The rule of [`SkillCopyDifference::older`], by content alone: the copy differs, has no file
+/// the reference lacks, and every file that differs is text in both whose lines all appear, in
+/// order, in the reference's. The reference then holds all of the copy and more.
+fn is_behind(reference: &SkillCopy, copy: &SkillCopy, found: &SkillCopyDifference) -> bool {
+    if is_same(found) || !found.extra.is_empty() {
         return false;
-    };
-    let (Some(oldest), Some(newest)) = (ours.into_iter().min(), theirs.into_iter().max()) else {
-        return false;
-    };
-    oldest
-        .duration_since(newest)
-        .is_ok_and(|apart| apart >= Duration::from_secs(SKILL_OLDER_HOURS * 60 * 60))
+    }
+    found.differing.iter().all(|path| {
+        text(&in_copy(reference, path))
+            .zip(text(&in_copy(copy, path)))
+            .is_some_and(|(ours, theirs)| count(&LineDiff::new(&ours, &theirs)).only_in_copy == 0)
+    })
 }
 
 fn in_copy(copy: &SkillCopy, file: &str) -> PathBuf {
@@ -368,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_copy_is_the_reference_and_the_others_list_what_differs() {
+    fn the_reference_is_the_copy_others_match_and_the_others_list_what_differs() {
         let f = Fixture::new(&[
             &[
                 ("SKILL.md", b"a\nb\nc\n", 100),
@@ -407,7 +417,8 @@ mod tests {
                 only_in_copy: 1,
             })
         );
-        assert!(first.older);
+        // It has a file the reference lacks, so it is not behind, only different.
+        assert!(!first.older);
         // The same as the reference.
         assert_eq!(
             *third,
@@ -426,37 +437,102 @@ mod tests {
         assert_eq!(f.differences().expect("differ").reference, f.copy(0));
     }
 
+    /// The reference's index and whether the other copy is behind it.
+    fn behind(first: Files<'_>, second: Files<'_>) -> (usize, bool) {
+        let f = Fixture::new(&[first, second]);
+        let found = f.differences().expect("differ");
+        let reference = usize::from(found.reference == f.copy(1));
+        (reference, found.copies[0].older)
+    }
+
     #[test]
-    fn a_copy_is_older_only_when_every_changed_file_is_a_day_older() {
-        let older = |reference: Files<'_>, copy: Files<'_>| {
-            let f = Fixture::new(&[reference, copy]);
-            let found = f.differences().expect("differ");
-            assert_eq!(found.reference, f.copy(0));
-            found.copies[0].older
-        };
-        assert!(older(
-            &[("SKILL.md", b"new\n", 1)],
-            &[("SKILL.md", b"old\n", 26)]
-        ));
-        assert!(!older(
-            &[("SKILL.md", b"new\n", 1)],
-            &[("SKILL.md", b"old\n", 24)]
-        ));
-        // Each copy has the newer version of one file.
-        assert!(!older(
-            &[("SKILL.md", b"new\n", 90), ("a.md", b"1", 1)],
-            &[("SKILL.md", b"old\n", 50), ("a.md", b"2", 50)]
-        ));
-        // An unchanged file's time says nothing.
-        assert!(older(
-            &[("SKILL.md", b"new\n", 1), ("a.md", b"1", 90)],
-            &[("SKILL.md", b"old\n", 50), ("a.md", b"1", 2)]
-        ));
-        // Nothing of the copy's to date it by.
-        assert!(!older(
-            &[("SKILL.md", b"a\n", 1), ("a.md", b"1", 1)],
-            &[("SKILL.md", b"a\n", 90)]
-        ));
+    fn a_copy_is_behind_when_the_reference_holds_all_of_it_whatever_the_file_times() {
+        // The copy's lines are all in the reference: behind, though touched more recently.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\nb\nc\n", 90)],
+                &[("SKILL.md", b"a\nc\n", 1)]
+            ),
+            (0, true)
+        );
+        // The same, the other way round: the copy holding the other is the reference.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\nc\n", 1)],
+                &[("SKILL.md", b"a\nb\nc\n", 90)]
+            ),
+            (1, true)
+        );
+        // A file only the reference has, the rest the same.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\n", 1)],
+                &[("SKILL.md", b"a\n", 2), ("a.md", b"1", 90)]
+            ),
+            (1, true)
+        );
+    }
+
+    #[test]
+    fn copies_that_each_have_something_the_other_lacks_only_differ() {
+        // A changed line: neither holds the other, so the newest file picks the reference.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\nb\n", 90)],
+                &[("SKILL.md", b"a\nB\n", 1)]
+            ),
+            (1, false)
+        );
+        // Each has the newer version of one file.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\nb\n", 1), ("a.md", b"x\n", 1)],
+                &[("SKILL.md", b"a\n", 2), ("a.md", b"x\ny\n", 2)]
+            ),
+            (0, false)
+        );
+        // A file only the copy has.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\nb\n", 1)],
+                &[("SKILL.md", b"a\n", 2), ("b.md", b"1", 2)]
+            ),
+            (0, false)
+        );
+        // A differing file that is not text says nothing of which is ahead.
+        assert_eq!(
+            behind(
+                &[("SKILL.md", b"a\n", 1), ("bin", b"\0\x01\x02", 1)],
+                &[("SKILL.md", b"a\n", 2), ("bin", b"\0\x01", 2)]
+            ),
+            (0, false)
+        );
+    }
+
+    /// Plan 01a26736: a fresh checkout of the older text, touched an hour ago, no longer
+    /// outdates a copy edited a day and a half ago that holds more.
+    #[test]
+    fn a_newer_touch_of_less_is_behind_a_copy_with_more() {
+        let f = Fixture::new(&[
+            &[("SKILL.md", b"a\nb\n", 1)],
+            &[("SKILL.md", b"a\nb\nc\n", 36)],
+        ]);
+        let found = f.differences().expect("differ");
+        assert_eq!(
+            found.reference,
+            f.copy(1),
+            "the newest text, not the newest file"
+        );
+        assert_eq!(found.copies[0].path, f.copy(0));
+        assert!(found.copies[0].older);
+        assert_eq!(
+            found.copies[0].skill_file,
+            Some(SkillLineDifference {
+                lines: 1,
+                only_in_reference: 1,
+                only_in_copy: 0,
+            })
+        );
     }
 
     #[test]

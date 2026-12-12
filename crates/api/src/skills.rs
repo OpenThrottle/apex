@@ -183,8 +183,9 @@ pub struct SkillCopy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillDifferences {
-    /// The [`SkillCopy::path`] of the copy the others are measured against: the one holding the
-    /// most recently modified file, and the first in [`CatalogSkill::copies`] on a tie.
+    /// The [`SkillCopy::path`] of the copy the others are measured against: the one the most
+    /// others are behind or equal to (see [`SkillCopyDifference::older`]), then the one holding
+    /// the most recently modified file, then the first in [`CatalogSkill::copies`].
     pub reference: String,
     /// Every other folder, in the order of [`CatalogSkill::copies`]; one that matches the
     /// reference has empty lists.
@@ -206,16 +207,13 @@ pub struct SkillCopyDifference {
     pub extra: Vec<String>,
     /// How far `SKILL.md` differs. None when it does not, or is not text in both.
     pub skill_file: Option<SkillLineDifference>,
-    /// Whether this copy may be called "behind" the reference: every file that differs or is
-    /// missing was modified in the reference at least [`SKILL_OLDER_HOURS`] after the last of
-    /// this copy's that differ or are extra. When false the order is not known, and the copies
-    /// only differ. File times are all this knows: git sets them when it writes a file, so a
-    /// fresh clone counts as modified.
+    /// Whether this copy may be called "behind" the reference, decided by content alone: it
+    /// differs, has no file the reference lacks, and in every file that differs both sides are
+    /// text and each of this copy's lines appears, in order, in the reference's. The reference
+    /// then holds all of this copy and more. When false the copies only differ. File times play
+    /// no part: git sets them when it writes a file, so they say nothing of which text is newer.
     pub older: bool,
 }
-
-/// How many hours apart files must be for [`SkillCopyDifference::older`].
-pub const SKILL_OLDER_HOURS: u64 = 24;
 
 /// How many lines of a file differ between the reference and another copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

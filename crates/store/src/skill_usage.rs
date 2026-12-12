@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 
 use ot_api::domain::{
     RunStatus, SkillAgentUsage, SkillCallChat, SkillCallEntry, SkillCallRepository, SkillCallRun,
-    SkillEvent, SkillOutcome, SkillOutcomeCounts, SkillPathCounts, SkillRepositoryUsage,
-    SkillUsageFilter, SkillUsageRepository, SkillUsageStats, SkillUsageWindow, UnixMillis,
+    SkillEvent, SkillOutcomeCounts, SkillPathCounts, SkillRepositoryUsage, SkillUsageFilter,
+    SkillUsageRepository, SkillUsageStats, SkillUsageWindow, UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -228,14 +228,14 @@ async fn per_repository(
         .collect()
 }
 
-/// What to say of a call its plan run ended on: that it was stopped, or the first line of why it
-/// failed.
+/// What to say of a call made in a plan run that did not finish: that the run was stopped, or the
+/// first line of why it failed. It describes the run, not the call.
 fn run_note(status: RunStatus, reason: Option<&str>) -> Option<String> {
     match status {
-        RunStatus::Cancelled => Some("Run stopped".to_owned()),
+        RunStatus::Cancelled => Some("In a run that was stopped".to_owned()),
         RunStatus::Failed | RunStatus::Stale => reason
             .and_then(|reason| reason.lines().map(str::trim).find(|line| !line.is_empty()))
-            .map(|line| format!("Run failed: {line}")),
+            .map(|line| format!("In a run that failed: {line}")),
         RunStatus::Queued | RunStatus::InProgress | RunStatus::Completed => None,
     }
 }
@@ -443,17 +443,7 @@ impl Store {
                       ch.id AS "chat_id?: String", ch.title AS "chat_title?: String",
                       pr.id AS "run_id?: String", p.id AS "plan_id?: String",
                       p.title AS "plan_title?: String", pr.status AS "run_status?: String",
-                      pr.settled_reason AS "run_reason?: String",
-                      -- The run's last skill call: in its last session, with none after it.
-                      NOT EXISTS (
-                          SELECT 1 FROM run_agent_sessions mine
-                          JOIN run_agent_sessions later ON later.run_id = mine.run_id
-                           AND later.started_at > mine.started_at
-                          WHERE mine.run_id = pr.id AND mine.session_id = c.session_id)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM skill_calls n
-                          WHERE n.agent = c.agent AND n.session_id = c.session_id
-                            AND (n.called_at, n.id) > (c.called_at, c.id)) AS "last!: bool"
+                      pr.settled_reason AS "run_reason?: String"
                FROM skill_calls c
                LEFT JOIN repositories r ON r.remote_url = c.remote
                LEFT JOIN chats ch ON ch.id = (
@@ -511,13 +501,12 @@ impl Store {
                     .outcome
                     .map(|outcome| outcome.parse().map_err(StoreError::corrupt))
                     .transpose()?;
-                let note = match row.run_status {
-                    Some(status) if row.last && outcome != Some(SkillOutcome::Success) => run_note(
-                        status.parse().map_err(StoreError::corrupt)?,
-                        row.run_reason.as_deref(),
-                    ),
-                    _ => None,
-                };
+                // The run's ending, on each of its calls alike: nothing ties it to one call.
+                let note = row
+                    .run_status
+                    .map(|status| status.parse().map_err(StoreError::corrupt))
+                    .transpose()?
+                    .and_then(|status| run_note(status, row.run_reason.as_deref()));
                 let run = row
                     .run_id
                     .zip(row.plan_id.zip(row.plan_title))

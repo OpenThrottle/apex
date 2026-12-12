@@ -168,10 +168,9 @@ pub use settings::{
 };
 pub use skills::{
     CatalogSkill, DiscoveredSkill, RepositorySkills, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
-    SKILL_FILES_MAX, SKILL_OLDER_HOURS, SkillCatalog, SkillCopy, SkillCopyDifference,
-    SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison, SkillFileContent,
-    SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillLineDifference,
-    SkillSource,
+    SKILL_FILES_MAX, SkillCatalog, SkillCopy, SkillCopyDifference, SkillDifferences, SkillEntry,
+    SkillFileBody, SkillFileComparison, SkillFileContent, SkillFileDifference, SkillFileEntry,
+    SkillFolder, SkillFrontmatterField, SkillLineDifference, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
