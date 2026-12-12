@@ -472,3 +472,30 @@ fn what_the_model_does_not_know_is_kept() {
     );
     assert_eq!(kinds(r#"{"type":"run_result"}"#), ["malformed/run_result"]);
 }
+
+#[test]
+fn a_forgotten_session_takes_its_transcripts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let driver = driver(dir.path());
+    let (gone, kept) = (Uuid::from_u128(7), Uuid::from_u128(8));
+    for id in [gone, kept] {
+        let spec = driver
+            .command(&RunRequest {
+                session: Session::New(id),
+                ..request()
+            })
+            .map_err(anyhow::Error::msg)?;
+        let folder = env(&spec, SESSIONS_ENV).ok_or_else(|| anyhow::anyhow!("no folder"))?;
+        std::fs::create_dir_all(folder.join("1"))?;
+        std::fs::write(folder.join("1/1.messages.json"), "{}")?;
+    }
+    let threads = dir.path().join("threads");
+    driver.forget_session(&gone.to_string())?;
+    assert!(!threads.join(gone.to_string()).exists());
+    assert!(threads.join(kept.to_string()).join("1").is_dir());
+    // Gone already, or no folder an id OT gives out could name, is no error and removes nothing.
+    driver.forget_session(&gone.to_string())?;
+    driver.forget_session("..")?;
+    assert!(threads.join(kept.to_string()).is_dir());
+    Ok(())
+}

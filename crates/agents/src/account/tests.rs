@@ -508,3 +508,120 @@ async fn a_probe_hands_a_driver_the_models_its_cli_lists() {
             .is_some_and(|why| why.contains("no model"))
     );
 }
+
+/// A run on each new driver whose CLI is too old (or, for Hermes, any other release line) is
+/// refused before it starts, naming the version found and the one supported; a supported one runs.
+#[tokio::test]
+async fn a_run_on_an_unsupported_cli_version_is_refused() {
+    use crate::cline::ClineDriver;
+    use crate::goose::GooseDriver;
+    use crate::hermes::HermesDriver;
+    use crate::pi::PiDriver;
+
+    /// The driver, a version it refuses, one it runs, and what the refusal names.
+    type Case = (
+        Box<dyn AgentDriver>,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    );
+    let cases: [Case; 4] = [
+        (
+            Box::new(PiDriver::default()),
+            "0.74.2",
+            "1.9.1",
+            &["Pi 0.74.2", "Pi 1.1"],
+        ),
+        (
+            Box::new(GooseDriver::default()),
+            "1.52.0",
+            "1.53.1",
+            &["Goose 1.52.0", "Goose 1.53"],
+        ),
+        (
+            Box::new(ClineDriver::default()),
+            "2.18.0",
+            "3.0.76",
+            &["Cline 2.18.0", "Cline 3.0"],
+        ),
+        (
+            Box::new(HermesDriver::default()),
+            "Hermes Agent v1.1.0",
+            "Hermes Agent v1.0.2",
+            &["Hermes Agent v1.1.0", "Hermes 1.0"],
+        ),
+    ];
+    for (driver, old, supported, named) in cases {
+        let id = driver.id();
+        assert!(driver.version_gated(), "{id}");
+        let host = Stub::default().prints("--version", &format!("{old}\n"));
+        let why = refused_version(&host, driver.as_ref(), cli().as_deref())
+            .await
+            .unwrap_or_default();
+        for name in named {
+            assert!(why.contains(name), "{id}: {why}");
+        }
+        let host = Stub::default().prints("--version", &format!("{supported}\n"));
+        assert_eq!(
+            refused_version(&host, driver.as_ref(), cli().as_deref()).await,
+            None,
+            "{id}"
+        );
+        // Not installed: nothing is probed, and starting the run reports it.
+        let host = Stub::default();
+        assert_eq!(
+            refused_version(&host, driver.as_ref(), None).await,
+            None,
+            "{id}"
+        );
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0, "{id}");
+    }
+}
+
+/// Only Hermes, whose skills guard depends on its release line, refuses a version it cannot read.
+#[tokio::test]
+async fn an_unreadable_version_is_refused_for_hermes_only() {
+    use crate::cline::ClineDriver;
+    use crate::goose::GooseDriver;
+    use crate::hermes::HermesDriver;
+    use crate::pi::PiDriver;
+
+    let host = Stub::default();
+    let hermes = HermesDriver::default();
+    let why = refused_version(&host, &hermes, cli().as_deref())
+        .await
+        .unwrap_or_default();
+    assert!(
+        why.contains("Hermes 1.0") && why.contains("--version"),
+        "{why}"
+    );
+    // The status says so too, so a plan run is refused at its start.
+    let status = inspect(&host, &hermes, cli()).await;
+    if hermes.unavailable().is_none() {
+        assert_eq!(status.unavailable, Some(why));
+    }
+    let others: [Box<dyn AgentDriver>; 3] = [
+        Box::new(PiDriver::default()),
+        Box::new(GooseDriver::default()),
+        Box::new(ClineDriver::default()),
+    ];
+    for driver in others {
+        assert_eq!(
+            refused_version(&host, driver.as_ref(), cli().as_deref()).await,
+            None,
+            "{}",
+            driver.id()
+        );
+    }
+}
+
+/// A driver that is not version gated never spawns its CLI for the check.
+#[tokio::test]
+async fn an_ungated_driver_is_not_probed_for_a_run() {
+    let host = Stub::default().prints("--version", "0.0.1\n");
+    assert_eq!(
+        refused_version(&host, claude().as_ref(), cli().as_deref()).await,
+        None
+    );
+    assert_eq!(host.runs.load(Ordering::SeqCst), 0);
+}

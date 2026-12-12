@@ -1,7 +1,8 @@
 //! A real `opencode` turn and a resumed one, on OpenCode Zen's free model (no provider key needed).
 //!
 //! Spends a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_opencode::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_opencode::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::opencode::OpencodeDriver;
 use ot_agents::{AgentDriver, AgentEvent, Outcome, RunRequest, Session};

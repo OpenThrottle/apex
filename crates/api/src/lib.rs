@@ -1681,7 +1681,9 @@ pub trait OtApi {
     async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> RpcResult<Chat>;
 
     /// Soft-delete a chat (the sidebar drops it; `chat.restore` undoes it). Refused while a turn
-    /// of the chat is running, and `CHILDREN_RUNNING` while a chat it delegated is.
+    /// of the chat is running, and `CHILDREN_RUNNING` while a chat it delegated is. What a driver
+    /// keeps for the chat's sessions in a folder of its own (Hermes, Cline) is removed for good,
+    /// so a restored chat on such a driver starts its agent afresh.
     #[method(name = "chat.delete", param_kind = map)]
     async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat>;
 

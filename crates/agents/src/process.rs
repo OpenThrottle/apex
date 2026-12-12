@@ -97,6 +97,12 @@ pub async fn run(
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
 ) -> Result<Exit, RunError> {
+    // Declared first, so it is dropped last: after the child has been stopped, however the run
+    // ends (it exits, fails to start, or the future is dropped).
+    let _ended = Ended {
+        driver,
+        spec: &spec,
+    };
     // Never on a PATH the login shell is about to replace (`otd` listens before it answers).
     crate::search_path::settled().await;
     let close_stdin = driver.traits().close_stdin && input.is_none();
@@ -194,6 +200,18 @@ pub async fn run(
     Ok(Exit {
         code: status.code(),
     })
+}
+
+/// Tells the driver its run ended ([`AgentDriver::run_ended`]) when dropped.
+struct Ended<'a> {
+    driver: &'a dyn AgentDriver,
+    spec: &'a CommandSpec,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.driver.run_ended(self.spec);
+    }
 }
 
 /// A started CLI, stopped gracefully ([`stop`]) if it is dropped before it was waited for.

@@ -472,6 +472,19 @@ pub trait AgentDriver: Send + Sync {
         None
     }
 
+    /// Why the installed CLI cannot run this driver when its version could not be read at all
+    /// (`--version` failed or printed nothing), for people; `None` (the default) lets it run.
+    fn unreadable_version(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether a run reads the CLI's version first, to refuse one that
+    /// [`Self::unsupported_version`] or [`Self::unreadable_version`] rules out
+    /// ([`crate::Drivers::version_refusal`]). `false` by default: nothing is spawned for it.
+    fn version_gated(&self) -> bool {
+        false
+    }
+
     /// The arguments that make the CLI list the models its logins offer, for a driver that does
     /// not know them up front; empty (the default) for one that does. Its stdout goes to
     /// [`Self::models_listed`] whenever the driver's status is probed.
@@ -496,6 +509,18 @@ pub trait AgentDriver: Send + Sync {
     /// dropped: keep it until the run ends. Nothing to do, and `None`, by default.
     fn stage_images(&self, _request: &mut RunRequest) -> Result<Option<StagedImages>, String> {
         Ok(None)
+    }
+
+    /// The run started from `spec` has ended (it exited, failed to start, or was stopped):
+    /// remove what must not outlive it, a copy of a key say. Called by [`crate::process::run`];
+    /// nothing to do by default.
+    fn run_ended(&self, _spec: &CommandSpec) {}
+
+    /// Remove what the driver keeps for the session `session_id` (a folder of its own, say),
+    /// once the thread or run it belonged to is gone and no turn will resume it. A session it
+    /// keeps nothing for, or that is already gone, is no error. Nothing to do by default.
+    fn forget_session(&self, _session_id: &str) -> std::io::Result<()> {
+        Ok(())
     }
 
     /// The host variables the CLI needs to log in, beyond the base keys every child gets. The
@@ -610,6 +635,19 @@ impl Drop for StagedImages {
         {
             tracing::warn!(%err, dir = %self.dir.display(), "could not remove a turn's staged images");
         }
+    }
+}
+
+/// Remove the folder a driver keeps for the session `session_id` under `root` (one per thread,
+/// named by the id OT gave out). An id that is no UUID names no such folder, and a folder that is
+/// gone is no error. Links in it are removed, never followed.
+pub(crate) fn remove_session_folder(root: Option<&Path>, session_id: &str) -> std::io::Result<()> {
+    let (Some(root), Ok(id)) = (root, Uuid::parse_str(session_id)) else {
+        return Ok(());
+    };
+    match std::fs::remove_dir_all(root.join(id.to_string())) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
     }
 }
 

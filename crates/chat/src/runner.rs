@@ -382,6 +382,12 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
+        // A CLI the driver does not support (a Hermes whose skills it cannot guard) never starts.
+        if let Some(message) = self.drivers.version_refusal(&chat.driver).await {
+            self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                .await;
+            return Ok(());
+        }
         // Every access mode prompts on a driver that can be asked: full access approves tools
         // unasked, but a clarifying question still reaches the user, and only the user answers it.
         // The exception is a full-access turn a schedule started: nobody is there to answer, so it

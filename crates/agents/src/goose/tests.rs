@@ -29,24 +29,22 @@ fn command(request: &RunRequest) -> anyhow::Result<CommandSpec> {
 }
 
 #[test]
-fn less_than_full_access_is_refused_unless_there_are_no_tools() -> anyhow::Result<()> {
+fn less_than_full_access_is_refused_even_without_tools() -> anyhow::Result<()> {
+    // Goose keeps `load_skill` on in every run, so a run without tools is no run with less access.
+    assert!(!GooseDriver::default().capabilities().no_tools);
     for permission in [PermissionMode::Default, PermissionMode::AcceptEdits] {
-        let mut request = RunRequest {
-            permission,
-            ..request()
-        };
-        assert!(
-            GooseDriver::default()
-                .command(&request)
-                .is_err_and(|why| why.contains("full access"))
-        );
-        request.no_tools = true;
-        request.mcp = Some(servers());
-        let spec = command(&request)?;
-        let args = GooseDriver::args(&request);
-        assert!(args.contains(&"--no-profile".to_owned()), "{args:?}");
-        assert!(args.contains(&"--no-session".to_owned()), "{args:?}");
-        assert!(!env_of(&spec).contains_key(EXTENSIONS_ENV));
+        for no_tools in [false, true] {
+            let request = RunRequest {
+                permission,
+                no_tools,
+                ..request()
+            };
+            assert!(
+                GooseDriver::default()
+                    .command(&request)
+                    .is_err_and(|why| why.contains("full access"))
+            );
+        }
     }
     assert_eq!(env_of(&command(&request())?)["GOOSE_MODE"], "auto");
     Ok(())

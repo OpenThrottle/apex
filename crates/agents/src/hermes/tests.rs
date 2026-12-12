@@ -65,11 +65,14 @@ fn only_the_tested_release_line_runs() {
     for version in [
         "Hermes Agent v1.0.2 (2026.9.24) · stable · local 750c82d8c6ea",
         "Hermes Agent v1.0.9",
-        "something else",
     ] {
         assert_eq!(driver.unsupported_version(version), None, "{version}");
     }
-    for version in ["Hermes Agent v0.23.6", "Hermes Agent v1.1.0 (2027.1.2)"] {
+    for version in [
+        "Hermes Agent v0.23.6",
+        "Hermes Agent v1.1.0 (2027.1.2)",
+        "something else",
+    ] {
         assert!(
             driver
                 .unsupported_version(version)
@@ -227,6 +230,109 @@ fn a_thread_has_the_users_login_and_not_the_rest() -> anyhow::Result<()> {
         "{config}"
     );
     assert!(!config.contains("hooks"));
+    Ok(())
+}
+
+/// The user's Hermes home with a login, packages and keys, under `dir`.
+#[cfg(unix)]
+fn users_hermes(dir: &Path) -> anyhow::Result<PathBuf> {
+    let hermes = dir.join("home/.hermes");
+    std::fs::create_dir_all(hermes.join("installs"))?;
+    std::fs::write(hermes.join("installs/package"), "")?;
+    std::fs::write(hermes.join("auth.json"), "{}")?;
+    std::fs::write(hermes.join(".env"), "OPENROUTER_API_KEY=k\n")?;
+    std::fs::write(hermes.join("config.yaml"), "model:\n  default: m\n")?;
+    Ok(hermes)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_copy_of_the_keys_ends_with_the_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let hermes = users_hermes(dir.path())?;
+    let driver = driver(dir.path());
+    let spec = driver.command(&request()).map_err(anyhow::Error::msg)?;
+    let home = env(&spec, HOME_ENV)
+        .ok_or_else(|| anyhow::anyhow!("no home"))?
+        .to_owned();
+    // The run sees the keys; once it has ended they are gone, the user's own stay.
+    let run = CommandSpec {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            "grep -q OPENROUTER_API_KEY \"$HERMES_HOME/.env\" && echo '{}'".into(),
+        ],
+        cwd: None,
+        env: spec.env.clone(),
+    };
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let exit = crate::process::run(&driver, run, events, None).await?;
+    assert_eq!(exit.code, Some(0));
+    while received.recv().await.is_some() {}
+    assert!(!home.join(".env").exists());
+    assert!(home.join("config.yaml").is_file());
+    assert_eq!(
+        std::fs::read_to_string(hermes.join(".env"))?,
+        "OPENROUTER_API_KEY=k\n"
+    );
+
+    // A run that never starts ends too.
+    driver.command(&request()).map_err(anyhow::Error::msg)?;
+    assert!(home.join(".env").is_file());
+    let missing = CommandSpec {
+        program: dir.path().join("no-such-program").into(),
+        ..spec
+    };
+    let (events, _received) = tokio::sync::mpsc::unbounded_channel();
+    assert!(
+        crate::process::run(&driver, missing, events, None)
+            .await
+            .is_err()
+    );
+    assert!(!home.join(".env").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_forgotten_session_takes_its_home_and_leaves_the_users() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let hermes = users_hermes(dir.path())?;
+    let driver = driver(dir.path());
+    let id = Uuid::from_u128(9);
+    let spec = driver
+        .command(&RunRequest {
+            session: Session::New(id),
+            ..request()
+        })
+        .map_err(anyhow::Error::msg)?;
+    let home = env(&spec, HOME_ENV)
+        .ok_or_else(|| anyhow::anyhow!("no home"))?
+        .to_owned();
+    assert!(home.join(".env").is_file() && home.join("auth.json").is_symlink());
+    let other = driver.command(&request()).map_err(anyhow::Error::msg)?;
+
+    driver.forget_session(&id.to_string())?;
+    assert!(!home.exists());
+    // Through the links, nothing of the user's own is touched.
+    for name in [".env", "auth.json", "config.yaml", "installs/package"] {
+        assert!(hermes.join(name).is_file(), "{name}");
+    }
+    // Nor another thread's, nor anything an id that is no UUID could name.
+    driver.forget_session("..")?;
+    driver.forget_session("")?;
+    assert!(env(&other, HOME_ENV).is_some_and(Path::is_dir));
+    // Gone already is fine.
+    driver.forget_session(&id.to_string())?;
+    // The thread cannot go on.
+    assert!(
+        driver
+            .command(&RunRequest {
+                session: Session::Resume(id.to_string()),
+                ..request()
+            })
+            .is_err_and(|why| why.contains("no longer has this session"))
+    );
     Ok(())
 }
 

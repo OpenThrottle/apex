@@ -5,6 +5,7 @@ mod chain_runner;
 mod chat_add_repositories;
 mod chat_apps;
 mod chat_browser;
+mod chat_forget_sessions;
 mod chat_fork;
 mod chat_permission;
 mod chat_rewind;

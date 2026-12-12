@@ -12,7 +12,8 @@
 //! turn is therefore a session of its own, saved in the thread's folder under [`ROOT`]
 //! (`CLINE_SESSION_DATA_DIR`), and a later turn's prompt carries the conversation so far
 //! ([`history`]). OT's id is that folder's name. Cline's `--data-dir` would do the same, but it
-//! moves the login too, and a run must use the user's.
+//! moves the login too, and a run must use the user's. The folder holds the conversation, so it
+//! is removed with the thread or the plan run it belonged to ([`AgentDriver::forget_session`]).
 //!
 //! ## Access: full only
 //!
@@ -336,6 +337,10 @@ impl AgentDriver for ClineDriver {
         none.then(|| "Cline has no model to run: set up a provider with `cline auth`".into())
     }
 
+    fn version_gated(&self) -> bool {
+        true
+    }
+
     fn unsupported_version(&self, version: &str) -> Option<String> {
         let (major, minor) = MIN_VERSION;
         (crate::pi::version_of(version)? < MIN_VERSION).then(|| {
@@ -399,6 +404,11 @@ impl AgentDriver for ClineDriver {
             cwd: request.cwd.clone(),
             env,
         })
+    }
+
+    /// The thread's folder: its turns' sessions, which hold the conversation.
+    fn forget_session(&self, session_id: &str) -> std::io::Result<()> {
+        crate::driver::remove_session_folder(self.root.as_deref(), session_id)
     }
 
     /// Cline's own settings, its account's key among them; a login is found through `HOME`.

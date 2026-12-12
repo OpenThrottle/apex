@@ -1,7 +1,8 @@
 //! A real `codex` turn and a resumed one, with the machine's own ChatGPT-plan (or API-key) login.
 //!
 //! Spends a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_codex::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_codex::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::codex::CodexDriver;
 use ot_agents::{AgentDriver, AgentEvent, Outcome, PermissionMode, RunRequest, Session};

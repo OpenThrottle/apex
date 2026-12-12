@@ -2,7 +2,8 @@
 //! plan, or an API key).
 //!
 //! Spends a little usage, so it is ignored by default:
-//! `cargo nextest run -p ot-agents --run-ignored only -E 'test(/^live_antigravity::/)'`.
+//! `cargo nextest run --workspace --run-ignored only -E 'package(ot-agents) & test(/^live_antigravity::/)'`
+//! (versions and setup: `crates/AGENTS.md`, *Live driver tests*).
 
 use ot_agents::antigravity::AntigravityDriver;
 use ot_agents::{AgentDriver, AgentEvent, Outcome, RunRequest, Session};
