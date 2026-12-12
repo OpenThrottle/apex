@@ -72,7 +72,7 @@ pub(crate) fn resolve_context(
 
 #[cfg(test)]
 mod tests {
-    use ot_store::domain::{ChatId, ContextItemId, ProjectId, UnixMillis};
+    use ot_store::domain::{ChatId, ContextCreator, ContextItemId, ProjectId, UnixMillis};
 
     use super::*;
 
@@ -93,6 +93,7 @@ mod tests {
             url: "https://a.b".to_owned(),
             snapshot: snapshot.map(str::to_owned),
             fetched_at: None,
+            fetch_error: None,
         };
         // Its chat is gone, which changes nothing: the summary is still used.
         let thread = |summary: Option<&str>| ContextSource::Thread {
@@ -146,6 +147,7 @@ mod tests {
                 title: "Title".to_owned(),
                 source,
                 feeds_plans: true,
+                created_by: ContextCreator::User,
                 sort_order: 0,
                 created_at: UnixMillis(0),
                 updated_at: UnixMillis(0),

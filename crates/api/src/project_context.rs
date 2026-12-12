@@ -2,8 +2,8 @@
 //! `plan.context.*`.
 
 use ot_domain::{
-    AvatarMime, ChatId, ContextItem, ContextItemId, ContextKind, ContextSource, ContextSourceKind,
-    PlanContextOverride, ProjectId, RepositoryId, UnixMillis,
+    AvatarMime, ChatId, ContextCreator, ContextItem, ContextItemId, ContextKind, ContextSource,
+    ContextSourceKind, PlanContextOverride, PlanId, ProjectId, RepositoryId, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,10 +25,25 @@ pub struct ContextItemSummary {
     pub text_chars: Option<u64>,
     /// Whether the project's plans get this item unless they exclude it.
     pub feeds_plans: bool,
+    /// Who added it.
+    #[serde(default)]
+    pub created_by: ContextCreator,
     /// Ascending within a project.
     pub sort_order: i64,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
+}
+
+/// What an agent's tool server knows of the work its agent is doing (`OT_PLAN_ID` and
+/// `OT_CHAT_ID` in its environment), sent with `project.context.create` so the item records where
+/// it came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<PlanId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<ChatId>,
 }
 
 /// A [`ContextSource`] whose text is replaced by its size in bytes of UTF-8.
@@ -53,6 +68,9 @@ pub enum ContextSourceSummary {
         /// `None` until it was first fetched, at `fetched_at`.
         snapshot_bytes: Option<u64>,
         fetched_at: Option<UnixMillis>,
+        /// Why the last fetch failed; a successful one clears it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetch_error: Option<String>,
     },
     Thread {
         chat_id: ChatId,
@@ -104,10 +122,12 @@ impl From<ContextSource> for ContextSourceSummary {
                 url,
                 snapshot,
                 fetched_at,
+                fetch_error,
             } => Self::Url {
                 url,
                 snapshot_bytes: snapshot.as_deref().map(bytes),
                 fetched_at,
+                fetch_error,
             },
             ContextSource::Thread {
                 chat_id,
@@ -148,6 +168,7 @@ impl From<ContextItem> for ContextItemSummary {
             title: item.title,
             source: item.source.into(),
             feeds_plans: item.feeds_plans,
+            created_by: item.created_by,
             sort_order: item.sort_order,
             created_at: item.created_at,
             updated_at: item.updated_at,

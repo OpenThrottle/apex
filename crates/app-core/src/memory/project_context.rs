@@ -3,9 +3,9 @@
 //! thread's summary are made up on the spot.
 
 use ot_client::domain::{
-    ContextItem, ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode, ContextSource,
-    NewContextItem, NewContextSource, Patch, PlanContextOverride, PlanId, ProjectId, UnixMillis,
-    check_context_image,
+    ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode,
+    ContextSource, NewContextItem, NewContextSource, Patch, PlanContextOverride, PlanId, ProjectId,
+    UnixMillis, check_context_image,
 };
 use ot_client::{Change, ContextItemSummary, PlanContext};
 
@@ -32,6 +32,7 @@ fn source_of(source: NewContextSource, now: UnixMillis) -> ContextSource {
         NewContextSource::Url { url } => ContextSource::Url {
             snapshot: Some(format!("The text of {url}.")),
             fetched_at: Some(now),
+            fetch_error: None,
             url,
         },
         NewContextSource::Thread { chat_id } => ContextSource::Thread {
@@ -73,6 +74,7 @@ pub(super) fn seed(state: &mut State) {
             title: title.to_owned(),
             source,
             feeds_plans,
+            created_by: ContextCreator::User,
             sort_order,
             created_at: ago(48),
             updated_at: ago(3),
@@ -112,6 +114,7 @@ pub(super) fn seed(state: &mut State) {
             url: "https://example.com/guidelines/navigation".to_owned(),
             snapshot: Some("Keep it to one level.".to_owned()),
             fetched_at: Some(ago(26)),
+            fetch_error: None,
         },
         false,
     );
@@ -131,7 +134,19 @@ pub(super) fn seed(state: &mut State) {
             true,
         );
     }
-    let Some(plan_id) = state.plans.first().map(|p| p.id) else {
+    // An agent added the guidelines, from the first plan's run, so the list shows its mark.
+    let first_plan = state.plans.first().map(|p| p.id);
+    if let Some(item) = state
+        .project_context
+        .iter_mut()
+        .find(|i| i.title == "Navigation guidelines")
+    {
+        item.created_by = ContextCreator::Agent {
+            plan_id: first_plan,
+            chat_id: None,
+        };
+    }
+    let Some(plan_id) = first_plan else {
         return;
     };
     for (title, mode) in [
@@ -309,6 +324,7 @@ impl MemoryDaemon {
             title: new.title,
             source: source_of(new.source, now),
             feeds_plans: new.feeds_plans,
+            created_by: ContextCreator::User,
             sort_order: state
                 .project_context
                 .iter()
@@ -360,10 +376,12 @@ impl MemoryDaemon {
                     url,
                     snapshot,
                     fetched_at,
+                    fetch_error,
                 } => {
                     if let Some(new) = patch.url {
                         *snapshot = Some(format!("The text of {new}."));
                         *fetched_at = Some(UnixMillis::now());
+                        *fetch_error = None;
                         *url = new;
                     }
                 }
@@ -439,9 +457,11 @@ impl MemoryDaemon {
                     url,
                     snapshot,
                     fetched_at,
+                    fetch_error,
                 } => {
                     *snapshot = Some(format!("The text of {url}."));
                     *fetched_at = Some(now);
+                    *fetch_error = None;
                     Ok(())
                 }
                 ContextSource::Thread {

@@ -8,8 +8,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttachmentMime, AvatarMime, ChatId, ContextItemId, Patch, ProjectId, RepositoryId, UnixMillis,
-    check_url,
+    AttachmentMime, AvatarMime, ChatId, ContextItemId, Patch, PlanId, ProjectId, RepositoryId,
+    UnixMillis, check_url,
 };
 
 /// The largest markdown body or URL snapshot, in bytes of UTF-8.
@@ -126,6 +126,9 @@ pub enum ContextSource {
         /// The text of the last successful fetch, made at `fetched_at`.
         snapshot: Option<String>,
         fetched_at: Option<UnixMillis>,
+        /// Why the last fetch failed; a successful one clears it. A snapshot from before stays.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetch_error: Option<String>,
     },
     /// A chat, which may have been deleted since.
     Thread {
@@ -174,6 +177,53 @@ impl ContextSource {
     }
 }
 
+/// Who created a context item (plan 01a26736, decision 7). otd sets it from the caller's tier,
+/// never from an argument; items made before it was recorded count as the user's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ContextCreator {
+    /// The user, in an app or the CLI.
+    #[default]
+    User,
+    /// An agent, through its tool server (`ot-mcp`).
+    Agent {
+        /// The plan its run was working on, when otd knows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_id: Option<PlanId>,
+        /// The chat it was answering in, when otd knows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<ChatId>,
+    },
+}
+
+/// The stored text of [`ContextCreator`]'s variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextCreatorKind {
+    User,
+    Agent,
+}
+
+text_enum!(ContextCreatorKind, "context creator", User => "user", Agent => "agent");
+
+impl ContextCreator {
+    #[must_use]
+    pub const fn kind(self) -> ContextCreatorKind {
+        match self {
+            Self::User => ContextCreatorKind::User,
+            Self::Agent { .. } => ContextCreatorKind::Agent,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_agent(self) -> bool {
+        matches!(self, Self::Agent { .. })
+    }
+}
+
 /// A spec, design or thread in a project's library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,6 +235,9 @@ pub struct ContextItem {
     pub source: ContextSource,
     /// Whether the project's plans get this item unless they exclude it.
     pub feeds_plans: bool,
+    /// Who added it.
+    #[serde(default)]
+    pub created_by: ContextCreator,
     /// Ascending within a project.
     pub sort_order: i64,
     pub created_at: UnixMillis,
@@ -361,7 +414,14 @@ pub const CONTEXT_BUDGET: usize = 32_000;
 /// The least text worth including of an item that has to be cut; with less room it is left out.
 const CONTEXT_MIN_CUT: usize = 200;
 
-/// The heading of an item in a prompt: "Spec: Remote access".
+/// The most characters of an item's title a prompt shows; a longer one ends in "…".
+pub const CONTEXT_TITLE_MAX: usize = 120;
+
+/// The most characters [`context_name`] returns: the longest kind, then a title at its most.
+pub const CONTEXT_NAME_MAX: usize = "Design: ".len() + CONTEXT_TITLE_MAX;
+
+/// The heading of an item in a prompt: "Spec: Remote access", its title on one line and at most
+/// [`CONTEXT_TITLE_MAX`] characters.
 #[must_use]
 pub fn context_name(kind: ContextKind, title: &str) -> String {
     let kind = match kind {
@@ -369,7 +429,12 @@ pub fn context_name(kind: ContextKind, title: &str) -> String {
         ContextKind::Design => "Design",
         ContextKind::Thread => "Thread",
     };
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > CONTEXT_TITLE_MAX {
+        title = title.chars().take(CONTEXT_TITLE_MAX - 1).collect();
+        title.truncate(title.trim_end().len());
+        title.push('…');
+    }
     format!("{kind}: {title}")
 }
 
@@ -405,11 +470,25 @@ pub enum ContextFit {
     Out,
 }
 
-/// How an item of `text` characters under a heading of `heading` fits in `room`. An item is
-/// written as its heading, a blank line, its text and a line end.
+/// The code fence an item's text sits in, in a prompt: three backticks, or one more than the
+/// longest run of backticks in `text`, so nothing in the text can close it (plan 01a26736,
+/// decision 8). A cut only shortens the text, so the whole text's fence fits any cut of it.
 #[must_use]
-pub fn fit_context(heading: usize, text: usize, room: usize) -> ContextFit {
-    let frame = heading + 2;
+pub fn context_fence(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    "`".repeat(longest.max(2) + 1)
+}
+
+/// How an item of `text` characters under a heading of `heading` fits in `room`, its text in a
+/// fence of `fence` backticks. An item is written as its heading, a line end, the fence, its text
+/// and the fence again, each on its own line; a cut item's marker follows the closing fence.
+#[must_use]
+pub fn fit_context(heading: usize, fence: usize, text: usize, room: usize) -> ContextFit {
+    let frame = heading + 4 + 2 * fence;
     let Some(room) = room.checked_sub(frame) else {
         return ContextFit::Out;
     };
@@ -626,6 +705,7 @@ mod tests {
             title: "Title".to_owned(),
             source,
             feeds_plans: true,
+            created_by: ContextCreator::User,
             sort_order: 1000,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(2),
@@ -663,9 +743,10 @@ mod tests {
                     url: "https://example.com".to_owned(),
                     snapshot: None,
                     fetched_at: Some(UnixMillis(5)),
+                    fetch_error: Some("HTTP 503".to_owned()),
                 },
                 json!({"type": "url", "url": "https://example.com", "snapshot": null,
-                       "fetchedAt": 5}),
+                       "fetchedAt": 5, "fetchError": "HTTP 503"}),
             ),
             (
                 ContextKind::Thread,
@@ -695,6 +776,38 @@ mod tests {
             assert_eq!(serde_json::from_value::<ContextItem>(value)?, item);
             assert_eq!(item.validate(), Ok(()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_creator_is_tagged_and_defaults_to_the_user() -> Result<(), serde_json::Error> {
+        let plan_id = PlanId::new_v7();
+        let agent = ContextCreator::Agent {
+            plan_id: Some(plan_id),
+            chat_id: None,
+        };
+        let value = serde_json::to_value(agent)?;
+        assert_eq!(value, json!({"type": "agent", "planId": plan_id}));
+        assert_eq!(serde_json::from_value::<ContextCreator>(value)?, agent);
+        assert_eq!(
+            serde_json::to_value(ContextCreator::User)?,
+            json!({"type": "user"})
+        );
+        // An item from before the creator was recorded reads as the user's.
+        let mut value = serde_json::to_value(item(
+            ContextKind::Spec,
+            ContextSource::Authored {
+                body: String::new(),
+                has_image: false,
+            },
+        ))?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("createdBy");
+        }
+        let old: ContextItem = serde_json::from_value(value)?;
+        assert_eq!(old.created_by, ContextCreator::User);
+        assert_eq!(ContextCreatorKind::Agent.as_str(), "agent");
+        assert_eq!("user".parse(), Ok(ContextCreatorKind::User));
         Ok(())
     }
 
@@ -779,6 +892,7 @@ mod tests {
                     url: "https://a.b".to_owned(),
                     snapshot: Some(snapshot.to_owned()),
                     fetched_at: None,
+                    fetch_error: None,
                 },
             )
             .validate()

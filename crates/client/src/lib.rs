@@ -32,7 +32,7 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, AttachmentData, BROWSER_GRANT_ENV,
+    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, AgentWork, AttachmentData, BROWSER_GRANT_ENV,
     Base64Bytes, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus, CHAT_PAGE_DEFAULT,
     CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,

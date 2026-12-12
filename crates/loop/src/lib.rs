@@ -63,7 +63,7 @@ pub use pr_watch::{
     PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PullRequestWatcher, PullRequestWatches, WatchError,
     WatchReport,
 };
-pub use prompt::{CONTEXT_BUDGET, PromptInput, build_prompt};
+pub use prompt::{CONTEXT_BUDGET, CONTEXT_SECTION_MAX, PromptInput, build_prompt};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use scripted::{FIX_LINE, SCRIPTED_FILE, ScriptedDriver};

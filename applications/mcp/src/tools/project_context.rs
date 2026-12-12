@@ -8,7 +8,7 @@ use ot_client::domain::{
     ContextItemId, ContextKind, ContextSource, NewContextItem, NewContextSource, PlanId, ProjectId,
     RepositoryId,
 };
-use ot_client::{Client, OtApiClient};
+use ot_client::{AgentWork, Client, OtApiClient};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,6 +17,20 @@ use super::chats::chat_id;
 use super::projects::found;
 use crate::state::Shared;
 use crate::support::{Outcome, ToolDef, ToolError, ToolResult, id, opt_id, pretty, tool, wrap};
+
+/// The plan run (`OT_PLAN_ID`) or chat (`OT_CHAT_ID`) this server's agent works in, for the item's
+/// record of where it came from. That it is an agent's comes from the connection, not from this.
+fn agent_work() -> AgentWork {
+    fn env_id<T: std::str::FromStr>(name: &str) -> Option<T> {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+    }
+    AgentWork {
+        plan_id: env_id("OT_PLAN_ID"),
+        chat_id: env_id("OT_CHAT_ID"),
+    }
+}
 
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
@@ -28,10 +42,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              project's repositories, read from each run's own worktree; repositoryId says which \
              when there are several), url (the page's text is stored now) or chat (an id or \
              openthrottle://chat/<uuid> link; an agent summarizes it in the background). A thread \
-             takes chat, a spec or design any other source. feedsPlans (default true) set to \
-             false leaves it out of every plan that does not include it. Returns the item. A url \
-             that could not be read is still added, with a null snapshot. Call \
-             list_project_context first so you do not add a duplicate.",
+             takes chat, a spec or design any other source. The item starts with feedsPlans off, \
+             so it reaches no plan's prompt, this run's included, until the user switches it on \
+             or includes it in a plan, in the app. Returns the item. A url on this machine or a \
+             private network is refused; one that could not be read is still added, with a null \
+             snapshot. Call list_project_context first so you do not add a duplicate.",
             add_project_context_item,
         ),
         tool::<PlanArgs, _, _>(
@@ -144,9 +159,6 @@ struct Add {
     /// A chat's id or openthrottle://chat/<uuid> link.
     #[serde(default)]
     chat: Option<String>,
-    /// Whether the project's plans get it by default (true).
-    #[serde(default)]
-    feeds_plans: Option<bool>,
 }
 
 /// The project's only repository.
@@ -199,13 +211,17 @@ async fn add_project_context_item(shared: Arc<Shared>, args: Add) -> ToolResult 
         }
     };
     let item = client
-        .project_context_create(NewContextItem {
-            project_id,
-            kind,
-            title: args.title,
-            source,
-            feeds_plans: args.feeds_plans.unwrap_or(true),
-        })
+        .project_context_create(
+            NewContextItem {
+                project_id,
+                kind,
+                title: args.title,
+                source,
+                // Only the user switches it on; otd ignores it from an agent anyway.
+                feeds_plans: false,
+            },
+            Some(agent_work()),
+        )
         .await?;
     let unread = matches!(&item.source, ContextSource::Url { snapshot: None, .. });
     let note = if unread {

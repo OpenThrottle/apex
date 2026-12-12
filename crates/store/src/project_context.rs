@@ -2,10 +2,10 @@
 //! 3ec070a7, extends ADR-25): a project's context library, and which of it each plan gets.
 
 use ot_api::domain::{
-    AvatarMime, ChatId, ContextError, ContextItem, ContextItemId, ContextItemPatch, ContextKind,
-    ContextOverrideMode, ContextSource, ContextSourceKind, JobId, NewContextItem, NewContextSource,
-    PlanContextOverride, PlanId, ProjectId, UnixMillis, check_context_image,
-    check_context_snapshot, check_context_summary,
+    AvatarMime, ChatId, ContextCreator, ContextCreatorKind, ContextError, ContextItem,
+    ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode, ContextSource,
+    ContextSourceKind, JobId, NewContextItem, NewContextSource, PlanContextOverride, PlanId,
+    ProjectId, UnixMillis, check_context_image, check_context_snapshot, check_context_summary,
 };
 use sqlx::SqliteConnection;
 
@@ -51,6 +51,9 @@ struct ContextRow {
     summary: Option<String>,
     summarized_at: Option<i64>,
     feeds_plans: bool,
+    created_by: String,
+    created_by_plan_id: Option<String>,
+    created_by_chat_id: Option<String>,
     sort_order: i64,
     created_at: i64,
     updated_at: i64,
@@ -59,6 +62,7 @@ struct ContextRow {
     source_deleted: bool,
     summarizing: bool,
     summary_error: Option<String>,
+    fetch_error: Option<String>,
 }
 
 /// `query_as!` for [`ContextRow`]s, ending in `$tail` (joins, filter and order). A thread is stale
@@ -70,7 +74,8 @@ macro_rules! select_items {
             r#"SELECT i.id AS "id!", i.project_id AS "project_id!", i.kind AS "kind!",
                       i.title AS "title!", i.source AS "source!", i.body, i.repository_id, i.path,
                       i.url, i.snapshot, i.fetched_at, i.chat_id, i.summary, i.summarized_at,
-                      i.feeds_plans AS "feeds_plans!: bool", i.sort_order AS "sort_order!",
+                      i.feeds_plans AS "feeds_plans!: bool", i.created_by AS "created_by!",
+                      i.created_by_plan_id, i.created_by_chat_id, i.sort_order AS "sort_order!",
                       i.created_at AS "created_at!", i.updated_at AS "updated_at!",
                       EXISTS (SELECT 1 FROM project_context_images m WHERE m.item_id = i.id)
                           AS "has_image!: bool",
@@ -86,7 +91,7 @@ macro_rules! select_items {
                               WHERE j.id = i.summary_job_id
                                 AND j.status IN ('QUEUED', 'RUNNING'))
                           AS "summarizing!: bool",
-                      i.summary_error
+                      i.summary_error, i.fetch_error
                FROM project_context_items i "# + $tail,
             $($arg),+
         )
@@ -115,6 +120,7 @@ impl TryFrom<ContextRow> for ContextItem {
                 url: row.url.ok_or_else(missing)?,
                 snapshot: row.snapshot,
                 fetched_at: row.fetched_at.map(UnixMillis),
+                fetch_error: row.fetch_error,
             },
             ContextSourceKind::Thread => ContextSource::Thread {
                 chat_id: row
@@ -130,6 +136,21 @@ impl TryFrom<ContextRow> for ContextItem {
                 summary_error: row.summary_error,
             },
         };
+        let created_by = match row.created_by.parse().map_err(StoreError::corrupt)? {
+            ContextCreatorKind::User => ContextCreator::User,
+            ContextCreatorKind::Agent => ContextCreator::Agent {
+                plan_id: row
+                    .created_by_plan_id
+                    .map(|id| id.parse())
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+                chat_id: row
+                    .created_by_chat_id
+                    .map(|id| id.parse())
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+            },
+        };
         Ok(Self {
             id: row.id.parse().map_err(StoreError::corrupt)?,
             project_id: row.project_id.parse().map_err(StoreError::corrupt)?,
@@ -137,12 +158,16 @@ impl TryFrom<ContextRow> for ContextItem {
             title: row.title,
             source,
             feeds_plans: row.feeds_plans,
+            created_by,
             sort_order: row.sort_order,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
         })
     }
 }
+
+/// The most characters of a failed fetch's reason an item keeps.
+const FETCH_ERROR_MAX: usize = 500;
 
 /// A broken limit, as the caller's mistake; the message names the field.
 fn invalid(err: ContextError) -> StoreError {
@@ -193,12 +218,29 @@ async fn plan_project(
 }
 
 impl Store {
-    /// Add an item after the project's last one. A thread's chat must exist.
+    /// Add the user's item after the project's last one. A thread's chat must exist.
     pub async fn create_context_item(
         &self,
         new: NewContextItem,
     ) -> Result<ContextItem, StoreError> {
+        self.create_context_item_by(new, ContextCreator::User).await
+    }
+
+    /// Add an item `creator` made, after the project's last one. A thread's chat must exist.
+    pub async fn create_context_item_by(
+        &self,
+        new: NewContextItem,
+        creator: ContextCreator,
+    ) -> Result<ContextItem, StoreError> {
         new.validate().map_err(invalid)?;
+        let created_by = creator.kind().as_str();
+        let (created_by_plan, created_by_chat) = match creator {
+            ContextCreator::User => (None, None),
+            ContextCreator::Agent { plan_id, chat_id } => (
+                plan_id.map(|id| id.to_string()),
+                chat_id.map(|id| id.to_string()),
+            ),
+        };
         let id = ContextItemId::new_v7().to_string();
         let project = new.project_id.to_string();
         let kind = new.kind.as_str();
@@ -234,11 +276,12 @@ impl Store {
         sqlx::query!(
             "INSERT INTO project_context_items
                  (id, project_id, kind, title, source, body, repository_id, path, url, chat_id,
-                  feeds_plans, sort_order, created_at, updated_at)
+                  feeds_plans, sort_order, created_at, updated_at, created_by,
+                  created_by_plan_id, created_by_chat_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                      (SELECT coalesce(max(sort_order), 0) + ?12
                       FROM project_context_items WHERE project_id = ?2),
-                     ?13, ?13)",
+                     ?13, ?13, ?14, ?15, ?16)",
             id,
             project,
             kind,
@@ -252,6 +295,9 @@ impl Store {
             new.feeds_plans,
             SORT_GAP,
             now.0,
+            created_by,
+            created_by_plan,
+            created_by_chat,
         )
         .execute(&mut *tx)
         .await
@@ -312,6 +358,7 @@ impl Store {
                  path = coalesce(?6, path),
                  snapshot = CASE WHEN coalesce(?7, url) IS url THEN snapshot END,
                  fetched_at = CASE WHEN coalesce(?7, url) IS url THEN fetched_at END,
+                 fetch_error = CASE WHEN coalesce(?7, url) IS url THEN fetch_error END,
                  url = coalesce(?7, url),
                  summary = CASE WHEN ?8 THEN ?9 ELSE summary END,
                  summarized_at = CASE WHEN NOT ?8 THEN summarized_at
@@ -356,7 +403,8 @@ impl Store {
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
         let updated = sqlx::query!(
-            "UPDATE project_context_items SET snapshot = ?3, fetched_at = ?4, updated_at = ?4
+            "UPDATE project_context_items
+             SET snapshot = ?3, fetched_at = ?4, fetch_error = NULL, updated_at = ?4
              WHERE id = ?1 AND url = ?2",
             id,
             url,
@@ -375,6 +423,40 @@ impl Store {
         tx.commit().await?;
         self.publish_changes([event]);
         self.wake_search();
+        Ok(item)
+    }
+
+    /// Record why a fetch of `url` for a URL item failed, keeping any snapshot it has, and return
+    /// the item. Dropped, like a snapshot, when the item's URL changed during the fetch. The
+    /// message is cut to [`FETCH_ERROR_MAX`] characters.
+    pub async fn set_context_fetch_error(
+        &self,
+        id: ContextItemId,
+        url: &str,
+        message: &str,
+    ) -> Result<ContextItem, StoreError> {
+        let message: String = message.trim().chars().take(FETCH_ERROR_MAX).collect();
+        let id = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let updated = sqlx::query!(
+            "UPDATE project_context_items SET fetch_error = ?3
+             WHERE id = ?1 AND url = ?2 AND fetch_error IS NOT ?3",
+            id,
+            url,
+            message,
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let item = require_item(&mut tx, &id).await?;
+        if updated == 0 {
+            return Ok(item);
+        }
+        let change = Change::ProjectContextChanged(item.project_id);
+        let event = record_change(&mut tx, change, now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
         Ok(item)
     }
 

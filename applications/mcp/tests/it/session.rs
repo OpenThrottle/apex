@@ -11,8 +11,8 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use ot_client::OtApiClient;
 use ot_client::domain::{
-    CheckoutId, CheckoutKind, ContextOverrideMode, NewCheckout, NewRepository, Repository,
-    RepositoryId,
+    CheckoutId, CheckoutKind, ContextItemPatch, ContextOverrideMode, NewCheckout, NewRepository,
+    Repository, RepositoryId,
 };
 use rmcp::ClientHandler;
 use rmcp::ServiceExt;
@@ -313,26 +313,44 @@ async fn project_context(
         )
         .await?;
     assert_eq!(str_at(&added, "/item/kind")?, "spec");
-    assert_eq!(added["item"]["feedsPlans"], json!(true));
+    // An agent's item starts out of every plan; the argument to change that is gone.
+    assert_eq!(added["item"]["feedsPlans"], json!(false));
     let goals = str_at(&added, "/item/id")?.to_owned();
+    let fed_by_agent = s
+        .err(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "spec", "title": "Fed", "body": "b",
+                "feedsPlans": true }),
+        )
+        .await?;
+    assert!(fed_by_agent.contains("feedsPlans"), "{fed_by_agent}");
     // The project's only repository is the file's.
     let file = s
         .ok(
             "add_project_context_item",
             json!({ "projectId": apex_id, "kind": "design", "title": "Look",
-                "repoFile": "docs/look.md", "feedsPlans": false }),
+                "repoFile": "docs/look.md" }),
         )
         .await?;
     assert_eq!(
         file["item"]["source"],
         json!({ "type": "repoFile", "repositoryId": linked, "path": "docs/look.md" })
     );
-    // Nothing answers there: the item is added without its text, and the result says so.
+    // An agent may not point otd at this machine.
+    let local = s
+        .err(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "kind": "spec", "title": "Local",
+                "url": "http://127.0.0.1:1/a" }),
+        )
+        .await?;
+    assert!(local.contains("loopback"), "{local}");
+    // No such host: the item is added without its text, and the result says so.
     let page = s
         .raw(
             "add_project_context_item",
             json!({ "projectId": apex_id, "kind": "spec", "title": "Page",
-                "url": "http://127.0.0.1:1/a", "feedsPlans": false }),
+                "url": "http://nothing.invalid/a" }),
         )
         .await?;
     assert!(text_of(&page).contains("could not be read"), "{page:?}");
@@ -347,6 +365,7 @@ async fn project_context(
         )
         .await?;
     assert_eq!(thread["item"]["source"]["chatId"], json!(talk.id));
+    let talk_item = str_at(&thread, "/item/id")?.to_owned();
 
     let listed = s
         .ok("list_project_context", json!({ "projectId": apex_id }))
@@ -363,7 +382,15 @@ async fn project_context(
         .await?;
     assert_eq!(str_at(&read, "/item/source/body")?, "# Build it");
 
-    // A plan gets the defaults, less what the user excluded from it.
+    // A plan gets the defaults, less what the user excluded from it. Only the user makes an
+    // agent's item a default.
+    for id in [&goals, &talk_item] {
+        let patch = ContextItemPatch {
+            feeds_plans: Some(true),
+            ..ContextItemPatch::default()
+        };
+        direct.project_context_update(id.parse()?, patch).await?;
+    }
     direct
         .plan_context_set_override(
             fed_id.parse()?,

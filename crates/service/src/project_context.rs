@@ -2,15 +2,16 @@
 //! put together by itself.
 
 use ot_api::domain::{
-    ChatId, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, ContextSource,
-    ContextSourceKind, NewContextItem, NewContextSource, PlanId, ProjectId, RepositoryId,
+    ChatId, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    ContextSource, ContextSourceKind, NewContextItem, NewContextSource, PlanId, ProjectId,
+    RepositoryId,
 };
-use ot_api::{ApiError, Conflict, ContextItemSummary, PlanContext, RpcResult};
+use ot_api::{AgentWork, ApiError, Conflict, ContextItemSummary, PlanContext, RpcResult};
 
 use crate::Service;
 use crate::context_summary::{NOTHING_SAID, SOURCE_DELETED};
 use crate::rpc::store_error;
-use crate::web_page::fetch_text;
+use crate::web_page::{PageError, fetch_text};
 
 pub(crate) fn summaries(items: Vec<ContextItem>) -> Vec<ContextItemSummary> {
     items.into_iter().map(Into::into).collect()
@@ -48,15 +49,66 @@ impl Service {
         }
     }
 
-    pub(crate) async fn create_context(&self, item: NewContextItem) -> RpcResult<ContextItem> {
+    /// An agent's item, with the plan and chat its tool server named, each kept only when it
+    /// exists: the record says where an item came from, and an id that names nothing says nothing.
+    pub(crate) async fn agent_creator(&self, work: AgentWork) -> RpcResult<ContextCreator> {
+        let plan_id = match work.plan_id {
+            Some(id) => self
+                .store
+                .get_plan(id)
+                .await
+                .map_err(store_error)?
+                .map(|_| id),
+            None => None,
+        };
+        let chat_id = match work.chat_id {
+            Some(id) => self
+                .store
+                .get_chat(id)
+                .await
+                .map_err(store_error)?
+                .map(|_| id),
+            None => None,
+        };
+        Ok(ContextCreator::Agent { plan_id, chat_id })
+    }
+
+    pub(crate) async fn create_context(
+        &self,
+        mut item: NewContextItem,
+        creator: ContextCreator,
+    ) -> RpcResult<ContextItem> {
+        // An agent's item never feeds plans on its own: only the user switches that on, in the
+        // app, whatever the agent sent (plan 01a26736, decisions 5 and 6).
+        if creator.is_agent() {
+            item.feeds_plans = false;
+        }
         if let NewContextSource::RepoFile { repository_id, .. } = &item.source {
             self.require_linked(item.project_id, *repository_id).await?;
         }
+        // An agent's URL is fetched before it is saved, so that one that may not be reached is
+        // refused rather than kept (plan 01a26736, decision 4).
+        let fetched = match &item.source {
+            NewContextSource::Url { url } if creator.is_agent() => {
+                item.validate()
+                    .map_err(|err| ApiError::Invalid(err.to_string()))?;
+                match fetch_text(url, creator).await {
+                    Err(PageError::Blocked(blocked)) => {
+                        return Err(ApiError::Forbidden(blocked.to_string()).into());
+                    }
+                    fetched => Some((url.clone(), fetched)),
+                }
+            }
+            _ => None,
+        };
         let item = self
             .store
-            .create_context_item(item)
+            .create_context_item_by(item, creator)
             .await
             .map_err(store_error)?;
+        if let Some((url, fetched)) = fetched {
+            return Ok(self.keep_fetched(item, &url, fetched).await);
+        }
         Ok(match item.source {
             ContextSource::Thread { chat_id, .. } => self.summarize_or_keep(item, chat_id).await,
             _ => self.snapshot_or_keep(item).await,
@@ -102,8 +154,8 @@ impl Service {
         })
     }
 
-    /// Fetch a URL item that has no snapshot yet. A failed fetch leaves it without one, for
-    /// [`Self::refresh_context`] to retry and to say why: the item itself is saved.
+    /// Fetch a URL item that has no snapshot yet. A failed fetch leaves it without one and says
+    /// why on the item, for [`Self::refresh_context`] to retry: the item itself is saved.
     async fn snapshot_or_keep(&self, item: ContextItem) -> ContextItem {
         let ContextSource::Url {
             url,
@@ -113,28 +165,62 @@ impl Service {
         else {
             return item;
         };
-        match self.snapshot_context(item.id, url).await {
-            Ok(fetched) => fetched,
+        let url = url.clone();
+        let fetched = fetch_text(&url, item.created_by).await;
+        self.keep_fetched(item, &url, fetched).await
+    }
+
+    /// Fetch `url` and store its text as the item's snapshot. When it cannot be read the item
+    /// keeps the snapshot it has and records why. Who made the item decides what it may reach,
+    /// whoever asks for the fetch.
+    async fn snapshot_context(&self, item: &ContextItem, url: &str) -> RpcResult<ContextItem> {
+        match fetch_text(url, item.created_by).await {
+            Ok(text) => self
+                .store
+                .set_context_snapshot(item.id, url, &text)
+                .await
+                .map_err(store_error),
             Err(err) => {
-                tracing::warn!(item = %item.id, err = err.message(), "no snapshot of a context item");
-                item
+                let message = err.to_string();
+                self.record_fetch_error(item.id, url, &message).await;
+                Err(ApiError::Conflict(Conflict::ContextRefreshFailed {
+                    item_id: item.id,
+                    message,
+                })
+                .into())
             }
         }
     }
 
-    /// Fetch `url` and store its text as the item's snapshot. Nothing changes when it cannot be
-    /// read.
-    async fn snapshot_context(&self, id: ContextItemId, url: &str) -> RpcResult<ContextItem> {
-        let text = fetch_text(url).await.map_err(|err| {
-            ApiError::Conflict(Conflict::ContextRefreshFailed {
-                item_id: id,
-                message: err.to_string(),
-            })
-        })?;
-        self.store
-            .set_context_snapshot(id, url, &text)
-            .await
-            .map_err(store_error)
+    /// Store what a fetch of `url` gave a new item: its text as the snapshot, or why it failed.
+    /// The item is saved either way, so a store error is logged and the item returned as it is.
+    async fn keep_fetched(
+        &self,
+        item: ContextItem,
+        url: &str,
+        fetched: Result<String, PageError>,
+    ) -> ContextItem {
+        let stored = match fetched {
+            Ok(text) => self.store.set_context_snapshot(item.id, url, &text).await,
+            Err(err) => {
+                tracing::warn!(item = %item.id, %err, "no snapshot of a context item");
+                self.store
+                    .set_context_fetch_error(item.id, url, &err.to_string())
+                    .await
+            }
+        };
+        stored.unwrap_or_else(|err| {
+            tracing::warn!(item = %item.id, %err, "could not keep a context item's fetch");
+            item
+        })
+    }
+
+    /// Record on a URL item why its fetch failed; a store error is only logged, as the caller
+    /// reports the failure itself.
+    async fn record_fetch_error(&self, id: ContextItemId, url: &str, message: &str) {
+        if let Err(err) = self.store.set_context_fetch_error(id, url, message).await {
+            tracing::warn!(item = %id, %err, "could not record a context item's failed fetch");
+        }
     }
 
     /// Bring an item's derived text up to date: a URL's snapshot at once, a thread's
@@ -142,7 +228,7 @@ impl Service {
     pub(crate) async fn refresh_context(&self, id: ContextItemId) -> RpcResult<ContextItem> {
         let item = self.require_context_item(id).await?;
         if let ContextSource::Url { url, .. } = &item.source {
-            return self.snapshot_context(id, url).await;
+            return self.snapshot_context(&item, url).await;
         }
         if let ContextSource::Thread {
             chat_id,
@@ -224,5 +310,159 @@ impl Service {
             .await
             .map_err(store_error)?;
         self.plan_context(plan_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jsonrpsee::core::params::ObjectParams;
+    use ot_api::domain::{ContextKind, NewProject};
+    use serde_json::json;
+
+    use super::*;
+    use crate::web_page::test_server::{page, serve};
+    use crate::{Caller, Config};
+
+    async fn service() -> anyhow::Result<(tempfile::TempDir, Service, ProjectId)> {
+        let dir = tempfile::tempdir()?;
+        let config = Config {
+            model_dir: dir.path().join("no-model"),
+            ..Config::default()
+        };
+        let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let new = NewProject {
+            name: "Apex".to_owned(),
+            ..NewProject::default()
+        };
+        let project = service.store.create_project(new).await?.project.id;
+        Ok((dir, service, project))
+    }
+
+    fn url_item(project_id: ProjectId, url: &str) -> NewContextItem {
+        NewContextItem {
+            project_id,
+            kind: ContextKind::Spec,
+            title: "Spec".to_owned(),
+            source: NewContextSource::Url {
+                url: url.to_owned(),
+            },
+            feeds_plans: false,
+        }
+    }
+
+    fn snapshot(item: &ContextItem) -> Option<&str> {
+        match &item.source {
+            ContextSource::Url { snapshot, .. } => snapshot.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// `project.context.create` from an agent's connection refuses a URL on this machine, saying
+    /// why, and saves nothing; the user's is saved and fetched.
+    #[tokio::test]
+    async fn an_agent_cannot_add_a_local_url() -> anyhow::Result<()> {
+        let (_dir, service, project) = service().await?;
+        let server = serve(page("hello")).await?;
+        let agent = service.methods_for(Caller::LEGACY_AGENT)?;
+        for url in [
+            format!("http://127.0.0.1:{}/", server.port()),
+            format!("http://localhost:{}/", server.port()),
+            "http://192.168.1.1/".to_owned(),
+        ] {
+            let mut params = ObjectParams::new();
+            params.insert("item", json!(url_item(project, &url)))?;
+            let refused = agent
+                .call::<_, ContextItem>("project.context.create", params)
+                .await;
+            let Err(jsonrpsee::MethodsError::JsonRpc(err)) = refused else {
+                anyhow::bail!("{url}: {refused:?}");
+            };
+            assert_eq!(err.code(), ot_api::codes::FORBIDDEN, "{url}");
+            assert!(
+                err.message()
+                    .contains("which a URL an agent added may not reach"),
+                "{url}: {}",
+                err.message()
+            );
+        }
+        assert!(service.store.list_context_items(project).await?.is_empty());
+
+        let url = format!("http://127.0.0.1:{}/", server.port());
+        let item = service
+            .create_context(url_item(project, &url), ContextCreator::User)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        assert_eq!(snapshot(&item), Some("hello"));
+        Ok(())
+    }
+
+    /// `project.context.create` from an agent's connection saves the item with `feedsPlans` off,
+    /// even when the agent sent it on; the user's keeps what was sent.
+    #[tokio::test]
+    async fn an_agent_cannot_create_an_item_that_feeds_plans() -> anyhow::Result<()> {
+        let (_dir, service, project) = service().await?;
+        let body = |title: &str| NewContextItem {
+            project_id: project,
+            kind: ContextKind::Spec,
+            title: title.to_owned(),
+            source: NewContextSource::Authored {
+                body: "Use tabs.".to_owned(),
+            },
+            feeds_plans: true,
+        };
+        let agent = service.methods_for(Caller::LEGACY_AGENT)?;
+        let mut params = ObjectParams::new();
+        params.insert("item", json!(body("Theirs")))?;
+        let theirs: ContextItem = agent.call("project.context.create", params).await?;
+        assert!(!theirs.feeds_plans);
+        let stored = service.require_context_item(theirs.id).await;
+        assert!(stored.is_ok_and(|item| !item.feeds_plans));
+
+        let user = service.methods_for(Caller::Local)?;
+        let mut params = ObjectParams::new();
+        params.insert("item", json!(body("Mine")))?;
+        let mine: ContextItem = user.call("project.context.create", params).await?;
+        assert!(mine.feeds_plans);
+        Ok(())
+    }
+
+    /// An agent's item is checked again on every fetch, a refresh the user starts included.
+    #[tokio::test]
+    async fn an_agents_item_is_checked_on_refresh() -> anyhow::Result<()> {
+        let (_dir, service, project) = service().await?;
+        let server = serve(page("hello")).await?;
+        let url = format!("http://localhost:{}/", server.port());
+        // Saved directly, as one whose name resolved elsewhere when it was added would be.
+        let agent = ContextCreator::Agent {
+            plan_id: None,
+            chat_id: None,
+        };
+        let theirs = service
+            .store
+            .create_context_item_by(url_item(project, &url), agent)
+            .await?;
+        let refused = service.refresh_context(theirs.id).await;
+        let Err(err) = refused else {
+            anyhow::bail!("{refused:?}");
+        };
+        assert_eq!(err.code(), ot_api::codes::CONTEXT_REFRESH_FAILED);
+        assert!(
+            err.message().contains("a loopback address"),
+            "{}",
+            err.message()
+        );
+        let kept = service.require_context_item(theirs.id).await;
+        assert!(kept.is_ok_and(|item| snapshot(&item).is_none()));
+
+        let mine = service
+            .store
+            .create_context_item_by(url_item(project, &url), ContextCreator::User)
+            .await?;
+        let refreshed = service
+            .refresh_context(mine.id)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        assert_eq!(snapshot(&refreshed), Some("hello"));
+        Ok(())
     }
 }

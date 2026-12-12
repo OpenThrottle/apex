@@ -192,11 +192,18 @@ fn source_text(source: &ContextSourceSummary) -> String {
         ContextSourceSummary::Url {
             url,
             snapshot_bytes,
+            fetch_error,
             ..
-        } => match snapshot_bytes {
-            Some(bytes) => format!("{url}, {bytes} bytes"),
-            None => format!("{url}, not fetched"),
-        },
+        } => {
+            let mut text = match snapshot_bytes {
+                Some(bytes) => format!("{url}, {bytes} bytes"),
+                None => format!("{url}, not fetched"),
+            };
+            if let Some(error) = fetch_error {
+                text.push_str(&format!(", fetch failed: {error}"));
+            }
+            text
+        }
         ContextSourceSummary::Thread {
             chat_id,
             summary_bytes,
@@ -387,12 +394,21 @@ async fn repository(
     }
 }
 
-/// Say so when the page of the item just added could not be read: it was added all the same.
+/// Say so, and why, when the page of the item just added could not be read: it was added all
+/// the same.
 fn warn_if_unread(item: &ContextItem) {
-    if let ContextSource::Url { snapshot: None, .. } = &item.source {
+    if let ContextSource::Url {
+        snapshot: None,
+        fetch_error,
+        ..
+    } = &item.source
+    {
+        let why = fetch_error
+            .as_deref()
+            .map_or_else(String::new, |why| format!(" ({})", printable(why)));
         eprintln!(
-            "warning: the page could not be read; `ot project context refresh {}` tries again and \
-             says why",
+            "warning: the page could not be read{why}; `ot project context refresh {}` tries \
+             again",
             item.id
         );
     }
@@ -415,13 +431,16 @@ async fn add(args: AddArgs) -> anyhow::Result<()> {
         _ => bail!("pass one of --body-file, --repo-file, --url or --chat"),
     };
     let item = client
-        .project_context_create(NewContextItem {
-            project_id: project,
-            kind: args.kind,
-            title: args.title,
-            source,
-            feeds_plans: !args.no_feed,
-        })
+        .project_context_create(
+            NewContextItem {
+                project_id: project,
+                kind: args.kind,
+                title: args.title,
+                source,
+                feeds_plans: !args.no_feed,
+            },
+            None,
+        )
         .await
         .map_err(rpc_error)?;
     warn_if_unread(&item);

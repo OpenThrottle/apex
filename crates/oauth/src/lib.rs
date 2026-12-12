@@ -283,13 +283,22 @@ fn tls_config() -> Result<rustls::ClientConfig, OAuthError> {
 /// # Errors
 /// [`OAuthError::Setup`] when TLS cannot be set up.
 pub fn https_client(timeout: Duration) -> Result<reqwest::Client, OAuthError> {
-    reqwest::Client::builder()
+    https_client_builder(timeout)?
+        .build()
+        .map_err(|err| OAuthError::Setup(err.to_string()))
+}
+
+/// [`https_client`] before it is built, for a caller that changes how it resolves names or
+/// follows redirects.
+///
+/// # Errors
+/// [`OAuthError::Setup`] when TLS cannot be set up.
+pub fn https_client_builder(timeout: Duration) -> Result<reqwest::ClientBuilder, OAuthError> {
+    Ok(reqwest::Client::builder()
         .tls_backend_preconfigured(tls_config()?)
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|err| OAuthError::Setup(err.to_string()))
+        .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION"))))
 }
 
 /// [`https_client`] for large downloads: no limit on a whole request, only on connecting and on

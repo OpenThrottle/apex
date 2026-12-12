@@ -936,7 +936,7 @@ impl Service {
             },
             context_summaries: context_summary::ContextSummaries {
                 store: self.store.clone(),
-                drivers: self.drivers.clone(),
+                service: self.clone(),
                 stop: usage_stop.clone(),
             },
         });
