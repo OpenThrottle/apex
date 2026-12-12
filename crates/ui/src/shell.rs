@@ -451,6 +451,10 @@ pub fn Shell(view: AppView) -> Element {
     use_context_provider(|| Wide(wide));
     let mut roomy = use_signal(|| true);
     use_context_provider(|| crate::common::Roomy(roomy));
+    use_context_provider(|| crate::common::InspectorFold {
+        folded: Signal::new(false),
+        width: Signal::new(crate::inspector::INSPECTOR_WIDTH),
+    });
     use_future(move || async move {
         let mut listener = document::eval(ROOMY_LISTENER);
         while let Ok(now) = listener.recv::<bool>().await {

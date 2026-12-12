@@ -56,7 +56,7 @@ impl App {
             Some(screen) => screen.view(&cx),
             None => ScheduleDetailScreen::new(id, None).view(&cx),
         };
-        view.inspector_open = self.composer.inspector_open(self.width);
+        view.inspector_open = self.composer.inspector_open(self.inspector_width());
         view
     }
 

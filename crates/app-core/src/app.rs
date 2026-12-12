@@ -1094,6 +1094,13 @@ pub enum Intent {
     SetInspectorOpen {
         open: bool,
     },
+    /// Whether a wide window's plan or task screen has folded its inspector into a sheet, because
+    /// the main column beside it would be too narrow (a 701px window with the sidebar open). A
+    /// folded inspector is the narrow one: its open state and default are the narrow width
+    /// class's, so a plan opens with the sheet closed.
+    SetInspectorFolded {
+        folded: bool,
+    },
     /// Expand the plan chat dock into its thread, or collapse it to its composer row (the expand
     /// button), and remember it for the current width class. Ignored unless a plan or task
     /// screen is on top.
@@ -1986,6 +1993,8 @@ pub struct App {
     conversation_epoch: u64,
     /// What the UI last said about its width, for the session drawer's remembered state.
     width: WidthClass,
+    /// The inspector is a sheet on a wide window (`Intent::SetInspectorFolded`).
+    inspector_folded: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
     sidebar_hidden: bool,
     /// The stack Settings was opened from, for `Intent::LeaveSettings`; empty outside Settings.
@@ -2141,6 +2150,7 @@ impl App {
             timezone: config.timezone.clone(),
             conversation_epoch: 0,
             width: WidthClass::default(),
+            inspector_folded: false,
             sidebar_hidden: false,
             settings_return: Vec::new(),
             composer_focus: 0,
@@ -2543,6 +2553,10 @@ impl App {
                     chat_list::Event::Changed { item, .. } => Some(item.chat.id),
                     _ => None,
                 };
+                let restored = match &event {
+                    chat_list::Event::Restored { chat } => Some(chat.clone()),
+                    _ => None,
+                };
                 // The conversation on screen reads the chat's archived state from these.
                 let fresh = match &event {
                     chat_list::Event::Changed { item, .. } => Some(item.chat.clone()),
@@ -2610,6 +2624,9 @@ impl App {
                 effects.extend(self.chat_list.update(event));
                 if let Some(chat) = fresh.as_ref().filter(|c| c.deleted_at.is_some()) {
                     effects.extend(self.dock_chat_deleted(chat));
+                }
+                if let Some(chat) = fresh.as_ref().or(restored.as_ref()) {
+                    effects.extend(self.dock_chat_live(chat));
                 }
                 if let Some(chat) = fresh {
                     effects.extend(
@@ -4127,6 +4144,16 @@ impl App {
         }
     }
 
+    /// The width class the inspector's open state belongs to: a folded inspector is a sheet, as
+    /// on a narrow window, so it keeps the narrow state (closed until asked for).
+    fn inspector_width(&self) -> WidthClass {
+        if self.inspector_folded {
+            WidthClass::Narrow
+        } else {
+            self.width
+        }
+    }
+
     fn detail_intent(&mut self, event: detail::Event) -> Vec<Effect> {
         match (self.stack.last(), self.detail.as_mut()) {
             (Some(Route::Detail(id)), Some(screen)) if screen.plan_id() == *id => {
@@ -4594,8 +4621,11 @@ impl App {
                     .detail
                     .as_ref()
                     .is_some_and(detail::PlanDetailScreen::editing_project);
-                if picker_open && !self.composer.inspector_open(self.width) {
-                    effects.extend(self.composer.set_inspector_open(self.width, true));
+                if picker_open && !self.composer.inspector_open(self.inspector_width()) {
+                    effects.extend(
+                        self.composer
+                            .set_inspector_open(self.inspector_width(), true),
+                    );
                 }
                 effects
             }
@@ -5298,14 +5328,16 @@ impl App {
                 self.composer.set_drawer_open(self.width, !open)
             }
             Intent::ToggleInspector => {
-                let open = self.composer.inspector_open(self.width);
-                self.composer.set_inspector_open(self.width, !open)
+                let open = self.composer.inspector_open(self.inspector_width());
+                self.composer
+                    .set_inspector_open(self.inspector_width(), !open)
             }
             Intent::SetInspectorOpen { open } => {
-                if self.composer.inspector_open(self.width) == open {
+                if self.composer.inspector_open(self.inspector_width()) == open {
                     Vec::new()
                 } else {
-                    self.composer.set_inspector_open(self.width, open)
+                    self.composer
+                        .set_inspector_open(self.inspector_width(), open)
                 }
             }
             Intent::ToggleSidebar => {
@@ -5330,6 +5362,10 @@ impl App {
             }
             Intent::SetWidthClass { width } => {
                 self.width = width;
+                Vec::new()
+            }
+            Intent::SetInspectorFolded { folded } => {
+                self.inspector_folded = folded;
                 Vec::new()
             }
             Intent::LoopValidation {
@@ -6439,7 +6475,7 @@ impl App {
                     Some(screen) => screen.view(),
                     None => PlanDetailScreen::new(*plan_id).view(),
                 };
-                view.inspector_open = self.composer.inspector_open(self.width);
+                view.inspector_open = self.composer.inspector_open(self.inspector_width());
                 view.dock = self.dock_view(*plan_id, None);
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
@@ -6451,7 +6487,7 @@ impl App {
                         task::view(&PlanDetailScreen::new(*plan_id), *task_id, &self.task_panel)
                     }
                 };
-                view.inspector_open = self.composer.inspector_open(self.width);
+                view.inspector_open = self.composer.inspector_open(self.inspector_width());
                 view.dock = self.dock_view(*plan_id, Some(*task_id));
                 let title = view.title.clone();
                 (ScreenView::TaskDetail { view }, title)
@@ -9747,6 +9783,40 @@ mod tests {
         next.update(Event::Connection(ConnectionEvent::Connected));
         open_plan(&mut next, plan_id);
         assert!(!open(&next));
+    }
+
+    #[test]
+    fn a_folded_inspector_keeps_the_narrow_state() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        let open = |app: &App| match app.view().screen {
+            ScreenView::PlanDetail { view } => view.inspector_open,
+            other => panic!("not a plan: {other:?}"),
+        };
+        open_plan(&mut app, plan_id);
+        assert!(open(&app), "a wide window starts with the column open");
+
+        // Too narrow for the column beside the plan: the sheet starts closed, as on a narrow window.
+        assert!(intent(&mut app, Intent::SetInspectorFolded { folded: true }).is_empty());
+        assert!(!open(&app));
+
+        // Opening the sheet is the narrow choice; the wide column's stays untouched.
+        let effects = intent(&mut app, Intent::ToggleInspector);
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!(
+            (prefs.inspector_wide, prefs.inspector_narrow),
+            (None, Some(true))
+        );
+        assert!(open(&app));
+
+        // Room again: the column is back as it was.
+        intent(&mut app, Intent::SetInspectorFolded { folded: false });
+        intent(&mut app, Intent::ToggleInspector);
+        assert!(!open(&app));
+        intent(&mut app, Intent::SetInspectorFolded { folded: true });
+        assert!(open(&app), "the sheet keeps its own state");
     }
 
     #[test]

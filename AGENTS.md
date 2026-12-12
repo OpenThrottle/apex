@@ -119,6 +119,7 @@ cargo xtask agent-config [--check]       # regenerate agent tool configs from .a
 cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target/
 cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
 cargo xtask local-signing                # once per Mac: sign local app builds so macOS keeps privacy grants
+cargo xtask dev-app                      # macOS: the dev ot-app as target/dev-app/OpenThrottle Dev.app, own bundle id, for computer use
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
