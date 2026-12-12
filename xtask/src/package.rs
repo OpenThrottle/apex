@@ -211,7 +211,12 @@ pub(crate) fn file_name(name: &str) -> String {
 
 /// Build `otd`, `ot` and `ot-mcp` for release, put them in `app`'s `Contents/MacOS` with `otd`'s
 /// login-item plist (ADR-12), and sign them. Sign the bundle afterwards: it seals them.
-pub(crate) fn add_daemon(root: &Path, signer: &Signer, app: &Path) -> anyhow::Result<()> {
+pub(crate) fn add_daemon(
+    root: &Path,
+    signer: &Signer,
+    app: &Path,
+    bundle_id: &str,
+) -> anyhow::Result<()> {
     let mut cargo = workspace::cargo();
     // The same deployment floor every other macOS build here uses. Without it two release builds
     // disagree on ring's C flags and each rebuilds what the other just built: minutes per package.
@@ -237,14 +242,23 @@ pub(crate) fn add_daemon(root: &Path, signer: &Signer, app: &Path) -> anyhow::Re
         launch_agent_plist(AGENT_LABEL, &[]),
     )?;
     for helper in HELPERS {
-        let identifier = if *helper == "otd" {
-            AGENT_LABEL.to_owned()
-        } else {
-            format!("ai.openthrottle.{helper}")
-        };
+        let identifier = helper_identifier(helper, bundle_id);
         signer.sign(&macos_dir.join(helper), Some(&identifier), None)?;
     }
     Ok(())
+}
+
+/// The code-signing identifier for a helper in the bundle. `otd` carries the app's own: macOS
+/// charges a privacy request from a process inside the bundle to the app, and checks it against
+/// the app's code requirement, which names the app's identifier. With an identifier of its own,
+/// `otd` (and every loop run it starts) never gets the Screen Recording the user gave the app.
+/// Its launchd label stays `ai.openthrottle.otd`.
+fn helper_identifier(helper: &str, bundle_id: &str) -> String {
+    if helper == "otd" {
+        bundle_id.to_owned()
+    } else {
+        format!("ai.openthrottle.{helper}")
+    }
 }
 
 /// Sign `app` (inside out: anything in it is signed already), verify it, wrap it in `dmg` with a
@@ -482,5 +496,13 @@ mod tests {
         let plist = launch_agent_plist(AGENT_LABEL, &[]);
         assert!(plist.contains("<key>BundleProgram</key><string>Contents/MacOS/otd</string>"));
         assert!(plist.contains("<key>SuccessfulExit</key><false/>"));
+    }
+
+    #[test]
+    fn otd_is_signed_as_the_app_so_it_shares_the_apps_privacy_grants() {
+        let app = "ai.openthrottle.apex.dioxus";
+        assert_eq!(helper_identifier("otd", app), app);
+        assert_eq!(helper_identifier("ot", app), "ai.openthrottle.ot");
+        assert_eq!(helper_identifier("ot-mcp", app), "ai.openthrottle.ot-mcp");
     }
 }
