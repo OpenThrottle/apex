@@ -24,14 +24,27 @@
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `provider:<id>` filters Usage to one provider.
+//!
+//! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
+//! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
+//! that number in the new file (the old one for a removed line) and saves a draft there (the text
+//! cannot hold a comma); `sendreview` sends the drafts; `reviewwait:<awaiting|requested|addressed>`
+//! waits until the task's review is at the gate, has changes requested, or has the agent's
+//! answer; `approve` lets the task through the gate. `shot:<name>` does nothing in the app: it
+//! notes `shot <name>` ([`Script::take_notes`]) and waits for the file `<name>.done` in
+//! `OT_APP_SHOT_DIR` (the temp dir without it), so the caller can capture the window there.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::app::{AppView, Intent, ScreenView, Tab};
+use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
+use crate::common::IN_REVIEW;
 use crate::conversation::ChatView;
 use crate::stepper::StepDirection;
+use crate::task_changes::{TaskChangesInput, TaskChangesView};
+use crate::task_panel::TaskTab;
 
 /// How long a step may wait for its target or its effect before the run fails.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -103,6 +116,17 @@ pub enum Next {
     Done,
 }
 
+/// Where a task's review can stand, for `reviewwait`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewState {
+    /// At the gate: Approve is offered.
+    Awaiting,
+    /// The comments were sent and the agent has not answered.
+    Requested,
+    /// The agent answered the comments.
+    Addressed,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
     Go(std::path::PathBuf),
@@ -129,6 +153,20 @@ enum Step {
     ScheduleEditor,
     StartRun,
     Provider(String),
+    /// Show a file's diff in the task's review.
+    ReviewFile(String),
+    /// Pick the diff line with this number in the file shown.
+    ReviewLine(u32),
+    /// Write the comment on the picked line and save it.
+    ReviewComment(String),
+    SendReview,
+    ReviewWait(ReviewState),
+    Approve,
+    /// Wait for this marker file; `name` is what the caller captures.
+    Shot {
+        name: String,
+        marker: std::path::PathBuf,
+    },
 }
 
 /// What a sent step waits to see.
@@ -148,6 +186,12 @@ enum Check {
     ScheduleEditorOpen,
     RunOpen(String),
     Provider(String),
+    ChangesTab,
+    ReviewFileShown(String),
+    LinePicked(u32),
+    CommentSaved(String),
+    DraftsSent,
+    NotAtGate,
 }
 
 /// What a step does on the view it is given.
@@ -190,14 +234,25 @@ pub struct Script {
     running: Option<Running>,
     /// The steps that finished since [`Script::take_finished`] last ran, for the run's log.
     finished: Vec<String>,
+    /// What the run says beside its steps ([`Script::take_notes`]).
+    notes: Vec<String>,
 }
 
 impl Script {
-    /// Parse a script; an unknown or malformed step is an error naming it.
+    /// Parse a script; an unknown or malformed step is an error naming it. `shot:` markers are in
+    /// `OT_APP_SHOT_DIR`.
     pub fn parse(script: &str) -> Result<Self, String> {
+        let dir = std::env::var_os("OT_APP_SHOT_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        Self::parse_in(script, &dir)
+    }
+
+    /// [`Script::parse`] with the folder of the `shot:` markers given.
+    pub fn parse_in(script: &str, shot_dir: &std::path::Path) -> Result<Self, String> {
         let mut steps = VecDeque::new();
         for raw in script.split(',').filter(|step| !step.trim().is_empty()) {
-            for step in expand(raw)? {
+            for step in expand(raw, shot_dir)? {
                 steps.push_back(step);
             }
         }
@@ -207,7 +262,14 @@ impl Script {
             total,
             running: None,
             finished: Vec::new(),
+            notes: Vec::new(),
         })
+    }
+
+    /// What the run says since the last call, for its log: `shot <name>` when a `shot:` step is
+    /// reached.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 
     /// The script has no steps.
@@ -245,6 +307,9 @@ impl Script {
                 let Some((label, step)) = self.steps.pop_front() else {
                     return Next::Done;
                 };
+                if let Step::Shot { name, .. } = &step {
+                    self.notes.push(format!("shot {name}"));
+                }
                 self.running = Some(Running {
                     number: self.total - self.steps.len(),
                     label,
@@ -356,7 +421,7 @@ fn wait_or_fail(running: &Running, deadline: Instant, now: Instant) -> Next {
 }
 
 /// One written step as the steps it runs: a typing step is one per keystroke.
-fn expand(raw: &str) -> Result<Vec<(String, Step)>, String> {
+fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, String> {
     let (verb, arg) = raw.split_once(':').unwrap_or((raw, ""));
     let one = |step| Ok(vec![(raw.to_owned(), step)]);
     let typing = |field: Field, first: Vec<(String, Step)>| {
@@ -423,7 +488,84 @@ fn expand(raw: &str) -> Result<Vec<(String, Step)>, String> {
         "schedit" => one(Step::ScheduleEditor),
         "startrun" => one(Step::StartRun),
         "provider" if !arg.is_empty() => one(Step::Provider(arg.to_owned())),
+        "comment" => {
+            let bad = || format!("`{raw}`: comment is <file>:<line>:<text>");
+            let mut parts = arg.splitn(3, ':');
+            let (Some(file), Some(line), Some(text)) = (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(bad());
+            };
+            let line = line
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(bad)?;
+            if file.is_empty() || text.trim().is_empty() {
+                return Err(bad());
+            }
+            Ok(vec![
+                (
+                    format!("comment (file {file})"),
+                    Step::ReviewFile(file.to_owned()),
+                ),
+                (format!("comment (line {line})"), Step::ReviewLine(line)),
+                (raw.to_owned(), Step::ReviewComment(text.to_owned())),
+            ])
+        }
+        "sendreview" => one(Step::SendReview),
+        "approve" => one(Step::Approve),
+        "reviewwait" => one(Step::ReviewWait(match arg {
+            "awaiting" => ReviewState::Awaiting,
+            "requested" => ReviewState::Requested,
+            "addressed" => ReviewState::Addressed,
+            _ => {
+                return Err(format!(
+                    "`{raw}`: wait for `awaiting`, `requested` or `addressed`"
+                ));
+            }
+        })),
+        "shot" => {
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+            if arg.is_empty() || arg.starts_with('.') || !arg.chars().all(plain) {
+                return Err(format!(
+                    "`{raw}`: a shot's name is letters, digits, `-`, `_` and `.`"
+                ));
+            }
+            one(Step::Shot {
+                name: arg.to_owned(),
+                marker: shot_dir.join(format!("{arg}.done")),
+            })
+        }
         _ => Err(format!("unknown script step `{raw}`")),
+    }
+}
+
+/// The task screen's Changes tab, when a task is on screen.
+fn task_changes(view: &AppView) -> Option<&TaskChangesView> {
+    match &view.screen {
+        ScreenView::TaskDetail { view: task } => Some(&task.panel.changes),
+        _ => None,
+    }
+}
+
+fn task_review(view: &AppView) -> Option<&ReviewSelectedView> {
+    task_changes(view)?.review.as_ref()?.selected.as_ref()
+}
+
+fn review_state_met(changes: &TaskChangesView, wanted: ReviewState) -> bool {
+    let Some(bar) = &changes.bar else {
+        return false;
+    };
+    match wanted {
+        ReviewState::Awaiting => bar.state_label.as_deref() == Some(IN_REVIEW) && bar.show_approve,
+        ReviewState::Requested => bar.state_label.as_deref() == Some("Changes requested"),
+        ReviewState::Addressed => bar.state_label.is_none() && bar.reply.is_some(),
+    }
+}
+
+fn review_intent(input: ChangesInput) -> Intent {
+    Intent::TaskChanges {
+        input: TaskChangesInput::Review { input },
     }
 }
 
@@ -713,6 +855,129 @@ impl Step {
                 ),
                 _ => not_yet("Usage is not on screen"),
             },
+            Self::ReviewFile(path) => {
+                let ScreenView::TaskDetail { view: task } = &view.screen else {
+                    return not_yet("no task on screen");
+                };
+                if task.panel.tab != TaskTab::Changes {
+                    return Act::Send(
+                        vec![Intent::SetTaskTab {
+                            tab: TaskTab::Changes,
+                        }],
+                        Some(Check::ChangesTab),
+                    );
+                }
+                let Some(review) = task.panel.changes.review.as_ref() else {
+                    return Act::NotYet(
+                        task.panel
+                            .changes
+                            .empty_message
+                            .clone()
+                            .unwrap_or_else(|| "the task's changes are not loaded".to_owned()),
+                    );
+                };
+                if review.selected.as_ref().is_some_and(|s| s.path == *path) {
+                    return Act::Done;
+                }
+                let found = review
+                    .repositories
+                    .iter()
+                    .flat_map(|repo| &repo.dirs)
+                    .flat_map(|dir| &dir.files)
+                    .find(|file| file.path == *path);
+                match found {
+                    Some(_) => Act::Send(
+                        vec![review_intent(ChangesInput::SelectFile {
+                            key: "task".to_owned(),
+                            path: path.clone(),
+                        })],
+                        Some(Check::ReviewFileShown(path.clone())),
+                    ),
+                    None => Act::NotYet(format!("`{path}` is not among the task's changed files")),
+                }
+            }
+            Self::ReviewLine(number) => {
+                let Some(selected) = task_review(view) else {
+                    return not_yet("no file of the task's review is shown");
+                };
+                let at = selected.hunks.iter().enumerate().find_map(|(h, hunk)| {
+                    hunk.lines
+                        .iter()
+                        .position(|line| match line.kind {
+                            DiffLineKindView::Removed => line.old_line == Some(*number),
+                            _ => line.new_line == Some(*number),
+                        })
+                        .map(|l| (h, l))
+                });
+                match at {
+                    Some((hunk, line)) => Act::Send(
+                        vec![review_intent(ChangesInput::PickCommentLine {
+                            hunk: u32::try_from(hunk).unwrap_or(u32::MAX),
+                            line: u32::try_from(line).unwrap_or(u32::MAX),
+                        })],
+                        Some(Check::LinePicked(*number)),
+                    ),
+                    None => Act::NotYet(format!("`{}` shows no diff line {number}", selected.path)),
+                }
+            }
+            Self::ReviewComment(text) => match task_review(view) {
+                Some(selected)
+                    if selected.comment.can_submit || selected.comment.target.is_some() =>
+                {
+                    Act::Send(
+                        vec![
+                            review_intent(ChangesInput::SetCommentText { text: text.clone() }),
+                            review_intent(ChangesInput::SubmitComment),
+                        ],
+                        Some(Check::CommentSaved(text.clone())),
+                    )
+                }
+                Some(_) => not_yet("no diff line is picked for the comment"),
+                None => not_yet("no file of the task's review is shown"),
+            },
+            Self::SendReview => match task_changes(view).and_then(|c| c.bar.as_ref()) {
+                Some(bar) if bar.show_send && bar.can_send => Act::Send(
+                    vec![Intent::TaskChanges {
+                        input: TaskChangesInput::Send,
+                    }],
+                    Some(Check::DraftsSent),
+                ),
+                Some(bar) if bar.show_send => Act::NotYet(
+                    bar.send_disabled_reason
+                        .clone()
+                        .unwrap_or_else(|| "the comments cannot be sent".to_owned()),
+                ),
+                _ => not_yet("there are no comments to send"),
+            },
+            Self::ReviewWait(wanted) => match task_changes(view) {
+                Some(changes) if review_state_met(changes, *wanted) => Act::Done,
+                Some(changes) => Act::NotYet(format!(
+                    "the review to be {wanted:?} (it shows {:?})",
+                    changes.bar.as_ref().map(|bar| &bar.state_label)
+                )),
+                None => not_yet("no task on screen"),
+            },
+            Self::Approve => match task_changes(view).and_then(|c| c.bar.as_ref()) {
+                Some(bar) if bar.show_approve && bar.can_approve => Act::Send(
+                    vec![Intent::TaskChanges {
+                        input: TaskChangesInput::Approve,
+                    }],
+                    Some(Check::NotAtGate),
+                ),
+                Some(bar) if bar.show_approve => Act::NotYet(
+                    bar.approve_disabled_reason
+                        .clone()
+                        .unwrap_or_else(|| "the task cannot be approved".to_owned()),
+                ),
+                _ => not_yet("the task is not at the review gate"),
+            },
+            Self::Shot { marker, .. } => {
+                if marker.exists() {
+                    Act::Done
+                } else {
+                    Act::Poll(format!("no {} yet", marker.display()))
+                }
+            }
         }
     }
 }
@@ -755,6 +1020,30 @@ impl Check {
                 &view.screen,
                 ScreenView::Usage { view } if view.provider.as_deref() == Some(provider)
             ),
+            Self::ChangesTab => matches!(
+                &view.screen,
+                ScreenView::TaskDetail { view } if view.panel.tab == TaskTab::Changes
+            ),
+            Self::ReviewFileShown(path) => task_review(view).is_some_and(|s| s.path == *path),
+            Self::LinePicked(number) => task_review(view).is_some_and(|s| {
+                s.hunks.iter().flat_map(|h| &h.lines).any(|line| {
+                    line.picked
+                        && match line.kind {
+                            DiffLineKindView::Removed => line.old_line == Some(*number),
+                            _ => line.new_line == Some(*number),
+                        }
+                })
+            }),
+            Self::CommentSaved(text) => task_review(view).is_some_and(|s| {
+                s.hunks
+                    .iter()
+                    .flat_map(|h| &h.lines)
+                    .flat_map(|line| &line.comments)
+                    .any(|c| c.body == text.trim())
+            }),
+            Self::DraftsSent => task_changes(view).is_some_and(|c| c.drafts_label.is_none()),
+            Self::NotAtGate => task_changes(view)
+                .is_some_and(|c| c.bar.as_ref().is_none_or(|bar| !bar.show_approve)),
         };
         (!met).then(|| format!("waiting to see {self:?}"))
     }
@@ -898,6 +1187,112 @@ mod tests {
         let later = Instant::now() + STEP_TIMEOUT;
         match script.next(None, later) {
             Next::Failed(why) => assert!(why.contains("no terminal panel"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    fn steps_of(script: &Script) -> Vec<&Step> {
+        script.steps.iter().map(|(_, step)| step).collect()
+    }
+
+    #[test]
+    fn a_review_round_trip_parses_into_steps() {
+        let dir = std::path::Path::new("/tmp/shots");
+        let script = Script::parse_in(
+            "comment:src/lib.rs:12:Why this?,shot:commented,sendreview,reviewwait:awaiting,approve",
+            dir,
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::ReviewFile("src/lib.rs".to_owned()),
+                &Step::ReviewLine(12),
+                &Step::ReviewComment("Why this?".to_owned()),
+                &Step::Shot {
+                    name: "commented".to_owned(),
+                    marker: dir.join("commented.done"),
+                },
+                &Step::SendReview,
+                &Step::ReviewWait(ReviewState::Awaiting),
+                &Step::Approve,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_keeps_colons_in_its_text() {
+        let script = Script::parse("comment:a.rs:3:note: fix it").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            script.steps[2].1,
+            Step::ReviewComment("note: fix it".to_owned())
+        );
+    }
+
+    #[test]
+    fn bad_review_steps_are_errors_naming_them() {
+        for bad in [
+            "comment:a.rs",
+            "comment:a.rs:x:text",
+            "comment:a.rs:0:text",
+            "comment::3:text",
+            "comment:a.rs:3: ",
+            "reviewwait:later",
+            "reviewwait",
+            "shot",
+            "shot:../x",
+        ] {
+            let err = Script::parse(bad).err().unwrap_or_default();
+            assert!(err.contains(bad), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_shot_notes_itself_and_waits_for_its_marker() {
+        let dir = std::env::temp_dir().join(format!("ot-script-shot-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let marker = dir.join("one.done");
+        let _ = std::fs::remove_file(&marker);
+        let mut script =
+            Script::parse_in("shot:one,sleep:1", &dir).unwrap_or_else(|e| panic!("{e}"));
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        let start = Instant::now();
+        assert!(matches!(script.next(Some(&view), start), Next::Wait { .. }));
+        assert_eq!(script.take_notes(), ["shot one"]);
+        assert!(script.take_notes().is_empty());
+        std::fs::write(&marker, "").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            script.next(Some(&view), start + Duration::from_millis(10)),
+            Next::Sleep(Duration::from_millis(1))
+        );
+        assert_eq!(script.take_finished(), ["1/2 shot:one", "2/2 sleep:1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_shot_nobody_captures_fails_naming_it() {
+        let dir = std::env::temp_dir().join("ot-script-no-such-shots");
+        let mut script = Script::parse_in("shot:never", &dir).unwrap_or_else(|e| panic!("{e}"));
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        let start = Instant::now();
+        let _ = script.next(Some(&view), start);
+        match script.next(Some(&view), start + STEP_TIMEOUT) {
+            Next::Failed(why) => assert!(why.contains("step 1 `shot:never`"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_review_wait_that_never_comes_true_fails_naming_it() {
+        let mut script = Script::parse("reviewwait:awaiting").unwrap_or_else(|e| panic!("{e}"));
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        let start = Instant::now();
+        assert!(matches!(script.next(Some(&view), start), Next::Wait { .. }));
+        match script.next(Some(&view), start + STEP_TIMEOUT) {
+            Next::Failed(why) => {
+                assert!(why.contains("step 1 `reviewwait:awaiting`"), "{why}");
+                assert!(why.contains("gave up after 20 s"), "{why}");
+            }
             other => panic!("expected a failure, got {other:?}"),
         }
     }

@@ -1,0 +1,218 @@
+//! The sandbox `cargo xtask verify-app` drives: a daemon of its own on known data, never a copy of
+//! the user's database (OT plan 01a26879's first user).
+//!
+//! `otd` is built from this worktree and started the way `profile-app` starts it
+//! ([`profile_app::start_daemon`]), with the `scripted` agent driver added: no agent CLI, no
+//! network, no model. A fixture git repository is made inside the sandbox, and `ot verify-seed`
+//! (which talks to the daemon over its socket) registers it, creates a project, a plan on the
+//! scripted driver and one task, runs the plan, and waits until the task is in review: it then has a
+//! commit to comment on, task refs and a worktree. The ids are fixed, so a scenario opens the task
+//! by a known id, and seeding a sandbox that is already seeded changes nothing.
+//!
+//! Everything lives under [`SANDBOX`] (short: a socket path holds about 100 bytes). The real
+//! `~/.openthrottle` and the installed daemon are never touched: every folder the daemon writes to
+//! is passed explicitly, and its socket is its own.
+//!
+//! `cargo xtask verify-sandbox` runs just this part, prints the ids and stops the daemon; the
+//! sandbox stays, so a second run shows the seed is repeatable (`--fresh` starts over).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+
+use anyhow::{Context, bail};
+
+use crate::apple::BuildProfile;
+use crate::codegen::target_dir;
+use crate::profile_app::start_daemon;
+use crate::workspace;
+
+/// Short on purpose: a Unix socket path holds about 100 bytes.
+pub(crate) const SANDBOX: &str = "/tmp/ot-verify";
+/// Where a commit of the fixture repository is dated, so its sha is the same on every run.
+const FIXTURE_DATE: &str = "2026-01-01T00:00:00+00:00";
+/// The fixture's remote: a host the forge table knows, never contacted (the forge is fake).
+/// `ot verify-seed` pins the repository's id to it.
+const FIXTURE_REMOTE: &str = "https://github.com/ot-verify/fixture.git";
+
+/// The ids a scenario opens.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Seeded {
+    pub(crate) project: String,
+    pub(crate) plan: String,
+    pub(crate) task: String,
+    pub(crate) repository: String,
+}
+
+/// A running sandbox daemon, with the seed applied.
+pub(crate) struct Sandbox {
+    pub(crate) dir: PathBuf,
+    pub(crate) socket: PathBuf,
+    pub(crate) seeded: Seeded,
+    daemon: Child,
+}
+
+impl Sandbox {
+    /// Stop the daemon. The sandbox's files stay.
+    pub(crate) fn stop(mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+/// The daemon and the CLI built from this worktree.
+pub(crate) struct Binaries {
+    pub(crate) otd: PathBuf,
+    pub(crate) ot: PathBuf,
+}
+
+pub(crate) fn binaries(root: &Path, build: bool) -> anyhow::Result<Binaries> {
+    if build {
+        workspace::run(workspace::cargo().current_dir(root).args([
+            "build",
+            "--package",
+            "otd",
+            "--package",
+            "ot",
+        ]))?;
+    }
+    let bin = target_dir(root)?.join(BuildProfile::Dev.target_subdir());
+    let binaries = Binaries {
+        otd: bin.join("otd"),
+        ot: bin.join("ot"),
+    };
+    for binary in [&binaries.otd, &binaries.ot] {
+        if !binary.is_file() {
+            bail!("{} is missing; run without --no-build", binary.display());
+        }
+    }
+    Ok(binaries)
+}
+
+/// Start the sandbox daemon and seed it. `fresh` clears what an earlier run left; otherwise the
+/// daemon opens that run's database and the seed finds its rows in place.
+pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox> {
+    let dir = PathBuf::from(SANDBOX);
+    if fresh && dir.exists() {
+        fs::remove_dir_all(&dir).context("clearing the last run's sandbox")?;
+    }
+    fs::create_dir_all(dir.join("data")).context("creating the sandbox")?;
+    let repo = fixture_repo(&dir.join("fixture"))?;
+
+    let socket = dir.join("data/otd.sock");
+    let log = dir.join("otd.log");
+    let model_dir = dir.join("data/model");
+    let model_dir = model_dir.to_string_lossy();
+    // The model folder stays in the sandbox: the default is under `~/.openthrottle`.
+    let mut daemon = start_daemon(
+        &binaries.otd,
+        &dir,
+        &socket,
+        &log,
+        "fake",
+        &["--scripted-driver", "--model-dir", &model_dir],
+    )?;
+    match seed(&binaries.ot, &socket, &repo) {
+        Ok(seeded) => Ok(Sandbox {
+            dir,
+            socket,
+            seeded,
+            daemon,
+        }),
+        Err(err) => {
+            let _ = daemon.kill();
+            let _ = daemon.wait();
+            Err(err.context(format!("seeding the sandbox; see {}", log.display())))
+        }
+    }
+}
+
+/// Seed a daemon through `ot verify-seed` and read the ids it prints.
+fn seed(ot: &Path, socket: &Path, repo: &Path) -> anyhow::Result<Seeded> {
+    let output = Command::new(ot)
+        .args(["verify-seed", "--socket"])
+        .arg(socket)
+        .arg("--repo")
+        .arg(repo)
+        .output()
+        .with_context(|| format!("running {}", ot.display()))?;
+    if !output.status.success() {
+        bail!(
+            "ot verify-seed failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let ids: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .context("ot verify-seed did not print the ids as JSON")?;
+    let id = |key: &str| -> anyhow::Result<String> {
+        ids[key]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("ot verify-seed printed no `{key}`"))
+    };
+    Ok(Seeded {
+        project: id("project")?,
+        plan: id("plan")?,
+        task: id("task")?,
+        repository: id("repository")?,
+    })
+}
+
+/// The fixture git repository: two files in one commit on `main`, dated and signed the same way
+/// on every run, and an `origin` that is never contacted. Made once; a repository that is there is
+/// left alone (the sandbox's runs have added commits to a clone of it, not to it).
+fn fixture_repo(dir: &Path) -> anyhow::Result<PathBuf> {
+    let repo = dir.join("repo");
+    if repo.join(".git").exists() {
+        return Ok(repo);
+    }
+    fs::create_dir_all(repo.join("src")).context("creating the fixture repository")?;
+    fs::write(
+        repo.join("README.md"),
+        "# Fixture\n\nA repository for a scripted app run.\n",
+    )?;
+    fs::write(
+        repo.join("src/greeting.txt"),
+        "hello\nfrom\nthe\nfixture\nrepository\n",
+    )?;
+    let git = |args: &[&str]| -> anyhow::Result<()> {
+        workspace::run(
+            Command::new("git")
+                .current_dir(&repo)
+                // Neither the user's nor the system's git config (signing, hooks, templates).
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", FIXTURE_DATE)
+                .env("GIT_COMMITTER_DATE", FIXTURE_DATE)
+                .args(args),
+        )
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"])?;
+    // In the repository's own config, which its worktrees share: the daemon's commits need one.
+    git(&["config", "user.name", "OT Verify"])?;
+    git(&["config", "user.email", "verify@example.invalid"])?;
+    git(&["config", "commit.gpgsign", "false"])?;
+    git(&["add", "."])?;
+    git(&[
+        "commit",
+        "--quiet",
+        "--message",
+        "chore: the fixture repository",
+    ])?;
+    git(&["remote", "add", "origin", FIXTURE_REMOTE])?;
+    Ok(repo)
+}
+
+/// `cargo xtask verify-sandbox`: start the sandbox, print the ids, stop the daemon.
+pub(crate) fn run(root: &Path, no_build: bool, fresh: bool) -> anyhow::Result<()> {
+    let binaries = binaries(root, !no_build)?;
+    let sandbox = start(&binaries, fresh)?;
+    println!("sandbox      {}", sandbox.dir.display());
+    println!("socket       {}", sandbox.socket.display());
+    println!("project      {}", sandbox.seeded.project);
+    println!("plan         {}", sandbox.seeded.plan);
+    println!("task         {}", sandbox.seeded.task);
+    println!("repository   {}", sandbox.seeded.repository);
+    sandbox.stop();
+    Ok(())
+}

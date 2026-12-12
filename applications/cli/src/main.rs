@@ -25,6 +25,7 @@ mod thread;
 mod thread_changes;
 mod triage;
 mod uninstall;
+mod verify_seed;
 mod worktree_deregister;
 mod worktree_settings;
 
@@ -158,6 +159,9 @@ enum Command {
     /// Drop a removed worktree's checkout record, or with `--check` ask whether an unsettled run
     /// still works in it (OT plan f2995bf7). The `ot-worktree` skill's destroy calls it.
     WorktreeDeregister(worktree_deregister::Args),
+    /// Seed a sandbox daemon with known data for `cargo xtask verify-app`.
+    #[command(hide = true)]
+    VerifySeed(verify_seed::Args),
     /// The dedicated browser profile agents read signed-in pages with: show it, or open it in a
     /// visible window to sign in to a site (OT plan 01a25310).
     Browser {
@@ -291,6 +295,7 @@ fn main() -> anyhow::Result<()> {
         Command::Settings { action } => settings::run(action),
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
+        Command::VerifySeed(args) => verify_seed::run(&args),
         Command::Browser { action } => browser::run(action),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),

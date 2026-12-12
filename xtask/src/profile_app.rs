@@ -363,7 +363,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
 
     let socket = sandbox.join("data/otd.sock");
     let daemon_log = sandbox.join("otd.log");
-    let mut daemon = start_daemon(&otd, &sandbox, &socket, &daemon_log, &options.forge)?;
+    let mut daemon = start_daemon(&otd, &sandbox, &socket, &daemon_log, &options.forge, &[])?;
     if let Err(err) = settle_index(&db, options.no_settle).and_then(|()| {
         if reuse || options.no_settle {
             return Ok(());
@@ -540,12 +540,15 @@ fn fill_script(script: &str, db: &Path, options: &Options) -> anyhow::Result<Str
     Ok(filled.replace("{typed}", TYPED))
 }
 
-fn start_daemon(
+/// Start a sandboxed `otd` on `socket` over `sandbox/data/otd.db` and wait for the socket (shared
+/// with `verify-app`'s sandbox). `extra` is more daemon flags.
+pub(crate) fn start_daemon(
     otd: &Path,
     sandbox: &Path,
     socket: &Path,
     log: &Path,
     forge: &str,
+    extra: &[&str],
 ) -> anyhow::Result<Child> {
     let output = fs::File::create(log).context("creating the daemon's log")?;
     let child = Command::new(otd)
@@ -563,6 +566,7 @@ fn start_daemon(
         .args(["--forge", forge])
         // No worktree cleanup pass during a capture.
         .args(["--reap-first-ms", "86400000"])
+        .args(extra)
         .env_remove("OTD_TCP")
         .stdout(output.try_clone()?)
         .stderr(output)

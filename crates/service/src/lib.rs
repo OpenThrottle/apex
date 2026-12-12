@@ -96,7 +96,7 @@ pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
 pub use ot_api::TextGenMode;
-pub use ot_loop::{Drivers, HookConfig};
+pub use ot_loop::{Drivers, HookConfig, ScriptedDriver};
 pub use publish::PublishRequest;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{
