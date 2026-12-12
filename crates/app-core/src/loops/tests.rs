@@ -530,6 +530,30 @@ fn chain_settings_change_only_while_it_is_not_working() {
 }
 
 #[test]
+fn keep_order_sends_a_settings_write_and_the_view_reflects_the_stored_value() {
+    let p = ids(1);
+    let mut detail = chain(
+        ChainState::Idle,
+        vec![item(p[0], "A", ChainEntryState::Queued, 0, 2, None)],
+    );
+    let (mut m, id) = with_chain(detail.clone());
+    assert!(!panel(&m, id).settings.keep_order);
+    assert_eq!(
+        m.update(on(id, ChainInput::SetKeepOrder { keep: true })),
+        [wrote(
+            id,
+            ChainWrite::Settings(ChainSettingsPatch {
+                keep_order: Some(true),
+                ..ChainSettingsPatch::default()
+            })
+        )]
+    );
+    detail.chain.settings.keep_order = true;
+    let (stored, id) = with_chain(detail);
+    assert!(panel(&stored, id).settings.keep_order);
+}
+
+#[test]
 fn reads_fold_and_the_view_reloads_while_anything_works() {
     let running = looped("Running", LoopState::Running, None);
     let mut m = model(overview(Vec::new(), vec![running.clone()]));

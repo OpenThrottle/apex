@@ -1734,6 +1734,16 @@ fn Settings(settings: ChainSettingsView, chain_id: String, working: bool) -> Ele
                     reason: settings.disabled_reason.clone(),
                     onchange: move |stack| lq(chain, ChainInput::SetStack { stack }),
                 }
+                Checkbox {
+                    label: "Keep my order",
+                    checked: settings.keep_order,
+                    enabled: settings.editable,
+                    reason: settings.disabled_reason.clone(),
+                    onchange: move |keep| lq(chain, ChainInput::SetKeepOrder { keep }),
+                }
+                div { class: "caption",
+                    "Off: the longest plans start first so slots don't sit idle. On: plans start in the order shown."
+                }
                 if let Some(reason) = &settings.disabled_reason {
                     div { class: "caption", "{reason}" }
                 }

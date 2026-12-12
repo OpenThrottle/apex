@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (r.settled_at - r.created_at) AS \"ms!: i64\",\n                      count(DISTINCT c.task_id) AS \"tasks!: i64\"\n               FROM plan_runs r\n               JOIN plans p ON p.id = r.plan_id\n               JOIN task_commits c ON c.run_id = r.id\n               WHERE p.repository_id = ?1 AND r.status = 'COMPLETED'\n               GROUP BY r.id\n               ORDER BY r.settled_at DESC, r.id DESC\n               LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "ms!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "tasks!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "00adace8ed413f9d75bd7941e21e10d7ec6087de261cf96e4fa8d875e34d3df7"
+}

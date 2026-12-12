@@ -13,8 +13,14 @@
 //!   beneath it ([`ot_api::domain::held_entries`]); under `SKIP` other branches carry on (decision 5), under
 //!   `STOP` the whole chain stops. A `STALE` attempt stops the chain whatever the setting; the
 //!   plan shows Needs you from its run.
-//! - **Begin.** The chain is `RUNNING`: every ready entry ([`ready_entries`]: no parent, or a done
-//!   one) starts with the chain's driver, model and effort, a draft pull request, and, when it
+//! - **Begin.** The chain is `RUNNING`: every ready entry ([`ot_api::domain::ready_entries`]: no parent, or a done
+//!   one) starts, longest first: an entry's critical path is its own estimate (unresolved tasks
+//!   times the repository's median time per task) plus the longest path of estimates through the
+//!   queued entries beneath it, and it goes into the run's job priority, behind the origin's
+//!   rank, so the longest path is claimed first within an origin, across chains too (OT plan
+//!   01a2678b). A chain with `keepOrder` ranks by origin alone, in tree order; so does one whose
+//!   estimates could not be read (logged). Each begin logs its estimate and path. An entry
+//!   starts with the chain's driver, model and effort, a draft pull request, and, when it
 //!   stacks ([`stack_base`], its parent only, never a sibling), the parent's branch as the base
 //!   of both its worktree and its pull request. Unstacked, the attempt takes the repository's
 //!   default branch as a single loop does.
@@ -46,15 +52,17 @@
 //! entry a restart interrupted, settles its attempt `FAILED` and leaves its chain `PAUSED`
 //! (decision 13), so the job worker never resumes it.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ot_api::domain::{
     ChainEntryState, ChainId, ChainNode, ChainState, CheckoutKind, LoopId, LoopState, OnFailure,
-    PlanId, PlanRun, RunId, RunStatus, TreeProgress, ready_entries, stack_base,
+    PlanId, PlanRun, RepositoryId, RunId, RunStatus, TreeProgress, critical_path, plan_estimate,
+    ranked_ready_entries, stack_base,
 };
 use ot_api::{ChainDetail, ChainItem, Change};
 use ot_loop::{PullRequestState, RunConfig, StartOptions};
-use ot_store::{ChainEntryBegin, INTERRUPTED_REASON, StoreError};
+use ot_store::{ChainEntryBegin, DEFAULT_TASK_MS, INTERRUPTED_REASON, StoreError};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -286,10 +294,43 @@ impl Service {
                     .iter()
                     .map(|item| ChainNode::of(&item.entry, item.repository_id))
                     .collect();
-                let ready = ready_entries(&nodes);
+                // Longest critical path first (plan 01a2678b); a failed estimate read falls back
+                // to tree order and the origin's rank alone.
+                let estimates = match self.plan_estimates(&nodes).await {
+                    Ok(estimates) => Some(estimates),
+                    Err(err) => {
+                        tracing::warn!(chain_id = %id, %err, "could not estimate the chain's plans: ranking by origin alone");
+                        None
+                    }
+                };
+                let paths: Vec<(PlanId, u64)> = estimates
+                    .as_ref()
+                    .map(|estimates| {
+                        nodes
+                            .iter()
+                            .map(|n| {
+                                let of = |p: PlanId| estimates.get(&p).copied().unwrap_or(0);
+                                (n.plan_id, critical_path(&nodes, of, n.plan_id))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let keep_order = chain.chain.settings.keep_order;
+                let ready = if keep_order || estimates.is_none() {
+                    ranked_ready_entries(&nodes, &[])
+                } else {
+                    ranked_ready_entries(&nodes, &paths)
+                };
                 let mut began = false;
                 for &plan_id in &ready {
-                    began |= self.chain_begin(&chain, &nodes, plan_id).await?;
+                    let ranking = if keep_order || estimates.is_none() {
+                        None
+                    } else {
+                        let of = |p: PlanId| estimates.as_ref().and_then(|e| e.get(&p)).copied();
+                        let path = paths.iter().find(|(p, _)| *p == plan_id).map(|(_, ms)| *ms);
+                        Some((of(plan_id).unwrap_or(0), path.unwrap_or(0)))
+                    };
+                    began |= self.chain_begin(&chain, &nodes, plan_id, ranking).await?;
                 }
                 if began {
                     return Ok(true);
@@ -487,6 +528,7 @@ impl Service {
         chain: &ChainDetail,
         nodes: &[ChainNode],
         plan_id: PlanId,
+        ranking: Option<(u64, u64)>,
     ) -> Result<bool, StoreError> {
         let id = chain.chain.id;
         let settings = &chain.chain.settings;
@@ -540,6 +582,7 @@ impl Service {
             // the start; a delegated chain's loops are capped at its parent's access.
             loop_id: Some(loop_id),
             access_cap: chain.chain.access_cap,
+            critical_path_ms: ranking.map(|(_, path)| path),
         };
         let prepared = match self.runs.prepare(plan_id, options).await {
             Ok(prepared) => prepared,
@@ -588,8 +631,71 @@ impl Service {
             }
         };
         runs.wake();
-        tracing::info!(chain_id = %id, %plan_id, run_id = %run.id, ?base_plan_id, "began a chain entry");
+        tracing::info!(
+            chain_id = %id, %plan_id, run_id = %run.id, ?base_plan_id,
+            estimate_ms = ?ranking.map(|(own, _)| own),
+            critical_path_ms = ?ranking.map(|(_, path)| path),
+            keep_order = chain.chain.settings.keep_order,
+            "began a chain entry"
+        );
         Ok(true)
+    }
+
+    /// Each plan's estimated wall time in ms: its unresolved tasks times its repository's median
+    /// time per completed task, else [`DEFAULT_TASK_MS`] (OT plan 01a2678b, decision 1).
+    async fn plan_estimates(
+        &self,
+        nodes: &[ChainNode],
+    ) -> Result<HashMap<PlanId, u64>, StoreError> {
+        let ids: Vec<PlanId> = nodes.iter().map(|n| n.plan_id).collect();
+        let counts = self.store.unresolved_task_counts(&ids).await?;
+        let mut medians: HashMap<RepositoryId, u64> = HashMap::new();
+        let mut out = HashMap::new();
+        for node in nodes {
+            let per_task = match node.repository_id {
+                Some(repo) => match medians.get(&repo) {
+                    Some(ms) => *ms,
+                    None => {
+                        let ms = self
+                            .store
+                            .median_task_ms(repo)
+                            .await?
+                            .unwrap_or(DEFAULT_TASK_MS);
+                        medians.insert(repo, ms);
+                        ms
+                    }
+                },
+                None => DEFAULT_TASK_MS,
+            };
+            let unresolved = u64::from(counts.get(&node.plan_id).copied().unwrap_or(0));
+            out.insert(node.plan_id, plan_estimate(unresolved, per_task));
+        }
+        Ok(out)
+    }
+
+    /// The critical path of a loop outside any chain: a one-node tree, its own estimate. `None`
+    /// when the estimate cannot be read (the start must not wait on it).
+    pub(crate) async fn standalone_path(&self, plan_id: PlanId) -> Option<u64> {
+        let repository_id = self
+            .store
+            .resolve_run_target(plan_id)
+            .await
+            .ok()
+            .map(|target| target.repository.id);
+        let node = ChainNode {
+            plan_id,
+            parent_plan_id: None,
+            position: 0,
+            state: ChainEntryState::Queued,
+            repository_id,
+        };
+        match self.plan_estimates(&[node]).await {
+            Ok(estimates) => estimates.get(&plan_id).copied(),
+            Err(err) => {
+                tracing::warn!(%plan_id, %err, "could not estimate a loop's plan: ranking by origin alone");
+                None
+            }
+        }
     }
 
     /// Why an entry should not stack on `branch`, the stacked-on loop's branch, if it should

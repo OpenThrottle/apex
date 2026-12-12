@@ -132,6 +132,10 @@ struct DelegateChain {
     /// The effort its loops use; defaults to the parent loop's.
     #[serde(default)]
     effort: Option<String>,
+    /// Start the plans in the order given (tree order) instead of longest critical path first
+    /// (default false).
+    #[serde(default)]
+    keep_order: bool,
     /// The parent loop; defaults to the loop this agent runs in.
     #[serde(default)]
     parent_loop_id: Option<String>,
@@ -219,6 +223,7 @@ fn chain_settings(args: &DelegateChain) -> ChainSettings {
     settings.driver = non_blank(args.driver.clone());
     settings.model = non_blank(args.model.clone());
     settings.effort = non_blank(args.effort.clone());
+    settings.keep_order = args.keep_order;
     settings
 }
 
@@ -352,6 +357,14 @@ mod tests {
         assert_eq!(settings.on_failure, OnFailure::Skip);
         assert_eq!(settings.model.as_deref(), Some("opus"));
         assert_eq!(settings.driver, None);
+        assert!(!settings.keep_order);
+        let args: DelegateChain = serde_json::from_value(json!({
+            "name": "Ship",
+            "planIds": ["01a25266-9c46-7d8e-8b63-3a266532109f"],
+            "keepOrder": true,
+        }))
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(chain_settings(&args).keep_order);
     }
 
     #[test]

@@ -188,6 +188,10 @@ pub enum ChainInput {
     SetSkipOnFailure {
         skip: bool,
     },
+    /// Keep the order shown (`true`), or start the longest plans first (`false`).
+    SetKeepOrder {
+        keep: bool,
+    },
     /// The agent its loops use; empty is automatic. The model and effort follow it.
     SetDriver {
         driver: String,
@@ -514,6 +518,8 @@ pub struct ChainCardView {
 pub struct ChainSettingsView {
     pub stack: bool,
     pub skip_on_failure: bool,
+    /// Plans start in the order shown, not longest first.
+    pub keep_order: bool,
     /// "Automatic" (empty id), then each driver.
     pub drivers: Vec<DriverChoiceView>,
     /// "Automatic", then the chosen driver's models; only "Automatic" with no driver chosen.
@@ -1418,6 +1424,13 @@ impl LoopsModel {
                     ..ChainSettingsPatch::default()
                 },
             ),
+            ChainInput::SetKeepOrder { keep } => self.settings_write(
+                &chain,
+                ChainSettingsPatch {
+                    keep_order: Some(keep),
+                    ..ChainSettingsPatch::default()
+                },
+            ),
             ChainInput::SetDriver { driver } => {
                 let driver = (!driver.is_empty()).then_some(driver);
                 if let Some(id) = &driver
@@ -1946,6 +1959,7 @@ impl LoopsModel {
         ChainSettingsView {
             stack: settings.stack,
             skip_on_failure: settings.on_failure == OnFailure::Skip,
+            keep_order: settings.keep_order,
             drivers,
             models: run_config::choices(
                 caps.into_iter()

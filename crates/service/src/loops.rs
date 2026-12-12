@@ -391,9 +391,12 @@ impl Service {
             }
             return Err(ApiError::Conflict(Conflict::Loop(refusal)).into());
         }
+        let critical_path_ms = self.standalone_path(waiting.plan_id).await;
+        tracing::info!(loop_id = %id, plan_id = %waiting.plan_id, ?critical_path_ms, "ranking a loop's attempt");
         let options = StartOptions {
             model: settings.model.clone(),
             branch,
+            critical_path_ms,
             driver: settings.driver.clone(),
             effort: settings.effort.clone(),
             origin: waiting.origin,

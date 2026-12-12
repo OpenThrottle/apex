@@ -893,6 +893,9 @@ impl MemoryDaemon {
             if let Some(on_failure) = patch.on_failure {
                 settings.set_on_failure(on_failure);
             }
+            if let Some(keep_order) = patch.keep_order {
+                settings.keep_order = keep_order;
+            }
             for (field, patch) in [
                 (&mut settings.driver, patch.driver),
                 (&mut settings.model, patch.model),

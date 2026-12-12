@@ -367,6 +367,8 @@ pub struct ChainSettingsPatch {
     pub model: Patch<String>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub effort: Patch<String>,
+    #[serde(default)]
+    pub keep_order: Option<bool>,
 }
 
 /// A change to a loop's settings; absent fields stay as they are, and `null` clears `driver`,

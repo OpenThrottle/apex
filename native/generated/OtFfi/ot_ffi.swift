@@ -7033,6 +7033,7 @@ public func FfiConverterTypeChainSegmentView_lift(_ buf: RustBuffer) throws -> C
 public struct ChainSettingsView: Equatable, Hashable {
     public var stack: Bool
     public var skipOnFailure: Bool
+    public var keepOrder: Bool
     public var drivers: [DriverChoiceView]
     public var models: [ChoiceView]
     public var efforts: [ChoiceView]
@@ -7042,9 +7043,10 @@ public struct ChainSettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(stack: Bool, skipOnFailure: Bool, drivers: [DriverChoiceView], models: [ChoiceView], efforts: [ChoiceView], editable: Bool, disabledReason: String?, summary: [String]) {
+    public init(stack: Bool, skipOnFailure: Bool, keepOrder: Bool, drivers: [DriverChoiceView], models: [ChoiceView], efforts: [ChoiceView], editable: Bool, disabledReason: String?, summary: [String]) {
         self.stack = stack
         self.skipOnFailure = skipOnFailure
+        self.keepOrder = keepOrder
         self.drivers = drivers
         self.models = models
         self.efforts = efforts
@@ -7071,6 +7073,7 @@ public struct FfiConverterTypeChainSettingsView: FfiConverterRustBuffer {
             try ChainSettingsView(
                 stack: FfiConverterBool.read(from: &buf), 
                 skipOnFailure: FfiConverterBool.read(from: &buf), 
+                keepOrder: FfiConverterBool.read(from: &buf), 
                 drivers: FfiConverterSequenceTypeDriverChoiceView.read(from: &buf), 
                 models: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
                 efforts: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
@@ -7083,6 +7086,7 @@ public struct FfiConverterTypeChainSettingsView: FfiConverterRustBuffer {
     public static func write(_ value: ChainSettingsView, into buf: inout [UInt8]) {
         FfiConverterBool.write(value.stack, into: &buf)
         FfiConverterBool.write(value.skipOnFailure, into: &buf)
+        FfiConverterBool.write(value.keepOrder, into: &buf)
         FfiConverterSequenceTypeDriverChoiceView.write(value.drivers, into: &buf)
         FfiConverterSequenceTypeChoiceView.write(value.models, into: &buf)
         FfiConverterSequenceTypeChoiceView.write(value.efforts, into: &buf)
@@ -49645,6 +49649,8 @@ public enum ChainInput: Equatable, Hashable {
     )
     case setSkipOnFailure(skip: Bool
     )
+    case setKeepOrder(keep: Bool
+    )
     case setDriver(driver: String
     )
     case setModel(model: String?
@@ -49705,28 +49711,31 @@ public struct FfiConverterTypeChainInput: FfiConverterRustBuffer {
         case 8: return .setSkipOnFailure(skip: try FfiConverterBool.read(from: &buf)
         )
         
-        case 9: return .setDriver(driver: try FfiConverterString.read(from: &buf)
+        case 9: return .setKeepOrder(keep: try FfiConverterBool.read(from: &buf)
         )
         
-        case 10: return .setModel(model: try FfiConverterOptionString.read(from: &buf)
+        case 10: return .setDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .setEffort(effort: try FfiConverterOptionString.read(from: &buf)
+        case 11: return .setModel(model: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 12: return .start
-        
-        case 13: return .pause
-        
-        case 14: return .retry(planId: try FfiConverterString.read(from: &buf)
+        case 12: return .setEffort(effort: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 15: return .clearFinished
+        case 13: return .start
         
-        case 16: return .addUnder(planIds: try FfiConverterSequenceString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        case 14: return .pause
+        
+        case 15: return .retry(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 17: return .setParent(planId: try FfiConverterString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        case 16: return .clearFinished
+        
+        case 17: return .addUnder(planIds: try FfiConverterSequenceString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 18: return .setParent(planId: try FfiConverterString.read(from: &buf), parentPlanId: try FfiConverterOptionString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -49779,46 +49788,51 @@ public struct FfiConverterTypeChainInput: FfiConverterRustBuffer {
             FfiConverterBool.write(skip, into: &buf)
             
         
-        case let .setDriver(driver):
+        case let .setKeepOrder(keep):
             writeInt(&buf, Int32(9))
+            FfiConverterBool.write(keep, into: &buf)
+            
+        
+        case let .setDriver(driver):
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setModel(model):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterOptionString.write(model, into: &buf)
             
         
         case let .setEffort(effort):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterOptionString.write(effort, into: &buf)
             
         
         case .start:
-            writeInt(&buf, Int32(12))
-        
-        
-        case .pause:
             writeInt(&buf, Int32(13))
         
         
-        case let .retry(planId):
+        case .pause:
             writeInt(&buf, Int32(14))
+        
+        
+        case let .retry(planId):
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(planId, into: &buf)
             
         
         case .clearFinished:
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
         
         
         case let .addUnder(planIds,parentPlanId):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(17))
             FfiConverterSequenceString.write(planIds, into: &buf)
             FfiConverterOptionString.write(parentPlanId, into: &buf)
             
         
         case let .setParent(planId,parentPlanId):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(18))
             FfiConverterString.write(planId, into: &buf)
             FfiConverterOptionString.write(parentPlanId, into: &buf)
             

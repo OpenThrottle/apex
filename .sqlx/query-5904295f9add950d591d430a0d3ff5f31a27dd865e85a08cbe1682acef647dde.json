@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan_id AS \"plan_id!\", count(*) AS \"n!: i64\"\n               FROM tasks\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n                 AND status NOT IN ('COMPLETED', 'CANCELED', 'SKIPPED', 'PROMOTED')\n               GROUP BY plan_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "plan_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "n!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5904295f9add950d591d430a0d3ff5f31a27dd865e85a08cbe1682acef647dde"
+}

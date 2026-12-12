@@ -34,6 +34,7 @@ struct ChainRow {
     stack: i64,
     on_failure: String,
     on_failure_chosen: i64,
+    keep_order: i64,
     driver: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -60,6 +61,7 @@ impl TryFrom<ChainRow> for Chain {
                 driver: row.driver,
                 model: row.model,
                 effort: row.effort,
+                keep_order: row.keep_order != 0,
             },
             origin: row.origin.parse().map_err(StoreError::corrupt)?,
             parent_loop_id: parse_id(row.parent_loop_id)?,
@@ -151,8 +153,8 @@ async fn chain_in(conn: &mut SqliteConnection, id: ChainId) -> Result<Option<Cha
     let id = id.to_string();
     sqlx::query_as!(
         ChainRow,
-        "SELECT id, name, state, stack, on_failure, on_failure_chosen, driver, model, effort,
-                origin, parent_loop_id, access_cap, stop_requested_at, created_at, updated_at
+        "SELECT id, name, state, stack, on_failure, on_failure_chosen, keep_order, driver, model,
+                effort, origin, parent_loop_id, access_cap, stop_requested_at, created_at, updated_at
          FROM chains WHERE id = ?1",
         id,
     )
@@ -765,13 +767,14 @@ impl Store {
         let stack = i64::from(new.settings.stack);
         let on_failure = new.settings.on_failure.as_str();
         let on_failure_chosen = i64::from(new.settings.on_failure_is_chosen());
+        let keep_order = i64::from(new.settings.keep_order);
         let parent = new.parent_loop_id.map(|id| id.to_string());
         let access_cap = new.access_cap.map(ChatAccess::as_str);
         sqlx::query!(
             "INSERT INTO chains (id, name, state, stack, on_failure, on_failure_chosen, driver,
                                  model, effort, origin, parent_loop_id, created_at, updated_at,
-                                 access_cap)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
+                                 access_cap, keep_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
             id_text,
             name,
             state_text,
@@ -785,6 +788,7 @@ impl Store {
             parent,
             now,
             access_cap,
+            keep_order,
         )
         .execute(&mut *tx)
         .await?;
@@ -1146,6 +1150,10 @@ impl Store {
         if let Some(on_failure) = patch.on_failure {
             settings.set_on_failure(on_failure);
         }
+        if let Some(keep_order) = patch.keep_order {
+            settings.keep_order = keep_order;
+        }
+        let keep_order = i64::from(settings.keep_order);
         let stack = i64::from(settings.stack);
         let on_failure = settings.on_failure.as_str();
         let on_failure_chosen = i64::from(settings.on_failure_chosen);
@@ -1155,6 +1163,7 @@ impl Store {
                  stack = ?3,
                  on_failure = ?4,
                  on_failure_chosen = ?12,
+                 keep_order = ?13,
                  driver = CASE WHEN ?5 THEN ?6 ELSE driver END,
                  model = CASE WHEN ?7 THEN ?8 ELSE model END,
                  effort = CASE WHEN ?9 THEN ?10 ELSE effort END,
@@ -1172,6 +1181,7 @@ impl Store {
             effort,
             now,
             on_failure_chosen,
+            keep_order,
         )
         .execute(&mut *tx)
         .await?;

@@ -5633,6 +5633,9 @@ pub enum ChainInput {
     SetSkipOnFailure {
         skip: bool,
     },
+    SetKeepOrder {
+        keep: bool,
+    },
     SetDriver {
         driver: String,
     },
@@ -5777,6 +5780,7 @@ pub struct ChainCardView {
 pub struct ChainSettingsView {
     pub stack: bool,
     pub skip_on_failure: bool,
+    pub keep_order: bool,
     pub drivers: Vec<DriverChoiceView>,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
