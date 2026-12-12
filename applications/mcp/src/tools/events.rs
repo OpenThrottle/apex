@@ -17,7 +17,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         "get_events",
         "Poll OpenThrottle for what you may be waiting on, oldest first: a chat turn settled \
          (turnSettled), a running turn needs an approval or an answer (inputRequested), a \
-         chat's agent opened a pull request (prOpened), a plan run settled (runSettled). Call \
+         chat's agent opened a pull request (prOpened), a plan run settled (runSettled), a \
+         settled run made trust calls for the user to review (needsReview). Call \
          it once without `since` to get a cursor (`next`), then pass the last `next` as \
          `since` each time: nothing is repeated or skipped. `kinds`, `chat` (id or link) and \
          `planId` narrow it (a plan's chats count as the plan's). `limit` defaults to 100 (1 \
@@ -36,6 +37,7 @@ enum Kind {
     InputRequested,
     PrOpened,
     RunSettled,
+    NeedsReview,
 }
 
 impl From<Kind> for FeedKind {
@@ -45,6 +47,7 @@ impl From<Kind> for FeedKind {
             Kind::InputRequested => Self::InputRequested,
             Kind::PrOpened => Self::PrOpened,
             Kind::RunSettled => Self::RunSettled,
+            Kind::NeedsReview => Self::NeedsReview,
         }
     }
 }
@@ -146,6 +149,15 @@ pub(crate) fn line(event: &FeedEvent) -> String {
             pr_number
                 .map(|number| format!(" (PR #{number})"))
                 .unwrap_or_default()
+        ),
+        FeedItem::NeedsReview {
+            plan_id,
+            run_id,
+            plan_title,
+            items,
+        } => format!(
+            "needsReview plan {plan_id} run {run_id} ({plan_title}): {}",
+            items.join("; ")
         ),
     };
     format!("- [{}] {what}", event.event_id)

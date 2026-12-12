@@ -136,6 +136,7 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
             repo.id,
             Some(SHA.to_owned()),
             None,
+            None,
         )
         .await?;
     assert_eq!(client.ledger_list(plan.id).await?.len(), 2);
@@ -147,6 +148,7 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
             ArtifactKind::GitCommit,
             repo.id,
             Some(SHA.to_owned()),
+            None,
             None,
         )
         .await?;
@@ -162,6 +164,7 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
             repo.id,
             Some(SHA.to_owned()),
             None,
+            None,
         )
         .await;
     assert!(is_code(&bad, codes::INVALID), "{bad:?}");
@@ -173,6 +176,7 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
             repo.id,
             None,
             Some(1),
+            None,
         )
         .await;
     assert!(is_code(&no_plan, codes::NOT_FOUND), "{no_plan:?}");
@@ -180,6 +184,84 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
         .ledger_harvest(ot_client::domain::RepositoryId::new_v7())
         .await;
     assert!(is_code(&no_repo, codes::NOT_FOUND), "{no_repo:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_screenshot_is_copied_beside_the_database_and_read_back() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = register(&client, work.path()).await?;
+    let (plan, tasks) = plan_with_tasks(&client, 1).await?;
+    let task = tasks[0].id;
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+    let source = work.path().join("rail.png");
+    std::fs::write(&source, png)?;
+    let shot = |task_id, path: &Path| {
+        client.ledger_record_artifact(
+            plan.id,
+            task_id,
+            ArtifactKind::Screenshot,
+            repo.id,
+            None,
+            None,
+            Some(path.to_string_lossy().into_owned()),
+        )
+    };
+
+    // Only during a run of the plan: the copy goes into the run's folder.
+    let idle = shot(Some(task), &source).await;
+    assert!(is_code(&idle, codes::INVALID), "{idle:?}");
+    let run = client
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
+        .await?;
+    let recorded = shot(Some(task), &source).await?;
+    let copy = dir
+        .path()
+        .join("runs")
+        .join(run.id.to_string())
+        .join(format!("{task}-rail.png"));
+    assert_eq!(recorded.kind, ArtifactKind::Screenshot);
+    assert_eq!(recorded.task_id, Some(task));
+    assert_eq!(recorded.run_id, Some(run.id));
+    assert_eq!(
+        recorded.path.as_deref(),
+        Some(copy.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read(&copy)?, png);
+
+    // Recording it again adds nothing, and the copy outlives the worktree's file.
+    assert_eq!(shot(Some(task), &source).await?.id, recorded.id);
+    std::fs::remove_file(&source)?;
+    assert_eq!(
+        client.ledger_list_for_task(task).await?,
+        std::slice::from_ref(&recorded)
+    );
+    let read = client.ledger_screenshot(recorded.id).await?;
+    assert_eq!(read.artifact, recorded);
+    assert_eq!(read.mime, ot_client::domain::AttachmentMime::Png);
+    assert_eq!(read.data.0, png);
+
+    // Not an image, missing, relative, or without its task: refused, and nothing is copied.
+    let text = work.path().join("secrets.txt");
+    std::fs::write(&text, "token")?;
+    for (task_id, path) in [
+        (Some(task), text.as_path()),
+        (Some(task), source.as_path()),
+        (Some(task), Path::new("rail.png")),
+        (None, copy.as_path()),
+    ] {
+        let refused = shot(task_id, path).await;
+        assert!(is_code(&refused, codes::INVALID), "{path:?}: {refused:?}");
+    }
+    let copied = std::fs::read_dir(copy.parent().expect("a run folder"))?.count();
+    assert_eq!(copied, 1);
+    let commit = client
+        .ledger_screenshot(ot_client::domain::ArtifactId::new_v7())
+        .await;
+    assert!(is_code(&commit, codes::NOT_FOUND), "{commit:?}");
     Ok(())
 }
 

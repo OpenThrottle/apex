@@ -990,6 +990,21 @@ async fn every_tool() -> anyhow::Result<()> {
         )
         .await?;
     assert!(refused.contains("not recorded"), "{refused}");
+    // A screenshot reaches otd, which reads the file to copy it.
+    let no_path = s
+        .err(
+            "record_artifact",
+            json!({ "type": "screenshot", "payloadJson": "{}" }),
+        )
+        .await?;
+    assert!(no_path.contains("needs path"), "{no_path}");
+    let missing = s
+        .err(
+            "record_artifact",
+            json!({ "type": "screenshot", "payloadJson": "{\"path\":\"/nonexistent/shot.png\"}" }),
+        )
+        .await?;
+    assert!(missing.contains("does not exist"), "{missing}");
     let ended = s
         .ok("end_session", json!({ "summary": "did the thing" }))
         .await?;

@@ -115,21 +115,21 @@ use ot_app_core::{
     StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
     StepperView, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskChangesInput,
     TaskChangesView, TaskCommitView, TaskDetailRowView, TaskDetailView, TaskGroupView,
-    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView, TaskTab,
-    TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
-    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
-    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
-    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
-    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
-    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView,
-    WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView,
+    TaskScreenshotView, TaskTab, TerminalBytes, TerminalCloseConfirmView, TerminalPanelView,
+    TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView,
+    TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView,
+    ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView,
+    ToolbarMenuView, ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
+    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -7135,8 +7135,19 @@ pub struct TaskPanelView {
     pub output_notice: Option<PanelNoticeView>,
     pub changes: TaskChangesView,
     pub summary: Option<String>,
+    pub screenshots: Vec<TaskScreenshotView>,
     pub messages: Vec<TaskMessageView>,
     pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskScreenshotView {
+    pub image_key: String,
+    pub name: String,
+    pub path: String,
+    pub recorded_at_ms: i64,
+    pub loaded: bool,
+    pub failed: bool,
 }
 
 #[uniffi::remote(Record)]

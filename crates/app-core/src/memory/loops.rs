@@ -306,6 +306,7 @@ fn attempt(state: &mut State, looped: &Loop) -> PlanRun {
         job_id: None,
         agent_account: None,
         session_models: Vec::new(),
+        gate: None,
     };
     state.runs.insert(0, run.clone());
     run

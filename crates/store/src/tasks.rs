@@ -1,7 +1,8 @@
 //! The `tasks` table.
 
 use ot_api::domain::{
-    NewTask, OpenTaskReview, PlanId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus,
+    NewTask, OpenTaskReview, PlanId, Task, TaskCaveats, TaskDraft, TaskId, TaskPatch, UnixMillis,
+    WorkStatus,
 };
 use ot_api::{NextTask, TaskStatusChanged};
 use sqlx::SqliteConnection;
@@ -35,6 +36,7 @@ struct TaskRow {
     skill_slug: Option<String>,
     review_id: Option<String>,
     review_state: Option<String>,
+    caveats: Option<String>,
 }
 
 impl TryFrom<TaskRow> for Task {
@@ -68,6 +70,10 @@ impl TryFrom<TaskRow> for Task {
                 }),
                 _ => None,
             },
+            caveats: row
+                .caveats
+                .map(|json| serde_json::from_str(&json).map_err(StoreError::corrupt))
+                .transpose()?,
         })
     }
 }
@@ -147,7 +153,7 @@ pub(crate) async fn task_in(
                   t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
                   t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
                   t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
-                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?", t.caveats
            FROM tasks t
            LEFT JOIN task_reviews r ON r.task_id = t.id
                 AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
@@ -237,7 +243,7 @@ async fn list_tasks_in(
                   t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
                   t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
                   t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
-                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+                  t.skill_slug, r.id AS "review_id?", r.state AS "review_state?", t.caveats
            FROM tasks t
            LEFT JOIN task_reviews r ON r.task_id = t.id
                 AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
@@ -284,7 +290,8 @@ async fn insert_task(
                      created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
                      assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
                      parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?",
-                     NULL AS "review_id?: String", NULL AS "review_state?: String""#,
+                     NULL AS "review_id?: String", NULL AS "review_state?: String",
+                     caveats AS "caveats?""#,
         id,
         plan_id,
         new.title,
@@ -376,7 +383,7 @@ impl Store {
                       t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
                       t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
                       t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
-                      t.skill_slug, r.id AS "review_id?", r.state AS "review_state?"
+                      t.skill_slug, r.id AS "review_id?", r.state AS "review_state?", t.caveats
                FROM tasks t
                LEFT JOIN task_reviews r ON r.task_id = t.id
                     AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
@@ -499,6 +506,27 @@ impl Store {
             self.wake_search();
         }
         Ok(task)
+    }
+
+    /// Record what the task's final loop reply reported under its caveat headings, or clear it
+    /// with `None`. No event: the status change that follows carries the task to subscribers.
+    pub async fn set_task_caveats(
+        &self,
+        id: TaskId,
+        caveats: Option<&TaskCaveats>,
+    ) -> Result<(), StoreError> {
+        let id = id.to_string();
+        let caveats = caveats
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
+        let updated = sqlx::query!("UPDATE tasks SET caveats = ?2 WHERE id = ?1", id, caveats)
+            .execute(&self.pool)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Err(StoreError::NotFound("task"));
+        }
+        Ok(())
     }
 
     /// Delete a task. Its children are orphaned, not deleted; its work sessions go with it and

@@ -1,6 +1,6 @@
 //! Wire types for chat image attachments (plan b8f7f54e).
 
-use ot_domain::{Attachment, MAX_ATTACHMENT_BYTES};
+use ot_domain::{Attachment, AttachmentMime, MAX_ATTACHMENT_BYTES, WorkArtifact};
 use serde::{Deserialize, Serialize};
 
 use crate::Base64Bytes;
@@ -19,5 +19,15 @@ const _: () =
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentData {
     pub attachment: Attachment,
+    pub data: Base64Bytes,
+}
+
+/// What `ledger.screenshot` returns: a `screenshot` artifact, its image type and its bytes, for
+/// showing it on its task (plan 01a26736). A screenshot is at most [`MAX_ATTACHMENT_BYTES`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotData {
+    pub artifact: WorkArtifact,
+    pub mime: AttachmentMime,
     pub data: Base64Bytes,
 }

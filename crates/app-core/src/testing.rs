@@ -48,6 +48,7 @@ pub(crate) fn task(plan_id: PlanId, n: i64, status: WorkStatus) -> Task {
         parent_task_id: None,
         skill_slug: None,
         review: None,
+        caveats: None,
     }
 }
 
@@ -79,6 +80,7 @@ pub(crate) fn run(plan_id: PlanId, status: RunStatus) -> PlanRun {
         job_id: None,
         agent_account: None,
         session_models: Vec::new(),
+        gate: None,
     }
 }
 

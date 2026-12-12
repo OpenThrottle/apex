@@ -283,6 +283,7 @@ impl HarvestRunner {
                     repository_id,
                     sha: Some(sha.to_owned()),
                     pr_number: None,
+                    path: None,
                 })
                 .await;
             match recorded {

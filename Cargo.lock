@@ -4788,6 +4788,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "ot-agents",
+ "ot-api",
  "ot-git",
  "ot-jobs",
  "ot-search",

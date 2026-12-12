@@ -25,6 +25,7 @@ use ot_client::domain::{
     WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
     WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
+use ot_client::domain::{ArtifactId, WorkArtifact};
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent,
     ChatSession, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind,
@@ -38,7 +39,7 @@ use ot_client::{
     WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
     cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
-use ot_client::{TaskChanges, TaskReview};
+use ot_client::{ScreenshotData, TaskChanges, TaskReview};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -125,6 +126,8 @@ struct State {
     checkouts: Vec<Checkout>,
     /// Work-ledger rows per repository: history that forbids deleting it.
     ledger_rows: Vec<(RepositoryId, u32)>,
+    /// The screenshots recorded for tasks, with their images.
+    screenshots: Vec<ScreenshotData>,
     avatars: Vec<(ProjectId, ProjectAvatar)>,
     /// Versions never repeat, even across a clear.
     next_avatar_version: u32,
@@ -427,6 +430,7 @@ impl MemoryDaemon {
                     repositories: Vec::new(),
                     checkouts: Vec::new(),
                     ledger_rows: Vec::new(),
+                    screenshots: Vec::new(),
                     avatars: Vec::new(),
                     next_avatar_version: 1,
                     avatar_fetches: 0,
@@ -607,6 +611,7 @@ impl MemoryDaemon {
                     parent_task_id: None,
                     skill_slug: None,
                     review: None,
+                    caveats: None,
                 });
             }
             for (index, (status, reason, pr)) in runs.iter().enumerate() {
@@ -641,6 +646,7 @@ impl MemoryDaemon {
                     job_id: None,
                     agent_account: Some(demo_account()),
                     session_models: Vec::new(),
+                    gate: None,
                 });
             }
         };
@@ -715,6 +721,43 @@ impl MemoryDaemon {
         seed_projects(&mut state, now);
         drop(state);
         self.seed_task_comments();
+        self.seed_screenshots();
+    }
+
+    /// A screenshot on the first task that is done, so the demo's Summary tab shows one.
+    fn seed_screenshots(&self) {
+        const IMAGE: &[u8] = include_bytes!("memory/demo-screenshot.png");
+        let mut state = self.state();
+        let Some(task) = state
+            .tasks
+            .iter()
+            .find(|t| t.status == WorkStatus::Completed)
+            .cloned()
+        else {
+            return;
+        };
+        let path = format!(
+            "/Users/demo/.openthrottle/apex/runs/{}/{}-task-screen.png",
+            RunId::from(id(0x5c5c)),
+            task.id
+        );
+        state.screenshots.push(ScreenshotData {
+            artifact: WorkArtifact {
+                id: ArtifactId::from(id(0x5c5c)),
+                kind: ot_client::domain::ArtifactKind::Screenshot,
+                repository_id: RepositoryId::from(id(0x5c5d)),
+                external_key: path.clone(),
+                sha: None,
+                pr_number: None,
+                path: Some(path),
+                plan_id: task.plan_id,
+                task_id: Some(task.id),
+                run_id: None,
+                created_at: task.completed_at.unwrap_or(task.updated_at),
+            },
+            mime: ot_client::domain::AttachmentMime::Png,
+            data: Base64Bytes(IMAGE.to_vec()),
+        });
     }
 
     // ----- switches for demos and tests -----
@@ -907,6 +950,11 @@ impl MemoryDaemon {
         self.state()
             .refused_task_lists
             .push((plan_id, message.to_owned()));
+    }
+
+    /// Record a screenshot on its task, image and all, as `ledger.recordArtifact` would.
+    pub fn add_screenshot(&self, screenshot: ScreenshotData) {
+        self.state().screenshots.push(screenshot);
     }
 
     /// Refuse `run.start` for `plan_id` with `conflict`, writing no run, as the daemon does when
@@ -1352,6 +1400,7 @@ impl MemoryDaemon {
                 job_id: None,
                 agent_account: None,
                 session_models: Vec::new(),
+                gate: None,
             };
             state.runs.insert(0, run.clone());
             let mut tasks: Vec<Task> = state
@@ -1746,6 +1795,27 @@ impl AppClient for MemoryDaemon {
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .cloned()
             .collect())
+    }
+
+    async fn task_screenshots(&self, task_id: TaskId) -> Fallible<Vec<WorkArtifact>> {
+        self.reach()?;
+        Ok(self
+            .state()
+            .screenshots
+            .iter()
+            .filter(|shot| shot.artifact.task_id == Some(task_id))
+            .map(|shot| shot.artifact.clone())
+            .collect())
+    }
+
+    async fn screenshot_get(&self, id: ArtifactId) -> Fallible<ScreenshotData> {
+        self.reach()?;
+        self.state()
+            .screenshots
+            .iter()
+            .find(|shot| shot.artifact.id == id)
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such screenshot"))
     }
 
     async fn task_output_list(

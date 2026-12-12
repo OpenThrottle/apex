@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ArtifactId, PlanId, RepositoryId, RunId, StatusParseError, TaskId, UnixMillis};
 
-/// What an artifact is. Both kinds are idempotent: recording the same one twice is a no-op.
+/// What an artifact is. Every kind is idempotent: recording the same one twice is a no-op.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
@@ -15,6 +15,9 @@ pub enum ArtifactKind {
     GitCommit,
     /// A pull request, identified by its number.
     PullRequest,
+    /// A screenshot of the running app, taken for one task (plan 01a26736), identified by the
+    /// path otd copied it to under `<data dir>/runs/<run-id>/`.
+    Screenshot,
 }
 
 impl ArtifactKind {
@@ -24,6 +27,7 @@ impl ArtifactKind {
         match self {
             Self::GitCommit => "git_commit",
             Self::PullRequest => "pull_request",
+            Self::Screenshot => "screenshot",
         }
     }
 }
@@ -32,7 +36,7 @@ impl FromStr for ArtifactKind {
     type Err = StatusParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        [Self::GitCommit, Self::PullRequest]
+        [Self::GitCommit, Self::PullRequest, Self::Screenshot]
             .into_iter()
             .find(|kind| kind.as_str() == s)
             .ok_or_else(|| StatusParseError::new(s.to_owned()))
@@ -53,10 +57,14 @@ pub struct WorkArtifact {
     pub id: ArtifactId,
     pub kind: ArtifactKind,
     pub repository_id: RepositoryId,
-    /// The identity within the repository: the sha, or the pull request number as text.
+    /// The identity within the repository: the sha, the pull request number as text, or a
+    /// screenshot's path.
     pub external_key: String,
     pub sha: Option<String>,
     pub pr_number: Option<i64>,
+    /// A screenshot's file: the copy otd keeps, which outlives the run's worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub plan_id: PlanId,
     pub task_id: Option<TaskId>,
     /// The run that shipped it, when known.
@@ -64,8 +72,8 @@ pub struct WorkArtifact {
     pub created_at: UnixMillis,
 }
 
-/// An artifact to record. Exactly one of `sha` (for a commit) or `pr_number` (for a pull request)
-/// is set, matching `kind`.
+/// An artifact to record. Exactly one of `sha` (for a commit), `pr_number` (for a pull request)
+/// or `path` (for a screenshot, which also needs its task) is set, matching `kind`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewArtifact {
     pub plan_id: PlanId,
@@ -75,12 +83,28 @@ pub struct NewArtifact {
     pub repository_id: RepositoryId,
     pub sha: Option<String>,
     pub pr_number: Option<i64>,
+    pub path: Option<String>,
 }
 
 impl NewArtifact {
     /// The artifact's identity (`external_key`), with a sha lower-cased, or why the input is
     /// not a valid artifact.
     pub fn external_key(&self) -> Result<String, String> {
+        if self.kind == ArtifactKind::Screenshot {
+            return match (self.sha.as_deref(), self.pr_number, self.path.as_deref()) {
+                (None, None, Some(path)) if self.task_id.is_none() => Err(format!(
+                    "the screenshot {path:?} needs the task it was taken for"
+                )),
+                (None, None, Some(path)) if path.starts_with('/') && path.len() > 1 => {
+                    Ok(path.to_owned())
+                }
+                (None, None, Some(path)) => Err(format!("{path:?} is not an absolute path")),
+                _ => Err("a screenshot needs a path only".to_owned()),
+            };
+        }
+        if self.path.is_some() {
+            return Err(format!("a {} takes no path", self.kind));
+        }
         match (self.kind, self.sha.as_deref(), self.pr_number) {
             (ArtifactKind::GitCommit, Some(sha), None) if is_commit_sha(sha) => {
                 Ok(sha.to_ascii_lowercase())
@@ -93,7 +117,7 @@ impl NewArtifact {
             (ArtifactKind::PullRequest, None, Some(_)) => {
                 Err("a pull request number starts at 1".to_owned())
             }
-            (ArtifactKind::PullRequest, _, _) => {
+            (ArtifactKind::PullRequest | ArtifactKind::Screenshot, _, _) => {
                 Err("a pull_request needs a pr_number only".to_owned())
             }
         }
@@ -173,6 +197,7 @@ mod tests {
             repository_id: RepositoryId::new_v7(),
             sha: Some("A".repeat(40)),
             pr_number: None,
+            path: None,
         };
         assert_eq!(base.external_key().as_deref(), Ok("a".repeat(40).as_str()));
         let short = NewArtifact {
@@ -192,5 +217,32 @@ mod tests {
             ..base
         };
         assert_eq!(pr.external_key().as_deref(), Ok("7"));
+        let shot = NewArtifact {
+            kind: ArtifactKind::Screenshot,
+            pr_number: None,
+            path: Some("/runs/r/shot.png".to_owned()),
+            ..pr.clone()
+        };
+        assert!(shot.external_key().is_err(), "a screenshot needs its task");
+        let shot = NewArtifact {
+            task_id: Some(TaskId::new_v7()),
+            ..shot
+        };
+        assert_eq!(shot.external_key().as_deref(), Ok("/runs/r/shot.png"));
+        let relative = NewArtifact {
+            path: Some("shot.png".to_owned()),
+            ..shot.clone()
+        };
+        assert!(relative.external_key().is_err());
+        let with_sha = NewArtifact {
+            sha: Some("a".repeat(40)),
+            ..shot
+        };
+        assert!(with_sha.external_key().is_err());
+        let pr_with_path = NewArtifact {
+            path: Some("/x.png".to_owned()),
+            ..pr
+        };
+        assert!(pr_with_path.external_key().is_err());
     }
 }

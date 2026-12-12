@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,\n                    cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,\n                    head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,\n                base_branch, base_sha, recovered_at, loop_id\n             FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
+  "query": "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,\n                    cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,\n                    head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,\n                base_branch, base_sha, recovered_at, loop_id, gate\n             FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
   "describe": {
     "columns": [
       {
@@ -266,6 +266,17 @@
             "name": "loop_id"
           }
         }
+      },
+      {
+        "name": "gate",
+        "ordinal": 24,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "gate"
+          }
+        }
       }
     ],
     "parameters": {
@@ -295,8 +306,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "f6e68378d3219bcf12553c98a47f04bb61b9c4bbc3922725cdabf777454392da"
+  "hash": "095b5afebac8bc2fa40b67dd1dc4226c07024a3761b086875a82e153e1348d1a"
 }

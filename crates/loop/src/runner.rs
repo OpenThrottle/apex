@@ -56,11 +56,11 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NewCheckout, NewTask,
-    OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus,
-    SessionId, Task, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
-    WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
-    unhideable_skills_warning,
+    ArtifactKind, BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NEEDS_REVIEW_TAG,
+    NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
+    RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats, TaskCheckOutcome, TaskDraft,
+    TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis, WorkStatus, WorktreeCommandKind,
+    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -71,12 +71,16 @@ use uuid::Uuid;
 use crate::availability::{AssumeBrowser, BrowserCheck, DriverCheck, RegistryCheck};
 use crate::blocked::blocked_reply;
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
+use crate::caveat_report;
+use crate::caveats;
 use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
 use crate::config::{CommandList, RunConfig, configured_driver};
 use crate::context::{PromptContext, resolve_context};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
+use crate::gate::GateLog;
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{self, Lines, PlanOutput};
+use crate::pr_body::{self, BodyTask};
 use crate::prompt::{
     PromptInput, build_prompt, commit_fix_prompt, final_fix_prompt, tail, validation_fix_prompt,
 };
@@ -393,6 +397,8 @@ struct Ctx<'a> {
     /// The share of cores last announced in the plan output (0: none), so a line is written only
     /// when it changes.
     announced_share: AtomicUsize,
+    /// What the run's checks found, saved on the run as it goes and at settle (OT plan 01a26736).
+    gate: GateLog,
 }
 
 /// The agent sessions of one attempt. Dropped with the attempt, it has the driver remove what it
@@ -516,16 +522,67 @@ fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
+/// The conventional-commit type a task or plan category maps to; `None` when it maps to none.
+fn category_type(category: &str) -> Option<&'static str> {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "implementation" | "feature" | "feat" => Some("feat"),
+        "fix" | "bug" | "bugfix" => Some("fix"),
+        "documentation" | "docs" => Some("docs"),
+        "test" | "testing" | "tests" => Some("test"),
+        "refactor" | "refactoring" => Some("refactor"),
+        "chore" => Some("chore"),
+        _ => None,
+    }
+}
+
 /// The conventional-commit type for a task category.
 fn commit_type(category: Option<&str>) -> &'static str {
-    match category.map(str::to_ascii_lowercase).as_deref() {
-        Some("implementation" | "feature" | "feat") => "feat",
-        Some("fix" | "bug" | "bugfix") => "fix",
-        Some("documentation" | "docs") => "docs",
-        Some("test" | "testing" | "tests") => "test",
-        Some("refactor" | "refactoring") => "refactor",
-        _ => "chore",
+    category.and_then(category_type).unwrap_or("chore")
+}
+
+/// The type of a run's squash commit and pull request title (OT plan 01a26736): the plan's
+/// category when it maps to one, otherwise the roll-up of the task commits' types (`feat`, then
+/// `fix`, then the first found, else `chore`). Never the text generator's.
+fn run_type<'a>(plan: &Plan, commits: &'a [worktree::Commit]) -> &'a str {
+    if let Some(kind) = category_type(&plan.category) {
+        return kind;
     }
+    let kinds: Vec<&str> = commits
+        .iter()
+        .filter(|c| c.subject.contains(':'))
+        .map(|c| header_type(&c.subject))
+        .collect();
+    ["feat", "fix"]
+        .into_iter()
+        .find(|k| kinds.contains(k))
+        .or_else(|| kinds.first().copied())
+        .unwrap_or("chore")
+}
+
+/// The subject of a conventional `header` (`feat(x): add y` is `add y`); the whole line when it
+/// has no type.
+fn header_subject(header: &str) -> &str {
+    let line = header.lines().next().unwrap_or_default().trim();
+    match line.split_once(':') {
+        Some((kind, subject)) if !kind.trim().is_empty() && !kind.contains(' ') => subject.trim(),
+        _ => line,
+    }
+}
+
+/// The conventional-commit type of `header` (`feat(loop)!: …` is `feat`); `chore` when it has
+/// none.
+fn header_type(header: &str) -> &str {
+    header
+        .split_once(':')
+        .map(|(kind, _)| {
+            kind.split('(')
+                .next()
+                .unwrap_or(kind)
+                .trim_end_matches('!')
+                .trim()
+        })
+        .filter(|kind| !kind.is_empty() && !kind.contains(' '))
+        .unwrap_or("chore")
 }
 
 /// `<kind>: <subject>`: the subject's first line, first letter lower-cased, no trailing period,
@@ -574,17 +631,7 @@ fn review_message(plan: &Plan, task: &Task, round: TaskReviewId) -> String {
 /// The squash commit's message: a header for the plan, the task commits' subjects, and every
 /// footer they carried.
 fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
-    let kinds: Vec<&str> = commits
-        .iter()
-        .filter_map(|c| c.subject.split_once(':').map(|(kind, _)| kind.trim()))
-        .map(|kind| kind.split('(').next().unwrap_or(kind).trim_end_matches('!'))
-        .collect();
-    let kind = ["feat", "fix"]
-        .into_iter()
-        .find(|k| kinds.contains(k))
-        .or_else(|| kinds.first().copied())
-        .unwrap_or("chore");
-    let mut message = header(kind, &plan.title);
+    let mut message = header(run_type(plan, commits), &plan.title);
     message.push_str("\n\n");
     for commit in commits {
         message.push_str(&format!("- {}\n", commit.subject));
@@ -1015,6 +1062,7 @@ impl Inner {
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
             .await?;
         let session_folders = SessionFolders::new(Arc::clone(&driver));
+        let run_gate = run.gate.clone();
         let mut ctx = Ctx {
             run,
             plan,
@@ -1035,6 +1083,7 @@ impl Inner {
             sessions: HashMap::new(),
             session_folders,
             announced_share: AtomicUsize::new(0),
+            gate: GateLog::new(run_gate),
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
         // reused worktree may have lost its setup or hold a stale one, and a command that is
@@ -1289,6 +1338,25 @@ impl Inner {
             .await
     }
 
+    /// Save the run's gate record as it is now.
+    async fn save_gate(&self, ctx: &Ctx<'_>) -> Result<(), StoreError> {
+        self.store
+            .set_run_gate(ctx.run.id, &ctx.gate.snapshot())
+            .await
+    }
+
+    /// Record how a task's validation ended, and save the record so a later attempt keeps it.
+    async fn record_task_check(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        outcome: TaskCheckOutcome,
+        commands: Vec<String>,
+    ) -> Result<(), StoreError> {
+        ctx.gate.task(task.id, &task.title, outcome, commands);
+        self.save_gate(ctx).await
+    }
+
     /// [`Self::settle`] without touching the plan's status.
     async fn settle_run_only(
         &self,
@@ -1299,6 +1367,8 @@ impl Inner {
         reason: &str,
     ) -> Result<(), StoreError> {
         ctx.out.line(None, &ctx.timings.summary_line()).await;
+        ctx.gate.set_head(head_sha);
+        self.save_gate(ctx).await?;
         let reason = (!reason.is_empty()).then_some(reason);
         let (pr_number, pr_url) = pr.map_or((None, None), |(number, url)| (Some(number), url));
         self.store
@@ -1952,31 +2022,45 @@ impl Inner {
                 &TextContext::new(plan.title.clone()).with_details(details),
             )
             .await?;
+        // The type is the runner's (`run_type`); only the generated subject is kept.
+        let mut lines = text.trim_start().lines();
+        let subject = header_subject(lines.next()?);
+        if subject.is_empty() {
+            return None;
+        }
         // A generated footer would be wrong; only the commits' own are kept.
-        let body: Vec<&str> = text
-            .lines()
+        let body: Vec<&str> = lines
             .filter(|line| !line.starts_with("Plan-Id:") && !line.starts_with("Task-Id:"))
             .collect();
-        Some(wrap_body(&format!(
-            "{}\n{}",
-            body.join("\n").trim_end(),
-            squash_footers(plan, commits)
-        )))
+        let header = header(run_type(plan, commits), subject);
+        let body = body.join("\n");
+        let footers = squash_footers(plan, commits);
+        Some(wrap_body(&match body.trim() {
+            "" => format!("{header}\n{footers}"),
+            body => format!("{header}\n\n{body}\n{footers}"),
+        }))
     }
 
-    /// The pull request's title and body from the text generator; `None` when nothing usable
-    /// was generated. `testing` says how the final gate went, when it ran.
+    /// The pull request's title subject and `## Summary` from the text generator; `None` when
+    /// nothing usable was generated. Its input is the plan's title, the subjects of the task
+    /// commits in the squash and `diff_stat`, never the plan's description: the description says
+    /// what was asked for, which a summary of what landed must not repeat as done (OT plan
+    /// 01a26736). The type and every factual section are the runner's.
     async fn generated_pull_request(
         &self,
         plan: &Plan,
-        message: &str,
-        testing: Option<&str>,
+        commits: &[worktree::Commit],
+        diff_stat: &str,
     ) -> Option<(String, String)> {
-        let mut landed = format!("The squashed commit:\n{}", message.trim_end());
-        if let Some(testing) = testing {
-            landed.push_str(&format!("\n\nHow it was tested:\n{testing}"));
+        let mut details = String::from("The task commits in the squash:\n");
+        for commit in commits {
+            details.push_str(&format!("- {}\n", commit.subject.trim()));
         }
-        let details = finished_work(plan, landed);
+        if !diff_stat.trim().is_empty() {
+            details.push_str(&format!(
+                "\nChanged files (git diff --stat):\n{diff_stat}\n"
+            ));
+        }
         let text = self
             .config
             .textgen
@@ -1986,7 +2070,9 @@ impl Inner {
             )
             .await?;
         let pr = PullRequestText::split(&text);
-        (!pr.title.is_empty()).then_some((pr.title, pr.body))
+        let subject = pr.title.split_once(": ").map(|(_, s)| s.trim())?;
+        let summary = pr_body::generated_summary(&pr.body)?;
+        (!subject.is_empty()).then(|| (subject.to_owned(), summary))
     }
 
     /// The MCP servers the run's repository gets (OT plan c95247a4): the global set, plus what
@@ -2348,13 +2434,25 @@ impl Inner {
             Some(round) => review_message(&ctx.plan, task, round.id),
             None => task_message(&ctx.plan, task),
         };
+        let mut reported: Option<TaskCaveats> = None;
         let (summary, agent_session, committed) = loop {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
             }
             self.uncommit(ctx, task.id, &start).await?;
             match &turn.outcome {
-                Outcome::Success => {}
+                Outcome::Success => {
+                    // A task's own turn and its fix turns end with the caveat headings; an answer
+                    // to review comments does not, and leaves what the task's turn reported.
+                    if round.is_none()
+                        && let Some(reply) = turn.result.as_deref()
+                    {
+                        let reply = summary::relativize(reply, &ctx.ws.path);
+                        let latest = caveats::merged(caveats::caveats(&reply), reported.take());
+                        self.store.set_task_caveats(task.id, Some(&latest)).await?;
+                        reported = Some(latest);
+                    }
+                }
                 Outcome::Error { message } => {
                     let reason = format!("the agent failed: {}", message.trim());
                     return self.block(ctx, task, session.id, &reason).await;
@@ -2386,6 +2484,7 @@ impl Inner {
                 }));
             }
             let skip = last_task && self.skips_validation(ctx).await?;
+            let mut checked = Vec::new();
             let reason = if skip {
                 if !validation_skipped {
                     validation_skipped = true;
@@ -2403,6 +2502,7 @@ impl Inner {
                     Ok(list) => list,
                     Err(reason) => return self.block(ctx, task, session.id, &reason).await,
                 };
+                checked.clone_from(&validation.commands);
                 match self.validate(ctx, &validation, task.id, &start).await? {
                     ListEnd::Passed => None,
                     ListEnd::Failed(reason) => Some(reason),
@@ -2411,6 +2511,8 @@ impl Inner {
             };
             if let Some(reason) = reason {
                 if validation_fix_used {
+                    self.record_task_check(ctx, task, TaskCheckOutcome::Failed, checked)
+                        .await?;
                     return self.block(ctx, task, session.id, &reason).await;
                 }
                 validation_fix_used = true;
@@ -2426,6 +2528,14 @@ impl Inner {
                     .await?;
                 continue;
             }
+            let outcome = if skip {
+                TaskCheckOutcome::Skipped
+            } else if validation_fix_used {
+                TaskCheckOutcome::PassedAfterFix
+            } else {
+                TaskCheckOutcome::Passed
+            };
+            self.record_task_check(ctx, task, outcome, checked).await?;
             match ctx.ws.commit(git, &message, cancel).await? {
                 Committed::Sha(sha) => {
                     self.record_commit(ctx, &ctx.ws, task.id, &sha).await?;
@@ -2465,6 +2575,22 @@ impl Inner {
                 }
             }
         };
+
+        // A task whose requirements ask for a screenshot and that recorded none is listed as not
+        // verified; it still completes, and the pull request says so.
+        if round.is_none() && task.needs_screenshot() {
+            let artifacts = self.store.list_task_artifacts(task.id).await?;
+            if let Some(caveats) = caveats::screenshot_caveat(task, &artifacts, reported.as_ref()) {
+                self.store.set_task_caveats(task.id, Some(&caveats)).await?;
+                ctx.out
+                    .line(
+                        Some(task.id),
+                        "[loop] the task needs a screenshot and recorded none; listed as not \
+                         verified",
+                    )
+                    .await;
+            }
+        }
 
         self.store.end_session(session.id).await?;
         if let Some(id) = &agent_session {
@@ -3107,7 +3233,10 @@ impl Inner {
         start: Option<&str>,
     ) -> Result<ListEnd, Stop> {
         let (label, what) = stage.names();
-        for command in &list.commands {
+        if stage == Stage::Final {
+            ctx.gate.final_begin(&list.commands);
+        }
+        for (index, command) in list.commands.iter().enumerate() {
             let command = substitute(command, start);
             ctx.out.line(task_id, &format!("[{label}] {command}")).await;
             let mut extra = self.run_env(ctx, task_id).await;
@@ -3147,7 +3276,14 @@ impl Inner {
             let took = started.elapsed();
             ctx.timings.add_stage(stage, took);
             let took = timing::format(took);
-            let Some((code, text)) = failure else {
+            if stage == Stage::Final {
+                let (passed, printed) = match &failure {
+                    Ok(printed) => (true, printed),
+                    Err((_, printed)) => (false, printed),
+                };
+                ctx.gate.final_command(index, passed, printed);
+            }
+            let Err((code, text)) = failure else {
                 ctx.out
                     .line(task_id, &format!("[{label}] {command}: passed in {took}"))
                     .await;
@@ -3359,9 +3495,13 @@ impl Inner {
         };
         let reason = match found {
             Ok(None) => {
+                // Tasks the run checked can report caveats even when nothing changed.
+                let tasks = self.body_tasks(ctx, &[]).await?;
+                self.write_caveats(ctx, &tasks).await;
                 self.complete_plan(ctx).await?;
                 self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
                     .await?;
+                self.flag_trust(ctx, &tasks).await;
                 return Ok(());
             }
             Ok(Some(unshipped)) => unshipped_reason(&unshipped),
@@ -3372,6 +3512,117 @@ impl Inner {
         self.settle(ctx, RunStatus::Failed, None, None, &reason)
             .await?;
         Ok(())
+    }
+
+    /// The pull request's title and body (OT plan 01a26736). The title's type is the landed
+    /// squash commit's; the text generator writes only its subject and the `## Summary`, and
+    /// with it off or its text refused, the title is the squash commit's header and the Summary
+    /// is the plan's summary then its task titles. Testing, Not verified and Decided without you
+    /// are written from the gate record and the tasks' caveats either way.
+    async fn pull_request_text(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        commits: &[worktree::Commit],
+        tasks: &[BodyTask],
+        message: &str,
+        head: &str,
+    ) -> Result<(String, String), StoreError> {
+        let diff_stat = match ws.diff_stat(&self.git, ctx.cancel).await {
+            Ok(stat) => stat,
+            Err(err) => {
+                tracing::info!(run_id = %ctx.run.id, %err, "could not read the branch's diff stat");
+                String::new()
+            }
+        };
+        // The title's type is the runner's, the same as the squash commit's (OT plan 01a26736).
+        let kind = run_type(&ctx.plan, commits);
+        let (title, summary) = match self
+            .generated_pull_request(&ctx.plan, commits, &diff_stat)
+            .await
+        {
+            Some((subject, summary)) => (header(kind, &subject), summary),
+            None => (
+                header(kind, header_subject(message)),
+                pr_body::fallback_summary(&ctx.plan, tasks),
+            ),
+        };
+        let body = pr_body::body(&summary, &ctx.gate.snapshot(), head, tasks);
+        Ok((title, body))
+    }
+
+    /// Write the plan-output block listing what `tasks` did not verify and decided without the
+    /// user (OT plan 01a26736). It never changes how the run settles: a plan with unverified
+    /// items still completes, and the draft pull request is where they are reviewed.
+    async fn write_caveats(&self, ctx: &Ctx<'_>, tasks: &[BodyTask]) {
+        if let Some(block) = caveat_report::block(tasks) {
+            ctx.out.line(None, &block).await;
+        }
+    }
+
+    /// After the run settled: when `tasks` made trust calls (decisions marked `[trust]`), tag the
+    /// plan `needs-review` and record the `needsReview` feed event that notifies, naming the plan
+    /// and each item. A failure is logged; the run is already settled.
+    async fn flag_trust(&self, ctx: &Ctx<'_>, tasks: &[BodyTask]) {
+        let items = caveat_report::trust_items(tasks);
+        if items.is_empty() {
+            return;
+        }
+        match self
+            .store
+            .flag_needs_review(ctx.plan.id, ctx.run.id, &items)
+            .await
+        {
+            Ok(()) => {
+                ctx.out
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] {} trust decision(s) to review: the plan is tagged {NEEDS_REVIEW_TAG}",
+                            items.len()
+                        ),
+                    )
+                    .await;
+            }
+            Err(err) => {
+                tracing::warn!(run_id = %ctx.run.id, %err, "could not flag the plan's trust decisions");
+            }
+        }
+    }
+
+    /// The tasks the pull request ships, in the plan's order: those whose commits are in the
+    /// squash, and those the run checked (a task can be checked without changing anything).
+    async fn body_tasks(
+        &self,
+        ctx: &Ctx<'_>,
+        commits: &[worktree::Commit],
+    ) -> Result<Vec<BodyTask>, StoreError> {
+        let mut shipped: Vec<TaskId> = commits
+            .iter()
+            .flat_map(|commit| parse_commit_footers(&commit.message).task_ids)
+            .collect();
+        shipped.extend(ctx.gate.snapshot().tasks.iter().map(|check| check.task_id));
+        let artifacts = self.store.list_artifacts(ctx.plan.id).await?;
+        let tasks = self.store.list_tasks(ctx.plan.id).await?;
+        Ok(tasks
+            .into_iter()
+            .filter(|task| shipped.contains(&task.id))
+            .map(|task| {
+                let screenshots = artifacts
+                    .iter()
+                    .filter(|a| a.kind == ArtifactKind::Screenshot && a.task_id == Some(task.id))
+                    .filter_map(|a| a.path.as_deref())
+                    .filter_map(|path| Path::new(path).file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .collect();
+                BodyTask {
+                    id: task.id,
+                    title: task.title,
+                    caveats: task.caveats,
+                    screenshots,
+                }
+            })
+            .collect())
     }
 
     /// [`Self::finish`] a run whose agent reported `block`; the plan is already `BLOCKED`.
@@ -3460,11 +3711,12 @@ impl Inner {
         // A red final check does not undo the squash: the work is on the branch, a BLOCKED task
         // says what failed, and the pull request opens as a draft for a person to look at.
         let mut final_failure = None;
-        // What the final gate ran and how it ended, for the pull request's text.
-        let mut testing = None;
         // The tasks may have changed the file since the run started: read it again.
         match self.current_list(ctx, LoopListKind::Final).await? {
-            Err(reason) => final_failure = Some(reason),
+            Err(reason) => {
+                ctx.gate.final_error(&reason);
+                final_failure = Some(reason);
+            }
             Ok(list) if !list.commands.is_empty() => {
                 ctx.out
                     .line(None, "[loop] final gate: validating the squashed head")
@@ -3492,15 +3744,7 @@ impl Inner {
                         return Ok(());
                     }
                 }
-                testing = Some(format!(
-                    "The final checks {} on the squashed commit:\n{}",
-                    if final_failure.is_some() {
-                        "failed"
-                    } else {
-                        "passed"
-                    },
-                    list.commands.join("\n")
-                ));
+                ctx.gate.final_end(final_failure.is_none());
             }
             Ok(_) => {}
         }
@@ -3508,20 +3752,11 @@ impl Inner {
             Some(failure) => Some(self.block_on_final(ctx, failure).await?),
             None => None,
         };
-        let (title, body) = match self
-            .generated_pull_request(&ctx.plan, &message, testing.as_deref())
-            .await
-        {
-            Some(generated) => generated,
-            None => (
-                message.lines().next().unwrap_or_default().to_owned(),
-                message
-                    .split_once("\n\n")
-                    .map_or("", |(_, rest)| rest)
-                    .trim()
-                    .to_owned(),
-            ),
-        };
+        let tasks = self.body_tasks(ctx, &commits).await?;
+        self.write_caveats(ctx, &tasks).await;
+        let (title, body) = self
+            .pull_request_text(ctx, ws, &commits, &tasks, &message, &head)
+            .await?;
         let body = match reported {
             Some(block) => format!("{}\n\n{body}", block.notice(&ws.path)),
             None => body,
@@ -3534,10 +3769,9 @@ impl Inner {
             remote: resolved.remote.clone(),
             branch: ws.branch.clone(),
             base: branch_name_of(&ws.base, &resolved.remote).to_owned(),
-            draft: resolved.draft
-                || ctx.overrides.draft
-                || red_gate.is_some()
-                || reported.is_some(),
+            // Every loop pull request is a draft, whatever `sourceControl.draft` says: that
+            // setting is for pull requests a person opens from the app (OT plan 01a26736).
+            draft: true,
             head_sha: head.clone(),
             title,
             body,
@@ -3593,6 +3827,7 @@ impl Inner {
                     &reason,
                 )
                 .await?;
+                self.flag_trust(ctx, &tasks).await;
                 Ok(())
             }
             Err(ForgeError::Cancelled) => Err(Stop::LeaseLost),
@@ -3600,6 +3835,7 @@ impl Inner {
                 let reason = format!("could not open the pull request: {why}");
                 self.settle(ctx, RunStatus::Failed, Some(&head), None, &failed(reason))
                     .await?;
+                self.flag_trust(ctx, &tasks).await;
                 Ok(())
             }
         }
@@ -3639,6 +3875,7 @@ impl Inner {
                     ),
                 )
                 .await;
+            ctx.gate.final_fix_turn();
             let start = ws.head(&self.git, ctx.cancel).await?;
             let session = fixer
                 .session_id
@@ -3936,15 +4173,15 @@ fn substitute(command: &str, start: Option<&str>) -> String {
     }
 }
 
-/// Run one command through `sh -c` in `dir` with exactly `env`. `None` when it exits zero;
-/// otherwise its exit code (`None` on a signal or a spawn failure, 124 on a timeout) and the
-/// text to show.
+/// Run one command through `sh -c` in `dir` with exactly `env`. What it printed when it exits
+/// zero; otherwise its exit code (`None` on a signal or a spawn failure, 124 on a timeout) and
+/// the text to show.
 async fn run_command(
     command: &str,
     timeout: Duration,
     dir: &Path,
     env: Vec<(OsString, OsString)>,
-) -> Option<(Option<i32>, String)> {
+) -> Result<String, (Option<i32>, String)> {
     let mut child = Command::new("/bin/sh");
     child
         .env_clear()
@@ -3955,17 +4192,20 @@ async fn run_command(
         .stdin(Stdio::null())
         .kill_on_drop(true);
     match tokio::time::timeout(timeout, child.output()).await {
-        Err(_) => Some((Some(TIMEOUT_EXIT), format!("timed out after {timeout:?}"))),
-        Ok(Err(err)) => Some((None, format!("could not run it: {err}"))),
-        Ok(Ok(output)) if output.status.success() => None,
-        Ok(Ok(output)) => Some((
-            output.status.code(),
-            format!(
+        Err(_) => Err((Some(TIMEOUT_EXIT), format!("timed out after {timeout:?}"))),
+        Ok(Err(err)) => Err((None, format!("could not run it: {err}"))),
+        Ok(Ok(output)) => {
+            let printed = format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
-            ),
-        )),
+            );
+            if output.status.success() {
+                Ok(printed)
+            } else {
+                Err((output.status.code(), printed))
+            }
+        }
     }
 }
 
@@ -4191,7 +4431,7 @@ mod tests {
     async fn a_command_that_outlives_its_timeout_fails_with_exit_124() {
         let dir = std::env::temp_dir();
         let slow = run_command("sleep 5", Duration::from_millis(100), &dir, Vec::new()).await;
-        assert_eq!(slow.map(|(code, _)| code), Some(Some(124)));
+        assert_eq!(slow.map_err(|(code, _)| code), Err(Some(124)));
         let red = run_command(
             "echo out; exit 3",
             Duration::from_secs(30),
@@ -4199,10 +4439,10 @@ mod tests {
             Vec::new(),
         )
         .await;
-        assert_eq!(red, Some((Some(3), "out\n".to_owned())));
+        assert_eq!(red, Err((Some(3), "out\n".to_owned())));
         assert_eq!(
-            run_command("true", Duration::from_secs(30), &dir, Vec::new()).await,
-            None
+            run_command("echo green", Duration::from_secs(30), &dir, Vec::new()).await,
+            Ok("green\n".to_owned())
         );
     }
 
@@ -4256,6 +4496,7 @@ mod tests {
             parent_task_id: None,
             skill_slug: None,
             review: None,
+            caveats: None,
         };
         let round = TaskReviewId::new_v7();
         let subject = |plan: &Plan, task: &Task| {
@@ -4400,6 +4641,47 @@ mod tests {
         assert_eq!(header("fix", &"x".repeat(300)).chars().count(), MAX_HEADER);
         assert_eq!(commit_type(Some("Implementation")), "feat");
         assert_eq!(commit_type(None), "chore");
+    }
+
+    fn commit(subject: &str) -> worktree::Commit {
+        worktree::Commit {
+            sha: String::new(),
+            subject: subject.to_owned(),
+            message: format!("{subject}\n"),
+        }
+    }
+
+    /// The run's type is the plan's category when it maps to one, else the task commits' roll-up
+    /// (OT plan 01a26736: PR 188 was titled `chore:` for a feature).
+    #[test]
+    fn the_run_type_is_the_plan_category_then_the_commits_roll_up() {
+        let mut plan = squash_plan();
+        let chores = [commit("chore: one"), commit("chore(app): two")];
+        plan.category = "Feature".to_owned();
+        assert_eq!(run_type(&plan, &chores), "feat");
+        assert!(squash_message(&plan, &chores).starts_with("feat: make the gate's"));
+        plan.category = "bug".to_owned();
+        assert_eq!(run_type(&plan, &chores), "fix");
+
+        plan.category = "c".to_owned();
+        assert_eq!(run_type(&plan, &chores), "chore");
+        let mixed = [commit("docs: a"), commit("fix: b"), commit("feat(x)!: c")];
+        assert_eq!(run_type(&plan, &mixed), "feat");
+        assert_eq!(run_type(&plan, &mixed[..2]), "fix");
+        assert_eq!(
+            run_type(&plan, &[commit("docs: a"), commit("test: b")]),
+            "docs"
+        );
+        assert_eq!(run_type(&plan, &[commit("no type here")]), "chore");
+        assert_eq!(run_type(&plan, &[]), "chore");
+    }
+
+    #[test]
+    fn a_header_subject_drops_any_type_and_scope() {
+        assert_eq!(header_subject("chore(app)!: route it\n\nbody"), "route it");
+        assert_eq!(header_subject("feat: x"), "x");
+        assert_eq!(header_subject("Route every request"), "Route every request");
+        assert_eq!(header_subject("Note the time: noon"), "Note the time: noon");
     }
 
     #[test]

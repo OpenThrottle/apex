@@ -45,7 +45,7 @@ mod visual;
 mod wake;
 
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
-pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES};
+pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
 pub use browser::{
     BROWSER_GRANT_ENV, BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened,
     BrowserStatus,
@@ -56,8 +56,8 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat, ChatAccess,
-    ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
+    ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
     ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
     ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
@@ -1437,6 +1437,11 @@ pub trait OtApi {
     /// optionally one of its tasks. Idempotent on (kind, repository, sha or number): recording
     /// the same artifact again adds nothing. The manual fallback for what a run's settle and the
     /// footer harvest record on their own.
+    ///
+    /// A `screenshot` (plan 01a26736) takes `path`, an absolute path to a PNG, JPEG, GIF or WebP
+    /// image of at most 10 MiB, and needs `task_id` and a running (unsettled) run of the plan.
+    /// otd copies the file to `<data dir>/runs/<run-id>/<task-id>-<file name>`, since the run's
+    /// worktree is deleted when its pull request opens, and records that copy's path.
     #[method(name = "ledger.recordArtifact", param_kind = map)]
     async fn ledger_record_artifact(
         &self,
@@ -1446,7 +1451,13 @@ pub trait OtApi {
         repository_id: RepositoryId,
         sha: Option<String>,
         pr_number: Option<i64>,
+        path: Option<String>,
     ) -> RpcResult<WorkArtifact>;
+
+    /// A `screenshot` artifact's image, for showing it on its task. `NOT_FOUND` when there is no
+    /// such screenshot or its file is gone.
+    #[method(name = "ledger.screenshot", param_kind = map)]
+    async fn ledger_screenshot(&self, artifact_id: ArtifactId) -> RpcResult<ScreenshotData>;
 
     /// A plan's artifacts, oldest first; an artifact with several subjects appears once for each.
     #[method(name = "ledger.list", param_kind = map)]

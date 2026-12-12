@@ -149,8 +149,8 @@ pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
 pub use patch::Patch;
 pub use plan::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch, PlanSort,
-    PlanTag, TagDimension, TagError, TagSource, check_tag,
+    NEEDS_REVIEW_TAG, NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch,
+    PlanSort, PlanTag, TagDimension, TagError, TagSource, check_tag,
 };
 pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{
@@ -184,7 +184,10 @@ pub use repository::{
     AddedFolder, Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository,
     RepositoryPatch, ResolvedCheckout, normalize_path, normalize_remote_url,
 };
-pub use run::{PlanRun, RunMcpServer, RunSkill, RunStatus};
+pub use run::{
+    CommandOutcome, FinalGate, GateCommand, GateRecord, GateScope, PlanRun, RunMcpServer, RunSkill,
+    RunStatus, TaskCheck, TaskCheckOutcome,
+};
 pub use schedule::{
     ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
     MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
@@ -210,7 +213,10 @@ pub use skill_usage::{
     SkillUsageWindow, outcome_command,
 };
 pub use status::{StatusParseError, WorkStatus};
-pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
+pub use task::{
+    Decision, NewTask, Reported, Requirement, SCREENSHOT_REQUIREMENT, Task, TaskCaveats, TaskDraft,
+    TaskPatch, requirement_text,
+};
 pub use task_review::{
     MAX_TASK_REVIEW_COMMENT_BYTES, NewTaskReviewComment, OpenTaskReview, ReviewSide,
     TaskReviewComment, TaskReviewRound, TaskReviewState, comment_block, review_message,

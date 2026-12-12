@@ -7,9 +7,11 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     ChangesInput, Intent, PanelNoticeView, TaskChangesInput, TaskChangesView, TaskDetailView,
-    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskTab, Tone,
+    TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView, TaskScreenshotView, TaskTab,
+    Tone,
 };
 
+use crate::attachment::image_url;
 use crate::changes::{DraftActions, TaskReview};
 use crate::common::{Banner, Dot, Progress, Wide, date_time, send, tone};
 use crate::dock::Dock;
@@ -177,7 +179,10 @@ fn Panel(plan_id: String, panel: TaskPanelView) -> Element {
                     ChangesTab { changes: panel.changes.clone() }
                 },
                 TaskTab::Summary => rsx! {
-                    SummaryTab { summary: panel.summary.clone() }
+                    SummaryTab {
+                        summary: panel.summary.clone(),
+                        screenshots: panel.screenshots.clone(),
+                    }
                 },
                 TaskTab::Messages => rsx! {
                     MessagesTab { messages: panel.messages.clone() }
@@ -368,13 +373,50 @@ fn Notice(notice: PanelNoticeView) -> Element {
 }
 
 #[component]
-fn SummaryTab(summary: Option<String>) -> Element {
-    match summary {
-        Some(text) => rsx! {
-            p { class: "para pre task-summary", "{text}" }
+fn SummaryTab(summary: Option<String>, screenshots: Vec<TaskScreenshotView>) -> Element {
+    rsx! {
+        match summary {
+            Some(text) => rsx! {
+                p { class: "para pre task-summary", "{text}" }
+            },
+            None => rsx! {
+                div { class: "task-panel-empty", "No summary yet. The agent writes one when it finishes the task." }
+            },
+        }
+        if !screenshots.is_empty() {
+            section { class: "task-screenshots", aria_label: "Screenshots",
+                h3 { class: "task-screenshots-title", "Screenshots" }
+                ul { class: "task-screenshot-list",
+                    for shot in screenshots {
+                        li { key: "{shot.image_key}", class: "task-screenshot", title: "{shot.path}",
+                            ScreenshotImage { shot: shot.clone() }
+                            div { class: "task-screenshot-caption",
+                                span { class: "task-screenshot-name", "{shot.name}" }
+                                span { class: "task-screenshot-time", "{date_time(shot.recorded_at_ms)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A screenshot from app-core's image cache; a blank frame until it arrives, and a note when its
+/// file could not be read.
+#[component]
+fn ScreenshotImage(shot: TaskScreenshotView) -> Element {
+    if shot.failed {
+        return rsx! {
+            div { class: "task-screenshot-missing", "The file is no longer there." }
+        };
+    }
+    match image_url(&shot.image_key).filter(|_| shot.loaded) {
+        Some(src) => rsx! {
+            img { class: "task-screenshot-image", src, alt: "Screenshot {shot.name}" }
         },
         None => rsx! {
-            div { class: "task-panel-empty", "No summary yet. The agent writes one when it finishes the task." }
+            div { class: "task-screenshot-image placeholder", aria_hidden: "true" }
         },
     }
 }

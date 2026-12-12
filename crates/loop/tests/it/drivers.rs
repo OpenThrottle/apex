@@ -18,13 +18,14 @@ use ot_loop::{
     StartOptions,
 };
 
-use ot_store::Store;
+use ot_api::{FeedItem, FeedKind};
 use ot_store::domain::{
-    AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, NewCheckout,
-    NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, Patch, PlanId,
-    PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason, WorkSession,
-    WorkStatus, WorktreeSettingsPatch,
+    AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, NEEDS_REVIEW_TAG,
+    NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask,
+    Patch, PlanId, PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason,
+    WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
+use ot_store::{FeedFilter, Store};
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -330,6 +331,16 @@ impl Fixture {
         category: &str,
         run_config: Option<serde_json::Value>,
     ) -> anyhow::Result<PlanId> {
+        self.plan_in("c", category, run_config).await
+    }
+
+    /// [`Self::plan`] with the plan's own category.
+    pub(crate) async fn plan_in(
+        &self,
+        plan_category: &str,
+        category: &str,
+        run_config: Option<serde_json::Value>,
+    ) -> anyhow::Result<PlanId> {
         let repository = self
             .store
             .list_repositories(false)
@@ -342,7 +353,7 @@ impl Fixture {
             .create_plan(NewPlan {
                 title: "Route".to_owned(),
                 author: "a".to_owned(),
-                category: "c".to_owned(),
+                category: plan_category.to_owned(),
                 repository_id: Some(repository.id.to_string()),
                 run_config,
                 ..NewPlan::default()
@@ -789,12 +800,15 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
         if generate {
             assert_eq!(branch, format!("ot/route-requests-{id8}"));
             assert!(
-                message.starts_with("chore(app): route every request\n\nAdds the routes."),
+                message.starts_with("chore: route every request\n\nAdds the routes."),
                 "{message}"
             );
-            assert_eq!(pr.request.title, "chore(app): route every request");
+            // The type is the runner's, the subject the generator's.
+            assert_eq!(pr.request.title, "chore: route every request");
             assert!(
-                pr.request.body.starts_with("## Summary\n\nRoutes."),
+                pr.request
+                    .body
+                    .starts_with("## Summary\n\nRoutes.\n\n## Testing\n\n"),
                 "{}",
                 pr.request.body
             );
@@ -802,8 +816,113 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
             assert_eq!(branch, format!("ot/route-{id8}"));
             assert!(message.starts_with("chore: route\n"), "{message}");
             assert_eq!(pr.request.title, "chore: route");
+            // The plan's summary field is empty: the Summary is its task titles.
+            assert!(
+                pr.request
+                    .body
+                    .starts_with("## Summary\n\n- Do it\n\n## Testing\n\n"),
+                "{}",
+                pr.request.body
+            );
+        }
+        // The factual sections are the runner's, generator or not.
+        for section in [
+            "\n\n## Testing\n\nEach task's check:\n\n- Do it: ",
+            "\n\n## Not verified\n\n",
+            "\n\n## Decided without you\n\n",
+        ] {
+            assert!(
+                pr.request.body.contains(section),
+                "{section}: {}",
+                pr.request.body
+            );
         }
         assert!(pr.request.body.contains("Opened by the OT Loop"));
+    }
+    Ok(())
+}
+
+/// The pull request's title and the squash commit take the runner's type, never the generator's
+/// (OT plan 01a26736: PR 188 was titled `chore:` for a feature and was not a draft), and every
+/// loop pull request is a draft, even with `sourceControl.draft` off.
+#[tokio::test]
+async fn the_runner_picks_the_title_type_and_every_loop_pull_request_is_a_draft()
+-> anyhow::Result<()> {
+    // (plan category, task category, generate, the type expected)
+    for (plan_category, task_category, generate, kind) in [
+        ("feature", "chore", true, "feat"),
+        ("feature", "chore", false, "feat"),
+        ("c", "implementation", true, "feat"),
+        ("c", "implementation", false, "feat"),
+        ("bug", "docs", true, "fix"),
+    ] {
+        let case = format!("{plan_category}/{task_category}/{generate}");
+        let fx = Fixture::new().await?;
+        fx.store
+            .set_setting(
+                SettingsScope::Global,
+                SettingKey::SourceControlDraft,
+                &json!(false),
+            )
+            .await?;
+        let plan = fx.plan_in(plan_category, task_category, None).await?;
+        let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("codex".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+        let fake = if generate {
+            // The generator names another type for both; the runner's wins.
+            FakeGenerator::new([
+                Ok("route-requests".to_owned()),
+                Ok("chore(app): route every request\n\nAdds the routes.".to_owned()),
+                Ok("refactor: route every request\n\n## Summary\n\nRoutes.".to_owned()),
+            ])
+        } else {
+            FakeGenerator::new([])
+        };
+        let forge = Arc::new(FakeForge::new(None));
+        let config = RunnerConfig {
+            textgen: TextGen::new(Arc::new(fake)),
+            ..RunnerConfig::new(fx.worktrees())
+        };
+        let runner = PlanRunner::new(
+            fx.store.clone(),
+            config,
+            Drivers::default().with("codex", Fake::new("codex", None)),
+            Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge.clone())),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )));
+        runner
+            .handle(lease.job, CancellationToken::new())
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        let run = fx.store.get_run(run.id).await?.context("run gone")?;
+        assert_eq!(run.status, RunStatus::Completed, "{case}: {run:?}");
+        let opened = forge.opened();
+        let [pr] = opened.as_slice() else {
+            anyhow::bail!("{case}: expected one pull request: {opened:?}");
+        };
+        assert!(pr.request.draft, "{case}: not a draft");
+        let subject = if generate {
+            "route every request"
+        } else {
+            "route"
+        };
+        assert_eq!(pr.request.title, format!("{kind}: {subject}"), "{case}");
+        let out = Command::new("git")
+            .args(["log", "-1", "--format=%s"])
+            .current_dir(&pr.request.worktree)
+            .output()?;
+        let squash = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(squash.trim(), format!("{kind}: {subject}"), "{case}");
     }
     Ok(())
 }
@@ -937,10 +1056,10 @@ async fn a_refusal_from_the_generator_falls_back_to_the_squashed_commit() -> any
     for (commit, header, body) in [
         // Both refused: the loop's own commit message, then that commit's header and body.
         (REFUSAL, "chore: route", "- chore: do it\n\nPlan-Id: "),
-        // Only the pull request refused: the generated commit still names it.
+        // Only the pull request refused: the generated subject still names it, under the runner's type.
         (
             VALID_COMMIT,
-            "chore(app): route every request",
+            "chore: route every request",
             "Adds the routes.\n\nPlan-Id: ",
         ),
     ] {
@@ -952,10 +1071,20 @@ async fn a_refusal_from_the_generator_falls_back_to_the_squashed_commit() -> any
             landed.message_body
         );
         assert_eq!(landed.title, landed.header);
-        assert_eq!(
-            landed.body,
-            format!("{}\n\n{}", landed.message_body, landed.signature)
+        // The Summary falls back to the plan's; the factual sections are written all the same.
+        assert!(
+            landed
+                .body
+                .starts_with("## Summary\n\n- Do it\n\n## Testing\n\n"),
+            "{}",
+            landed.body
         );
+        assert!(
+            landed.body.contains("\n\n## Decided without you\n\n"),
+            "{}",
+            landed.body
+        );
+        assert!(landed.body.ends_with(&landed.signature), "{}", landed.body);
     }
     Ok(())
 }
@@ -963,12 +1092,17 @@ async fn a_refusal_from_the_generator_falls_back_to_the_squashed_commit() -> any
 #[tokio::test]
 async fn valid_text_from_the_generator_is_still_used() -> anyhow::Result<()> {
     let landed = land(VALID_COMMIT, VALID_PULL_REQUEST).await?;
-    assert_eq!(landed.header, "chore(app): route every request");
-    assert_eq!(landed.title, "chore(app): send each request to its route");
-    assert_eq!(
-        landed.body,
-        format!("## Summary\n\nRoutes.\n\n{}", landed.signature)
+    assert_eq!(landed.header, "chore: route every request");
+    // The generator's subjects, under the runner's type.
+    assert_eq!(landed.title, "chore: send each request to its route");
+    assert!(
+        landed
+            .body
+            .starts_with("## Summary\n\nRoutes.\n\n## Testing\n\n"),
+        "{}",
+        landed.body
     );
+    assert!(landed.body.ends_with(&landed.signature), "{}", landed.body);
     Ok(())
 }
 
@@ -1041,37 +1175,44 @@ async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow:
     let kinds: Vec<TextKind> = fake.prompts().iter().map(|p| p.kind).collect();
     assert!(!kinds.contains(&TextKind::BranchName), "{kinds:?}");
     assert!(kinds.contains(&TextKind::CommitMessage), "{kinds:?}");
-    // What landed comes first, whole; the plan's description follows, cut short.
+    // The squash's prompt: what landed comes first, whole; the plan's description follows, cut
+    // short.
     let prompts = fake.prompts();
-    for (kind, landed, until) in [
-        (
-            TextKind::CommitMessage,
-            "Route\n\n<material>\nThe commits being squashed:\n- ",
-            "\n\n",
+    let user = &prompts
+        .iter()
+        .find(|p| p.kind == TextKind::CommitMessage)
+        .context("no commit prompt")?
+        .user;
+    assert!(
+        user.starts_with("Route\n\n<material>\nThe commits being squashed:\n- "),
+        "{user}"
+    );
+    let (before, context) = user
+        .split_once("Plan context (what was asked for before the work was done):\n")
+        .context("no plan context")?;
+    assert!(before.contains("\n\n"), "{user}");
+    assert!(context.starts_with("Build these pages. xxx"), "{user}");
+    assert_eq!(
+        context.chars().count(),
+        2_000 + "\n</material>".len(),
+        "{user}"
+    );
+    // The pull request's prompt: the plan's title, the task commits' subjects and the diff stat,
+    // never the plan's description (OT plan 01a26736).
+    let user = &prompts
+        .iter()
+        .find(|p| p.kind == TextKind::PullRequest)
+        .context("no pull request prompt")?
+        .user;
+    assert!(
+        user.starts_with(
+            "Route\n\n<material>\nThe task commits in the squash:\n- chore: do it\n\n\
+             Changed files (git diff --stat):\n"
         ),
-        (
-            TextKind::PullRequest,
-            "Route\n\n<material>\nThe squashed commit:\nchore(app): route every request\n\nAdds the routes.",
-            "Task-Id: ",
-        ),
-    ] {
-        let prompt = prompts
-            .iter()
-            .find(|p| p.kind == kind)
-            .context("no prompt")?;
-        let user = &prompt.user;
-        assert!(user.starts_with(landed), "{user}");
-        let (before, context) = user
-            .split_once("Plan context (what was asked for before the work was done):\n")
-            .context("no plan context")?;
-        assert!(before.contains(until), "{user}");
-        assert!(context.starts_with("Build these pages. xxx"), "{user}");
-        assert_eq!(
-            context.chars().count(),
-            2_000 + "\n</material>".len(),
-            "{user}"
-        );
-    }
+        "{user}"
+    );
+    assert!(user.contains("file changed"), "{user}");
+    assert!(!user.contains("Build these pages"), "{user}");
     Ok(())
 }
 
@@ -1964,6 +2105,98 @@ async fn a_reply_that_only_mentions_blocked_completes_the_task() -> anyhow::Resu
             .await?;
         ended.assert_completed(reply);
     }
+    Ok(())
+}
+
+/// A reply that ends with both caveat headings, one decision marked `[trust]` when `trust`.
+const CAVEATED: &str = "Did it.\n\nNot verified:\n- the running app\n\n\
+                        Decided without the user:\n- one JSON column";
+const TRUSTED: &str = "Did it.\n\nNot verified:\n- the running app\n\n\
+                       Decided without the user:\n- one JSON column\n\
+                       - [trust] otd fetches from api.example.com";
+
+impl Fixture {
+    /// The `needsReview` feed events recorded for `plan`.
+    async fn needs_review(&self, plan: PlanId) -> anyhow::Result<Vec<FeedItem>> {
+        let filter = FeedFilter {
+            kinds: vec![FeedKind::NeedsReview],
+            chat_id: None,
+            plan_id: Some(plan),
+        };
+        let read = self.store.feed_after(0, &filter, 100).await?;
+        Ok(read.events.into_iter().map(|event| event.item).collect())
+    }
+
+    async fn tags(&self, plan: PlanId) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .store
+            .plan_tags(plan)
+            .await?
+            .into_iter()
+            .map(|tag| tag.tag)
+            .collect())
+    }
+}
+
+/// At its end, a run writes one plan-output block of each task's caveats (OT plan 01a26736),
+/// and unverified items do not keep the plan from completing. Without a `[trust]` decision the
+/// plan is not tagged and nothing notifies.
+#[tokio::test]
+async fn a_run_lists_its_caveats_and_still_completes() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(&[("echo work > work.txt", CAVEATED)], &[])
+        .await?;
+    ended.assert_completed(CAVEATED);
+    let output = fx.output_text(ended.plan).await?;
+    assert!(
+        output.contains(
+            "[loop] caveats reported by the run's tasks:\n\
+             Do it\n  Not verified:\n    - the running app\n  \
+             Decided without the user:\n    - one JSON column"
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("trust decision"), "{output}");
+    assert!(fx.tags(ended.plan).await?.is_empty());
+    assert!(fx.needs_review(ended.plan).await?.is_empty());
+    Ok(())
+}
+
+/// A `[trust]` decision tags the plan `needs-review` and records the `needsReview` feed event
+/// that notifies, naming the plan and the item, once the run settles. The run still completes.
+#[tokio::test]
+async fn a_trust_decision_tags_the_plan_and_notifies() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(&[("echo work > work.txt", TRUSTED)], &[])
+        .await?;
+    ended.assert_completed(TRUSTED);
+    assert_eq!(fx.tags(ended.plan).await?, [NEEDS_REVIEW_TAG]);
+    let title = fx
+        .store
+        .get_plan(ended.plan)
+        .await?
+        .context("no plan")?
+        .title;
+    assert_eq!(
+        fx.needs_review(ended.plan).await?,
+        [FeedItem::NeedsReview {
+            plan_id: ended.plan,
+            run_id: ended.run.id,
+            plan_title: title,
+            items: vec!["Do it: otd fetches from api.example.com".to_owned()],
+        }]
+    );
+    let output = fx.output_text(ended.plan).await?;
+    assert!(
+        output.contains("    - [trust] otd fetches from api.example.com"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[loop] 1 trust decision(s) to review: the plan is tagged needs-review"),
+        "{output}"
+    );
     Ok(())
 }
 

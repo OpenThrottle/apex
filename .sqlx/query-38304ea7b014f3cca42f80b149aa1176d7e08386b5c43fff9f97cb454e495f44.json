@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO work_artifacts\n             (id, kind, repository_id, external_key, sha, pr_number, run_id, created_at, path)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)\n         ON CONFLICT (kind, repository_id, external_key)\n         DO UPDATE SET run_id = coalesce(run_id, excluded.run_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "38304ea7b014f3cca42f80b149aa1176d7e08386b5c43fff9f97cb454e495f44"
+}

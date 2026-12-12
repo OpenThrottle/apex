@@ -4,14 +4,14 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId,
-    ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter, IssueTrackerKind, JobId,
-    LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope, McpTransport,
-    NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment, PermissionChoice,
-    PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId, QuestionAnswers, RepositoryId,
-    RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope,
-    SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus,
-    WorktreeCommandKind, WorktreeSettingsPatch,
+    ArtifactId, AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
+    CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter,
+    IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
+    McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment,
+    PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
+    QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec,
+    SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange,
+    WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -272,6 +272,12 @@ pub enum Effect {
         plan_id: PlanId,
         task_id: TaskId,
         generation: u64,
+    },
+    /// Fetch a task's screenshot into the image cache (`ledger.screenshot`) under
+    /// `task_panel::screenshot_key`, unless it is there; reports
+    /// `task_panel::Event::ScreenshotLoaded`.
+    LoadScreenshot {
+        id: ArtifactId,
     },
     /// Read a task's commits with one's diff (`task.changes`; the newest without `sha`) and its
     /// review comments (`taskReview.get`). Reports `Event::TaskChanges` with `Loaded`.

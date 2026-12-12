@@ -14,10 +14,11 @@ use crate::common::{Daemon, Timing};
 use anyhow::{Context, ensure};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
-    ArtifactKind, CheckoutKind, ContextItem, ContextItemId, ContextKind, ContextOverrideMode,
-    ContextSource, NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject,
-    NewRepository, NewTask, OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey,
-    SettingsScope, SkillScope, Task, TaskPatch, TurnStatus, WorkStatus, parse_commit_footers,
+    ArtifactKind, CheckoutKind, CommandOutcome, ContextItem, ContextItemId, ContextKind,
+    ContextOverrideMode, ContextSource, Decision, GateRecord, GateScope, NewCheckout,
+    NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, OutputChunk,
+    Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey, SettingsScope, SkillScope,
+    Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus, parse_commit_footers,
 };
 use ot_client::{
     Client, ClientError, Conflict, OtApiClient, TextGenConfig, TextGenMode, TextGenUpdate,
@@ -82,6 +83,7 @@ impl Scratch {
             ("success", "simple-turn"),
             ("tools", "tool-use"),
             ("error", "error"),
+            ("caveats", "task-end"),
         ] {
             let recording = Recording::load(&replays.join(format!("{scenario}.ndjson")))?;
             std::fs::write(
@@ -1631,9 +1633,65 @@ cat "$FAKE/success.out""##
         ["--session-id", "--resume"],
         "the fix turn resumes the first"
     );
-    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let worktree = PathBuf::from(run.checkout.clone().context("no checkout")?);
     let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
     assert!(files.contains("fixed.txt"), "{files}");
+    assert_eq!(
+        task_checks(gate_of(&run)?),
+        [("Needs a fix", TaskCheckOutcome::PassedAfterFix)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_records_the_caveats_its_final_reply_reports() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // The first task's reply carries both headings; the second's (`pong`) carries neither.
+    let claude = scratch.fake_claude(
+        r#"if [ ! -f a.txt ]; then printf 'a\n' > a.txt; cat "$FAKE/caveats.out";
+           else printf 'b\n' > b.txt; cat "$FAKE/success.out"; fi"#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Reports", "Stays quiet"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let after = client.task_list_by_plan(plan.id).await?;
+    let caveats = after[0]
+        .caveats
+        .clone()
+        .context("the first task's caveats")?;
+    assert_eq!(
+        caveats.not_verified,
+        Reported::Items(vec!["the greeting in the running app".to_owned()])
+    );
+    assert_eq!(
+        caveats.decided.items(),
+        [
+            Decision {
+                text: "the greeting is fetched from example.com".to_owned(),
+                trust: true,
+            },
+            Decision {
+                text: "named the file `hello.txt`".to_owned(),
+                trust: false,
+            },
+        ]
+    );
+    assert!(caveats.has_trust());
+    let summary = after[0].summary.as_deref().unwrap_or_default();
+    assert!(
+        summary.starts_with("Added `hello.txt`") && summary.contains("**Not verified:**"),
+        "the summary stays the whole reply: {summary}"
+    );
+    let quiet = after[1]
+        .caveats
+        .clone()
+        .context("the second task's caveats")?;
+    assert_eq!(quiet.not_verified, Reported::NotReported);
+    assert_eq!(quiet.decided, Reported::NotReported);
     Ok(())
 }
 
@@ -1667,6 +1725,12 @@ async fn validation_that_stays_red_after_the_fix_turn_blocks_the_task() -> anyho
     let summary = after[0].summary.clone().unwrap_or_default();
     assert!(summary.contains("validation failed"), "{summary}");
     assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    let gate = gate_of(&run)?;
+    assert_eq!(
+        task_checks(gate),
+        [("Never green", TaskCheckOutcome::Failed)]
+    );
+    assert!(gate.final_gate.is_none(), "the final gate never ran");
     Ok(())
 }
 
@@ -2277,6 +2341,60 @@ cat "$FAKE/success.out""##
     Ok((otd, client, repository))
 }
 
+/// The run's gate record, which every loop run saves at settle.
+fn gate_of(run: &PlanRun) -> anyhow::Result<&GateRecord> {
+    run.gate.as_ref().context("the run saved no gate record")
+}
+
+/// Each task's check, in order, as (title, outcome).
+fn task_checks(gate: &GateRecord) -> Vec<(&str, TaskCheckOutcome)> {
+    gate.tasks
+        .iter()
+        .map(|t| (t.title.as_str(), t.outcome))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_clean_run_records_each_check_and_the_final_gate_as_data() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let (_otd, client, repository) = skip_world(
+        &scratch,
+        None,
+        "echo '── scoped to 2 changed files and 1 affected crates since origin/main'",
+    )
+    .await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["First", "Last"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let gate = gate_of(&run)?;
+    assert_eq!(
+        task_checks(gate),
+        [
+            ("First", TaskCheckOutcome::Passed),
+            ("Last", TaskCheckOutcome::Passed)
+        ]
+    );
+    assert_eq!(gate.tasks[0].task_id, tasks[0].id);
+    let log = scratch.fake.join("order");
+    assert_eq!(
+        gate.tasks[0].commands,
+        [format!("echo task >> '{}'", log.display())]
+    );
+    let final_gate = gate.final_gate.as_ref().context("no final gate")?;
+    assert!(
+        final_gate.passed && final_gate.error.is_none(),
+        "{final_gate:?}"
+    );
+    assert_eq!(final_gate.fix_turns, 0);
+    assert_eq!(final_gate.commands.len(), 1);
+    assert_eq!(final_gate.commands[0].outcome, CommandOutcome::Passed);
+    assert_eq!(final_gate.commands[0].scope, Some(GateScope::Scoped));
+    assert_eq!(final_gate.commands[0].fix_turns, 0);
+    assert_eq!(gate.head_sha, run.head_sha);
+    assert!(gate.head_sha.is_some());
+    Ok(())
+}
+
 #[tokio::test]
 async fn skip_before_final_validates_the_last_task_once_through_the_final_gate()
 -> anyhow::Result<()> {
@@ -2299,6 +2417,16 @@ async fn skip_before_final_validates_the_last_task_once_through_the_final_gate()
          (validation.skipBeforeFinal)"
     ));
     assert!(!has_line(&chunks, Some(&tasks[0]), "[validate] skipped"));
+    let gate = gate_of(&run)?;
+    assert_eq!(
+        task_checks(gate),
+        [
+            ("First", TaskCheckOutcome::Passed),
+            ("Last", TaskCheckOutcome::Skipped)
+        ]
+    );
+    assert!(gate.tasks[1].commands.is_empty());
+    assert!(gate.final_gate.as_ref().is_some_and(|g| g.passed));
     let prompt = std::fs::read_to_string(scratch.fake.join("prompt"))?;
     assert!(
         prompt.contains("This is the plan's last task") && !prompt.contains("After you finish"),
@@ -2471,6 +2599,16 @@ async fn a_final_gate_still_red_after_two_fix_turns_blocks_the_plan() -> anyhow:
     assert_eq!(after[1].title, "Final validation failed");
     assert_eq!(after[1].status, WorkStatus::Blocked);
     assert_eq!(scratch.pull_requests()?[0]["draft"], true);
+    let gate = gate_of(&run)?;
+    assert_eq!(task_checks(gate), [("Only", TaskCheckOutcome::Skipped)]);
+    let final_gate = gate.final_gate.as_ref().context("no final gate")?;
+    assert!(!final_gate.passed, "{final_gate:?}");
+    assert_eq!(final_gate.fix_turns, 2);
+    assert_eq!(final_gate.commands.len(), 1);
+    assert_eq!(final_gate.commands[0].outcome, CommandOutcome::Failed);
+    assert_eq!(final_gate.commands[0].fix_turns, 2);
+    assert_eq!(final_gate.commands[0].scope, None);
+    assert_eq!(gate.head_sha, run.head_sha);
     Ok(())
 }
 
@@ -2480,7 +2618,8 @@ async fn a_red_final_gate_after_passing_task_validations_is_fixed_and_shipped() 
     let scratch = Scratch::new()?;
     let (_otd, client, repository) =
         skip_world(&scratch, None, "echo gate-marker >&2; test -f fixed.txt").await?;
-    // Not a draft by the repository's own choice, so only a red gate would make it one.
+    // Not a draft by the repository's own choice, which no longer applies to a loop run: every
+    // loop pull request opens as a draft (OT plan 01a26736).
     client
         .settings_set(
             SettingsScope::Repository(repository.id),
@@ -2503,7 +2642,7 @@ async fn a_red_final_gate_after_passing_task_validations_is_fixed_and_shipped() 
     let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
     assert_eq!(flags.lines().last(), Some("--resume"), "{flags}");
     assert_eq!(run.pr_number, Some(1));
-    assert_eq!(scratch.pull_requests()?[0]["draft"], false);
+    assert_eq!(scratch.pull_requests()?[0]["draft"], true);
     let worktree = PathBuf::from(run.checkout.context("no checkout")?);
     assert_eq!(run.head_sha, Some(git(&worktree, &["rev-parse", "HEAD"])?));
     assert_eq!(git(&worktree, &["rev-list", "--count", "main..HEAD"])?, "1");
@@ -2549,11 +2688,19 @@ async fn a_final_gate_red_after_the_first_fix_gets_a_second_in_the_same_session(
         ["--session-id", "--resume", "--resume"]
     );
     assert_eq!(run.pr_number, Some(1));
-    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let worktree = PathBuf::from(run.checkout.clone().context("no checkout")?);
     assert_eq!(run.head_sha, Some(git(&worktree, &["rev-parse", "HEAD"])?));
     assert_eq!(git(&worktree, &["rev-list", "--count", "main..HEAD"])?, "1");
     let after = client.task_list_by_plan(plan.id).await?;
     assert_eq!(after.len(), 1, "no blocked task: {after:?}");
+    let gate = gate_of(&run)?;
+    assert_eq!(task_checks(gate), [("Only", TaskCheckOutcome::Passed)]);
+    let final_gate = gate.final_gate.as_ref().context("no final gate")?;
+    assert!(final_gate.passed, "{final_gate:?}");
+    assert_eq!(final_gate.fix_turns, 2);
+    assert_eq!(final_gate.commands[0].outcome, CommandOutcome::Passed);
+    assert_eq!(final_gate.commands[0].fix_turns, 2);
+    assert_eq!(gate.head_sha, run.head_sha);
 
     let chunks = output(&client, &plan).await?;
     assert!(has_line(&chunks, None, "fix attempt 2 of 2"));
@@ -2736,8 +2883,7 @@ async fn register_remote(
 }
 
 #[tokio::test]
-async fn each_repository_gets_the_forge_remote_and_draft_its_settings_choose() -> anyhow::Result<()>
-{
+async fn each_repository_gets_the_forge_and_remote_its_settings_choose() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let claude =
         scratch.fake_claude(r#"printf 'x\n' > "$OT_TASK_ID.txt"; cat "$FAKE/success.out""#)?;
@@ -2798,7 +2944,9 @@ async fn each_repository_gets_the_forge_remote_and_draft_its_settings_choose() -
         lib_pr["remote"], "upstream",
         "the repository's remote setting"
     );
-    assert_eq!(lib_pr["draft"], false);
+    // The repository turned `sourceControl.draft` off, but every loop pull request is a draft
+    // (OT plan 01a26736).
+    assert_eq!(lib_pr["draft"], true);
     Ok(())
 }
 
@@ -2822,9 +2970,9 @@ async fn five_forges_each_open_their_pull_request_with_their_own_resolved_settin
     for (name, url, kind) in others {
         let path = extra_repo(&scratch, name)?;
         let repository = register_remote(&client, name, url, &path).await?;
-        // The Bitbucket repository overrides the draft setting; the others take the global one.
-        let draft = kind != "bitbucket";
-        expected.push((repository, kind, "mirror", draft));
+        // The Bitbucket repository turns the draft setting off, but every loop pull request is a
+        // draft whatever it says (OT plan 01a26736).
+        expected.push((repository, kind, "mirror", true));
     }
     for (key, value) in [
         (

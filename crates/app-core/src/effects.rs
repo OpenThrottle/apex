@@ -431,14 +431,17 @@ pub(crate) async fn perform<C: AppClient>(
                     .task_output_list(plan_id, task_id, task_panel::CHUNK_LIMIT)
                     .await?;
                 let messages = client.message_list(plan_id).await?;
-                Ok::<_, ClientFailure>((chunks, messages))
+                // The screenshots are an extra: the output still shows when they cannot be read.
+                let screenshots = client.task_screenshots(task_id).await.unwrap_or_default();
+                Ok::<_, ClientFailure>((chunks, messages, screenshots))
             }
             .await;
             let event = match loaded {
-                Ok((chunks, messages)) => task_panel::Event::Loaded {
+                Ok((chunks, messages, screenshots)) => task_panel::Event::Loaded {
                     generation,
                     chunks,
                     messages,
+                    screenshots,
                 },
                 Err(failure) => {
                     out.failed(&failure);
@@ -2425,6 +2428,33 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Conversation(conversation::Event::AttachmentLoaded {
+                id,
+                loaded,
+            }));
+        }
+        Effect::LoadScreenshot { id } => {
+            let key = task_panel::screenshot_key(id);
+            let loaded = if images.contains(&key) {
+                true
+            } else {
+                match client.screenshot_get(id).await {
+                    Ok(fetched) => {
+                        images.put(
+                            key,
+                            AttachmentImage {
+                                mime: fetched.mime.as_str().to_owned(),
+                                bytes: fetched.data.0,
+                            },
+                        );
+                        true
+                    }
+                    Err(failure) => {
+                        out.failed(&failure);
+                        false
+                    }
+                }
+            };
+            out.send(Event::TaskPanel(task_panel::Event::ScreenshotLoaded {
                 id,
                 loaded,
             }));

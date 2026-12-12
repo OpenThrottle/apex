@@ -63,6 +63,13 @@ For a plan a headless loop will run, do not write "`cargo xtask validate-task` p
 each task and the final list on the last, so the agent need not (and, told to, wastes minutes
 running them itself).
 
+When a task must be checked in the running app (a screen, a layout, anything a test or rendered
+HTML cannot prove), add the exact item `screenshot` to its `requirements`. The loop then tells the
+agent to record one with `record_artifact` (type `screenshot`), keeps a copy, shows it on the task in
+the app, and lists the task as not verified in the PR if none was recorded. Only that item counts:
+the loop never guesses a screenshot from the task's text, so "check it in the app" in a description
+asks for nothing.
+
 ## Task wave (concurrency layer) — set it while you author
 
 `wave` is a nullable integer, `>= 1`, that groups a contiguous `sortOrder` run as the plan's claim

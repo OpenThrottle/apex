@@ -10,14 +10,18 @@
 mod availability;
 mod blocked;
 mod browser_sites;
+mod caveat_report;
+mod caveats;
 mod commands;
 mod config;
 mod context;
 mod context_file;
 mod forge;
+mod gate;
 mod harvest;
 mod hooks;
 mod output;
+mod pr_body;
 mod pr_watch;
 mod prompt;
 mod reaper;
@@ -155,7 +159,8 @@ pub struct StartOptions {
     /// base branch is gone); if so it rebases its own commits onto the default branch and targets
     /// that instead (OT plan 01a25266).
     pub base_pr: Option<i64>,
-    /// Open the pull request as a draft whatever the forge settings say.
+    /// Open the pull request as a draft. Every loop pull request is one now, whatever this or
+    /// `sourceControl.draft` says (OT plan 01a26736); kept so a start that asks still parses.
     pub draft: bool,
     /// Who started the loop the run is an attempt of. A free loop slot goes to a user's run
     /// before an agent's, then to the oldest ([`LoopOrigin::slot_rank`]).

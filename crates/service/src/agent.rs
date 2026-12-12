@@ -306,6 +306,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "ledger.harvest",
     "ledger.list",
     "ledger.listForTask",
+    // A screenshot's bytes are for the apps to draw on its task; an agent records one.
+    "ledger.screenshot",
     "localModels.get",
     "localModels.set",
     "localModels.test",

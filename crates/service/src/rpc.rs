@@ -6,31 +6,31 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat, ChatAccess,
-    ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
-    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
-    HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField,
-    McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands,
-    ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
-    SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
-    SkillUsageFilter, SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
+    ChatAccess, ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
+    ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort,
+    ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
+    CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
+    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
@@ -50,14 +50,14 @@ use ot_api::{
     PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
     ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
-    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
-    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2608,7 +2608,16 @@ impl OtApiServer for Service {
         repository_id: RepositoryId,
         sha: Option<String>,
         pr_number: Option<i64>,
+        path: Option<String>,
     ) -> RpcResult<WorkArtifact> {
+        if kind == ArtifactKind::Screenshot {
+            if sha.is_some() || pr_number.is_some() {
+                return invalid("a screenshot needs a path only");
+            }
+            return self
+                .record_screenshot(plan_id, task_id, repository_id, path)
+                .await;
+        }
         self.store
             .record_artifact(NewArtifact {
                 plan_id,
@@ -2618,9 +2627,14 @@ impl OtApiServer for Service {
                 repository_id,
                 sha,
                 pr_number,
+                path,
             })
             .await
             .map_err(store_error)
+    }
+
+    async fn ledger_screenshot(&self, artifact_id: ArtifactId) -> RpcResult<ScreenshotData> {
+        self.screenshot_now(artifact_id).await
     }
 
     async fn ledger_list(&self, plan_id: PlanId) -> RpcResult<Vec<WorkArtifact>> {

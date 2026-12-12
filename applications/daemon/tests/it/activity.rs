@@ -47,6 +47,7 @@ async fn what_was_just_done_shows_in_the_last_day_and_not_in_a_past_one() -> any
             repo.id,
             Some(SHA.to_owned()),
             None,
+            None,
         )
         .await?;
     let run = client
