@@ -10,7 +10,7 @@
 //! checked first and the error names the process that needs the grant.
 //!
 //! The window and the access check need CoreGraphics, so a small Swift helper is compiled once
-//! with `swiftc` into the sandbox (macOS only).
+//! with `swiftc` into `target/verify-app/` (macOS only): not the sandbox, which each run clears.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,9 +111,10 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     let out = out.canonicalize()?;
 
     // Before the build: a missing grant is no reason to wait for one.
-    let sandbox_dir = PathBuf::from(verify_sandbox::SANDBOX);
-    fs::create_dir_all(&sandbox_dir)?;
-    let helper = build_helper(&sandbox_dir)?;
+    // Not in the sandbox: starting it fresh below deletes that folder.
+    let helper_dir = target_dir(root)?.join("verify-app");
+    fs::create_dir_all(&helper_dir)?;
+    let helper = build_helper(&helper_dir)?;
     check_screen_recording(&helper)?;
 
     if !options.no_build {
