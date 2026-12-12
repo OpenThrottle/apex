@@ -1836,11 +1836,13 @@ struct Replied {
 }
 
 impl Replied {
-    /// The run, plan and task all ended as a blocked task ends them.
+    /// The run, plan and task all ended as a blocked task ends them. An agent's block keeps its
+    /// `BLOCKED:` marker in the summary; the runner's has none.
     fn assert_blocked(&self, reason: &str) {
         assert_eq!(self.task.status, WorkStatus::Blocked, "{:?}", self.task);
         let summary = self.task.summary.as_deref().unwrap_or_default();
-        assert!(summary.starts_with(reason), "{summary}");
+        let unmarked = summary.strip_prefix("BLOCKED: ").unwrap_or(summary);
+        assert!(unmarked.starts_with(reason), "{summary}");
         assert_eq!(self.plan_status, WorkStatus::Blocked);
         assert_eq!(self.run.status, RunStatus::Failed, "{:?}", self.run);
     }
@@ -2198,6 +2200,168 @@ async fn a_reported_block_then_a_red_final_gate_fails_the_run() -> anyhow::Resul
     Ok(())
 }
 
+impl Shipped {
+    /// The run failed over the blocked task with `reason`, shipped nothing and left the plan
+    /// `BLOCKED`: neither it nor a chain entry for it reads as done.
+    fn assert_blocked_unshipped(&self, reason: &str) {
+        let run = &self.run;
+        assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+        let settled = run.settled_reason.as_deref().unwrap_or_default();
+        assert!(
+            settled.ends_with(&format!("blocked: {reason}")),
+            "{settled}"
+        );
+        assert_eq!(run.pr_number, None);
+        assert!(self.opened.is_empty(), "{:?}", self.opened);
+        assert_eq!(self.plan_status, WorkStatus::Blocked);
+    }
+}
+
+/// `next_task` never offers a `BLOCKED` task, so a plan whose open tasks were all blocked looked
+/// done to the runner and settled `COMPLETED` with "no changes to ship". A rerun offers a task the
+/// agent blocked again (see below), but not a red final gate's, which stays blocked.
+#[tokio::test]
+async fn a_plan_whose_only_open_task_is_a_red_final_gate_does_not_complete() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx
+        .plan_of(&["Done", "Final validation failed"], None)
+        .await?;
+    let tasks = fx.store.list_tasks(plan).await?;
+    fx.store
+        .update_task(tasks[0].id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    let mut patch = TaskPatch::status(WorkStatus::Blocked);
+    patch.summary = Patch::Set("the gate is red\n\nFix it.".to_owned());
+    fx.store.update_task(tasks[1].id, patch).await?;
+
+    let ended = fx.run_plan_replies(plan, &[], async |_| Ok(())).await?;
+
+    assert_eq!(ended.asked, 0);
+    ended.assert_blocked_unshipped("the gate is red");
+    assert_eq!(
+        ended.statuses(),
+        [WorkStatus::Completed, WorkStatus::Blocked]
+    );
+    Ok(())
+}
+
+/// A rerun after a reported block used to skip the blocked task, work the tasks after it and
+/// settle `COMPLETED`. Now it offers the blocked task again first (plan 01a26736, `## Decisions`).
+#[tokio::test]
+async fn a_rerun_after_a_reported_block_offers_the_blocked_task_first() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["First", "Second", "Third"], None).await?;
+    let blocked = fx
+        .run_plan_replies(
+            plan,
+            &[("", "Did the first."), ("", "BLOCKED: no access")],
+            async |_| Ok(()),
+        )
+        .await?;
+    blocked.assert_blocked_unshipped("no access");
+    assert_eq!(
+        blocked.statuses(),
+        [
+            WorkStatus::Completed,
+            WorkStatus::Blocked,
+            WorkStatus::Pending
+        ]
+    );
+
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[
+                ("echo second > second.txt", "Did the second."),
+                ("", "Did the third."),
+            ],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.asked, 2);
+    let summaries: Vec<_> = ended
+        .tasks
+        .iter()
+        .map(|t| t.summary.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        summaries,
+        ["Did the first.", "Did the second.", "Did the third."],
+        "the blocked task got the rerun's first turn"
+    );
+    assert!(ended.statuses().iter().all(|s| *s == WorkStatus::Completed));
+    assert_eq!(ended.run.status, RunStatus::Completed, "{:?}", ended.run);
+    assert_eq!(ended.plan_status, WorkStatus::Completed);
+    Ok(())
+}
+
+/// The task the rerun offers again is blocked again: the run stops there, works no later task and
+/// does not settle `COMPLETED`.
+#[tokio::test]
+async fn a_rerun_whose_blocked_task_blocks_again_does_not_complete() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["First", "Second", "Third"], None).await?;
+    fx.run_plan_replies(
+        plan,
+        &[("", "Did the first."), ("", "BLOCKED: no access")],
+        async |_| Ok(()),
+    )
+    .await?;
+
+    let ended = fx
+        .run_plan_replies(
+            plan,
+            &[("", "BLOCKED: still no access"), ("", "Did the third.")],
+            async |_| Ok(()),
+        )
+        .await?;
+
+    assert_eq!(ended.asked, 1, "no task after the block is worked");
+    ended.assert_blocked_unshipped("still no access");
+    assert_eq!(
+        ended.statuses(),
+        [
+            WorkStatus::Completed,
+            WorkStatus::Blocked,
+            WorkStatus::Pending
+        ]
+    );
+    Ok(())
+}
+
+/// Plan 01a263bd on 2026-12-10: every task's agent reported a block, in a form the runner did not
+/// recognise, and the run settled `COMPLETED` with "no changes to ship".
+#[tokio::test]
+async fn a_run_whose_tasks_report_blocked_does_not_complete() -> anyhow::Result<()> {
+    for reply in [
+        "`BLOCKED: no access`\n\nAsk for it.",
+        "# BLOCKED: no access",
+        "- blocked: no access",
+    ] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan_of(&["First", "Second", "Third"], None).await?;
+        let ended = fx
+            .run_plan_replies(plan, &[("", reply), ("", reply), ("", reply)], async |_| {
+                Ok(())
+            })
+            .await?;
+
+        assert_eq!(ended.asked, 1, "{reply}: no task after the block is worked");
+        ended.assert_blocked_unshipped("no access");
+        assert_eq!(
+            ended.statuses(),
+            [
+                WorkStatus::Blocked,
+                WorkStatus::Pending,
+                WorkStatus::Pending
+            ],
+            "{reply}"
+        );
+    }
+    Ok(())
+}
+
 /// otd restarted while the blocked run was shipping: the next attempt ships it too, rather than
 /// going on to the tasks after the block.
 #[tokio::test]
@@ -2209,7 +2373,7 @@ async fn an_attempt_resumed_after_a_reported_block_works_no_later_task() -> anyh
         .run_plan_replies(plan, &[], async |run| {
             fx.store.start_run(run.id).await?;
             let mut patch = TaskPatch::status(WorkStatus::Blocked);
-            patch.summary = Patch::Set("no access\n\nAsk for it.".to_owned());
+            patch.summary = Patch::Set("BLOCKED: no access\n\nAsk for it.".to_owned());
             fx.store.update_task(tasks[0].id, patch).await?;
             let blocked = PlanPatch {
                 status: Some(WorkStatus::Blocked),
@@ -2226,5 +2390,67 @@ async fn an_attempt_resumed_after_a_reported_block_works_no_later_task() -> anyh
     let reason = ended.run.settled_reason.unwrap_or_default();
     assert!(reason.ends_with("blocked: no access"), "{reason}");
     assert_eq!(ended.plan_status, WorkStatus::Blocked);
+    Ok(())
+}
+
+/// otd restarted after a task was blocked, before the run settled, with `summary` the task's and
+/// a commit from an earlier task on the run's branch: what the next attempt did.
+async fn resumed_after_a_block(summary: &'static str) -> anyhow::Result<Shipped> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan_of(&["First", "Second", "Third"], None).await?;
+    let tasks = fx.store.list_tasks(plan).await?;
+    let repo = fx.root.join("repo");
+    fx.run_plan_replies(plan, &[], async |run| {
+        fx.store.start_run(run.id).await?;
+        let branch = "ot/resumed-after-a-block";
+        fx.store.set_run_branch(run.id, branch).await?;
+        std::fs::write(repo.join("earlier.txt"), "earlier work\n")?;
+        git(&repo, &["add", "earlier.txt"])?;
+        git(&repo, &["commit", "-m", "earlier work", "--no-verify"])?;
+        let earlier = git_out(&repo, &["rev-parse", "HEAD"])?;
+        git(&repo, &["reset", "--hard", "HEAD~1"])?;
+        git(&repo, &["branch", "-f", branch, earlier.trim()])?;
+        fx.store
+            .update_task(tasks[0].id, TaskPatch::status(WorkStatus::Completed))
+            .await?;
+        let mut patch = TaskPatch::status(WorkStatus::Blocked);
+        patch.summary = Patch::Set(summary.to_owned());
+        fx.store.update_task(tasks[1].id, patch).await?;
+        let blocked = PlanPatch {
+            status: Some(WorkStatus::Blocked),
+            ..PlanPatch::default()
+        };
+        fx.store.update_plan(plan, blocked).await?;
+        Ok(())
+    })
+    .await
+}
+
+/// The agent reported the block: the next attempt ships the earlier work as a draft, as the
+/// interrupted one was doing.
+#[tokio::test]
+async fn an_attempt_resumed_after_a_reported_block_ships_a_draft() -> anyhow::Result<()> {
+    let ended = resumed_after_a_block("BLOCKED: no access\n\nAsk for it.").await?;
+    assert_eq!(ended.asked, 0);
+    ended.assert_draft("Second", "no access")?;
+    Ok(())
+}
+
+/// The runner (not the agent) blocked the task: the next attempt settles `FAILED` as the
+/// interrupted one was about to, and neither ships a draft nor says the agent reported it. It
+/// used to read any block from this run as the agent's.
+#[tokio::test]
+async fn an_attempt_resumed_after_a_runner_decided_block_ships_nothing() -> anyhow::Result<()> {
+    let ended = resumed_after_a_block("validation failed\n\nerror[E0308]").await?;
+    assert_eq!(ended.asked, 0);
+    assert_eq!(
+        ended.statuses(),
+        [
+            WorkStatus::Completed,
+            WorkStatus::Blocked,
+            WorkStatus::Pending
+        ]
+    );
+    ended.assert_blocked_unshipped("validation failed");
     Ok(())
 }

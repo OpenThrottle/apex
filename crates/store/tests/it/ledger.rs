@@ -249,6 +249,58 @@ async fn settling_writes_the_commit_and_pull_request_once() -> anyhow::Result<()
     Ok(())
 }
 
+/// A `FAILED` run that opened a pull request shipped it, whatever it failed on: the ledger records
+/// its commit and pull request (a loop run's reported block, or a run settled `FAILED` by hand
+/// with its PR), so a squash of that pull request merging is attributed to the run. A `FAILED`
+/// run with a head but no pull request shipped nothing and records nothing (see below).
+#[tokio::test]
+async fn a_failed_settle_with_a_pull_request_records_what_it_shipped() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app").await?;
+    store
+        .register_checkout(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: "/w/app".to_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let plan_id = plan(&store).await?;
+    let run = store
+        .register_run(plan_id, "claude".to_owned(), "m".to_owned(), "b".to_owned())
+        .await?;
+    store.set_run_checkout(run.id, "/w/app/.wt/feat").await?;
+
+    let failed = store
+        .settle_run(
+            run.id,
+            RunStatus::Failed,
+            Some(SHA),
+            Some(9),
+            None,
+            Some("checks failed"),
+        )
+        .await?;
+    assert_eq!(failed.status, RunStatus::Failed);
+    let kinds: Vec<_> = store
+        .list_artifacts(plan_id)
+        .await?
+        .iter()
+        .map(|a| (a.kind, a.run_id))
+        .collect();
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+    assert!(kinds.contains(&(ArtifactKind::GitCommit, Some(run.id))));
+    assert!(kinds.contains(&(ArtifactKind::PullRequest, Some(run.id))));
+    assert_eq!(
+        store.pull_request_run(repo.id, 9, plan_id).await?,
+        Some(run.id)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn settling_without_a_repository_still_settles_and_records_nothing() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
