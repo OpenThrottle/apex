@@ -28,7 +28,7 @@ use crate::profile_app::start_daemon;
 use crate::workspace;
 
 /// Short on purpose: a Unix socket path holds about 100 bytes.
-pub(crate) const SANDBOX: &str = "/tmp/ot-verify";
+const SANDBOX: &str = "/tmp/ot-verify";
 /// Where a commit of the fixture repository is dated, so its sha is the same on every run.
 const FIXTURE_DATE: &str = "2026-01-01T00:00:00+00:00";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake).

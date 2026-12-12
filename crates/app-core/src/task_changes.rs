@@ -748,6 +748,7 @@ mod tests {
 
     use super::*;
     use crate::client::FailureKind;
+    use crate::script::{ReviewState, review_state_met};
 
     fn file(path: &str) -> FileDiff {
         let line = |kind, text: &str| DiffLine {
@@ -1176,5 +1177,29 @@ mod tests {
             Some("The run is finishing.")
         );
         assert!(model.input(TaskChangesInput::Send).is_empty());
+    }
+
+    #[test]
+    fn a_script_sees_the_answer_with_and_without_the_gate() {
+        use TaskReviewState::{Addressed, Awaiting, ChangesRequested};
+
+        let met = |rounds: &[(TaskReviewState, Option<&str>)], wanted| {
+            review_state_met(&reviewed(Vec::new(), rounds, None).view(), wanted)
+        };
+        let answered = (Addressed, Some("Renamed it."));
+
+        let ungated = [answered];
+        assert!(met(&ungated, ReviewState::Addressed));
+        assert!(!met(&ungated, ReviewState::Awaiting));
+
+        // The daemon answers the round and opens the next one in a single write.
+        let gated = [answered, (Awaiting, None)];
+        assert!(met(&gated, ReviewState::Addressed));
+        assert!(met(&gated, ReviewState::Awaiting));
+
+        let asked_again = [answered, (ChangesRequested, None)];
+        assert!(met(&asked_again, ReviewState::Requested));
+        assert!(!met(&asked_again, ReviewState::Addressed));
+        assert!(!met(&[(Awaiting, None)], ReviewState::Addressed));
     }
 }

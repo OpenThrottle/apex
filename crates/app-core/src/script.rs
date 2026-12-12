@@ -552,14 +552,16 @@ fn task_review(view: &AppView) -> Option<&ReviewSelectedView> {
     task_changes(view)?.review.as_ref()?.selected.as_ref()
 }
 
-fn review_state_met(changes: &TaskChangesView, wanted: ReviewState) -> bool {
+pub(crate) fn review_state_met(changes: &TaskChangesView, wanted: ReviewState) -> bool {
     let Some(bar) = &changes.bar else {
         return false;
     };
     match wanted {
         ReviewState::Awaiting => bar.state_label.as_deref() == Some(IN_REVIEW) && bar.show_approve,
         ReviewState::Requested => bar.state_label.as_deref() == Some("Changes requested"),
-        ReviewState::Addressed => bar.state_label.is_none() && bar.reply.is_some(),
+        // Not "no label": with the review gate on, the answer puts the task back at the gate at
+        // once. The bar holds a reply only until new comments are sent.
+        ReviewState::Addressed => bar.reply.is_some(),
     }
 }
 
