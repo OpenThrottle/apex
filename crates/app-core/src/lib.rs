@@ -480,7 +480,9 @@ pub use source_control::{
 pub use stepper::{StepDirection, StepperView};
 pub use task::{TaskDetailView, TaskRefView};
 pub use task_changes::{TaskChangesInput, TaskChangesView, TaskCommitView, TaskReviewBarView};
-pub use task_panel::{PanelNoticeView, TaskMessageView, TaskPanelView, TaskTab};
+pub use task_panel::{
+    PanelNoticeView, TaskMessageView, TaskPanelView, TaskScreenshotView, TaskTab,
+};
 pub use terminal::{
     ChordAction, ChordKey, TerminalBytes, TerminalChord, TerminalCloseConfirmView,
     TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,

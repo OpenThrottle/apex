@@ -667,6 +667,7 @@ fn plan_run(plan_id: PlanId, status: RunStatus, reason: Option<&str>) -> PlanRun
         job_id: None,
         agent_account: None,
         session_models: Vec::new(),
+        gate: None,
     }
 }
 

@@ -140,6 +140,10 @@ pub enum PlanSort {
     Title,
 }
 
+/// The tag a plan run puts on its plan when an agent made a trust call, a decision marked
+/// `[trust]` (OT plan 01a26736): the user should review it before the pull request merges.
+pub const NEEDS_REVIEW_TAG: &str = "needs-review";
+
 /// A tag on a plan, as v1's `plan_tags` returns it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

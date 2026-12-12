@@ -17,6 +17,7 @@ struct ArtifactRow {
     external_key: String,
     sha: Option<String>,
     pr_number: Option<i64>,
+    path: Option<String>,
     plan_id: String,
     task_id: Option<String>,
     run_id: Option<String>,
@@ -34,6 +35,7 @@ impl TryFrom<ArtifactRow> for WorkArtifact {
             external_key: row.external_key,
             sha: row.sha,
             pr_number: row.pr_number,
+            path: row.path,
             plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
             task_id: row
                 .task_id
@@ -103,8 +105,8 @@ async fn record_artifact_in(
     let now = UnixMillis::now().0;
     sqlx::query!(
         "INSERT INTO work_artifacts
-             (id, kind, repository_id, external_key, sha, pr_number, run_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             (id, kind, repository_id, external_key, sha, pr_number, run_id, created_at, path)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (kind, repository_id, external_key)
          DO UPDATE SET run_id = coalesce(run_id, excluded.run_id)",
         id,
@@ -115,6 +117,7 @@ async fn record_artifact_in(
         new.pr_number,
         run_id,
         now,
+        new.path,
     )
     .execute(&mut *conn)
     .await?;
@@ -140,8 +143,8 @@ async fn record_artifact_in(
         ArtifactRow,
         r#"SELECT a.id AS "id!", a.kind AS "kind!", a.repository_id AS "repository_id!",
                   a.external_key AS "external_key!", a.sha AS "sha?", a.pr_number AS "pr_number?",
-                  s.plan_id AS "plan_id!", s.task_id AS "task_id?", a.run_id AS "run_id?",
-                  a.created_at AS "created_at!"
+                  a.path AS "path?", s.plan_id AS "plan_id!", s.task_id AS "task_id?",
+                  a.run_id AS "run_id?", a.created_at AS "created_at!"
            FROM work_artifacts a JOIN work_artifact_subjects s ON s.artifact_id = a.id
            WHERE a.id = ?1 AND s.plan_id = ?2 AND ifnull(s.task_id, '') = ifnull(?3, '')"#,
         artifact.id,
@@ -196,6 +199,7 @@ pub(crate) async fn record_run_artifacts_in(
         repository_id,
         sha: None,
         pr_number: None,
+        path: None,
     };
     if let Some(sha) = &run.head_sha {
         let commit = NewArtifact {
@@ -224,7 +228,7 @@ pub(crate) async fn record_run_artifacts_in(
 
 impl Store {
     /// Record an artifact against a plan (and optionally one of its tasks, and a run of the
-    /// plan). Idempotent on (kind, repository, sha or pull request number): recording it again
+    /// plan). Idempotent on (kind, repository, sha, pull request number or screenshot path): recording it again
     /// adds nothing, except a run to an artifact that had none, and a new subject if the plan or
     /// task is a different one. Returns the artifact as seen from this subject.
     pub async fn record_artifact(&self, new: NewArtifact) -> Result<WorkArtifact, StoreError> {
@@ -241,7 +245,7 @@ impl Store {
             ArtifactRow,
             r#"SELECT a.id AS "id!", a.kind AS "kind!", a.repository_id AS "repository_id!",
                       a.external_key AS "external_key!", a.sha AS "sha?",
-                      a.pr_number AS "pr_number?", s.plan_id AS "plan_id!",
+                      a.pr_number AS "pr_number?", a.path AS "path?", s.plan_id AS "plan_id!",
                       s.task_id AS "task_id?", a.run_id AS "run_id?", a.created_at AS "created_at!"
                FROM work_artifacts a JOIN work_artifact_subjects s ON s.artifact_id = a.id
                WHERE s.plan_id = ?1
@@ -265,7 +269,7 @@ impl Store {
             ArtifactRow,
             r#"SELECT a.id AS "id!", a.kind AS "kind!", a.repository_id AS "repository_id!",
                       a.external_key AS "external_key!", a.sha AS "sha?",
-                      a.pr_number AS "pr_number?", s.plan_id AS "plan_id!",
+                      a.pr_number AS "pr_number?", a.path AS "path?", s.plan_id AS "plan_id!",
                       s.task_id AS "task_id?", a.run_id AS "run_id?", a.created_at AS "created_at!"
                FROM work_artifacts a JOIN work_artifact_subjects s ON s.artifact_id = a.id
                WHERE s.task_id = ?1
@@ -277,6 +281,30 @@ impl Store {
         .into_iter()
         .map(WorkArtifact::try_from)
         .collect()
+    }
+
+    /// A `screenshot` artifact, as seen from its first subject (its task), if it exists.
+    pub async fn screenshot_artifact(
+        &self,
+        id: ArtifactId,
+    ) -> Result<Option<WorkArtifact>, StoreError> {
+        let id = id.to_string();
+        sqlx::query_as!(
+            ArtifactRow,
+            r#"SELECT a.id AS "id!", a.kind AS "kind!", a.repository_id AS "repository_id!",
+                      a.external_key AS "external_key!", a.sha AS "sha?",
+                      a.pr_number AS "pr_number?", a.path AS "path?", s.plan_id AS "plan_id!",
+                      s.task_id AS "task_id?", a.run_id AS "run_id?", a.created_at AS "created_at!"
+               FROM work_artifacts a JOIN work_artifact_subjects s ON s.artifact_id = a.id
+               WHERE a.id = ?1 AND a.kind = 'screenshot'
+               ORDER BY s.attached_at
+               LIMIT 1"#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(WorkArtifact::try_from)
+        .transpose()
     }
 
     /// The settled run of `plan_id` that recorded pull request `number` in the repository, if any:

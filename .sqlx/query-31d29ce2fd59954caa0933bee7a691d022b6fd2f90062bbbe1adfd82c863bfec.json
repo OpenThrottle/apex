@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO tasks (id, plan_id, title, description, category, status, summary,\n                              sort_order, created_at, updated_at, completed_at, assignee,\n                              requirements, wave, parent_task_id, skill_slug)\n           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,\n                   coalesce(?8, (SELECT coalesce(max(sort_order), 0) + ?9\n                                 FROM tasks WHERE plan_id = ?2)),\n                   ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)\n           RETURNING id AS \"id!\", plan_id AS \"plan_id!\", title AS \"title!\", description,\n                     category, status AS \"status!\", summary, sort_order AS \"sort_order!\",\n                     created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                     assignee AS \"assignee?\", requirements AS \"requirements!\", wave AS \"wave?\",\n                     parent_task_id AS \"parent_task_id?\", skill_slug AS \"skill_slug?\",\n                     NULL AS \"review_id?: String\", NULL AS \"review_state?: String\"",
+  "query": "SELECT t.id AS \"id!\", t.plan_id AS \"plan_id!\", t.title AS \"title!\", t.description,\n                  t.category, t.status AS \"status!\", t.summary, t.sort_order AS \"sort_order!\",\n                  t.created_at AS \"created_at!\", t.updated_at AS \"updated_at!\", t.completed_at,\n                  t.assignee, t.requirements AS \"requirements!\", t.wave, t.parent_task_id,\n                  t.skill_slug, r.id AS \"review_id?\", r.state AS \"review_state?\", t.caveats\n           FROM tasks t\n           LEFT JOIN task_reviews r ON r.task_id = t.id\n                AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')\n           WHERE t.id = ?1",
   "describe": {
     "columns": [
       {
@@ -125,7 +125,7 @@
         }
       },
       {
-        "name": "assignee?",
+        "name": "assignee",
         "ordinal": 11,
         "type_info": "Text",
         "origin": {
@@ -147,7 +147,7 @@
         }
       },
       {
-        "name": "wave?",
+        "name": "wave",
         "ordinal": 13,
         "type_info": "Integer",
         "origin": {
@@ -158,7 +158,7 @@
         }
       },
       {
-        "name": "parent_task_id?",
+        "name": "parent_task_id",
         "ordinal": 14,
         "type_info": "Text",
         "origin": {
@@ -169,7 +169,7 @@
         }
       },
       {
-        "name": "skill_slug?",
+        "name": "skill_slug",
         "ordinal": 15,
         "type_info": "Text",
         "origin": {
@@ -180,20 +180,41 @@
         }
       },
       {
-        "name": "review_id?: String",
+        "name": "review_id?",
         "ordinal": 16,
-        "type_info": "Null",
-        "origin": "Expression"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reviews",
+            "name": "id"
+          }
+        }
       },
       {
-        "name": "review_state?: String",
+        "name": "review_state?",
         "ordinal": 17,
-        "type_info": "Null",
-        "origin": "Expression"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reviews",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "caveats",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "caveats"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 16
+      "Right": 1
     },
     "nullable": [
       false,
@@ -212,9 +233,10 @@
       true,
       true,
       true,
-      null,
-      null
+      true,
+      true,
+      true
     ]
   },
-  "hash": "8805b0dd3a9e20d376f61f4c8d6d3edd823322c47d3aa4a16ced88923d546298"
+  "hash": "31d29ce2fd59954caa0933bee7a691d022b6fd2f90062bbbe1adfd82c863bfec"
 }

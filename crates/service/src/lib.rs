@@ -46,6 +46,7 @@ mod review_watch;
 mod rpc;
 mod scheduler;
 mod scheduling;
+mod screenshots;
 mod serve;
 mod settings_file;
 mod sign_in;

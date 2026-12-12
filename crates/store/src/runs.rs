@@ -2,8 +2,8 @@
 
 use ot_api::domain::normalize_path;
 use ot_api::domain::{
-    HiddenSkill, JobId, LoopId, PlanId, PlanRun, RepositoryId, RunId, RunSkill, RunStatus,
-    UnixMillis,
+    GateRecord, HiddenSkill, JobId, LoopId, NEEDS_REVIEW_TAG, PlanId, PlanRun, RepositoryId, RunId,
+    RunSkill, RunStatus, TagDimension, TagSource, UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -39,6 +39,7 @@ struct RunRow {
     base_sha: Option<String>,
     recovered_at: Option<i64>,
     loop_id: Option<String>,
+    gate: Option<String>,
 }
 
 impl TryFrom<RunRow> for PlanRun {
@@ -78,6 +79,10 @@ impl TryFrom<RunRow> for PlanRun {
             job_id: row
                 .job_id
                 .map(|id| id.parse::<JobId>().map_err(StoreError::corrupt))
+                .transpose()?,
+            gate: row
+                .gate
+                .map(|json| serde_json::from_str::<GateRecord>(&json).map_err(StoreError::corrupt))
                 .transpose()?,
             // Filled in by `with_sessions`.
             agent_account: None,
@@ -158,7 +163,7 @@ async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Plan
         "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                 cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
                 head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,
-                base_branch, base_sha, recovered_at, loop_id
+                base_branch, base_sha, recovered_at, loop_id, gate
          FROM plan_runs WHERE id = ?1",
         id,
     )
@@ -293,7 +298,7 @@ impl Store {
             "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                     cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
                     head_sha, pr_number, settled_reason, job_id, pr_url, pr_merged_at,
-                base_branch, base_sha, recovered_at, loop_id
+                base_branch, base_sha, recovered_at, loop_id, gate
              FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
             plan_id,
         )
@@ -789,7 +794,7 @@ impl Store {
                          settled_reason AS "settled_reason?", job_id AS "job_id?",
                          pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?",
                          base_branch AS "base_branch?", base_sha AS "base_sha?",
-                         recovered_at AS "recovered_at?", loop_id AS "loop_id?""#,
+                         recovered_at AS "recovered_at?", loop_id AS "loop_id?", gate AS "gate?""#,
             now,
         )
         .fetch_all(&mut *tx)
@@ -811,7 +816,7 @@ impl Store {
                              settled_reason AS "settled_reason?", job_id AS "job_id?",
                          pr_url AS "pr_url?", pr_merged_at AS "pr_merged_at?",
                          base_branch AS "base_branch?", base_sha AS "base_sha?",
-                         recovered_at AS "recovered_at?", loop_id AS "loop_id?""#,
+                         recovered_at AS "recovered_at?", loop_id AS "loop_id?", gate AS "gate?""#,
                 now,
                 timeout,
                 cutoff,
@@ -849,6 +854,56 @@ async fn record_run_settled_in(
     )
     .await?;
     Ok(())
+}
+
+impl Store {
+    /// A run made trust calls (decisions its agents marked `[trust]`, OT plan 01a26736): tag its
+    /// plan [`NEEDS_REVIEW_TAG`] and record a `needsReview` feed event naming the plan and each of
+    /// `items`, in one transaction. The tag is kept once however many runs flag the plan. Nothing
+    /// to do when `items` is empty.
+    pub async fn flag_needs_review(
+        &self,
+        plan_id: PlanId,
+        run_id: RunId,
+        items: &[String],
+    ) -> Result<(), StoreError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let plan = plan_id.to_string();
+        let now = UnixMillis::now();
+        let source = TagSource::Agent.as_str();
+        let dimension = TagDimension::default().as_str();
+        let mut tx = self.begin().await?;
+        let plan_title = sqlx::query_scalar!("SELECT title FROM plans WHERE id = ?1", plan)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound("plan"))?;
+        sqlx::query!(
+            "INSERT INTO plan_tags (plan_id, tag, dimension, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (plan_id, tag) DO NOTHING",
+            plan,
+            NEEDS_REVIEW_TAG,
+            dimension,
+            source,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        crate::events::record_feed(
+            &mut tx,
+            &ot_api::FeedItem::NeedsReview {
+                plan_id,
+                run_id,
+                plan_title,
+                items: items.to_vec(),
+            },
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 /// A settled run's pull request the forge has not yet been seen to merge: what the `pr_watch` job
@@ -896,6 +951,28 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// Record what the run's checks found (OT plan 01a26736), replacing what was recorded. Only
+    /// an open run takes it: the loop runner saves it as the run goes and once more just before
+    /// it settles, so a settled run's record never changes.
+    pub async fn set_run_gate(&self, id: RunId, gate: &GateRecord) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let json = serde_json::to_string(gate).map_err(StoreError::corrupt)?;
+        let now = UnixMillis::now().0;
+        let done = sqlx::query!(
+            "UPDATE plan_runs SET gate = ?2, updated_at = ?3
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            json,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 && self.get_run(id).await?.is_none() {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
     }
 
     /// Record that the run's pull request merged at `at`, with its web address, and a

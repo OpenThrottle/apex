@@ -11,6 +11,10 @@ use crate::{OpenTaskReview, Patch, PlanId, TaskId, TaskReviewState, UnixMillis, 
 /// reads and updates. Read it with [`requirement_text`].
 pub type Requirement = serde_json::Value;
 
+/// The requirement that asks for a screenshot from the running app (plan 01a26736): a task whose
+/// `requirements` hold it is not verified until a `screenshot` artifact is recorded for it.
+pub const SCREENSHOT_REQUIREMENT: &str = "screenshot";
+
 /// How a requirement reads to a person or an agent: text as it is, anything else as compact JSON.
 #[must_use]
 pub fn requirement_text(requirement: &Requirement) -> Cow<'_, str> {
@@ -48,9 +52,85 @@ pub struct Task {
     /// agent to answer their comments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<OpenTaskReview>,
+    /// What its last loop turn's final reply reported as not verified and as decided without the
+    /// user (plan 01a26736). `None` until a loop turn ends the task, and for a task worked by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveats: Option<TaskCaveats>,
+}
+
+/// The two caveat headings at the end of a task's final reply: `Not verified:` and `Decided
+/// without the user:`. The runner parses them; the pull request body and the app read them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCaveats {
+    /// What the agent did not check: a live run, a screenshot, a platform it could not build.
+    pub not_verified: Reported<String>,
+    /// What the agent settled that the user might have wanted to.
+    pub decided: Reported<Decision>,
+}
+
+impl TaskCaveats {
+    /// Some decision is a trust call: the plan needs the user's review.
+    #[must_use]
+    pub fn has_trust(&self) -> bool {
+        matches!(&self.decided, Reported::Items(items) if items.iter().any(|d| d.trust))
+    }
+}
+
+/// What a reply said under one caveat heading. A missing heading is told apart from `None`: the
+/// first means the agent did not report, the second that it reported nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state", content = "items")]
+pub enum Reported<T> {
+    /// The heading is missing from the reply.
+    NotReported,
+    /// The heading is followed by `None`.
+    Nothing,
+    /// The heading's bullets, in order; never empty.
+    Items(Vec<T>),
+}
+
+impl<T> Reported<T> {
+    /// The items reported; empty unless [`Reported::Items`].
+    #[must_use]
+    pub fn items(&self) -> &[T] {
+        match self {
+            Self::Items(items) => items,
+            Self::NotReported | Self::Nothing => &[],
+        }
+    }
+
+    /// Whether the heading was there at all.
+    #[must_use]
+    pub fn is_reported(&self) -> bool {
+        !matches!(self, Self::NotReported)
+    }
+}
+
+/// One thing the agent decided without the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    /// The item's text, less its `[trust]` prefix.
+    pub text: String,
+    /// A trust call, marked `[trust]` by the agent: network hosts, where data goes, sandboxing,
+    /// credentials or permissions. Any one tags the plan `needs-review`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trust: bool,
 }
 
 impl Task {
+    /// Its `requirements` hold [`SCREENSHOT_REQUIREMENT`] (any letter case, trimmed). Only that
+    /// item counts: a screenshot is never inferred from the task's text.
+    #[must_use]
+    pub fn needs_screenshot(&self) -> bool {
+        self.requirements.iter().any(|requirement| {
+            requirement
+                .as_str()
+                .is_some_and(|text| text.trim().eq_ignore_ascii_case(SCREENSHOT_REQUIREMENT))
+        })
+    }
+
     /// Its work waits for the reviewer: what a UI calls "In review".
     #[must_use]
     pub fn in_review(&self) -> bool {

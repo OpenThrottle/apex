@@ -183,7 +183,7 @@ impl Service {
 
 /// Write `bytes` to `file` in `folder` (created owner-only): to a `.tmp-` file first, renamed
 /// into place.
-fn write_file(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_file(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let mut builder = std::fs::DirBuilder::new();

@@ -4,8 +4,16 @@
 //!
 //! `output.list` can filter by task, so the output arrives already scoped. `message.list` cannot,
 //! so the plan's messages are fetched and the ones delivered to this task are picked client-side.
+//!
+//! The Summary tab also shows the screenshots recorded for the task (plan 01a26736): the load
+//! lists them, and each image is fetched into the image cache (`Controller::attachment_image`)
+//! under [`screenshot_key`].
 
-use ot_client::domain::{MessageKind, OutputChunk, PlanId, PlanMessage, TaskId, WorkStatus};
+use std::collections::HashMap;
+
+use ot_client::domain::{
+    ArtifactId, MessageKind, OutputChunk, PlanId, PlanMessage, TaskId, WorkArtifact, WorkStatus,
+};
 
 use crate::common::Tone;
 use crate::effect::Effect;
@@ -50,6 +58,14 @@ pub enum Event {
         generation: u64,
         chunks: Vec<OutputChunk>,
         messages: Vec<PlanMessage>,
+        /// The task's `screenshot` artifacts, oldest first.
+        screenshots: Vec<WorkArtifact>,
+    },
+    /// A screenshot asked for with `Effect::LoadScreenshot` is in the image cache (`loaded`), or
+    /// could not be fetched.
+    ScreenshotLoaded {
+        id: ArtifactId,
+        loaded: bool,
     },
     LoadFailed {
         generation: u64,
@@ -77,6 +93,36 @@ pub struct TaskMessageView {
     pub delivered_at_ms: Option<i64>,
 }
 
+/// The key a screenshot's image is kept under in the image cache.
+#[must_use]
+pub fn screenshot_key(id: ArtifactId) -> String {
+    format!("screenshot:{id}")
+}
+
+/// One screenshot recorded for the task, for the Summary tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskScreenshotView {
+    /// Its key in the image cache (`Controller::attachment_image`).
+    pub image_key: String,
+    /// The file's name as it was taken, e.g. `rail.png`.
+    pub name: String,
+    /// Where otd keeps it, for a tooltip.
+    pub path: String,
+    pub recorded_at_ms: i64,
+    /// The image is in the cache: draw it (until then, a placeholder).
+    pub loaded: bool,
+    /// It could not be fetched (its file is gone): draw the name only.
+    pub failed: bool,
+}
+
+/// Whether a screenshot's image has arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShotState {
+    Loading,
+    Loaded,
+    Failed,
+}
+
 /// What the Output tab says when there is nothing to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelNoticeView {
@@ -101,6 +147,8 @@ pub struct TaskPanelView {
     pub output_notice: Option<PanelNoticeView>,
     pub changes: TaskChangesView,
     pub summary: Option<String>,
+    /// The screenshots recorded for the task, oldest first (the Summary tab).
+    pub screenshots: Vec<TaskScreenshotView>,
     pub messages: Vec<TaskMessageView>,
     /// A load failed: the reason, shown over the tab.
     pub error: Option<String>,
@@ -113,6 +161,8 @@ pub struct TaskPanel {
     rail_open: bool,
     chunks: Vec<OutputChunk>,
     messages: Vec<PlanMessage>,
+    screenshots: Vec<WorkArtifact>,
+    shots: HashMap<ArtifactId, ShotState>,
     task: Option<(PlanId, TaskId)>,
     loading: bool,
     error: Option<String>,
@@ -128,6 +178,8 @@ impl TaskPanel {
             self.task = Some((plan_id, task_id));
             self.chunks.clear();
             self.messages.clear();
+            self.screenshots.clear();
+            self.shots.clear();
             self.error = None;
             self.changes.reset(task_id);
         }
@@ -220,17 +272,38 @@ impl TaskPanel {
         self.status_error = None;
     }
 
-    pub fn update(&mut self, event: Event) {
+    /// Apply a load's answer; returns the fetches of the screenshots not yet asked for.
+    pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Loaded {
                 generation,
                 chunks,
                 messages,
+                screenshots,
             } if generation == self.generation => {
                 self.loading = false;
                 self.error = None;
                 self.chunks = chunks;
                 self.messages = messages;
+                self.screenshots = screenshots;
+                let mut effects = Vec::new();
+                for shot in &self.screenshots {
+                    let asked = self.shots.get(&shot.id).copied();
+                    if matches!(asked, None | Some(ShotState::Failed)) {
+                        self.shots.insert(shot.id, ShotState::Loading);
+                        effects.push(Effect::LoadScreenshot { id: shot.id });
+                    }
+                }
+                return effects;
+            }
+            Event::ScreenshotLoaded { id, loaded } => {
+                if let Some(state) = self.shots.get_mut(&id) {
+                    *state = if loaded {
+                        ShotState::Loaded
+                    } else {
+                        ShotState::Failed
+                    };
+                }
             }
             Event::LoadFailed {
                 generation,
@@ -244,6 +317,33 @@ impl TaskPanel {
             // An answer to an earlier load.
             Event::Loaded { .. } | Event::LoadFailed { .. } => {}
         }
+        Vec::new()
+    }
+
+    /// The screenshots as the Summary tab draws them.
+    fn screenshot_views(&self) -> Vec<TaskScreenshotView> {
+        self.screenshots
+            .iter()
+            .map(|shot| {
+                let path = shot.path.clone().unwrap_or_default();
+                let file = path.rsplit('/').next().unwrap_or_default();
+                // otd names the copy `<task-id>-<file name>`.
+                let name = shot
+                    .task_id
+                    .and_then(|task| file.strip_prefix(&format!("{task}-")))
+                    .unwrap_or(file)
+                    .to_owned();
+                let state = self.shots.get(&shot.id).copied();
+                TaskScreenshotView {
+                    image_key: screenshot_key(shot.id),
+                    name,
+                    path,
+                    recorded_at_ms: shot.created_at.0,
+                    loaded: state == Some(ShotState::Loaded),
+                    failed: state == Some(ShotState::Failed),
+                }
+            })
+            .collect()
     }
 
     /// The messages delivered to the task on screen.
@@ -287,7 +387,7 @@ impl TaskPanel {
                 let n = match tab {
                     TaskTab::Output => None,
                     TaskTab::Changes => (drafts > 0).then_some(drafts),
-                    TaskTab::Summary => None,
+                    TaskTab::Summary => count(self.screenshots.len()),
                     TaskTab::Messages => count(messages.len()),
                 };
                 UnderlineTabView::new(tab.label(), n, tab == self.tab)
@@ -306,6 +406,7 @@ impl TaskPanel {
             },
             changes: self.changes.view(),
             summary: summary.map(str::to_owned),
+            screenshots: self.screenshot_views(),
             messages,
             error: self.error.clone(),
         }
@@ -352,7 +453,7 @@ mod tests {
         let [Effect::LoadTaskPanel { generation, .. }] = panel.open(plan_id, task_id)[..] else {
             panic!("opening asks for one load");
         };
-        panel.update(Event::Loaded {
+        let _ = panel.update(Event::Loaded {
             generation,
             chunks: vec![
                 chunk(plan_id, task_id, 1, "one\ntwo"),
@@ -363,6 +464,7 @@ mod tests {
                 message(plan_id, Some(TaskId::new_v7()), "someone else's"),
                 message(plan_id, None, "still pending"),
             ],
+            screenshots: Vec::new(),
         });
     }
 
@@ -389,10 +491,11 @@ mod tests {
         let effects = panel.open(plan_id, other);
         assert_eq!(effects.len(), 1);
         assert!(panel.view(None, None).output.is_empty(), "cleared at once");
-        panel.update(Event::Loaded {
+        let _ = panel.update(Event::Loaded {
             generation: 1,
             chunks: vec![chunk(plan_id, task_id, 9, "stale")],
             messages: Vec::new(),
+            screenshots: Vec::new(),
         });
         assert!(panel.view(None, None).output.is_empty());
     }
@@ -409,10 +512,11 @@ mod tests {
         let [Effect::LoadTaskPanel { generation, .. }] = empty.open(plan_id, task_id)[..] else {
             panic!("one load");
         };
-        empty.update(Event::Loaded {
+        let _ = empty.update(Event::Loaded {
             generation,
             chunks: Vec::new(),
             messages: Vec::new(),
+            screenshots: Vec::new(),
         });
         let notice = PanelNoticeView {
             title: "No output yet".to_owned(),
@@ -437,13 +541,69 @@ mod tests {
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        panel.update(Event::Loaded {
+        let _ = panel.update(Event::Loaded {
             generation,
             chunks: vec![chunk(plan_id, task_id, 1, &body)],
             messages: Vec::new(),
+            screenshots: Vec::new(),
         });
         let view = panel.view(None, None);
         assert_eq!((view.output.len(), view.output_hidden), (OUTPUT_WINDOW, 7));
+    }
+
+    #[test]
+    fn a_tasks_screenshots_are_fetched_once_and_shown_on_the_summary_tab() {
+        use ot_client::domain::{ArtifactKind, RepositoryId};
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let shot = WorkArtifact {
+            id: ArtifactId::new_v7(),
+            kind: ArtifactKind::Screenshot,
+            repository_id: RepositoryId::new_v7(),
+            external_key: format!("/data/runs/r/{task_id}-rail.png"),
+            sha: None,
+            pr_number: None,
+            path: Some(format!("/data/runs/r/{task_id}-rail.png")),
+            plan_id,
+            task_id: Some(task_id),
+            run_id: None,
+            created_at: UnixMillis(5),
+        };
+        let mut panel = TaskPanel::default();
+        let load = |panel: &mut TaskPanel| {
+            let [Effect::LoadTaskPanel { generation, .. }] = panel.refresh()[..] else {
+                panic!("one load");
+            };
+            panel.update(Event::Loaded {
+                generation,
+                chunks: Vec::new(),
+                messages: Vec::new(),
+                screenshots: vec![shot.clone()],
+            })
+        };
+        let _ = panel.open(plan_id, task_id);
+        assert_eq!(load(&mut panel), [Effect::LoadScreenshot { id: shot.id }]);
+        let view = panel.view(None, None);
+        assert_eq!(view.tabs[2].count, Some(1), "Summary counts them");
+        let drawn = &view.screenshots[..];
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].name, "rail.png");
+        assert_eq!(drawn[0].image_key, screenshot_key(shot.id));
+        assert!(!drawn[0].loaded && !drawn[0].failed);
+        // A reload while it is on its way does not ask again.
+        assert!(load(&mut panel).is_empty());
+        let _ = panel.update(Event::ScreenshotLoaded {
+            id: shot.id,
+            loaded: true,
+        });
+        assert!(panel.view(None, None).screenshots[0].loaded);
+        assert!(load(&mut panel).is_empty());
+        // One that failed is asked for again on the next load.
+        let _ = panel.update(Event::ScreenshotLoaded {
+            id: shot.id,
+            loaded: false,
+        });
+        assert!(panel.view(None, None).screenshots[0].failed);
+        assert_eq!(load(&mut panel).len(), 1);
     }
 
     #[test]

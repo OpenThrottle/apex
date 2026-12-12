@@ -26,6 +26,7 @@ use ot_client::domain::{
     RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
     ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
+use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
     ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, NewContextItem,
 };
@@ -42,11 +43,12 @@ use ot_client::{
     Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanContext,
     PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, RepositoryOverrides, ResolvedItem,
     RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry,
-    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
-    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SettingEntry, ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus,
+    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
+    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -447,6 +449,17 @@ pub trait AppClient: Send + Sync + 'static {
         task_id: TaskId,
         limit: i64,
     ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
+    /// The screenshots recorded for a task (`ledger.listForTask`, its `screenshot` artifacts),
+    /// oldest first.
+    fn task_screenshots(
+        &self,
+        task_id: TaskId,
+    ) -> impl Future<Output = Fallible<Vec<WorkArtifact>>> + Send;
+    /// A screenshot's image (`ledger.screenshot`), to draw on its task.
+    fn screenshot_get(
+        &self,
+        id: ArtifactId,
+    ) -> impl Future<Output = Fallible<ScreenshotData>> + Send;
     /// The plan's messages, oldest first (`message.list`). The daemon cannot filter them by the
     /// task they were delivered to, so a screen that wants one task's picks them client-side.
     fn message_list(
@@ -2152,6 +2165,22 @@ impl AppClient for ot_client::Client {
         limit: i64,
     ) -> Fallible<Vec<OutputChunk>> {
         OtApiClient::output_list(self, plan_id, after, None::<TaskId>, Some(limit))
+            .await
+            .map_err(failure)
+    }
+
+    async fn task_screenshots(&self, task_id: TaskId) -> Fallible<Vec<WorkArtifact>> {
+        let artifacts = OtApiClient::ledger_list_for_task(self, task_id)
+            .await
+            .map_err(failure)?;
+        Ok(artifacts
+            .into_iter()
+            .filter(|artifact| artifact.kind == ArtifactKind::Screenshot)
+            .collect())
+    }
+
+    async fn screenshot_get(&self, id: ArtifactId) -> Fallible<ScreenshotData> {
+        OtApiClient::ledger_screenshot(self, id)
             .await
             .map_err(failure)
     }

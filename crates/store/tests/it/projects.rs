@@ -686,6 +686,7 @@ async fn a_repository_with_history_cannot_be_deleted_only_archived() -> anyhow::
             repository_id: with_ledger.id,
             sha: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             pr_number: None,
+            path: None,
         })
         .await?;
     assert_eq!(

@@ -16,6 +16,13 @@ Record with `cargo run -p ot-agents --example record_agent -- <driver> <scenario
 `command()`, and the recorder pins each CLI's permission default and scrubs each CLI's own host
 values (below). Re-apply the sanitizer to a folder without a CLI run with `--resanitize <driver>`.
 
+`claude/task-end.ndjson` is the one recording not made by the recorder: it is `simple-turn` with
+its reply (the text delta, the assistant message, the `result` and the post-turn status) and its
+prompt replaced by a loop task's final reply, which ends with the two caveat headings the loop's task
+prompt asks for, `Not verified:` and `Decided without the user:` (one item marked `[trust]`), as
+`crates/loop/src/caveats.rs` parses them (OT plan 01a26736). The loop tests replay it as a task's
+turn; re-recording `simple-turn` leaves it as it is.
+
 ## Backends
 
 | Folder | CLI | Recorded | Notes |

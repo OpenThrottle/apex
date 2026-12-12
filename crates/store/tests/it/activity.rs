@@ -54,6 +54,7 @@ fn commit(plan_id: PlanId, task_id: Option<TaskId>, repo: &Repository, sha: &str
         repository_id: repo.id,
         sha: Some(sha.to_owned()),
         pr_number: None,
+        path: None,
     }
 }
 

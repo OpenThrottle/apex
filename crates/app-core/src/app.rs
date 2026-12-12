@@ -2405,7 +2405,7 @@ impl App {
                 task_id,
                 status,
             }) => {
-                self.task_panel.update(task_panel::Event::StatusSet {
+                let _ = self.task_panel.update(task_panel::Event::StatusSet {
                     plan_id,
                     task_id,
                     status,
@@ -2419,10 +2419,7 @@ impl App {
                 }
                 Vec::new()
             }
-            Event::TaskPanel(event) => {
-                self.task_panel.update(event);
-                Vec::new()
-            }
+            Event::TaskPanel(event) => self.task_panel.update(event),
             Event::TaskChanges(event) => self.task_panel.changes_event(event),
             Event::Actions(event) => self.actions_event(event),
             Event::LoopValidation(event) => self.loop_validation_event(event),

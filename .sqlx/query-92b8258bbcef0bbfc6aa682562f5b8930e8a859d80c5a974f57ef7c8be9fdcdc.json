@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.id AS \"id!\", t.plan_id AS \"plan_id!\", t.title AS \"title!\", t.description,\n                      t.category, t.status AS \"status!\", t.summary, t.sort_order AS \"sort_order!\",\n                      t.created_at AS \"created_at!\", t.updated_at AS \"updated_at!\", t.completed_at,\n                      t.assignee, t.requirements AS \"requirements!\", t.wave, t.parent_task_id,\n                      t.skill_slug, r.id AS \"review_id?\", r.state AS \"review_state?\"\n               FROM tasks t\n               LEFT JOIN task_reviews r ON r.task_id = t.id\n                    AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')\n               WHERE t.plan_id = ?1 AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')\n               ORDER BY t.status <> 'IN_PROGRESS', t.sort_order, t.created_at, t.id\n               LIMIT 1",
+  "query": "SELECT t.id AS \"id!\", t.plan_id AS \"plan_id!\", t.title AS \"title!\", t.description,\n                      t.category, t.status AS \"status!\", t.summary, t.sort_order AS \"sort_order!\",\n                      t.created_at AS \"created_at!\", t.updated_at AS \"updated_at!\", t.completed_at,\n                      t.assignee, t.requirements AS \"requirements!\", t.wave, t.parent_task_id,\n                      t.skill_slug, r.id AS \"review_id?\", r.state AS \"review_state?\", t.caveats\n               FROM tasks t\n               LEFT JOIN task_reviews r ON r.task_id = t.id\n                    AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')\n               WHERE t.plan_id = ?1 AND t.status IN ('IN_PROGRESS', 'PENDING', 'QUEUED')\n               ORDER BY t.status <> 'IN_PROGRESS', t.sort_order, t.created_at, t.id\n               LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -200,6 +200,17 @@
             "name": "state"
           }
         }
+      },
+      {
+        "name": "caveats",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "caveats"
+          }
+        }
       }
     ],
     "parameters": {
@@ -223,8 +234,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "ad6746c9718c06f9bd7f0b2e89148bb5e2b0f654a0ccf8ccb4d38242fd734def"
+  "hash": "92b8258bbcef0bbfc6aa682562f5b8930e8a859d80c5a974f57ef7c8be9fdcdc"
 }

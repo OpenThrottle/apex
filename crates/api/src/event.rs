@@ -90,15 +90,17 @@ pub enum FeedKind {
     InputRequested,
     PrOpened,
     RunSettled,
+    NeedsReview,
 }
 
 impl FeedKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::TurnSettled,
         Self::InputRequested,
         Self::PrOpened,
         Self::RunSettled,
+        Self::NeedsReview,
     ];
 
     /// The `kind` its rows carry in the durable `events` table.
@@ -109,6 +111,7 @@ impl FeedKind {
             Self::InputRequested => "chat.inputRequested",
             Self::PrOpened => "chat.prOpened",
             Self::RunSettled => "run.settled",
+            Self::NeedsReview => "run.needsReview",
         }
     }
 }
@@ -124,7 +127,8 @@ pub enum InputKind {
 }
 
 /// Something an outside agent waits on (plan 01a23a7f): a chat turn ended, a turn needs the user,
-/// a chat's agent opened a pull request, or a plan run settled. Recorded in the durable `events`
+/// a chat's agent opened a pull request, a plan run settled, or a settled run made trust calls
+/// the user should review. Recorded in the durable `events`
 /// table in the same transaction as the change it reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -156,6 +160,15 @@ pub enum FeedItem {
         status: RunStatus,
         pr_number: Option<i64>,
     },
+    /// A plan run settled with decisions its agents marked `[trust]` (network hosts, where data
+    /// goes, sandboxing, credentials or permissions; OT plan 01a26736). The plan is tagged
+    /// `needs-review`; this is the notification, naming the plan and each trust item.
+    NeedsReview {
+        plan_id: PlanId,
+        run_id: RunId,
+        plan_title: String,
+        items: Vec<String>,
+    },
 }
 
 impl FeedItem {
@@ -167,6 +180,7 @@ impl FeedItem {
             Self::InputRequested { .. } => FeedKind::InputRequested,
             Self::PrOpened { .. } => FeedKind::PrOpened,
             Self::RunSettled { .. } => FeedKind::RunSettled,
+            Self::NeedsReview { .. } => FeedKind::NeedsReview,
         }
     }
 
@@ -177,7 +191,7 @@ impl FeedItem {
             Self::TurnSettled { chat_id, .. }
             | Self::InputRequested { chat_id, .. }
             | Self::PrOpened { chat_id, .. } => Some(*chat_id),
-            Self::RunSettled { .. } => None,
+            Self::RunSettled { .. } | Self::NeedsReview { .. } => None,
         }
     }
 }

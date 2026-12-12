@@ -659,6 +659,25 @@ impl Workspace {
             .to_owned())
     }
 
+    /// `git diff --stat` of the branch's changes since it left the base ([`Self::merge_base`]).
+    pub(crate) async fn diff_stat(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<String, GitError> {
+        let base = self.merge_base(git, cancel).await?;
+        let range = format!("{base}..HEAD");
+        Ok(git
+            .run(
+                &self.path,
+                &["diff", "--stat", "--no-color", "--end-of-options", &range],
+                cancel,
+            )
+            .await?
+            .trim_end()
+            .to_owned())
+    }
+
     /// Move the branch's own commits (those after `upstream`) onto `onto`: `git rebase --onto
     /// <onto> <upstream>`. A conflict aborts the rebase, leaving the branch as it was.
     pub(crate) async fn rebase_onto(

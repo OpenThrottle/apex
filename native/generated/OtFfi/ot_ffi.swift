@@ -41885,12 +41885,13 @@ public struct TaskPanelView: Equatable, Hashable {
     public var outputNotice: PanelNoticeView?
     public var changes: TaskChangesView
     public var summary: String?
+    public var screenshots: [TaskScreenshotView]
     public var messages: [TaskMessageView]
     public var error: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(tab: TaskTab, tabs: [UnderlineTabView], loading: Bool, output: [OutputLineView], outputHidden: UInt32, outputNotice: PanelNoticeView?, changes: TaskChangesView, summary: String?, messages: [TaskMessageView], error: String?) {
+    public init(tab: TaskTab, tabs: [UnderlineTabView], loading: Bool, output: [OutputLineView], outputHidden: UInt32, outputNotice: PanelNoticeView?, changes: TaskChangesView, summary: String?, screenshots: [TaskScreenshotView], messages: [TaskMessageView], error: String?) {
         self.tab = tab
         self.tabs = tabs
         self.loading = loading
@@ -41899,6 +41900,7 @@ public struct TaskPanelView: Equatable, Hashable {
         self.outputNotice = outputNotice
         self.changes = changes
         self.summary = summary
+        self.screenshots = screenshots
         self.messages = messages
         self.error = error
     }
@@ -41927,6 +41929,7 @@ public struct FfiConverterTypeTaskPanelView: FfiConverterRustBuffer {
                 outputNotice: FfiConverterOptionTypePanelNoticeView.read(from: &buf), 
                 changes: FfiConverterTypeTaskChangesView.read(from: &buf), 
                 summary: FfiConverterOptionString.read(from: &buf), 
+                screenshots: FfiConverterSequenceTypeTaskScreenshotView.read(from: &buf), 
                 messages: FfiConverterSequenceTypeTaskMessageView.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf)
         )
@@ -41941,6 +41944,7 @@ public struct FfiConverterTypeTaskPanelView: FfiConverterRustBuffer {
         FfiConverterOptionTypePanelNoticeView.write(value.outputNotice, into: &buf)
         FfiConverterTypeTaskChangesView.write(value.changes, into: &buf)
         FfiConverterOptionString.write(value.summary, into: &buf)
+        FfiConverterSequenceTypeTaskScreenshotView.write(value.screenshots, into: &buf)
         FfiConverterSequenceTypeTaskMessageView.write(value.messages, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
     }
@@ -42181,6 +42185,76 @@ public func FfiConverterTypeTaskRowView_lift(_ buf: RustBuffer) throws -> TaskRo
 #endif
 @Sendable public func FfiConverterTypeTaskRowView_lower(_ value: TaskRowView) -> RustBuffer {
     return FfiConverterTypeTaskRowView.lower(value)
+}
+
+
+public struct TaskScreenshotView: Equatable, Hashable {
+    public var imageKey: String
+    public var name: String
+    public var path: String
+    public var recordedAtMs: Int64
+    public var loaded: Bool
+    public var failed: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(imageKey: String, name: String, path: String, recordedAtMs: Int64, loaded: Bool, failed: Bool) {
+        self.imageKey = imageKey
+        self.name = name
+        self.path = path
+        self.recordedAtMs = recordedAtMs
+        self.loaded = loaded
+        self.failed = failed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TaskScreenshotView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTaskScreenshotView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TaskScreenshotView {
+        return
+            try TaskScreenshotView(
+                imageKey: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                recordedAtMs: FfiConverterInt64.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                failed: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TaskScreenshotView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.imageKey, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterInt64.write(value.recordedAtMs, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterBool.write(value.failed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTaskScreenshotView_lift(_ buf: RustBuffer) throws -> TaskScreenshotView {
+    return try FfiConverterTypeTaskScreenshotView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTaskScreenshotView_lower(_ value: TaskScreenshotView) -> RustBuffer {
+    return FfiConverterTypeTaskScreenshotView.lower(value)
 }
 
 
@@ -79861,6 +79935,31 @@ fileprivate struct FfiConverterSequenceTypeTaskRowView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTaskRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTaskScreenshotView: FfiConverterRustBuffer {
+    typealias SwiftType = [TaskScreenshotView]
+
+    public static func write(_ value: [TaskScreenshotView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTaskScreenshotView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TaskScreenshotView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TaskScreenshotView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTaskScreenshotView.read(from: &buf))
         }
         return seq
     }

@@ -50,6 +50,7 @@ fn commit(plan_id: PlanId, repo: &Repository, sha: &str) -> NewArtifact {
         repository_id: repo.id,
         sha: Some(sha.to_owned()),
         pr_number: None,
+        path: None,
     }
 }
 

@@ -57,12 +57,17 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<RecordArtifact, _, _>(
             "record_artifact",
             "Record an output you produced for the plan (and task) the session is attached to \
-             (attach_session_subject first): a git_commit or pull_request. payloadJson is the \
-             JSON payload for the type, e.g. git_commit {\"repo\":\"owner/repo\",\"sha\":\"<full \
-             sha>\"}, pull_request {\"repo\":\"owner/repo\",\"number\":123}. repo is matched \
-             against your registered repositories' remotes (repositoryId may be given instead); \
-             without either, the plan's repository is used. document and deployment artifacts \
-             are not recorded in apex. Self-report artifacts as you create them.",
+             (attach_session_subject first): a git_commit, pull_request or screenshot. \
+             payloadJson is the JSON payload for the type, e.g. git_commit \
+             {\"repo\":\"owner/repo\",\"sha\":\"<full sha>\"}, pull_request \
+             {\"repo\":\"owner/repo\",\"number\":123}, screenshot {\"path\":\"<image file>\"}. \
+             A screenshot is a PNG, JPEG, GIF or WebP of the running app (at most 10 MiB) taken \
+             for the session's task (in a loop run, the task being worked), during a run of its \
+             plan; a relative path is read from your \
+             working directory, and OpenThrottle keeps a copy, since the worktree is deleted. repo \
+             is matched against your registered repositories' remotes (repositoryId may be given \
+             instead); without either, the plan's repository is used. document and deployment \
+             artifacts are not recorded in apex. Self-report artifacts as you create them.",
             record_artifact,
         ),
     ]
@@ -320,39 +325,80 @@ async fn resolve_repository(
     }
 }
 
+/// `path` as an absolute path: a relative one is read from this process's working directory,
+/// which is the agent's.
+fn absolute(path: &str, cwd: Option<&std::path::Path>) -> Result<String, ToolError> {
+    let path = std::path::Path::new(path);
+    if path.is_absolute() {
+        return Ok(path.display().to_string());
+    }
+    let cwd = cwd.ok_or_else(|| {
+        ToolError::new(format!(
+            "no working directory to read {} from: give an absolute path",
+            path.display()
+        ))
+    })?;
+    Ok(cwd.join(path).display().to_string())
+}
+
+/// The plan and task a loop run's agent works on, from the `OT_PLAN_ID` and `OT_TASK_ID` the
+/// runner gives its processes: what `record_artifact` attributes to before any session call.
+fn loop_subject() -> Option<Subject> {
+    let read = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let plan_id = read("OT_PLAN_ID")?.trim().parse().ok()?;
+    let task_id = read("OT_TASK_ID").and_then(|id| id.trim().parse().ok());
+    Some(Subject { plan_id, task_id })
+}
+
 async fn record_artifact(shared: Arc<Shared>, args: RecordArtifact) -> ToolResult {
     let _ = args.message;
     let kind: ArtifactKind = match args.kind.trim() {
         "git_commit" => ArtifactKind::GitCommit,
         "pull_request" => ArtifactKind::PullRequest,
+        "screenshot" => ArtifactKind::Screenshot,
         other => {
             return Err(ToolError::new(format!(
-                "artifact type {other:?} is not recorded by apex; use git_commit or pull_request"
+                "artifact type {other:?} is not recorded by apex; use git_commit, pull_request \
+                 or screenshot"
             )));
         }
     };
     let payload: Value = serde_json::from_str(&args.payload_json)
         .map_err(|err| ToolError::new(format!("payloadJson is not valid JSON: {err}")))?;
-    let Some(subject) = shared.session().subject else {
+    let Some(subject) = shared.session().subject.or_else(loop_subject) else {
         return Err(ToolError::new(
             "no plan to attribute the artifact to: call attach_session_subject (or \
              begin_task_session) first",
         ));
     };
-    let (sha, pr_number) = match kind {
+    let (sha, pr_number, path) = match kind {
         ArtifactKind::GitCommit => {
             let sha = payload
                 .get("sha")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::new("a git_commit payload needs sha"))?;
-            (Some(sha.to_owned()), None)
+            (Some(sha.to_owned()), None, None)
         }
         ArtifactKind::PullRequest => {
             let number = ["number", "prNumber", "pr_number"]
                 .into_iter()
                 .find_map(|key| payload.get(key).and_then(Value::as_i64))
                 .ok_or_else(|| ToolError::new("a pull_request payload needs number"))?;
-            (None, Some(number))
+            (None, Some(number), None)
+        }
+        ArtifactKind::Screenshot => {
+            if subject.task_id.is_none() {
+                return Err(ToolError::new(
+                    "a screenshot belongs to a task: call begin_task_session (or \
+                     attach_session_subject with a taskId) first",
+                ));
+            }
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|path| non_blank(Some(path.to_owned())))
+                .ok_or_else(|| ToolError::new("a screenshot payload needs path"))?;
+            (None, None, Some(absolute(&path, shared.cwd())?))
         }
     };
     let client = shared.client().await?;
@@ -365,6 +411,7 @@ async fn record_artifact(shared: Arc<Shared>, args: RecordArtifact) -> ToolResul
             repository,
             sha,
             pr_number,
+            path,
         )
         .await?;
     Ok(Outcome::new(

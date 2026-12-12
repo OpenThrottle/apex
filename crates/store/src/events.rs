@@ -152,6 +152,9 @@ pub(crate) async fn record_feed(
     let (entity_id, plan_id) = match item {
         FeedItem::RunSettled {
             plan_id, run_id, ..
+        }
+        | FeedItem::NeedsReview {
+            plan_id, run_id, ..
         } => (run_id.to_string(), Some(plan_id.to_string())),
         _ => {
             let chat = item

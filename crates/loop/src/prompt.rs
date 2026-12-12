@@ -64,6 +64,21 @@ const BLOCKED_RULE: &str = "If the task cannot be done, make the first line of y
     something you cannot change stops you (a missing precondition, a decision only the user can \
     make). Do not use it for a hard task or a failing test you can fix.";
 
+/// How a turn reports what it left unchecked and what it settled on its own; the runner reads it
+/// with `caveats`. Asked of every final reply, a blocked one too.
+const CAVEATS_RULE: &str = "End every final reply, a `BLOCKED` one too, with two headings, each \
+    on its own line and followed by `-` bullets, or by `None` when there is nothing: \
+    `Not verified:` lists what you did not check (a live run, a screenshot, a platform you could \
+    not build), and `Decided without the user:` lists what you settled that the user might have \
+    wanted to. Start a decision with `[trust]` when it is about network hosts, where data goes, \
+    sandboxing, credentials or permissions.";
+
+/// What a task whose requirements ask for a screenshot is told (plan 01a26736).
+const SCREENSHOT_RULE: &str = "This task's acceptance criteria include `screenshot`: check the \
+    change in the running app, save a screenshot of it (PNG, JPEG, GIF or WebP, at most 10 MiB) \
+    and record it with the OpenThrottle MCP tool `record_artifact`, type `screenshot`, payload \
+    `{\"path\":\"<the image file>\"}`. A task that records none is listed as not verified.";
+
 /// The task prompt.
 #[must_use]
 pub fn build_prompt(input: PromptInput<'_>) -> String {
@@ -150,6 +165,12 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
          the task's summary.\n"
     });
     let _ = writeln!(prompt, "- {BLOCKED_RULE}");
+    if !answers_review {
+        let _ = writeln!(prompt, "- {CAVEATS_RULE}");
+        if task.needs_screenshot() {
+            let _ = writeln!(prompt, "- {SCREENSHOT_RULE}");
+        }
+    }
     if !validation.is_empty() {
         let _ = writeln!(
             prompt,
@@ -245,7 +266,8 @@ pub(crate) fn commit_fix_prompt(output: &str) -> String {
     format!(
         "The runner tried to commit your changes and the repository's commit hooks refused \
          them. Fix what the output below reports, leave the fix in the working tree (do NOT \
-         commit), and reply with a one-paragraph summary. {BLOCKED_RULE}\n\n```\n{}\n```\n",
+         commit), and reply with a one-paragraph summary. {BLOCKED_RULE} \
+         {CAVEATS_RULE}\n\n```\n{}\n```\n",
         tail(output, 80)
     )
 }
@@ -256,7 +278,7 @@ pub(crate) fn validation_fix_prompt(failure: &str) -> String {
     format!(
         "The runner validated your changes and validation failed. Fix what the output below \
          reports, leave the fix in the working tree (do NOT commit), and reply with a \
-         one-paragraph summary. {BLOCKED_RULE}\n\n```\n{}\n```\n",
+         one-paragraph summary. {BLOCKED_RULE} {CAVEATS_RULE}\n\n```\n{}\n```\n",
         tail(failure, 80)
     )
 }
@@ -341,7 +363,34 @@ mod tests {
             parent_task_id: None,
             skill_slug: None,
             review: None,
+            caveats: None,
         }
+    }
+
+    #[test]
+    fn only_a_task_that_requires_a_screenshot_is_told_to_record_one() {
+        let plan = plan();
+        let mut shown = task(&plan, "Draw it", None);
+        shown.requirements.push("screenshot".into());
+        let plain = task(&plan, "Write it", None);
+        let prompt_for = |task: &Task| {
+            build_prompt(PromptInput {
+                plan: &plan,
+                context: &[],
+                task,
+                done: &[],
+                messages: &[],
+                validation: &[],
+                final_validation: &[],
+                answers_review: false,
+            })
+        };
+        let prompt = prompt_for(&shown);
+        assert!(
+            prompt.contains("`record_artifact`, type `screenshot`"),
+            "{prompt}"
+        );
+        assert!(!prompt_for(&plain).contains("record_artifact"));
     }
 
     #[test]
@@ -445,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn the_task_and_its_fix_prompts_say_how_to_report_a_block() {
+    fn the_task_and_its_fix_prompts_say_how_to_report_a_block_and_caveats() {
         let plan = plan();
         let only = task(&plan, "Only", None);
         let prompt = build_prompt(PromptInput {
@@ -467,6 +516,10 @@ mod tests {
                 "make the first line of your final reply `BLOCKED: <reason>`",
                 "Use it when the task itself says to block",
                 "Do not use it for a hard task or a failing test you can fix.",
+                "a `BLOCKED` one too, with two headings",
+                "`Not verified:`",
+                "`Decided without the user:`",
+                "Start a decision with `[trust]` when it is about network hosts",
             ] {
                 assert!(
                     prompt.contains(expected),
@@ -474,6 +527,17 @@ mod tests {
                 );
             }
         }
+        let review = build_prompt(PromptInput {
+            plan: &plan,
+            context: &[],
+            task: &only,
+            done: &[],
+            messages: &[],
+            validation: &[],
+            final_validation: &[],
+            answers_review: true,
+        });
+        assert!(!review.contains("Not verified:"), "{review}");
         assert!(!final_fix_prompt("Greet", &[only], "red").contains("BLOCKED"));
     }
 
@@ -569,6 +633,11 @@ reason on that one line and any detail below it. The runner then blocks the task
 completing it. Use it when the task itself says to block, or when something you cannot change stops \
 you (a missing precondition, a decision only the user can make). Do not use it for a hard task or a \
 failing test you can fix.
+- End every final reply, a `BLOCKED` one too, with two headings, each on its own line and followed by \
+`-` bullets, or by `None` when there is nothing: `Not verified:` lists what you did not check (a live \
+run, a screenshot, a platform you could not build), and `Decided without the user:` lists what you \
+settled that the user might have wanted to. Start a decision with `[trust]` when it is about network \
+hosts, where data goes, sandboxing, credentials or permissions.
 ";
         assert_eq!(prompt_with(&[]), expected);
     }

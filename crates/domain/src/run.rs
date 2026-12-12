@@ -6,7 +6,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, CheckoutId, JobId, LoopId, PlanId, RunId, StatusParseError, UnixMillis,
+    AgentAccountRecord, CheckoutId, JobId, LoopId, PlanId, RunId, StatusParseError, TaskId,
+    UnixMillis,
 };
 
 /// Where a run is. `Queued` and `InProgress` are open; the rest are settled and never change.
@@ -139,6 +140,10 @@ pub struct PlanRun {
     /// sessions begun since the run was created (and before it settled), like `agent_account`.
     #[serde(default)]
     pub session_models: Vec<String>,
+    /// What the run's checks found, filled in by the loop runner as it goes and saved at settle
+    /// (OT plan 01a26736). None for an interactive run and every run from before it was recorded.
+    #[serde(default)]
+    pub gate: Option<GateRecord>,
 }
 
 impl PlanRun {
@@ -150,6 +155,113 @@ impl PlanRun {
             .clone()
             .or_else(|| (!self.session_models.is_empty()).then(|| self.session_models.join(", ")))
     }
+}
+
+/// What a loop run's checks found, as data rather than plan-output lines: the pull request's
+/// Testing section and the app are built from it (OT plan 01a26736).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateRecord {
+    /// Each task's own validation, in the order the run checked them; a task checked again (a
+    /// review round) keeps only its latest check.
+    #[serde(default)]
+    pub tasks: Vec<TaskCheck>,
+    /// The final gate on the squashed head; none when the run never reached it, or its list has
+    /// no commands.
+    #[serde(default)]
+    pub final_gate: Option<FinalGate>,
+    /// The commit the run ended on, when it ended on one.
+    #[serde(default)]
+    pub head_sha: Option<String>,
+}
+
+impl GateRecord {
+    /// Record `check`, replacing an earlier check of the same task.
+    pub fn record_task(&mut self, check: TaskCheck) {
+        match self.tasks.iter_mut().find(|t| t.task_id == check.task_id) {
+            Some(earlier) => *earlier = check,
+            None => self.tasks.push(check),
+        }
+    }
+}
+
+/// One task's validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCheck {
+    pub task_id: TaskId,
+    pub title: String,
+    pub outcome: TaskCheckOutcome,
+    /// The validation commands it ran; empty when the list had none (nothing was checked) or the
+    /// check was skipped.
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
+/// How a task's validation ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskCheckOutcome {
+    /// Green on the first try.
+    Passed,
+    /// Red, then green after the agent's one fix turn.
+    PassedAfterFix,
+    /// Not run: the plan's last task, with the final gate next (`validation.skipBeforeFinal`).
+    Skipped,
+    /// Still red after the fix turn: the task was blocked.
+    Failed,
+}
+
+/// The final gate, as its latest run on the squashed head ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalGate {
+    /// Each command of the list, in order, from the gate's latest run.
+    #[serde(default)]
+    pub commands: Vec<GateCommand>,
+    /// The fix turns the agent was given for a red gate, in all.
+    #[serde(default)]
+    pub fix_turns: u32,
+    /// Whether the gate ended green.
+    pub passed: bool,
+    /// Why the gate could not run at all (its list could not be read); none when it ran.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One command of the final gate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCommand {
+    pub command: String,
+    pub outcome: CommandOutcome,
+    /// Whether it checked only what the branch changed or everything, when its output said so
+    /// (`cargo xtask ci --base` does); none when it did not.
+    #[serde(default)]
+    pub scope: Option<GateScope>,
+    /// The fix turns given after this command was the one that failed.
+    #[serde(default)]
+    pub fix_turns: u32,
+}
+
+/// How one gate command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandOutcome {
+    Passed,
+    Failed,
+    /// An earlier command failed, so this one never ran.
+    NotRun,
+}
+
+/// What a gate command checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateScope {
+    /// Only what the branch changed, and what depends on it.
+    Scoped,
+    /// Everything.
+    Whole,
 }
 
 /// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`),

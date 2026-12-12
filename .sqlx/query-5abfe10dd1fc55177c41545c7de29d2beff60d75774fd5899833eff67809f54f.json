@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE plan_runs\n               SET status = 'STALE', settled_at = ?1, updated_at = ?1,\n                   settled_reason = 'its job ' || (SELECT lower(j.status) FROM jobs j\n                                                   WHERE j.id = plan_runs.job_id)\n                                    || ' while the run was still open'\n               WHERE status IN ('QUEUED', 'IN_PROGRESS')\n                 AND job_id IN (SELECT id FROM jobs WHERE status IN ('FAILED', 'COMPLETED'))\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", driver AS \"driver!\", model AS \"model?\", branch AS \"branch?\",\n                         checkout AS \"checkout?\", checkout_id AS \"checkout_id?\", status AS \"status!\", attempts AS \"attempts!\",\n                         cancel_requested_at AS \"cancel_requested_at?\",\n                         last_heartbeat_at AS \"last_heartbeat_at?\", created_at AS \"created_at!\",\n                         updated_at AS \"updated_at!\", settled_at AS \"settled_at?\", head_sha AS \"head_sha?\",\n                         pr_number AS \"pr_number?\",\n                         settled_reason AS \"settled_reason?\", job_id AS \"job_id?\",\n                         pr_url AS \"pr_url?\", pr_merged_at AS \"pr_merged_at?\",\n                         base_branch AS \"base_branch?\", base_sha AS \"base_sha?\",\n                         recovered_at AS \"recovered_at?\", loop_id AS \"loop_id?\"",
+  "query": "UPDATE plan_runs\n                   SET status = 'STALE', settled_at = ?1, updated_at = ?1,\n                       settled_reason = 'no heartbeat for ' || (?2 / 1000) || 's'\n                   WHERE status IN ('QUEUED', 'IN_PROGRESS') AND job_id IS NULL\n                     AND coalesce(last_heartbeat_at, created_at) < ?3\n                   RETURNING id AS \"id!\", plan_id AS \"plan_id!\", driver AS \"driver!\", model AS \"model?\", branch AS \"branch?\",\n                             checkout AS \"checkout?\", checkout_id AS \"checkout_id?\", status AS \"status!\", attempts AS \"attempts!\",\n                             cancel_requested_at AS \"cancel_requested_at?\",\n                         last_heartbeat_at AS \"last_heartbeat_at?\", created_at AS \"created_at!\",\n                             updated_at AS \"updated_at!\", settled_at AS \"settled_at?\", head_sha AS \"head_sha?\",\n                         pr_number AS \"pr_number?\",\n                             settled_reason AS \"settled_reason?\", job_id AS \"job_id?\",\n                         pr_url AS \"pr_url?\", pr_merged_at AS \"pr_merged_at?\",\n                         base_branch AS \"base_branch?\", base_sha AS \"base_sha?\",\n                         recovered_at AS \"recovered_at?\", loop_id AS \"loop_id?\", gate AS \"gate?\"",
   "describe": {
     "columns": [
       {
@@ -266,10 +266,21 @@
             "name": "loop_id"
           }
         }
+      },
+      {
+        "name": "gate?",
+        "ordinal": 24,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "gate"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false,
@@ -295,8 +306,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "3e7e8d8aa996085bc705223dc2630d35829cecf0e0aa2eb412bbaad1457f6749"
+  "hash": "5abfe10dd1fc55177c41545c7de29d2beff60d75774fd5899833eff67809f54f"
 }
