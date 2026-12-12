@@ -2344,6 +2344,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .pg-co { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }
 .pg-co:last-child { border-bottom: 0; }
 .pg-co-title { display: flex; align-items: center; gap: var(--ot-space-sm); font-weight: 600; }
+.pg-co-action { margin-left: auto; font-weight: normal; }
 .pg-co-path { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); overflow-wrap: anywhere; color: var(--ot-color-text-muted); }
 .pg-import { border-bottom: 1px solid var(--ot-color-border); background: color-mix(in srgb, var(--ot-color-tone-active) 6%, transparent); }
 .pg-card > .ws-row, .pg-card .mcp-override-row { border-bottom: 1px solid var(--ot-color-border); }

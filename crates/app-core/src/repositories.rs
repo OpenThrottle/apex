@@ -8,7 +8,9 @@
 //! for their count (`crate::scoped_chats`, `chat.list` with `repositoryId`). The list's model is
 //! in `list`.
 
-use ot_client::domain::{Checkout, PlanListItem, Repository, RepositoryId, RepositoryPatch};
+use ot_client::domain::{
+    Checkout, CheckoutId, CheckoutKind, PlanListItem, Repository, RepositoryId, RepositoryPatch,
+};
 
 use crate::Tab;
 use crate::actions::{self, ActionsSettingsView};
@@ -47,6 +49,9 @@ pub use list::{
     RepositoryProjectChoiceView, RepositoryRowView, VISIBLE_PROJECT_BADGES,
 };
 
+/// Why a clone cannot become the primary while a run works in it or in the primary.
+const MAKE_PRIMARY_IN_USE: &str = "In use by a run";
+
 /// One write to a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepositoryWrite {
@@ -54,6 +59,11 @@ pub enum RepositoryWrite {
     Archive,
     Unarchive,
     Delete,
+    /// Make the clone `checkout_id` the primary checkout; the old primary becomes a clone
+    /// (`checkout.makePrimary`). The checkouts are read again after it.
+    MakePrimary {
+        checkout_id: CheckoutId,
+    },
 }
 
 impl RepositoryWrite {
@@ -168,6 +178,10 @@ pub enum Event {
     ArchiveTapped,
     UnarchiveTapped,
     DeleteTapped,
+    /// A clone's "Make primary".
+    MakePrimaryTapped {
+        checkout_id: CheckoutId,
+    },
     /// Delete was picked: ask first (`RepositoryDetailView::delete_confirm`).
     AskDelete,
     CancelDelete,
@@ -214,6 +228,16 @@ pub struct CheckoutRowView {
     pub rail_detail: String,
     /// A run that has not settled works in it.
     pub busy: bool,
+    /// Its "Make primary" action works (`Intent::MakeCheckoutPrimary`): it is a clone, and no
+    /// run works in it or in the primary. Only drawn on a clone (`make_primary_shown`).
+    pub can_make_primary: bool,
+    /// Whether to draw "Make primary" at all: only a clone has one.
+    pub make_primary_shown: bool,
+    /// Why "Make primary" does not work, such as "In use by a run"; `None` when it does or the
+    /// row is not a clone.
+    pub make_primary_disabled_reason: Option<String>,
+    /// "Make primary".
+    pub make_primary_label: String,
 }
 
 /// One of the repository page's tabs.
@@ -586,6 +610,9 @@ impl RepositoryDetailScreen {
             RepositoryWrite::Archive => self.archive_block(repository),
             RepositoryWrite::Unarchive => self.unarchive_block(repository),
             RepositoryWrite::Delete => self.delete_block(repository),
+            RepositoryWrite::MakePrimary { checkout_id } => {
+                self.make_primary_block(repository, *checkout_id)
+            }
         };
         if blocked.is_some() {
             return Vec::new();
@@ -629,6 +656,9 @@ impl RepositoryDetailScreen {
                 self.confirming_delete = false;
                 self.write(repository, RepositoryWrite::Delete)
             }
+            Event::MakePrimaryTapped { checkout_id } => {
+                self.write(repository, RepositoryWrite::MakePrimary { checkout_id })
+            }
             Event::AskDelete => {
                 self.confirming_delete = self.delete_block(repository).is_none();
                 Vec::new()
@@ -655,6 +685,12 @@ impl RepositoryDetailScreen {
                         Some(Intent::UnarchiveRepository),
                     ),
                     RepositoryWrite::Delete => ("Could not delete the repository", None),
+                    RepositoryWrite::MakePrimary { checkout_id } => (
+                        "Could not make the checkout primary",
+                        Some(Intent::MakeCheckoutPrimary {
+                            checkout_id: checkout_id.to_string(),
+                        }),
+                    ),
                 };
                 match retry {
                     Some(intent) => Toast::action_failed_retry(
@@ -749,6 +785,28 @@ impl RepositoryDetailScreen {
         })
     }
 
+    /// Why the checkout `id` cannot become the primary, if it cannot: only a loaded clone can,
+    /// and not while a run works in it or in the primary (the daemon refuses that too).
+    fn make_primary_block(
+        &self,
+        repository: Option<&Repository>,
+        id: CheckoutId,
+    ) -> Option<String> {
+        self.write_block(repository).or_else(|| {
+            let checkouts = self.checkouts.as_deref().unwrap_or_default();
+            let Some(clone) = checkouts.iter().find(|c| c.id == id) else {
+                return Some("The checkout has not loaded".to_owned());
+            };
+            if clone.kind != CheckoutKind::Clone {
+                return Some("Only a clone can become the primary".to_owned());
+            }
+            let in_use = checkouts
+                .iter()
+                .any(|c| c.busy && (c.id == id || c.kind == CheckoutKind::Primary));
+            in_use.then(|| MAKE_PRIMARY_IN_USE.to_owned())
+        })
+    }
+
     fn archive_block(&self, repository: Option<&Repository>) -> Option<String> {
         self.write_block(repository).or_else(|| {
             repository
@@ -789,15 +847,25 @@ impl RepositoryDetailScreen {
         ordered.sort_by_key(|c| (checkout_kind_rank(c.kind), c.path.as_str()));
         let checkouts: Vec<CheckoutRowView> = ordered
             .into_iter()
-            .map(|c| CheckoutRowView {
-                id: c.id.to_string(),
-                name: c.display_name.clone(),
-                path: c.path.clone(),
-                kind_label: checkout_kind_label(c.kind).to_owned(),
-                branch: c.branch.clone(),
-                branch_label: c.branch.as_ref().map(|b| format!("On {b}")),
-                rail_detail: checkout_rail_detail(c),
-                busy: c.busy,
+            .map(|c| {
+                let make_primary_shown = c.kind == CheckoutKind::Clone;
+                let make_primary_disabled_reason = make_primary_shown
+                    .then(|| self.make_primary_block(repository, c.id))
+                    .flatten();
+                CheckoutRowView {
+                    id: c.id.to_string(),
+                    name: c.display_name.clone(),
+                    path: c.path.clone(),
+                    kind_label: checkout_kind_label(c.kind).to_owned(),
+                    branch: c.branch.clone(),
+                    branch_label: c.branch.as_ref().map(|b| format!("On {b}")),
+                    rail_detail: checkout_rail_detail(c),
+                    busy: c.busy,
+                    can_make_primary: make_primary_shown && make_primary_disabled_reason.is_none(),
+                    make_primary_shown,
+                    make_primary_disabled_reason,
+                    make_primary_label: "Make primary".to_owned(),
+                }
             })
             .collect();
         let busy_count = checkouts.iter().filter(|c| c.busy).count();
@@ -1612,6 +1680,103 @@ mod tests {
                 ("b-scratch", "Clone"),
                 ("a-worktree", "Worktree"),
             ]
+        );
+    }
+
+    #[test]
+    fn make_primary_is_a_clones_and_waits_for_runs_in_it_and_the_primary() {
+        let r = repo("apex");
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        let at = |path: &str, kind: CheckoutKind, busy: bool| Checkout {
+            path: path.to_owned(),
+            kind,
+            ..checkout(r.id, busy)
+        };
+        let primary = at("/code/a", CheckoutKind::Primary, true);
+        let clone = at("/code/b", CheckoutKind::Clone, false);
+        let worktree = at("/code/c", CheckoutKind::Worktree, false);
+        let catalog = catalog(vec![r.clone()]);
+        let load = |screen: &mut RepositoryDetailScreen, checkouts: Vec<Checkout>| {
+            screen.update(
+                Event::CheckoutsLoaded {
+                    repository_id: r.id,
+                    checkouts,
+                },
+                Some(&r),
+            );
+        };
+        load(
+            &mut screen,
+            vec![primary.clone(), clone.clone(), worktree.clone()],
+        );
+        let view = screen.view(&catalog, &RepositoriesList::default(), 0);
+        let shown: Vec<_> = view
+            .checkouts
+            .iter()
+            .map(|c| (c.path.as_str(), c.make_primary_shown, c.can_make_primary))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("/code/a", false, false),
+                ("/code/b", true, false),
+                ("/code/c", false, false),
+            ]
+        );
+        // A run in the primary blocks the swap too.
+        assert_eq!(
+            view.checkouts[1].make_primary_disabled_reason.as_deref(),
+            Some("In use by a run")
+        );
+        let tap = |screen: &mut RepositoryDetailScreen, id: CheckoutId| {
+            screen.update(Event::MakePrimaryTapped { checkout_id: id }, Some(&r))
+        };
+        assert_eq!(tap(&mut screen, clone.id), []);
+        assert_eq!(tap(&mut screen, worktree.id), []);
+
+        let idle_primary = Checkout {
+            busy: false,
+            ..primary
+        };
+        load(&mut screen, vec![idle_primary, clone.clone(), worktree]);
+        let view = screen.view(&catalog, &RepositoriesList::default(), 0);
+        assert!(view.checkouts[1].can_make_primary);
+        assert_eq!(view.checkouts[1].make_primary_disabled_reason, None);
+        let write = RepositoryWrite::MakePrimary {
+            checkout_id: clone.id,
+        };
+        assert_eq!(
+            tap(&mut screen, clone.id),
+            [Effect::WriteRepository {
+                repository_id: r.id,
+                write: write.clone(),
+            }]
+        );
+        // While it is in flight the action waits; a refusal offers to try again.
+        let view = screen.view(&catalog, &RepositoriesList::default(), 0);
+        assert_eq!(
+            view.checkouts[1].make_primary_disabled_reason.as_deref(),
+            Some("Saving…")
+        );
+        let effects = screen.update(
+            Event::WriteFailed {
+                failure: ClientFailure::new(
+                    crate::client::FailureKind::Invalid,
+                    "SKIPPED_ACTIVE_RUN",
+                ),
+            },
+            Some(&r),
+        );
+        assert!(!effects.is_empty(), "a toast with a retry");
+        assert_eq!(tap(&mut screen, clone.id).len(), 1);
+        // Once it went through, the checkouts are read again.
+        assert!(
+            screen
+                .update(Event::Written, Some(&r))
+                .contains(&Effect::LoadCheckouts {
+                    repository_id: r.id
+                })
         );
     }
 

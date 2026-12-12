@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::common::{Frames, repositories, repository};
 use ot_app_core::client::CloneSource;
-use ot_app_core::domain::{CloneState, ForgeKind, PublishStep};
+use ot_app_core::domain::{CheckoutKind, CloneState, ForgeKind, PublishStep};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
@@ -1027,5 +1027,51 @@ async fn a_repository_with_a_remote_has_no_publish() -> anyhow::Result<()> {
         })
         .await?;
     assert!(detail_of(&view).is_some_and(|d| d.publish.is_none()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_typed_destination_clones_a_registered_repository_again_as_a_clone() -> anyhow::Result<()>
+{
+    let daemon = MemoryDaemon::new(Demo::default());
+    let (controller, frames) = start(&daemon, true);
+    open_clone(&controller, &frames).await?;
+    add(
+        &controller,
+        AddRepositoryInput::SetUrl {
+            text: "https://github.com/OpenThrottle/apex.git".to_owned(),
+        },
+    );
+    add(
+        &controller,
+        AddRepositoryInput::SetDestination {
+            text: "/Users/demo/code/apex-second".to_owned(),
+        },
+    );
+    add(&controller, AddRepositoryInput::StartClone);
+    let view = frames
+        .until("a started clone", |v| {
+            clone_sheet(v)
+                .and_then(|c| c.progress.as_ref())
+                .is_some_and(|p| p.can_cancel)
+        })
+        .await?;
+    assert!(clone_sheet(&view).is_some_and(|c| c.already.is_none()));
+
+    let job = daemon.clone_jobs()[0].job_id;
+    daemon.finish_clone(job);
+    let view = frames
+        .until("the repository", |v| {
+            detail_of(v).is_some_and(|d| d.name == "apex")
+        })
+        .await?;
+    assert!(detail_of(&view).is_some());
+    let result = daemon.clone_jobs()[0]
+        .result
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("result"))?;
+    assert_eq!(result.checkout.kind, CheckoutKind::Clone);
+    assert_eq!(result.checkout.path, "/Users/demo/code/apex-second");
+    assert_eq!(result.repository.name, "apex", "the registered repository");
     Ok(())
 }

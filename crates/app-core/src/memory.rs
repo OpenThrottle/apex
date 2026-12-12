@@ -1157,13 +1157,25 @@ impl MemoryDaemon {
         id
     }
 
-    /// Register a checkout of `repository`.
+    /// Register a primary checkout of `repository`.
     pub fn add_checkout(&self, repository_id: RepositoryId, path: &str, busy: bool) {
+        self.add_checkout_of_kind(repository_id, CheckoutKind::Primary, path, busy);
+    }
+
+    /// Register a checkout of `repository` of `kind`, and return its id.
+    pub fn add_checkout_of_kind(
+        &self,
+        repository_id: RepositoryId,
+        kind: CheckoutKind,
+        path: &str,
+        busy: bool,
+    ) -> CheckoutId {
         let mut state = self.state();
+        let id = CheckoutId::new_v7();
         state.checkouts.push(Checkout {
-            id: CheckoutId::new_v7(),
+            id,
             repository_id,
-            kind: CheckoutKind::Primary,
+            kind,
             path: path.to_owned(),
             branch: Some("main".to_owned()),
             display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
@@ -1175,6 +1187,7 @@ impl MemoryDaemon {
             updated_at: UnixMillis::now(),
         });
         Self::publish(&mut state, Change::RepositoryChanged(repository_id));
+        id
     }
 
     /// Give `repository` `rows` rows of work-ledger history: it can only be archived.
@@ -3538,6 +3551,61 @@ impl AppClient for MemoryDaemon {
             .collect();
         checkouts.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(checkouts)
+    }
+
+    /// As `checkout.makePrimary`: only a clone, and neither it nor the primary busy.
+    async fn checkout_make_primary(&self, id: CheckoutId) -> Fallible<Checkout> {
+        self.reach()?;
+        let mut state = self.state();
+        let clone = state
+            .checkouts
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+            .ok_or_else(|| not_found("checkout"))?;
+        if clone.kind != CheckoutKind::Clone {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                format!(
+                    "{} is a {} checkout: only a clone can become the primary checkout",
+                    clone.path,
+                    clone.kind.as_str()
+                ),
+            ));
+        }
+        let repository_id = clone.repository_id;
+        let busy = state.checkouts.iter().find(|c| {
+            c.repository_id == repository_id
+                && c.busy
+                && (c.id == id || c.kind == CheckoutKind::Primary)
+        });
+        if let Some(busy) = busy {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                format!(
+                    "SKIPPED_ACTIVE_RUN: a run that has not settled is working in {}",
+                    busy.path
+                ),
+            ));
+        }
+        let now = UnixMillis::now();
+        let mut promoted = None;
+        for checkout in state
+            .checkouts
+            .iter_mut()
+            .filter(|c| c.repository_id == repository_id)
+        {
+            if checkout.id == id {
+                checkout.kind = CheckoutKind::Primary;
+                checkout.updated_at = now;
+                promoted = Some(checkout.clone());
+            } else if checkout.kind == CheckoutKind::Primary {
+                checkout.kind = CheckoutKind::Clone;
+                checkout.updated_at = now;
+            }
+        }
+        Self::publish(&mut state, Change::RepositoryChanged(repository_id));
+        promoted.ok_or_else(|| not_found("checkout"))
     }
 
     async fn subscribe_entities(&self, since: Option<i64>) -> Fallible<EntityStream> {

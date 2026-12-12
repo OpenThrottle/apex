@@ -190,10 +190,10 @@ impl Service {
             })?;
         let mut steps = progress.finished.clone();
         steps.push(PublishStep::Register);
-        // The merge may have kept the surviving row's own primary and dropped this one.
+        // The merge may have kept the surviving row's own primary and demoted this one.
         let checkout = match self.store.get_checkout(checkout.id).await {
-            Ok(Some(current)) => current,
-            Ok(None) => self.primary_checkout(&set.repository).await?,
+            Ok(Some(current)) if current.kind == CheckoutKind::Primary => current,
+            Ok(_) => self.primary_checkout(&set.repository).await?,
             Err(err) => return Err(store_error(err)),
         };
         Ok(PublishedRepository {
@@ -204,7 +204,7 @@ impl Service {
             branch,
             steps,
             merged_from: set.merged_from.map(|merged| merged.id),
-            dropped_checkout: set.dropped_checkout.map(|dropped| dropped.path),
+            demoted_checkout: set.demoted_checkout,
         })
     }
 

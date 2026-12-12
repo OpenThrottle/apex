@@ -371,6 +371,11 @@ pub enum Intent {
     UnarchiveRepository,
     /// Only a repository without history can be deleted; the view's `can_delete` says.
     DeleteRepository,
+    /// On a repository's Checkouts tab: make the clone `checkout_id` the primary checkout; the
+    /// old primary becomes a clone. The row's `can_make_primary` says whether it works.
+    MakeCheckoutPrimary {
+        checkout_id: String,
+    },
     /// On a project's detail.
     LinkRepository {
         repository_id: String,
@@ -2906,13 +2911,21 @@ impl App {
         self.catalog.put_repository(published.repository);
         let mut effects = self.catalog_changed();
         effects.push(Effect::LoadCatalog);
-        // The merge kept one primary checkout and stopped tracking the other folder.
-        if let Some(folder) = published.dropped_checkout {
+        // The merge kept one primary checkout and made the other folder a clone.
+        if let Some(demoted) = published.demoted_checkout {
             effects.push(Effect::Toast(
-                crate::toasts::Toast::info("Folder no longer registered").with_body(format!(
-                    "{folder} is still on disk. {} is the repository's primary checkout.",
-                    published.checkout.path
-                )),
+                crate::toasts::Toast::info("Folder is now a clone")
+                    .with_body(format!(
+                        "{} is the repository's primary checkout; {} stays registered as a clone.",
+                        published.checkout.path, demoted.path
+                    ))
+                    .with_retry(
+                        "Make primary",
+                        Intent::MakeCheckoutPrimary {
+                            checkout_id: demoted.id.to_string(),
+                        },
+                        crate::toasts::RetryTarget::Repository(kept),
+                    ),
             ));
         }
         if moved
@@ -4581,6 +4594,12 @@ impl App {
                 self.repository_intent(repositories::Event::UnarchiveTapped)
             }
             Intent::DeleteRepository => self.repository_intent(repositories::Event::DeleteTapped),
+            Intent::MakeCheckoutPrimary { checkout_id } => match checkout_id.parse() {
+                Ok(checkout_id) => {
+                    self.repository_intent(repositories::Event::MakePrimaryTapped { checkout_id })
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::AddRepository { input } => {
                 // A flow opens over the repositories list or the projects list only.
                 if matches!(input, AddRepositoryInput::Open { .. })

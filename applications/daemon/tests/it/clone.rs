@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{
-    CloneEvent, CloneStart, CloneState, CloneStatus, JobId, SettingKey, SettingsScope,
+    CheckoutKind, CloneEvent, CloneStart, CloneState, CloneStatus, JobId, SettingKey, SettingsScope,
 };
 use ot_client::{Client, ClientError, OtApiClient, codes};
 use serde_json::json;
@@ -258,18 +258,65 @@ async fn a_registered_repository_with_its_folder_is_not_cloned_again() -> anyhow
     let (job_id, destination) = started(clone_url(&f.client, &url, None).await?)?;
     let done = finished(&f.client, job_id).await?.result.expect("result");
 
-    // The same remote again, under another spelling of it and another destination.
-    let other = f.root.join("second");
-    let again = clone_url(&f.client, url.trim_end_matches(".git"), Some(&other)).await?;
-    match again {
-        CloneStart::Already { result, path } => {
-            assert_eq!(result.repository.id, done.repository.id);
-            assert_eq!(result.checkout.id, done.checkout.id);
-            assert_eq!(path, destination);
+    // The same remote again, under another spelling of it: with no destination, with an empty
+    // one, and with the primary's own folder.
+    let spelled = url.trim_end_matches(".git").to_owned();
+    let empty = f
+        .client
+        .repository_clone(
+            Some(spelled.clone()),
+            None,
+            None,
+            None,
+            None,
+            Some("  ".to_owned()),
+        )
+        .await?;
+    let own = clone_url(&f.client, &spelled, Some(Path::new(&destination))).await?;
+    for again in [clone_url(&f.client, &spelled, None).await?, empty, own] {
+        match again {
+            CloneStart::Already { result, path } => {
+                assert_eq!(result.repository.id, done.repository.id);
+                assert_eq!(result.checkout.id, done.checkout.id);
+                assert_eq!(path, destination);
+            }
+            other @ CloneStart::Started { .. } => anyhow::bail!("expected already: {other:?}"),
         }
-        other @ CloneStart::Started { .. } => anyhow::bail!("expected already: {other:?}"),
     }
-    assert!(!other.exists(), "nothing was cloned");
+    let checkouts = f.client.checkout_list(Some(done.repository.id)).await?;
+    assert_eq!(checkouts.len(), 1, "nothing was cloned: {checkouts:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_explicit_destination_makes_a_second_clone() -> anyhow::Result<()> {
+    let f = fixture("", None).await?;
+    let (_, url) = bare(&f.root, "octo", "app");
+    let (job_id, _) = started(clone_url(&f.client, &url, None).await?)?;
+    let done = finished(&f.client, job_id).await?.result.expect("result");
+
+    let second = f.root.join("second").join("app");
+    let (job_id, destination) = started(clone_url(&f.client, &url, Some(&second)).await?)?;
+    assert_eq!(destination, second.to_string_lossy());
+    let status = finished(&f.client, job_id).await?;
+    assert_eq!(status.state, CloneState::Completed, "{status:?}");
+    let result = status.result.expect("result");
+    assert_eq!(result.repository.id, done.repository.id, "same repository");
+    assert_ne!(result.checkout.id, done.checkout.id, "a new checkout");
+    assert_eq!(result.checkout.kind, CheckoutKind::Clone);
+    assert_eq!(result.checkout.path, second.to_string_lossy());
+    assert!(second.join("a").is_file());
+
+    let checkouts = f.client.checkout_list(Some(done.repository.id)).await?;
+    assert_eq!(checkouts.len(), 2, "{checkouts:?}");
+    let primary = checkouts
+        .iter()
+        .find(|checkout| checkout.kind == CheckoutKind::Primary)
+        .expect("a primary");
+    assert_eq!(
+        primary.id, done.checkout.id,
+        "the primary stays the primary"
+    );
     Ok(())
 }
 

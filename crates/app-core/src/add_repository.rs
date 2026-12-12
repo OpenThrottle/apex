@@ -14,7 +14,8 @@
 //! - **Clone** lists the repositories of a forge account (a debounced search) or takes a pasted
 //!   URL, which wins. The clone runs as a daemon job whose events stream in; it can be cancelled.
 //!   A repository that is cloned already is not cloned again: the view says where it is and offers
-//!   to open it.
+//!   to open it. A destination typed by hand that is another folder makes a second clone, which
+//!   otd registers as a clone checkout of the same repository.
 //! - **New project** makes a folder with a first commit, and may publish it to a forge too; when
 //!   publishing fails the local project stays and the view offers a retry.
 

@@ -609,10 +609,28 @@ fn CheckoutsCard(view: RepositoryDetailView) -> Element {
                         if checkout.busy {
                             span { class: "tag", "{view.labels.in_use}" }
                         }
+                        if checkout.make_primary_shown {
+                            {
+                                let checkout_id = checkout.id.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "btn toolbar-btn pg-co-action",
+                                        disabled: !checkout.can_make_primary,
+                                        title: checkout.make_primary_disabled_reason.clone().unwrap_or_default(),
+                                        onclick: move |_| send(Intent::MakeCheckoutPrimary { checkout_id: checkout_id.clone() }),
+                                        "{checkout.make_primary_label}"
+                                    }
+                                }
+                            }
+                        }
                     }
                     span { class: "pg-co-path", "{checkout.path}" }
                     if let Some(label) = &checkout.branch_label {
                         span { class: "pg-card-text", "{label}" }
+                    }
+                    if let Some(reason) = &checkout.make_primary_disabled_reason {
+                        span { class: "caption", "{reason}" }
                     }
                 }
             }

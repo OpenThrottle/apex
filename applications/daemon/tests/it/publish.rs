@@ -396,10 +396,16 @@ async fn publishing_onto_a_registered_remote_keeps_one_primary_checkout() -> any
     let published = publish(&f.client, b.repository.id).await?;
     assert_eq!(published.repository.id, a.id, "A survives");
     assert_eq!(published.merged_from, Some(b.repository.id));
-    // Both folders are on disk, so A's own primary wins and B's folder leaves the registry.
-    assert_eq!(published.dropped_checkout, Some(b.checkout.path.clone()));
+    // Both folders are on disk, so A's own primary wins and B's folder stays as a clone.
+    assert_eq!(
+        published
+            .demoted_checkout
+            .as_ref()
+            .map(|c| (c.id, c.kind, c.repository_id)),
+        Some((b.checkout.id, CheckoutKind::Clone, a.id))
+    );
     assert_eq!(published.checkout.id, a_primary.id);
-    assert!(local.is_dir(), "the dropped folder is untouched");
+    assert!(local.is_dir(), "the demoted folder is untouched");
     let b_row = f
         .client
         .repository_get(b.repository.id)

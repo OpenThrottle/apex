@@ -2596,6 +2596,13 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn checkout_make_primary(&self, id: CheckoutId) -> RpcResult<Checkout> {
+        self.store
+            .make_primary_checkout(id)
+            .await
+            .map_err(store_error)
+    }
+
     async fn checkout_list_files(&self, checkout_id: CheckoutId) -> RpcResult<CheckoutFiles> {
         Self::list_checkout_files(self, checkout_id).await
     }

@@ -85,7 +85,7 @@ pub struct PublishedRepository {
     /// already had that remote: then it is that row (`merged_from` is the one asked about).
     pub repository: crate::repository::Repository,
     /// `repository`'s primary checkout: the one that was published, unless the merge kept the
-    /// surviving row's own (then the published folder is `dropped_checkout`).
+    /// surviving row's own (then the published folder is `demoted_checkout`).
     pub checkout: crate::repository::Checkout,
     /// The repository's page on the forge, when known.
     pub web_url: Option<String>,
@@ -99,10 +99,10 @@ pub struct PublishedRepository {
     /// The local-only repository that was folded into `repository` (its checkouts moved there,
     /// and it was archived with its history), when another row already had the remote.
     pub merged_from: Option<crate::RepositoryId>,
-    /// The folder that is no longer a registered checkout, when the merge found a primary on both
-    /// rows and kept one: a repository has exactly one primary checkout. The folder is untouched.
+    /// The checkout the merge demoted to a clone, when it found a primary on both rows and kept
+    /// one: a repository has exactly one primary checkout. It stays registered, folder untouched.
     #[serde(default)]
-    pub dropped_checkout: Option<String>,
+    pub demoted_checkout: Option<crate::repository::Checkout>,
 }
 
 /// Where `repository.create` publishes a new project: the forge and how the remote is made.

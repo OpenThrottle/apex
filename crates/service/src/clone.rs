@@ -215,6 +215,17 @@ pub(crate) fn credential_helper(kind: Option<ForgeKind>) -> Vec<String> {
     ]
 }
 
+/// Whether two paths name the same folder: equal as written, or once symlinks are resolved.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Why a destination cannot be cloned into, or `None` when it can: absent, or an empty folder.
 pub(crate) fn destination_problem(dest: &Path) -> Option<String> {
     match std::fs::read_dir(dest) {
@@ -260,7 +271,13 @@ impl Service {
         let remote = normalize_remote_url(&source.url)
             .ok_or_else(|| ApiError::Invalid(format!("{:?} is not a git URL", source.url)))?;
 
-        // Registered already?
+        // Registered already? A primary still on disk answers `already`, unless the caller named
+        // another folder: that makes a second clone, registered as a `CheckoutKind::Clone`.
+        let explicit = request
+            .destination
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty());
+        let mut already = None;
         let mut repoint = None;
         if let Some(repository) = self
             .store
@@ -279,21 +296,28 @@ impl Service {
             {
                 if Path::new(&primary.path).exists() {
                     let path = primary.path.clone();
-                    return Ok(CloneStart::Already {
-                        result: AddedFolder {
-                            repository,
-                            checkout: primary,
-                        },
-                        path,
-                    });
+                    let result = AddedFolder {
+                        repository,
+                        checkout: primary,
+                    };
+                    if !explicit {
+                        return Ok(CloneStart::Already { result, path });
+                    }
+                    already = Some((result, path));
+                } else {
+                    repoint = Some(primary.id);
                 }
-                repoint = Some(primary.id);
             }
         }
 
         let destination = self
             .clone_destination(&source, request.destination.as_deref())
             .await?;
+        if let Some((result, path)) = already
+            && same_folder(&destination, Path::new(&path))
+        {
+            return Ok(CloneStart::Already { result, path });
+        }
         if let Some(why) = destination_problem(&destination) {
             return invalid(why);
         }

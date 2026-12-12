@@ -232,6 +232,65 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
 }
 
 #[tokio::test]
+async fn make_primary_swaps_a_clone_and_the_primary_unless_a_run_works_there() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.tcp().await?;
+    let repo = app_repository(&client).await?;
+    let primary = client
+        .checkout_register(new_checkout(repo.id, CheckoutKind::Primary, "/work/app"))
+        .await?;
+    let clone = client
+        .checkout_register(new_checkout(repo.id, CheckoutKind::Clone, "/work/app-2"))
+        .await?;
+    let (plan, _) = plan_with_tasks(&client, 1).await?;
+    let run = client
+        .run_register(plan.id, Some("opus".to_owned()), None, None)
+        .await?;
+    client
+        .run_set_checkout(run.id, "/work/app".to_owned())
+        .await?;
+
+    // A run in the primary refuses the swap; the primary itself is no clone.
+    let refused = client.checkout_make_primary(clone.id).await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert!(
+        format!("{refused:?}").contains("SKIPPED_ACTIVE_RUN"),
+        "{refused:?}"
+    );
+    let not_a_clone = client.checkout_make_primary(primary.id).await;
+    assert!(is_code(&not_a_clone, codes::INVALID), "{not_a_clone:?}");
+
+    client
+        .run_settle(run.id, RunStatus::Completed, None, None, None)
+        .await?;
+    let promoted = client.checkout_make_primary(clone.id).await?;
+    assert_eq!(
+        (promoted.id, promoted.kind),
+        (clone.id, CheckoutKind::Primary)
+    );
+    let kinds: Vec<_> = client
+        .checkout_list(Some(repo.id))
+        .await?
+        .into_iter()
+        .map(|c| (c.path, c.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("/work/app".to_owned(), CheckoutKind::Clone),
+            ("/work/app-2".to_owned(), CheckoutKind::Primary),
+        ]
+    );
+    let ghost = client
+        .checkout_make_primary(ot_client::domain::CheckoutId::new_v7())
+        .await;
+    assert!(is_code(&ghost, codes::NOT_FOUND), "{ghost:?}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_run_records_and_lists_the_skills_it_injects() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
