@@ -1,3 +1,6 @@
 {
-  "sites": ["claude.ai"]
+  "sites": [
+    "claude.ai",
+    "github.com"
+  ]
 }
