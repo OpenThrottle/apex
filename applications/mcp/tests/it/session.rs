@@ -2298,11 +2298,13 @@ async fn every_tool() -> anyhow::Result<()> {
             }),
         )
         .await?;
-    assert_eq!(array_at(&imported, "/added")?.len(), 1, "{imported}");
+    // A plain folder is imported as a root (already one here), only the missing path is refused.
+    let added = array_at(&imported, "/added")?;
+    assert_eq!(added.len(), 2, "{imported}");
+    assert_eq!(added[1]["kind"], "root", "{imported}");
     let refused = array_at(&imported, "/refused")?;
-    assert_eq!(refused.len(), 2, "{imported}");
-    assert_eq!(refused[0]["reason"], "notARepository");
-    assert_eq!(refused[1]["reason"], "missing");
+    assert_eq!(refused.len(), 1, "{imported}");
+    assert_eq!(refused[0]["reason"], "missing");
     s.err(
         "import_project_workspace",
         json!({

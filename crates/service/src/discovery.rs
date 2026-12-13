@@ -1,15 +1,25 @@
-//! Repository auto-discovery (OT plan a2a61f62): a project's `root` folders are scanned one level
-//! down for git working trees, which are registered through [`register_found_folder`] and linked to the
-//! project through the folder; the submodules of each are repositories of their own and are
-//! registered and linked the same way. A folder that vanishes is marked missing
-//! (`missing_since`), never deregistered, and the folder returning clears it.
+//! Repository auto-discovery (OT plan a2a61f62): a project's `root` folders are walked down to
+//! [`MAX_DEPTH`] levels for git working trees, which are registered through
+//! [`register_found_folder`] and linked to the project through the folder; the submodules of each
+//! are repositories of their own and are registered and linked the same way. A folder that vanishes
+//! is marked missing (`missing_since`), never deregistered, and the folder returning clears it.
 //!
-//! A pass is bounded and never fatal: each child has a timeout, at most [`MAX_CHILDREN`] children
-//! are examined, and every failure is a warning in the [`DiscoveryReport`]. Past the project's
-//! repository cap nothing more is linked and the rest are counted, never dropped silently.
+//! The walk stops at a folder holding a `.git` (a repository is never walked into: its nested
+//! repositories are its submodules), and skips hidden folders, symlinks and the [`SKIPPED`] build
+//! and dependency folders. Only folders with a `.git` are asked of git.
+//!
+//! A pass is bounded and never fatal: each found folder has a timeout, at most [`MAX_FOLDERS`]
+//! folders are examined in all, and every failure is a warning in the [`DiscoveryReport`]. Past the
+//! project's repository cap nothing more is linked and the rest are counted, never dropped
+//! silently.
 //!
 //! [`Discovery`] keeps one [`DirWatcher`] per root folder (`file-index`'s `notify` wrapper, one
-//! level deep) that rescans the root when a child appears or goes away.
+//! level deep per folder) that rescans the root when an entry appears or goes away. A nested
+//! repository is seen by watching the intermediate folders, not by rescanning on a parent change:
+//! after each pass the root's watcher is also given every plain folder the walk read (at most
+//! [`MAX_WATCHED`] of them), so a repository cloned into `root/group/` wakes it like one cloned into
+//! `root/`. A folder created and filled between a pass's walk and its watch is found by the next
+//! pass, whatever wakes it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,10 +37,21 @@ use tokio_util::sync::CancellationToken;
 
 use crate::folders::register_found_folder;
 
-/// The most children of a root one pass examines; the rest are counted in the report.
-pub(crate) const MAX_CHILDREN: usize = 1024;
+/// How deep below a root the walk looks for repositories: `root/a/b/c` is the deepest found.
+pub(crate) const MAX_DEPTH: usize = 3;
 
-/// The longest one child (its git calls and its submodules' one by one) may take.
+/// The most folders below a root one pass examines, at every depth; the rest are counted in the
+/// report.
+pub(crate) const MAX_FOLDERS: usize = 4096;
+
+/// The most intermediate folders one root's watcher watches beside the root itself.
+pub(crate) const MAX_WATCHED: usize = 256;
+
+/// Folder names the walk never enters: dependencies and build output, never a project's
+/// repositories, and often huge.
+pub(crate) const SKIPPED: &[&str] = &["node_modules", "target"];
+
+/// The longest one found folder (its git calls and its submodules' one by one) may take.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The longest a whole pass may take.
@@ -52,23 +73,26 @@ const PENDING_RETRIES: usize = 12;
 pub(crate) struct Discovery {
     git: Git,
     debounce: Duration,
-    watchers: Mutex<HashMap<ProjectFolderId, (String, DirWatcher)>>,
+    watchers: Arc<Watchers>,
     lock: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// The root watchers by folder, with the path each watches.
+type Watchers = Mutex<HashMap<ProjectFolderId, (String, DirWatcher)>>;
 
 impl Discovery {
     pub(crate) fn new(git: Git, debounce: Duration) -> Self {
         Self {
             git,
             debounce,
-            watchers: Mutex::new(HashMap::new()),
+            watchers: Arc::default(),
             lock: Arc::default(),
         }
     }
 
     /// One pass over `folder`, after any pass already running.
     pub(crate) async fn scan(&self, store: &Store, folder: &ProjectFolder) -> DiscoveryReport {
-        locked_scan(&self.lock, store, &self.git, folder).await
+        locked_scan(&self.lock, &self.watchers, store, &self.git, folder).await
     }
 
     /// Make the watchers match the stored folders: one per `root` folder, started for a folder
@@ -88,39 +112,63 @@ impl Discovery {
             .filter(|folder| folder.kind == ProjectFolderKind::Root)
             .map(|folder| (folder.id, folder))
             .collect();
-        let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
-        watchers.retain(|id, (path, _)| wanted.get(id).is_some_and(|f| &f.path == path));
-        let handle = tokio::runtime::Handle::current();
-        for (id, folder) in wanted {
-            if watchers.contains_key(&id) {
-                continue;
-            }
-            let (store, git, lock, folder) = (
-                store.clone(),
-                self.git.clone(),
-                Arc::clone(&self.lock),
-                folder.clone(),
-            );
-            let path = folder.path.clone();
-            let handle = handle.clone();
-            let started = DirWatcher::start(&path, self.debounce, move || {
-                let (store, git, lock, folder) = (
+        let mut started_now = Vec::new();
+        {
+            let mut watchers = self.watchers.lock().unwrap_or_else(PoisonError::into_inner);
+            watchers.retain(|id, (path, _)| wanted.get(id).is_some_and(|f| &f.path == path));
+            let handle = tokio::runtime::Handle::current();
+            for (id, folder) in wanted {
+                if watchers.contains_key(&id) {
+                    continue;
+                }
+                let (store, git, lock, all, folder) = (
                     store.clone(),
-                    git.clone(),
-                    Arc::clone(&lock),
+                    self.git.clone(),
+                    Arc::clone(&self.lock),
+                    Arc::clone(&self.watchers),
                     folder.clone(),
                 );
-                handle.spawn(async move { rescan_changed(&lock, &store, &git, &folder).await });
-            });
-            match started {
-                Ok(watcher) => {
-                    watchers.insert(id, (path, watcher));
-                }
-                Err(err) => {
-                    tracing::warn!(%err, path, "discovery: could not watch the folder");
+                let path = folder.path.clone();
+                let handle = handle.clone();
+                let started = DirWatcher::start(&path, self.debounce, move || {
+                    let (store, git, lock, all, folder) = (
+                        store.clone(),
+                        git.clone(),
+                        Arc::clone(&lock),
+                        Arc::clone(&all),
+                        folder.clone(),
+                    );
+                    handle.spawn(async move {
+                        rescan_changed(&lock, &all, &store, &git, &folder).await;
+                    });
+                });
+                match started {
+                    Ok(watcher) => {
+                        watchers.insert(id, (path.clone(), watcher));
+                        started_now.push((id, path));
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, path, "discovery: could not watch the folder");
+                    }
                 }
             }
         }
+        // A new watcher watches its nested folders from the start, not only after its first pass.
+        for (id, path) in started_now {
+            if let Ok(walked) = walk_blocking(PathBuf::from(path)).await {
+                watch_nested(&self.watchers, id, walked.intermediates);
+            }
+        }
+    }
+
+    /// How many intermediate folders the watcher of `folder` watches beside the root.
+    #[cfg(test)]
+    pub(crate) fn watching_nested(&self, folder: ProjectFolderId) -> Option<usize> {
+        self.watchers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&folder)
+            .map(|(_, watcher)| watcher.extra_count())
     }
 
     /// How many folders are being watched.
@@ -172,12 +220,13 @@ fn log_report(report: &DiscoveryReport) {
 /// still in progress.
 async fn rescan_changed(
     lock: &tokio::sync::Mutex<()>,
+    watchers: &Watchers,
     store: &Store,
     git: &Git,
     folder: &ProjectFolder,
 ) {
     for attempt in 0..=PENDING_RETRIES {
-        let report = locked_scan(lock, store, git, folder).await;
+        let report = locked_scan(lock, watchers, store, git, folder).await;
         log_report(&report);
         if report.pending == 0 || attempt == PENDING_RETRIES {
             return;
@@ -188,29 +237,54 @@ async fn rescan_changed(
 
 async fn locked_scan(
     lock: &tokio::sync::Mutex<()>,
+    watchers: &Watchers,
     store: &Store,
     git: &Git,
     folder: &ProjectFolder,
 ) -> DiscoveryReport {
     let _guard = lock.lock().await;
-    scan_folder(store, git, folder).await
+    let (report, intermediates) = scan_folder_walked(store, git, folder).await;
+    if let Some(intermediates) = intermediates {
+        watch_nested(watchers, folder.id, intermediates);
+    }
+    report
 }
 
-/// One bounded pass over `folder`: a root is scanned for repositories, then every folder's
+/// Give the watcher of `folder` (when it has one) the intermediate folders to watch.
+fn watch_nested(watchers: &Watchers, folder: ProjectFolderId, mut intermediates: Vec<PathBuf>) {
+    intermediates.truncate(MAX_WATCHED);
+    let watchers = watchers.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, watcher)) = watchers.get(&folder) {
+        watcher.set_extra(intermediates);
+    }
+}
+
+/// One bounded pass over `folder`: a root is walked for repositories, then every folder's
 /// checkouts are checked against the disk. Never fails; trouble is in the report's warnings.
+#[cfg(test)]
 pub(crate) async fn scan_folder(
     store: &Store,
     git: &Git,
     folder: &ProjectFolder,
 ) -> DiscoveryReport {
+    scan_folder_walked(store, git, folder).await.0
+}
+
+/// [`scan_folder`], with the plain folders the walk read (when it ran): the ones to watch.
+async fn scan_folder_walked(
+    store: &Store,
+    git: &Git,
+    folder: &ProjectFolder,
+) -> (DiscoveryReport, Option<Vec<PathBuf>>) {
     let mut report = DiscoveryReport {
         folder_id: Some(folder.id),
         path: folder.path.clone(),
         ..DiscoveryReport::default()
     };
+    let mut intermediates = None;
     let pass = async {
         if folder.kind == ProjectFolderKind::Root {
-            scan_children(store, git, folder, &mut report).await;
+            intermediates = scan_children(store, git, folder, &mut report).await;
         }
         check_missing(store, folder, &mut report).await;
     };
@@ -222,7 +296,7 @@ pub(crate) async fn scan_folder(
             SCAN_TIMEOUT.as_secs()
         ));
     }
-    report
+    (report, intermediates)
 }
 
 /// What the scan carries from child to child.
@@ -235,29 +309,33 @@ struct Pass {
     capped: bool,
 }
 
+/// Walk the root and register and link what it finds; returns the plain folders the walk read.
 async fn scan_children(
     store: &Store,
     git: &Git,
     folder: &ProjectFolder,
     report: &mut DiscoveryReport,
-) {
+) -> Option<Vec<PathBuf>> {
     let root = PathBuf::from(&folder.path);
-    let (children, unexamined) = match list_children(&root).await {
-        Ok(listed) => listed,
+    let walked = match walk_blocking(root).await {
+        Ok(walked) => walked,
         Err(err) => {
             report
                 .warnings
                 .push(format!("cannot read {}: {err}", folder.path));
-            return;
+            return None;
         }
     };
-    report.unexamined = unexamined;
-    if unexamined > 0 {
+    report.warnings.extend(walked.warnings);
+    report.unexamined = walked.unexamined;
+    if walked.unexamined > 0 {
         report.warnings.push(format!(
-            "{} has more than {MAX_CHILDREN} folders: {unexamined} were not examined",
-            folder.path
+            "{} has more than {MAX_FOLDERS} folders within {MAX_DEPTH} levels: {} were not examined",
+            folder.path, walked.unexamined
         ));
     }
+    let children = walked.found;
+    let intermediates = walked.intermediates;
     let known = async {
         let linked = store
             .list_folder_checkouts(folder.id)
@@ -280,7 +358,7 @@ async fn scan_children(
             report
                 .warnings
                 .push(format!("cannot read the registry: {err}"));
-            return;
+            return Some(intermediates);
         }
     };
     let mut pass = Pass {
@@ -300,31 +378,72 @@ async fn scan_children(
             )),
         }
     }
+    Some(intermediates)
 }
 
-/// The root's child folders by name: not hidden, not symlinks (never followed out of the root),
-/// at most [`MAX_CHILDREN`], and how many more there were.
-async fn list_children(root: &Path) -> std::io::Result<(Vec<PathBuf>, u32)> {
-    let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(&root)?.flatten() {
-            let Ok(kind) = entry.file_type() else {
+/// What a walk of a root found.
+#[derive(Debug, Default)]
+struct Walk {
+    /// Folders holding a `.git`, shallowest first and by name within a level: the ones to inspect.
+    found: Vec<PathBuf>,
+    /// The plain folders below the root whose entries the walk read: the ones to watch.
+    intermediates: Vec<PathBuf>,
+    /// Folders seen past [`MAX_FOLDERS`] and not examined (their own subfolders not counted).
+    unexamined: u32,
+    /// Folders below the root that could not be read.
+    warnings: Vec<String>,
+}
+
+async fn walk_blocking(root: PathBuf) -> std::io::Result<Walk> {
+    tokio::task::spawn_blocking(move || walk(&root))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Walk `root` breadth first down to [`MAX_DEPTH`] levels. A folder holding a `.git` is found and
+/// not entered; hidden folders, symlinks (never followed out of the root) and [`SKIPPED`] names
+/// are passed over; at most [`MAX_FOLDERS`] folders are examined. Only the root being unreadable
+/// is an error.
+fn walk(root: &Path) -> std::io::Result<Walk> {
+    let mut walk = Walk::default();
+    let mut examined = 0usize;
+    let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if depth == 0 => return Err(err),
+            Err(err) => {
+                walk.warnings
+                    .push(format!("cannot read {}: {err}", dir.display()));
                 continue;
-            };
-            let name = entry.file_name();
-            if kind.is_dir() && !name.to_string_lossy().starts_with('.') {
-                names.push(name);
+            }
+        };
+        let mut names: Vec<_> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.file_name())
+            .filter(|name| {
+                let name = name.to_string_lossy();
+                !name.starts_with('.') && !SKIPPED.contains(&name.as_ref())
+            })
+            .collect();
+        names.sort();
+        for name in names {
+            if examined >= MAX_FOLDERS {
+                walk.unexamined = walk.unexamined.saturating_add(1);
+                continue;
+            }
+            examined += 1;
+            let child = dir.join(name);
+            if std::fs::symlink_metadata(child.join(".git")).is_ok() {
+                walk.found.push(child);
+            } else if depth + 1 < MAX_DEPTH {
+                walk.intermediates.push(child.clone());
+                queue.push_back((child, depth + 1));
             }
         }
-        names.sort();
-        let over = names.len().saturating_sub(MAX_CHILDREN);
-        names.truncate(MAX_CHILDREN);
-        let children = names.into_iter().map(|name| root.join(name)).collect();
-        Ok((children, u32::try_from(over).unwrap_or(u32::MAX)))
-    })
-    .await
-    .map_err(std::io::Error::other)?
+    }
+    Ok(walk)
 }
 
 /// What a child folder is, to a scan.
@@ -605,9 +724,14 @@ mod tests {
         repo(&fx.root, "beta");
         std::fs::create_dir_all(fx.root.join("plain")).expect("mkdir");
         std::fs::write(fx.root.join("plain").join("f"), "f").expect("write");
-        // Two levels down, hidden, and a file are not children that count.
-        repo(&fx.root.join("plain"), "nested");
+        // Four levels down, hidden, in a skipped folder, inside another repository, and a file are
+        // not found.
+        repo(&fx.root.join("plain").join("a").join("b"), "deep");
         repo(&fx.root, ".hidden");
+        repo(&fx.root.join("plain").join(".cache"), "hidden-below");
+        repo(&fx.root.join("node_modules"), "dep");
+        repo(&fx.root.join("plain").join("target"), "built");
+        repo(&fx.root.join("alpha").join("vendor"), "inner");
         std::fs::write(fx.root.join("note.txt"), "x").expect("write");
 
         let report = fx.scan().await;
@@ -624,6 +748,55 @@ mod tests {
         // A second pass changes nothing.
         let again = fx.scan().await;
         assert!(!again.changed(), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn repositories_two_and_three_levels_down_are_found() {
+        let fx = fixture().await;
+        let two = repo(&fx.root.join("group"), "two");
+        let three = repo(&fx.root.join("org").join("team"), "three");
+        let report = fx.scan().await;
+        assert_eq!((report.registered, report.linked), (2, 2), "{report:?}");
+        assert!(report.warnings.is_empty(), "{report:?}");
+        let paths: Vec<_> = fx
+            .store
+            .list_folder_checkouts(fx.folder.id)
+            .await
+            .expect("checkouts")
+            .into_iter()
+            .map(|checkout| checkout.path)
+            .collect();
+        assert!(
+            paths.contains(&two.to_string_lossy().into_owned()),
+            "{paths:?}"
+        );
+        assert!(
+            paths.contains(&three.to_string_lossy().into_owned()),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    fn the_walk_reads_plain_folders_only_and_stops_at_its_depth() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        for path in [
+            "a/b/c/d",
+            "a/repo/.git",
+            "a/repo/sub",
+            "node_modules/x",
+            ".hidden/y",
+        ] {
+            std::fs::create_dir_all(root.join(path)).expect("mkdir");
+        }
+        let walked = walk(&root).expect("walk");
+        assert_eq!(walked.found, vec![root.join("a").join("repo")]);
+        // `a/b/c` is examined (it is three levels down) but never read, so it is not watched.
+        assert_eq!(
+            walked.intermediates,
+            vec![root.join("a"), root.join("a").join("b")]
+        );
+        assert_eq!(walked.unexamined, 0);
     }
 
     #[tokio::test]
@@ -821,6 +994,14 @@ mod tests {
                 .all(|c| c.missing_since.is_some())
         })
         .await;
+
+        // A repository cloned into a folder below the root wakes the watcher too: the new
+        // folder is watched after the pass its appearing caused.
+        let group = fx.root.join("group");
+        std::fs::create_dir_all(&group).expect("mkdir");
+        wait_until(|| async { discovery.watching_nested(fx.folder.id) == Some(1) }).await;
+        repo(&group, "beta");
+        wait_until(|| async { fx.linked().await == 2 }).await;
 
         // Removing the folder stops its watcher.
         fx.store

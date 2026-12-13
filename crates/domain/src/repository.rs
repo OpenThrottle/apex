@@ -151,6 +151,11 @@ pub struct ResolvedCheckout {
 pub struct AddedFolder {
     pub repository: Repository,
     pub checkout: Checkout,
+    /// The folder's `origin` when it is a local path (`../api`, `/srv/api`, see
+    /// [`is_local_path_remote`]): not a remote, so the repository registered without one, and a
+    /// UI can say why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_origin: Option<String>,
 }
 
 /// A path that cannot name a checkout.
@@ -183,6 +188,22 @@ pub fn normalize_path(path: &str) -> Result<String, PathError> {
         return Err(PathError::Root);
     }
     Ok(format!("/{}", parts.join("/")))
+}
+
+/// Whether git reads `raw` as a path on this machine rather than a remote: an absolute or
+/// relative path (`/srv/api`, `../api`, `api`, `~/api`). Git takes a `host:path` with no `/`
+/// before the colon as scp syntax and anything with `://` as a URL; neither is a local path, and
+/// a `file://` URL is a remote [`normalize_remote_url`] accepts.
+#[must_use]
+pub fn is_local_path_remote(raw: &str) -> bool {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains("://") {
+        return false;
+    }
+    match raw.find(':') {
+        None => true,
+        Some(colon) => raw[..colon].contains('/'),
+    }
 }
 
 /// The canonical https form of a git remote, so every spelling of one remote is the same
@@ -259,6 +280,29 @@ mod tests {
         );
         assert_eq!(normalize_path("/"), Err(PathError::Root));
         assert_eq!(normalize_path("/a/.."), Err(PathError::Root));
+    }
+
+    #[test]
+    fn local_path_origins_are_told_from_remotes() {
+        for local in [
+            "../other",
+            "/abs/path",
+            "./api",
+            "api",
+            "~/src/api",
+            "/srv/a:b",
+        ] {
+            assert!(is_local_path_remote(local), "{local}");
+        }
+        for remote in [
+            "git@github.com:org/repo.git",
+            "host:org/repo",
+            "https://github.com/org/repo",
+            "file:///srv/git/r.git",
+            "",
+        ] {
+            assert!(!is_local_path_remote(remote), "{remote}");
+        }
     }
 
     #[test]

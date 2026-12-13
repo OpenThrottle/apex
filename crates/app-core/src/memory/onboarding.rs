@@ -260,6 +260,7 @@ fn register(state: &mut State, path: &str, name: &str, remote: Option<String>) -
     AddedFolder {
         repository,
         checkout,
+        local_origin: None,
     }
 }
 
@@ -272,6 +273,7 @@ fn primary_at(state: &State, path: &str) -> Option<AddedFolder> {
     Some(AddedFolder {
         repository: repository.clone(),
         checkout: checkout.clone(),
+        local_origin: None,
     })
 }
 
@@ -412,6 +414,7 @@ impl MemoryDaemon {
                 AddedFolder {
                     repository,
                     checkout,
+                    local_origin: None,
                 }
             }
             None => register(&mut state, &destination, &name, remote),
@@ -549,6 +552,7 @@ impl MemoryDaemon {
                         .map(|c| AddedFolder {
                             repository: r.clone(),
                             checkout: c.clone(),
+                            local_origin: None,
                         })
                 })
             && destination

@@ -3,8 +3,8 @@
 //! scanned again on demand and removed with a confirmation.
 //!
 //! The model sits inside the project's detail ([`crate::projects::ProjectDetailScreen`]) and its
-//! view is that screen's `folders`. A `root` folder is scanned for the repositories one level
-//! below it; an `external` folder is one repository kept wherever it lives. Every change is the
+//! view is that screen's `folders`. A `root` folder is scanned for the repositories up to three
+//! levels below it; an `external` folder is one repository kept wherever it lives. Every change is the
 //! daemon's (`project.addFolder`, `.importWorkspace`, `.removeFolder`, `.rescanFolders`); this
 //! model holds what the user is doing, shows what came back (a toast and, for an import, the list
 //! of entries that were refused) and reloads the catalog, since the project's repositories moved.
@@ -697,7 +697,6 @@ fn refusal_reason(refused: &RefusedFolder) -> String {
     match refused.reason {
         RefusedFolderReason::Missing => "The folder does not exist".to_owned(),
         RefusedFolderReason::NotAFolder => "It is not a folder".to_owned(),
-        RefusedFolderReason::NotARepository => "It is not a git repository".to_owned(),
         RefusedFolderReason::CoveredByRoot => {
             "A root folder of the project already covers it".to_owned()
         }
@@ -1006,7 +1005,7 @@ mod tests {
             added: vec![folder(project, "/code/web", ProjectFolderKind::External)],
             refused: vec![
                 refuse("/code/gone", RefusedFolderReason::Missing),
-                refuse("/code/notes", RefusedFolderReason::NotARepository),
+                refuse("/code/notes", RefusedFolderReason::CoveredByRoot),
             ],
         };
         let effects = model.update(Event::Imported {
@@ -1030,7 +1029,7 @@ mod tests {
                 },
                 FolderRefusalView {
                     path: "/code/notes".to_owned(),
-                    reason: "It is not a git repository".to_owned()
+                    reason: "A root folder of the project already covers it".to_owned()
                 },
             ]
         );

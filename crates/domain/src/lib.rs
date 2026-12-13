@@ -183,7 +183,7 @@ pub use remote_repository::{
 pub use repositories_layout::{LayoutError, RepositoriesLayout, expand_home};
 pub use repository::{
     AddedFolder, Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository,
-    RepositoryPatch, ResolvedCheckout, normalize_path, normalize_remote_url,
+    RepositoryPatch, ResolvedCheckout, is_local_path_remote, normalize_path, normalize_remote_url,
 };
 pub use run::{
     CommandOutcome, FinalGate, GateCommand, GateRecord, GateScope, PlanRun, RunMcpServer, RunSkill,

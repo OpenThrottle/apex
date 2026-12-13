@@ -100,6 +100,32 @@ async fn a_folder_without_a_remote_registers_once_by_its_path() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn a_local_path_origin_registers_with_no_remote_and_says_why() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = daemon(dir.path(), "", true).await?;
+    let client = otd.unix().await?;
+    let absolute = path_str(&dir.path().join("abs/path"));
+    for (name, origin) in [("relative", "../other"), ("absolute", absolute.as_str())] {
+        let project = repo(dir.path(), name, Some(origin));
+
+        let added = client
+            .repository_add_folder(path_str(&project), None)
+            .await?;
+        assert_eq!(added.repository.name, name);
+        assert_eq!(added.repository.remote_url, None);
+        assert_eq!(added.local_origin.as_deref(), Some(origin));
+        assert_eq!(added.checkout.path, path_str(&project));
+
+        let again = client
+            .repository_add_folder(path_str(&project), None)
+            .await?;
+        assert_eq!(again.repository.id, added.repository.id);
+    }
+    assert_eq!(client.repository_list(None).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_subfolder_resolves_to_its_toplevel() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = daemon(dir.path(), "", true).await?;

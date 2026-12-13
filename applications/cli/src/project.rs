@@ -187,7 +187,7 @@ fn report_lines(report: &DiscoveryReport) -> Vec<String> {
             report.skipped_over_cap,
             "over the repository cap, not linked",
         ),
-        (report.unexamined, "not examined (too many children)"),
+        (report.unexamined, "not examined (too many folders)"),
         (report.pending, "look like a clone in progress"),
     ] {
         if count > 0 {
@@ -387,7 +387,7 @@ mod tests {
             refused: vec![
                 RefusedFolder {
                     path: "/work/docs".to_owned(),
-                    reason: RefusedFolderReason::NotARepository,
+                    reason: RefusedFolderReason::NotAFolder,
                     detail: None,
                 },
                 RefusedFolder {
@@ -405,7 +405,7 @@ mod tests {
         );
         assert!(!out.contains("/work/docs"), "{out}");
         assert!(err.contains("2 entry(ies) refused"), "{err}");
-        assert!(err.contains("/work/docs: notARepository"), "{err}");
+        assert!(err.contains("/work/docs: notAFolder"), "{err}");
         assert!(
             err.contains("vscode-remote://x: unsupported (not a local folder)"),
             "{err}"

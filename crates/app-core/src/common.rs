@@ -328,6 +328,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::PublishIncomplete { .. } => conflict.to_string(),
         Conflict::ProjectFolderCapReached { max } => folder_cap_sentence(*max),
         Conflict::ProjectRepositoryCapReached { max } => repository_cap_sentence(*max),
+        Conflict::FolderCoveredByRoot { root, .. } => {
+            format!("The project's root folder {root} already covers it.")
+        }
         // The sentence says which rule and what to change.
         Conflict::ActionCapReached { .. }
         | Conflict::ActionNameTaken { .. }

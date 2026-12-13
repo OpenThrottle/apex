@@ -87,7 +87,7 @@ pub struct DiscoveryReport {
     pub missing: u32,
     /// Checkouts that were missing and whose folder is back.
     pub recovered: u32,
-    /// Children left unexamined because the scan hit its cap on children.
+    /// Folders left unexamined because the walk hit its cap on folders.
     pub unexamined: u32,
     /// Children that looked like a clone still in progress, to look at again shortly.
     pub pending: u32,
@@ -111,10 +111,8 @@ pub enum RefusedFolderReason {
     Missing,
     /// The path is not a folder.
     NotAFolder,
-    /// The folder is not itself a git repository (its own toplevel).
-    NotARepository,
-    /// A root folder of the project already covers the repository: discovery finds it one level
-    /// below the root, so adding it again would only make a second, external folder.
+    /// A root folder of the project already covers the repository: discovery finds it up to three
+    /// levels below the root, so adding it again would only make a second, external folder.
     CoveredByRoot,
     /// The project already holds as many folders as it may.
     FolderCap,

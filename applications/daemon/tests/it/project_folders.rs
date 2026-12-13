@@ -223,6 +223,38 @@ async fn an_external_folder_outside_any_root_is_added_by_add_folder() -> anyhow:
 }
 
 #[tokio::test]
+async fn an_external_folder_whose_origin_is_a_local_path_links_with_no_remote() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let otd = daemon(dir.path(), "", true).await?;
+    let client = otd.unix().await?;
+    let project = client
+        .project_create(NewProject {
+            name: "Apex".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project;
+    let absolute = path_str(&dir.path().join("abs/path"));
+    for (name, origin) in [("relative", "../other"), ("absolute", absolute.as_str())] {
+        let repository = repo(dir.path(), name, Some(origin));
+        let folder = client
+            .project_add_folder(project.id, path_str(&repository))
+            .await?;
+        assert_eq!(folder.kind, ProjectFolderKind::External);
+    }
+    let summary = client
+        .project_get(project.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("project"))?;
+    assert_eq!(summary.repository_ids.len(), 2);
+    let repositories = client.repository_list(None).await?;
+    assert_eq!(repositories.len(), 2);
+    assert!(repositories.iter().all(|r| r.remote_url.is_none()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_workspace_file_is_imported_and_its_refusals_reported() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = daemon(dir.path(), "", true).await?;
@@ -263,33 +295,38 @@ async fn a_workspace_file_is_imported_and_its_refusals_reported() -> anyhow::Res
     let import = client
         .project_import_workspace(project.id, path_str(&file))
         .await?;
-    let added: Vec<_> = import.added.iter().map(|f| f.path.clone()).collect();
-    assert_eq!(added, vec![path_str(&relative), path_str(&absolute)]);
-    assert!(
-        import
-            .added
-            .iter()
-            .all(|f| f.kind == ProjectFolderKind::External)
+    let added: Vec<_> = import
+        .added
+        .iter()
+        .map(|f| (f.path.clone(), f.kind))
+        .collect();
+    assert_eq!(
+        added,
+        vec![
+            (path_str(&relative), ProjectFolderKind::External),
+            (path_str(&absolute), ProjectFolderKind::External),
+            (
+                path_str(&std::fs::canonicalize(&plain)?),
+                ProjectFolderKind::Root
+            ),
+        ]
     );
     let refused: Vec<_> = import.refused.iter().map(|r| r.reason).collect();
     assert_eq!(
         refused,
         vec![
-            RefusedFolderReason::NotARepository,
             RefusedFolderReason::Missing,
-            RefusedFolderReason::Unsupported,
+            RefusedFolderReason::Unsupported
         ]
     );
-    assert_eq!(import.refused[0].path, path_str(&plain));
-    // The plain folder was not added as a root.
-    assert_eq!(client.project_list_folders(project.id).await?.len(), 2);
+    assert_eq!(client.project_list_folders(project.id).await?.len(), 3);
 
     // Importing again changes nothing.
     let again = client
         .project_import_workspace(project.id, path_str(&file))
         .await?;
     assert_eq!(again, import);
-    assert_eq!(client.project_list_folders(project.id).await?.len(), 2);
+    assert_eq!(client.project_list_folders(project.id).await?.len(), 3);
 
     // A file that is missing, not JSON or without folders is invalid as a whole.
     let empty = ws.join("empty.code-workspace");
