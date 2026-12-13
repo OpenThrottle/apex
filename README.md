@@ -42,6 +42,11 @@ The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN
 `cargo build --release -p ot-mcp` and register `target/release/ot-mcp` with your agent, as
 [applications/mcp/README.md](applications/mcp/README.md) describes.
 
+Coming from another tool? Two imports run only when you run them, never on their own:
+`ot import vibe-kanban <export.zip>` turns a Vibe Kanban export into projects, plans and tasks, and
+`ot import claude-history` reads `~/.claude/projects` (read-only) into chats, so past Claude Code
+sessions are searchable. Both skip what they already imported and print counts; `--help` has the rules.
+
 ### The apps
 
 The apps show demo data unless `OT_SOURCE` says otherwise: `daemon` for the local `otd`, `remote` for a
