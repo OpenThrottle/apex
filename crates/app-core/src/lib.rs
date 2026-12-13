@@ -130,6 +130,7 @@ pub mod plan_rail;
 pub mod plan_state;
 pub mod plans;
 pub mod popover_list;
+pub mod popover_placement;
 mod probe;
 pub mod problem;
 pub mod project_context;

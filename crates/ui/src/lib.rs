@@ -43,6 +43,7 @@ mod phone;
 mod picker;
 mod plans;
 mod popover_list;
+mod popover_place;
 mod project_context;
 mod project_folders;
 mod projects;

@@ -32,6 +32,9 @@ pub(crate) fn PickerShell(
     on_type: EventHandler<()>,
     on_query: EventHandler<String>,
     enter_toggles: bool,
+    /// Keep the popover on screen: it flips to the side with room and shrinks to fit.
+    #[props(default)]
+    place: bool,
     children: Element,
 ) -> Element {
     // Space toggles only after an arrow key moved the highlight; until then it types.
@@ -40,6 +43,12 @@ pub(crate) fn PickerShell(
         div { class: "menu-backdrop", onclick: move |_| on_close.call(()) }
         div {
             class: "popover {class}",
+            "data-place": place.then_some("anchor"),
+            onmounted: move |_| {
+                if place {
+                    crate::popover_place::place_anchored();
+                }
+            },
             role: "dialog",
             aria_label: "{label}",
             onkeydown: move |event| {
