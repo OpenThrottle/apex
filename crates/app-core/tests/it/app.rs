@@ -90,7 +90,8 @@ async fn a_daemon_that_is_slow_to_start_is_starting_then_offline_then_found() ->
     assert!(
         banner
             .actions
-            .contains(&ot_app_core::ConnectionAction::TryAgain),
+            .iter()
+            .any(|a| a.action == ot_app_core::ConnectionAction::TryAgain),
         "{banner:?}"
     );
 

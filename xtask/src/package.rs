@@ -222,7 +222,7 @@ pub(crate) fn add_daemon(
     // disagree on ring's C flags and each rebuilds what the other just built: minutes per package.
     cargo
         .current_dir(root)
-        .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
+        .env("MACOSX_DEPLOYMENT_TARGET", apple::MACOS_MIN)
         .args(["build", "--release"]);
     for helper in HELPERS {
         cargo.args(["--package", helper]);

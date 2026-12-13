@@ -62,7 +62,7 @@ pub(crate) fn run(
     }
     if cfg!(target_os = "macos") {
         // The same floor as the SwiftUI app and `app/build.rs`'s dictation bridge.
-        dx.env("MACOSX_DEPLOYMENT_TARGET", "14.0");
+        dx.env("MACOSX_DEPLOYMENT_TARGET", apple::MACOS_MIN);
         dx.env("OT_APP_SOURCE", "daemon");
     } else {
         // Linux and Windows reach a Mac's daemon: the app asks for a pairing code at first launch.
@@ -147,7 +147,7 @@ pub(crate) fn mobile(
         .args(["--no-default-features", "--features", "mobile"])
         // `dx` does not pass an iOS floor to cargo, so rustc would link for iOS 10, below the Swift
         // QR scanner `build.rs` links in. Use the floor `package-ios` builds for.
-        .env("IPHONEOS_DEPLOYMENT_TARGET", "17.0");
+        .env("IPHONEOS_DEPLOYMENT_TARGET", apple::IOS_MIN);
     if simulator {
         // The simulator shares this Mac's file system, so the app reads the local daemon's socket.
         let home = std::env::var("HOME").context("HOME is not set")?;

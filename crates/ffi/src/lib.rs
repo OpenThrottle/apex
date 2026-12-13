@@ -37,18 +37,18 @@ use ot_app_core::{
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
     AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
     AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState, AvatarImage,
-    AvatarRef, AvatarState, BreadcrumbView, BrowserConfirmView, BrowserInput, BrowserSettingsView,
-    BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView,
-    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
-    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
-    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
-    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
-    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
-    DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
+    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserConfirmView, BrowserInput,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
+    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
+    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
+    ConnectionView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
     FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
     ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, ImageInput, InFlightView,
     InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
@@ -480,6 +480,20 @@ pub fn markdown_parse(markdown: String) -> Document {
 #[uniffi::export]
 pub fn markdown_is_safe_link(url: String) -> bool {
     ot_app_core::markdown::is_safe_link(&url)
+}
+
+/// What the host is doing about the daemon, in app-core's words, for a log line
+/// (`DaemonLifecycle::name`; the diagnostics' "Daemon:" line uses the same).
+#[uniffi::export]
+pub fn daemon_lifecycle_name(lifecycle: DaemonLifecycle) -> String {
+    lifecycle.name().to_owned()
+}
+
+/// The connection's status line, as `ConnectionView::label` gives it, for a host that has only
+/// the status (the macOS menu bar).
+#[uniffi::export]
+pub fn connection_status_label(status: ConnectionStatus) -> String {
+    status.label().to_owned()
 }
 
 /// The approval card of a request a sandboxed surface makes ("Allow {action}?", who asks as the
@@ -9868,7 +9882,14 @@ pub struct ConnectionBanner {
     pub text: String,
     pub tone: Tone,
     pub busy: bool,
-    pub actions: Vec<ConnectionAction>,
+    pub quiet: bool,
+    pub actions: Vec<BannerAction>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BannerAction {
+    pub action: ConnectionAction,
+    pub label: String,
 }
 
 #[uniffi::remote(Record)]

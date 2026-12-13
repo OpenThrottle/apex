@@ -247,8 +247,8 @@ pub use composer_editor::{
     PromptSegment, prompt_segments,
 };
 pub use connection::{
-    ConnectionAction, ConnectionBanner, ConnectionEvent, ConnectionStatus, ConnectionView,
-    DaemonLifecycle, STARTING_GRACE, STARTING_RETRY,
+    BannerAction, ConnectionAction, ConnectionBanner, ConnectionEvent, ConnectionStatus,
+    ConnectionView, DaemonLifecycle, STARTING_GRACE, STARTING_RETRY,
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{

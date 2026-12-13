@@ -14,6 +14,13 @@ use clap::ValueEnum;
 use crate::codegen::target_dir;
 use crate::workspace;
 
+/// The oldest macOS every Mac build here supports: the SwiftUI app, the Dioxus app and the daemon
+/// and helpers packaged with it. Every `MACOSX_DEPLOYMENT_TARGET` reads it, so release builds agree
+/// on C flags (ring) and do not rebuild each other's units.
+pub(crate) const MACOS_MIN: &str = "14.0";
+/// The oldest iOS the iPhone and iPad builds support.
+pub(crate) const IOS_MIN: &str = "17.0";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Platform {
     Macos,
@@ -25,7 +32,9 @@ pub(crate) enum Platform {
 struct Spec {
     rust_target: Option<&'static str>,
     sdk: &'static str,
-    swift_target: &'static str,
+    /// `swiftc -target`, without the OS version: [`Platform::swift_target`] adds it.
+    swift_arch: &'static str,
+    swift_suffix: &'static str,
     /// Where the executable and Info.plist go inside the bundle.
     contents: &'static str,
     executable_dir: &'static str,
@@ -35,9 +44,15 @@ impl Platform {
     /// The deployment target, which `actool` needs too.
     const fn min_os(self) -> &'static str {
         match self {
-            Self::Macos => "14.0",
-            Self::IosSim | Self::Ios => "17.0",
+            Self::Macos => MACOS_MIN,
+            Self::IosSim | Self::Ios => IOS_MIN,
         }
+    }
+
+    /// The `swiftc -target` triple, with the deployment floor in it.
+    fn swift_target(self) -> String {
+        let spec = self.spec();
+        format!("{}{}{}", spec.swift_arch, self.min_os(), spec.swift_suffix)
     }
 
     const fn spec(self) -> Spec {
@@ -45,21 +60,24 @@ impl Platform {
             Self::Macos => Spec {
                 rust_target: None,
                 sdk: "macosx",
-                swift_target: "arm64-apple-macos14.0",
+                swift_arch: "arm64-apple-macos",
+                swift_suffix: "",
                 contents: "Contents",
                 executable_dir: "Contents/MacOS",
             },
             Self::IosSim => Spec {
                 rust_target: Some("aarch64-apple-ios-sim"),
                 sdk: "iphonesimulator",
-                swift_target: "arm64-apple-ios17.0-simulator",
+                swift_arch: "arm64-apple-ios",
+                swift_suffix: "-simulator",
                 contents: "",
                 executable_dir: "",
             },
             Self::Ios => Spec {
                 rust_target: Some("aarch64-apple-ios"),
                 sdk: "iphoneos",
-                swift_target: "arm64-apple-ios17.0",
+                swift_arch: "arm64-apple-ios",
+                swift_suffix: "",
                 contents: "",
                 executable_dir: "",
             },
@@ -281,8 +299,8 @@ pub(crate) fn compile(
     // alone rather than rebuild ring each time the two alternate.
     if release || spec.rust_target.is_some() {
         match platform {
-            Platform::Macos => cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0"),
-            Platform::Ios | Platform::IosSim => cargo.env("IPHONEOS_DEPLOYMENT_TARGET", "17.0"),
+            Platform::Macos => cargo.env("MACOSX_DEPLOYMENT_TARGET", MACOS_MIN),
+            Platform::Ios | Platform::IosSim => cargo.env("IPHONEOS_DEPLOYMENT_TARGET", IOS_MIN),
         };
     }
     workspace::run(&mut cargo)?;
@@ -315,7 +333,7 @@ pub(crate) fn compile(
     swiftc
         .current_dir(root)
         .args(["--sdk", spec.sdk, "swiftc"])
-        .args(["-sdk", sdk.trim(), "-target", spec.swift_target])
+        .args(["-sdk", sdk.trim(), "-target", &platform.swift_target()])
         .args([
             "-swift-version",
             "5",
@@ -376,18 +394,21 @@ const DICTATION_KEYS: &str = concat!(
 
 fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str) -> String {
     let (version, build) = packaged.map_or(("0.0.0", "1"), |p| (&p.version, &p.build));
+    let min_os_key = match platform {
+        Platform::Macos => "LSMinimumSystemVersion",
+        Platform::Ios | Platform::IosSim => "MinimumOSVersion",
+    };
+    let min_os = platform.min_os();
     let platform_keys = match platform {
         Platform::Macos if packaged.is_some() => [
-            "    <key>LSMinimumSystemVersion</key><string>14.0</string>",
             "    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>",
             // Packaged, the app talks to the login-item daemon rather than the demo source.
             "    <key>LSEnvironment</key><dict><key>OT_SOURCE</key><string>daemon</string></dict>",
             "",
         ]
         .join("\n"),
-        Platform::Macos => "    <key>LSMinimumSystemVersion</key><string>14.0</string>\n".to_owned(),
+        Platform::Macos => String::new(),
         Platform::Ios => [
-            "    <key>MinimumOSVersion</key><string>17.0</string>",
             "    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>",
             "    <key>DTPlatformName</key><string>iphoneos</string>",
             "    <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>",
@@ -401,7 +422,6 @@ fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str)
         ]
         .join("\n"),
         Platform::IosSim => [
-            "    <key>MinimumOSVersion</key><string>17.0</string>",
             "    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>",
             "    <key>NSCameraUsageDescription</key><string>OpenThrottle scans the QR code on your Mac to pair this phone.</string>",
             "    <key>NSLocalNetworkUsageDescription</key><string>OpenThrottle connects to the OpenThrottle daemon on your Mac over your local network.</string>",
@@ -424,6 +444,7 @@ fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str)
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>{version}</string>
     <key>CFBundleVersion</key><string>{build}</string>
+    <key>{min_os_key}</key><string>{min_os}</string>
 {platform_keys}{DICTATION_KEYS}{asset_keys}
 </dict>
 </plist>
@@ -434,6 +455,36 @@ fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swift_targets_carry_the_deployment_floor() {
+        assert_eq!(Platform::Macos.swift_target(), "arm64-apple-macos14.0");
+        assert_eq!(
+            Platform::IosSim.swift_target(),
+            "arm64-apple-ios17.0-simulator"
+        );
+        assert_eq!(Platform::Ios.swift_target(), "arm64-apple-ios17.0");
+    }
+
+    #[test]
+    fn info_plist_names_the_floor_once_per_platform() {
+        assert_eq!(
+            info_plist(Platform::Macos, None, "")
+                .matches("LSMinimumSystemVersion")
+                .count(),
+            1
+        );
+        assert!(
+            info_plist(Platform::Macos, None, "")
+                .contains(&format!("<string>{MACOS_MIN}</string>"))
+        );
+        assert_eq!(
+            info_plist(Platform::Ios, None, "")
+                .matches("MinimumOSVersion")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn plist_entries_returns_the_top_level_dict_body() {
