@@ -36,9 +36,9 @@ const sync = (window.otToastInset ??= (() => {
   const apply = () => {
     frame = 0;
     if (active && (!dock || !dock.isConnected)) bind();
-    // Clear the composer, not the whole dock (expanded, it can fill the column), and only when it
+    // Clear the whole dock when collapsed (its strip carries the Open chat link), only the composer when expanded (it can fill the column), and only when it
     // reaches under the toasts' trailing column (beside an inspector it does not).
-    const target = dock && (dock.querySelector('.composer') || dock);
+    const target = dock && (dock.classList.contains('expanded') ? dock.querySelector('.composer') : null) || dock;
     const rect = target && target.getBoundingClientRect();
     const region = document.querySelector('.toasts');
     const columnLeft = region ? region.getBoundingClientRect().left : window.innerWidth;

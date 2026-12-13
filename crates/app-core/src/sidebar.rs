@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ot_client::PlanPage;
 use ot_client::domain::{
-    ChatActivityKind, ChatAttention, ChatId, ChatListItem, PlanId, TaskId, WorkStatus,
+    ChatActivityKind, ChatAttention, ChatId, ChatListItem, PlanId, RunStatus, TaskId, WorkStatus,
 };
 
 use crate::chat_list::{ChatRowState, row_state, row_summary};
@@ -229,10 +229,18 @@ impl LivePlans {
                     "Lost".to_owned()
                 } else if needs_you {
                     state.note.clone()
+                } else if let Some(n) = state.task_position {
+                    format!("Task {n} of {total}")
+                } else if total > 0 && done == total {
+                    // Every task is resolved, so no task is left to name. A live run is past
+                    // them: the final gate, the squash, the pull request. A run that has ended
+                    // leaves the plan waiting on a person to settle it.
+                    let ended = row.latest_run.as_ref().is_some_and(|run| {
+                        matches!(run.status, RunStatus::Completed | RunStatus::Cancelled)
+                    });
+                    if ended { "Ended" } else { "Final" }.to_owned()
                 } else {
-                    state
-                        .task_position
-                        .map_or_else(|| "Running".to_owned(), |n| format!("Task {n} of {total}"))
+                    "Running".to_owned()
                 };
                 let progress = if total == 0 {
                     0.0
@@ -478,6 +486,31 @@ mod tests {
 
     use super::*;
     use crate::testing::plan;
+
+    #[test]
+    fn a_plan_with_every_task_done_says_what_its_run_is_doing() {
+        let mut live = online();
+        let done = [W::Completed];
+        load(
+            &mut live,
+            vec![
+                snapshot("live", W::InProgress, 2, Some(RunStatus::InProgress), &done),
+                snapshot("ended", W::InProgress, 1, Some(RunStatus::Completed), &done),
+            ],
+        );
+        let shown: Vec<_> = live
+            .view(None)
+            .into_iter()
+            .map(|v| (v.title, v.status))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("live".to_owned(), "Final".to_owned()),
+                ("ended".to_owned(), "Ended".to_owned()),
+            ]
+        );
+    }
 
     fn snapshot(
         title: &str,
