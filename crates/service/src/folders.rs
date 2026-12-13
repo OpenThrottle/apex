@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
     AddedFolder, NewRepository, ProjectFolder, ProjectFolderKind, ProjectId, RefusedFolder,
-    RefusedFolderReason, WorkspaceImport, normalize_remote_url,
+    RefusedFolderReason, WorkspaceImport, is_local_path_remote, normalize_remote_url,
 };
 use ot_api::{ApiError, Conflict};
 use ot_git::{Git, GitError};
 use ot_store::Store;
 use tokio_util::sync::CancellationToken;
 
+use crate::discovery::{MAX_DEPTH, SKIPPED};
 use crate::rpc::store_error;
 use crate::workspace_file::{MAX_WORKSPACE_FILE_BYTES, WorkspaceEntry, parse_workspace};
 
@@ -83,30 +84,62 @@ pub async fn add_folder(
     register_folder(store, git, &top).await
 }
 
+/// Why a path given as a folder cannot be used, before git is asked anything.
+enum FolderProblem {
+    NotAbsolute,
+    Missing,
+    NotAFolder,
+    Unreadable(std::io::Error),
+}
+
+/// The canonical folder at `path`: absolute, existing and a directory.
+async fn resolve_folder(path: &str) -> std::result::Result<PathBuf, FolderProblem> {
+    let given = Path::new(path.trim());
+    if !given.is_absolute() {
+        return Err(FolderProblem::NotAbsolute);
+    }
+    match tokio::fs::canonicalize(given).await {
+        Ok(dir) if dir.is_dir() => Ok(dir),
+        Ok(_) => Err(FolderProblem::NotAFolder),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(FolderProblem::Missing),
+        Err(err) => Err(FolderProblem::Unreadable(err)),
+    }
+}
+
 /// Add the folder at `path` to a project (`project.addFolder`). otd decides the kind: a folder
 /// that is itself a git repository (its own toplevel) is `external`, is not scanned, and its
 /// repository is registered and linked to the project through the folder; any other folder, a
 /// subfolder of a repository included, is a `root`. Adding a path again returns the same folder.
-/// A nonexistent path or a file is `INVALID`; the caps are conflicts.
+/// A repository that one of the project's root folders' discovery reaches (any ancestor root, up
+/// to `MAX_DEPTH` levels down) is [`Conflict::FolderCoveredByRoot`]: discovery already links it. A nonexistent path
+/// or a file is `INVALID`; the caps are conflicts.
 pub(crate) async fn add_project_folder(
     store: &Store,
     git: &Git,
     project_id: ProjectId,
     path: &str,
 ) -> Result<ProjectFolder> {
+    let dir = resolve_folder(path).await.map_err(|problem| {
+        let why = match problem {
+            FolderProblem::NotAbsolute => format!("{path:?} is not an absolute path"),
+            FolderProblem::NotAFolder => format!("{path} is not a folder"),
+            FolderProblem::Missing => format!("{path} does not exist"),
+            FolderProblem::Unreadable(err) => format!("{path} cannot be used: {err}"),
+        };
+        jsonrpsee::types::ErrorObjectOwned::from(ApiError::Invalid(why))
+    })?;
+    add_resolved_folder(store, git, project_id, &dir).await
+}
+
+/// [`add_project_folder`] for a folder [`resolve_folder`] already resolved.
+async fn add_resolved_folder(
+    store: &Store,
+    git: &Git,
+    project_id: ProjectId,
+    dir: &Path,
+) -> Result<ProjectFolder> {
     let cancel = CancellationToken::new();
-    let given = Path::new(path.trim());
-    if !given.is_absolute() {
-        return Err(ApiError::Invalid(format!("{path:?} is not an absolute path")).into());
-    }
-    let dir = match tokio::fs::canonicalize(given).await {
-        Ok(dir) if dir.is_dir() => dir,
-        Ok(_) => return Err(ApiError::Invalid(format!("{path} is not a folder")).into()),
-        Err(err) => {
-            return Err(ApiError::Invalid(format!("{path} cannot be used: {err}")).into());
-        }
-    };
-    let is_repository = ot_git::toplevel(git, &dir, &cancel)
+    let is_repository = ot_git::toplevel(git, dir, &cancel)
         .await
         .map_err(git_error)?
         .is_some_and(|top| top == dir);
@@ -117,21 +150,35 @@ pub(crate) async fn add_project_folder(
             .await
             .map_err(store_error);
     }
-    let existed = store
+    let folders = store
         .list_project_folders(project_id)
         .await
-        .map_err(store_error)?
-        .into_iter()
-        .any(|folder| folder.path == dir_text);
+        .map_err(store_error)?;
+    let existed = folders.iter().any(|folder| folder.path == dir_text);
+    // Discovery finds a repository up to `MAX_DEPTH` levels below a root, so a second, external
+    // folder for it would only duplicate (OT plan a2a61f62). A folder added before the root stays
+    // addable.
+    if !existed
+        && let Some(root) = folders
+            .iter()
+            .filter(|folder| folder.kind == ProjectFolderKind::Root && covers(&folder.path, dir))
+            .max_by_key(|folder| folder.path.len())
+    {
+        return Err(ApiError::Conflict(Conflict::FolderCoveredByRoot {
+            path: dir_text,
+            root: root.path.clone(),
+        })
+        .into());
+    }
     let folder = store
         .add_project_folder(project_id, &dir_text, ProjectFolderKind::External)
         .await
         .map_err(store_error)?;
     let linked = async {
-        let top = ot_git::main_checkout(git, &dir, &cancel)
+        let top = ot_git::main_checkout(git, dir, &cancel)
             .await
             .map_err(git_error)?
-            .unwrap_or_else(|| dir.clone());
+            .unwrap_or_else(|| dir.to_path_buf());
         let added = register_folder(store, git, &top).await?;
         store
             .link_repository_via_folder(folder.id, added.repository.id)
@@ -149,18 +196,44 @@ pub(crate) async fn add_project_folder(
     Ok(folder)
 }
 
+/// Whether discovery of the root folder at `root` reaches the repository at `dir`: `dir` is below
+/// it, at most [`MAX_DEPTH`] levels down, through folders the walk enters (not hidden, not
+/// [`SKIPPED`], not themselves repositories). A repository inside another is the outer one's
+/// submodule or nothing, so it is not covered.
+fn covers(root: &str, dir: &Path) -> bool {
+    let Ok(relative) = dir.strip_prefix(root) else {
+        return false;
+    };
+    let parts: Vec<_> = relative.components().collect();
+    if parts.is_empty() || parts.len() > MAX_DEPTH {
+        return false;
+    }
+    let mut at = PathBuf::from(root);
+    for (index, part) in parts.iter().enumerate() {
+        let name = part.as_os_str().to_string_lossy();
+        if name.starts_with('.') || SKIPPED.contains(&name.as_ref()) {
+            return false;
+        }
+        at.push(part);
+        if index + 1 < parts.len() && std::fs::symlink_metadata(at.join(".git")).is_ok() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Import the `.code-workspace` file at `path` into a project (`project.importWorkspace`, OT plan
-/// a2a61f62). Every listed folder that is itself a git repository goes through
-/// [`add_project_folder`]; the others are refused with a reason and the import goes on. Once a
-/// cap is hit the remaining entries are refused for it without another attempt. A repository
-/// directly inside one of the project's root folders is refused as `coveredByRoot`. A file that
-/// cannot be read or parsed is `INVALID`.
+/// a2a61f62). Every listed folder goes through [`add_project_folder`]'s rules, so a repository
+/// becomes an external folder and any other folder a root; what it refuses is reported with a
+/// reason and the import goes on. Once a cap is hit the remaining entries are refused for it
+/// without another attempt. A file that cannot be read or parsed is `INVALID`.
 pub(crate) async fn import_workspace(
     store: &Store,
     git: &Git,
     project_id: ProjectId,
     path: &str,
 ) -> Result<WorkspaceImport> {
+    // The file's own path: entries resolve against its folder, so it must be absolute too.
     let file = Path::new(path.trim());
     if !file.is_absolute() {
         return Err(ApiError::Invalid(format!("{path:?} is not an absolute path")).into());
@@ -170,14 +243,6 @@ pub(crate) async fn import_workspace(
     let entries =
         parse_workspace(&text, base).map_err(|why| ApiError::Invalid(format!("{path}: {why}")))?;
     let mut import = WorkspaceImport::default();
-    let roots: Vec<PathBuf> = store
-        .list_project_folders(project_id)
-        .await
-        .map_err(store_error)?
-        .into_iter()
-        .filter(|folder| folder.kind == ProjectFolderKind::Root)
-        .map(|folder| PathBuf::from(folder.path))
-        .collect();
     // Set once a cap refuses a folder: the rest are refused for it unattempted.
     let mut capped: Option<RefusedFolderReason> = None;
     for entry in entries {
@@ -202,55 +267,25 @@ pub(crate) async fn import_workspace(
             import.refused.push(refuse(reason, None));
             continue;
         }
-        let dir = match tokio::fs::canonicalize(&given).await {
-            Ok(dir) if dir.is_dir() => dir,
-            Ok(_) => {
-                import
-                    .refused
-                    .push(refuse(RefusedFolderReason::NotAFolder, None));
-                continue;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                import
-                    .refused
-                    .push(refuse(RefusedFolderReason::Missing, None));
-                continue;
-            }
-            Err(err) => {
-                import
-                    .refused
-                    .push(refuse(RefusedFolderReason::Failed, Some(err.to_string())));
+        let dir = match resolve_folder(&shown).await {
+            Ok(dir) => dir,
+            Err(problem) => {
+                let (reason, detail) = match problem {
+                    FolderProblem::Missing => (RefusedFolderReason::Missing, None),
+                    FolderProblem::NotAFolder => (RefusedFolderReason::NotAFolder, None),
+                    FolderProblem::NotAbsolute => (
+                        RefusedFolderReason::Failed,
+                        Some("not an absolute path".to_owned()),
+                    ),
+                    FolderProblem::Unreadable(err) => {
+                        (RefusedFolderReason::Failed, Some(err.to_string()))
+                    }
+                };
+                import.refused.push(refuse(reason, detail));
                 continue;
             }
         };
-        let top = ot_git::toplevel(git, &dir, &CancellationToken::new()).await;
-        match top {
-            Ok(Some(top)) if top == dir => {}
-            Ok(_) => {
-                import
-                    .refused
-                    .push(refuse(RefusedFolderReason::NotARepository, None));
-                continue;
-            }
-            Err(err) => {
-                import
-                    .refused
-                    .push(refuse(RefusedFolderReason::Failed, Some(err.to_string())));
-                continue;
-            }
-        }
-        // Discovery finds a repository one level below a root, so a second, external folder for
-        // it would only duplicate (OT plan a2a61f62).
-        if dir
-            .parent()
-            .is_some_and(|parent| roots.iter().any(|root| root == parent))
-        {
-            import
-                .refused
-                .push(refuse(RefusedFolderReason::CoveredByRoot, None));
-            continue;
-        }
-        match add_project_folder(store, git, project_id, &dir.to_string_lossy()).await {
+        match add_resolved_folder(store, git, project_id, &dir).await {
             Ok(folder) => import.added.push(folder),
             Err(err) => {
                 let (reason, detail) = match Conflict::from_error(&err) {
@@ -259,6 +294,9 @@ pub(crate) async fn import_workspace(
                     }
                     Some(Conflict::ProjectRepositoryCapReached { .. }) => {
                         (RefusedFolderReason::RepositoryCap, None)
+                    }
+                    Some(Conflict::FolderCoveredByRoot { .. }) => {
+                        (RefusedFolderReason::CoveredByRoot, None)
                     }
                     _ => (RefusedFolderReason::Failed, Some(err.message().to_owned())),
                 };
@@ -305,15 +343,18 @@ async fn read_workspace_file(file: &Path) -> Result<String> {
 /// Register the git working tree at `dir` (its toplevel) as a repository with a primary
 /// checkout: the repository upserted on the `origin` URL, named after it (or the folder when
 /// there is no remote), with the default branch read from git, and the checkout on the branch
-/// that is checked out. Registered already, `dir` returns its existing rows.
+/// that is checked out. Registered already, `dir` returns its existing rows. An `origin` that is
+/// a local path (from `git clone ../api worker`) is not a remote: the repository registers with
+/// none, as discovery does, and [`AddedFolder::local_origin`] names it. Any other `origin` the
+/// store does not accept as a remote URL is refused.
 pub async fn register_folder(store: &Store, git: &Git, dir: &Path) -> Result<AddedFolder> {
     register_found_folder(store, git, dir, false).await
 }
 
-/// [`register_folder`] for a working tree discovery found. With `lenient`, an `origin` that is
-/// not a remote URL the store accepts (a local path, from `git clone ../api worker`) is dropped
-/// and the repository registers with no remote, as one without an `origin` does (OT plan
-/// a2a61f62). The store's validation is unchanged.
+/// [`register_folder`] for a working tree discovery found. With `lenient`, any `origin` that is
+/// not a remote URL the store accepts is dropped too, not only a local path, and the repository
+/// registers with no remote, as one without an `origin` does (OT plan a2a61f62). The store's
+/// validation is unchanged.
 pub(crate) async fn register_found_folder(
     store: &Store,
     git: &Git,
@@ -324,7 +365,17 @@ pub(crate) async fn register_found_folder(
     let remote = ot_git::origin_url(git, dir, &cancel)
         .await
         .map_err(git_error)?;
-    let remote = remote.filter(|url| !lenient || normalize_remote_url(url).is_some());
+    let (remote, local_origin) = match remote {
+        Some(url) if normalize_remote_url(&url).is_none() => {
+            let local = is_local_path_remote(&url);
+            if local || lenient {
+                (None, local.then_some(url))
+            } else {
+                (Some(url), None)
+            }
+        }
+        remote => (remote, None),
+    };
     let default_branch = ot_git::default_branch(git, dir, &cancel)
         .await
         .map_err(git_error)?;
@@ -348,6 +399,7 @@ pub(crate) async fn register_found_folder(
     Ok(AddedFolder {
         repository,
         checkout,
+        local_origin,
     })
 }
 
@@ -501,4 +553,202 @@ async fn initialise_repository(git: &Git, dir: &Path, cancel: &CancellationToken
     let branch = initial_branch(git, dir, cancel).await?;
     git_init(git, dir, &branch, cancel).await?;
     commit_all(git, dir, INITIAL_COMMIT, cancel).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use ot_api::domain::NewProject;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// A repository with one commit and a remote named after it.
+    fn repo(parent: &Path, name: &str) -> PathBuf {
+        let dir = parent.join(name);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        let url = format!("https://example.com/o/{name}.git");
+        git(&dir, &["remote", "add", "origin", &url]);
+        dir
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        base: PathBuf,
+        store: Store,
+        project: ProjectId,
+        git: Git,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let store = Store::open(&base.join("ot.db")).await.expect("store");
+        let project = store
+            .create_project(NewProject {
+                name: "Apex".to_owned(),
+                ..NewProject::default()
+            })
+            .await
+            .expect("project")
+            .project
+            .id;
+        Fixture {
+            _dir: dir,
+            base,
+            store,
+            project,
+            git: Git::new("git"),
+        }
+    }
+
+    impl Fixture {
+        async fn add(&self, dir: &Path) -> Result<ProjectFolder> {
+            add_project_folder(&self.store, &self.git, self.project, &dir.to_string_lossy()).await
+        }
+
+        async fn folders(&self) -> Vec<(String, ProjectFolderKind)> {
+            self.store
+                .list_project_folders(self.project)
+                .await
+                .expect("folders")
+                .into_iter()
+                .map(|folder| (folder.path, folder.kind))
+                .collect()
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn add_folder_refuses_a_repository_a_root_discovers() {
+        let fx = fixture().await;
+        let root = fx.base.join("root");
+        let api = repo(&root, "api");
+        let two = repo(&root.join("group"), "two");
+        let three = repo(&root.join("a").join("b"), "three");
+        let four = repo(&root.join("a").join("b").join("c"), "four");
+        let skipped = repo(&root.join("node_modules"), "dep");
+        let inner = repo(&api, "inner");
+        let before = repo(&fx.base, "before");
+        // Added before its parent became a root, it stays addable.
+        assert_eq!(
+            fx.add(&before).await.expect("before").kind,
+            ProjectFolderKind::External
+        );
+        fx.add(&fx.base).await.expect("base root");
+        assert_eq!(
+            fx.add(&root).await.expect("root").kind,
+            ProjectFolderKind::Root
+        );
+
+        // Any ancestor root covers what its walk reaches; the nearest one is named.
+        for covered in [&api, &two, &three] {
+            let err = fx.add(covered).await.expect_err("covered");
+            assert_eq!(
+                Conflict::from_error(&err),
+                Some(Conflict::FolderCoveredByRoot {
+                    path: text(covered),
+                    root: text(&root),
+                }),
+                "{covered:?}"
+            );
+        }
+        assert_eq!(
+            fx.add(&before).await.expect("again").kind,
+            ProjectFolderKind::External
+        );
+        // Past the depth limit, in a skipped folder, or inside another repository, discovery does
+        // not reach it, so it is not covered.
+        for reachable_only_by_hand in [&four, &skipped, &inner] {
+            assert_eq!(
+                fx.add(reachable_only_by_hand)
+                    .await
+                    .expect("not covered")
+                    .kind,
+                ProjectFolderKind::External,
+                "{reachable_only_by_hand:?}"
+            );
+        }
+        assert_eq!(
+            fx.folders().await,
+            vec![
+                (text(&before), ProjectFolderKind::External),
+                (text(&fx.base), ProjectFolderKind::Root),
+                (text(&root), ProjectFolderKind::Root),
+                (text(&four), ProjectFolderKind::External),
+                (text(&skipped), ProjectFolderKind::External),
+                (text(&inner), ProjectFolderKind::External),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_import_adds_plain_folders_as_roots_and_refuses_covered_repositories() {
+        let fx = fixture().await;
+        let ws = fx.base.join("ws");
+        let api = repo(&ws, "api");
+        let web = repo(&fx.base, "web");
+        let notes = ws.join("notes");
+        std::fs::create_dir_all(&notes).expect("mkdir");
+        std::fs::write(fx.base.join("file.txt"), "x").expect("write");
+        let file = fx.base.join("apex.code-workspace");
+        std::fs::write(
+            &file,
+            r#"{ "folders": [
+                { "path": "ws" }, { "path": "ws/api" }, { "path": "web" },
+                { "path": "ws/notes" }, { "path": "file.txt" }, { "path": "gone" }
+            ] }"#,
+        )
+        .expect("write");
+
+        let import = import_workspace(&fx.store, &fx.git, fx.project, &text(&file))
+            .await
+            .expect("import");
+        let added: Vec<_> = import
+            .added
+            .iter()
+            .map(|folder| (folder.path.clone(), folder.kind))
+            .collect();
+        assert_eq!(
+            added,
+            vec![
+                (text(&ws), ProjectFolderKind::Root),
+                (text(&web), ProjectFolderKind::External),
+                (text(&notes), ProjectFolderKind::Root),
+            ]
+        );
+        let refused: Vec<_> = import
+            .refused
+            .iter()
+            .map(|refused| (refused.path.clone(), refused.reason))
+            .collect();
+        assert_eq!(
+            refused,
+            vec![
+                (text(&api), RefusedFolderReason::CoveredByRoot),
+                (
+                    text(&fx.base.join("file.txt")),
+                    RefusedFolderReason::NotAFolder
+                ),
+                (text(&fx.base.join("gone")), RefusedFolderReason::Missing),
+            ]
+        );
+        assert_eq!(fx.folders().await, added);
+    }
 }

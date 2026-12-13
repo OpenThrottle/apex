@@ -359,6 +359,9 @@ fn print_added(added: &AddedFolder) {
     );
     println!("Checkout:   {}", added.checkout.path);
     println!("Remote:     {}", remote_of(&added.repository));
+    if let Some(origin) = &added.local_origin {
+        println!("            (origin {origin} is a local path, not a remote)");
+    }
 }
 
 /// [`print_added`] for a fresh clone, naming the checkout's actual `origin` (the repository's own
@@ -785,6 +788,7 @@ async fn new(args: &NewArgs) -> anyhow::Result<()> {
     let added = AddedFolder {
         repository: created.repository,
         checkout: created.checkout,
+        local_origin: None,
     };
     match &created.published {
         Some(published) => print_published(published),

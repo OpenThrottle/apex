@@ -22,6 +22,7 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   place; an ignore-file change rescans its folder; an overflow rebuilds). `IndexRegistry` holds one per canonical
   root, built lazily (concurrent first queries share one scan, a query waits about 150 ms and then answers from the
   partial index with `indexing: true`) and evicted after 15 idle minutes. `DirWatcher` is the same watcher without an index: it watches one folder one level deep
+  (plus any extra folders the caller names with `set_extra`, each one level deep: discovery's intermediate folders)
   and calls back once per debounced burst of entries appearing, going away or being renamed. Sync and blocking; `service` owns one
   registry and serves `files.search` from it inside `spawn_blocking`.
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1

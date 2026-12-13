@@ -20,7 +20,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Add a folder on the machine otd runs on to a project. path must be absolute. A \
              folder that is itself a git repository is added as `external` (its repository is \
              registered and linked to the project); any other folder is a `root`, scanned for the \
-             git repositories one level down. Adding a path again returns the existing folder. \
+             git repositories up to three levels down. Adding a path again returns the existing folder. \
              Fails at the project's cap of 128 folders or 128 repositories. Returns the folder \
              (id, projectId, path, kind, createdAt). Removing a folder is done in the app.",
             add_project_folder,
@@ -34,16 +34,17 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<PathArgs, _, _>(
             "import_project_workspace",
             "Import a VS Code .code-workspace file (path, absolute) into a project: each of its \
-             folders that is a git repository is added as an external folder. Returns added (the \
-             project's folders from the file, including ones already in it) and refused (entries \
-             that are missing, not a folder, not a repository, over a cap or not local, each with \
+             folders is added as add_project_folder would (a git repository as external, any \
+             other folder as a root). Returns added (the project's folders from the file, \
+             including ones already in it) and refused (entries that are missing, not a folder, \
+             already covered by a root folder, over a cap or not local, each with \
              path, reason and detail); a refusal does not fail the call. Fails when the file is \
              missing, too large or not a workspace file.",
             import_project_workspace,
         ),
         tool::<ProjectArgs, _, _>(
             "rescan_project_folders",
-            "Scan a project's root folders again for new git repositories one level down (and \
+            "Scan a project's root folders again for new git repositories up to three levels down (and \
              their submodules), register and link what is new, and mark checkouts whose folder is \
              gone as missing or back. Nothing is ever deregistered. Returns one report per folder: \
              registered, linked, skippedOverCap, missing, recovered, unexamined, pending and \

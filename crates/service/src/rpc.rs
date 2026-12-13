@@ -2359,6 +2359,17 @@ impl OtApiServer for Service {
         let import =
             crate::folders::import_workspace(&self.store, &Git::new("git"), project_id, &path)
                 .await?;
+        // A root the import added is scanned as `project.addFolder` scans one.
+        for folder in import
+            .added
+            .iter()
+            .filter(|folder| folder.kind == ProjectFolderKind::Root)
+        {
+            let report = self.discovery.scan(&self.store, folder).await;
+            for warning in &report.warnings {
+                tracing::warn!(path = folder.path, "discovery: {warning}");
+            }
+        }
         self.discovery.sync_watchers(&self.store).await;
         Ok(import)
     }

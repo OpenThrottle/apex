@@ -299,6 +299,7 @@ impl Service {
                     let result = AddedFolder {
                         repository,
                         checkout: primary,
+                        local_origin: None,
                     };
                     if !explicit {
                         return Ok(CloneStart::Already { result, path });
@@ -645,6 +646,7 @@ impl CloneRunner {
         Ok(AddedFolder {
             repository,
             checkout,
+            local_origin: None,
         })
     }
 }

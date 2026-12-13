@@ -71,6 +71,9 @@ pub mod codes {
     /// A subscription's `since` is below how far events were pruned, so some events after it are
     /// gone: forget what was cached and subscribe again from now.
     pub const EVENT_CURSOR_TOO_OLD: i32 = -32036;
+    /// A root folder of the project already covers the folder: `data` is a
+    /// [`Conflict::FolderCoveredByRoot`] naming the root.
+    pub const FOLDER_COVERED_BY_ROOT: i32 = -32037;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -205,6 +208,10 @@ pub enum Conflict {
     /// The project has as many repositories linked as it may.
     #[error("a project may have at most {max} repositories; unlink one first")]
     ProjectRepositoryCapReached { max: u32 },
+    /// `path` is a repository up to three levels inside `root`, one of the project's root folders,
+    /// whose discovery already finds and links it: a second, external folder would only duplicate it.
+    #[error("{path} is already covered by the project's root folder {root}")]
+    FolderCoveredByRoot { path: String, root: String },
     /// A loop's rules refused the request.
     #[error("{0}")]
     Loop(LoopRefusal),
@@ -314,6 +321,7 @@ impl Conflict {
             Self::ProjectFolderCapReached { .. } | Self::ProjectRepositoryCapReached { .. } => {
                 codes::PROJECT_CAP_REACHED
             }
+            Self::FolderCoveredByRoot { .. } => codes::FOLDER_COVERED_BY_ROOT,
             Self::Loop(_) => codes::LOOP_REFUSED,
             Self::Chain(_) => codes::CHAIN_REFUSED,
             Self::ContextRefreshUnsupported { .. } => codes::CONTEXT_REFRESH_UNSUPPORTED,

@@ -1225,6 +1225,8 @@ pub trait OtApi {
     /// Add a folder to a project: a folder that is itself a git repository is stored `external`
     /// (its repository is registered and linked to the project), any other folder is a `root`
     /// (to be scanned for repositories). Adding the same path again returns the existing folder.
+    /// A repository up to three levels inside one of the project's root folders (that its
+    /// discovery reaches) is `FOLDER_COVERED_BY_ROOT`, since the root's discovery already links it.
     /// `PROJECT_CAP_REACHED` at 128 folders or 128 repositories. `path` is absolute.
     #[method(name = "project.addFolder", param_kind = map)]
     async fn project_add_folder(
@@ -1234,11 +1236,11 @@ pub trait OtApi {
     ) -> RpcResult<ProjectFolder>;
 
     /// Import a `.code-workspace` file (`path`, absolute) into a project: each of its `folders`,
-    /// in file order, that is itself a git repository is added like `project.addFolder` adds an
-    /// external folder (relative paths resolve against the file's folder; a `file://` uri is
-    /// accepted). Entries that are missing, not a folder, not a repository, over the folder or
-    /// repository cap, or not local come back in `refused` with a reason; a folder already in the
-    /// project counts as added. A file that is missing, too large, not JSON(C) or without a
+    /// in file order, is added as `project.addFolder` adds it, a repository as an external folder
+    /// and any other folder as a root (relative paths resolve against the file's folder; a
+    /// `file://` uri is accepted). Entries that are missing, not a folder, covered by a root
+    /// folder, over the folder or repository cap, or not local come back in `refused` with a
+    /// reason; a folder already in the project counts as added. A file that is missing, too large, not JSON(C) or without a
     /// `folders` array is `INVALID`.
     #[method(name = "project.importWorkspace", param_kind = map)]
     async fn project_import_workspace(
@@ -1261,7 +1263,7 @@ pub trait OtApi {
         folder_id: ProjectFolderId,
     ) -> RpcResult<ProjectSummary>;
 
-    /// Scan every `root` folder of the project again for git repositories one level down (and
+    /// Scan every `root` folder of the project again for git repositories up to three levels down (and
     /// the submodules of those it finds), register and link what is new, mark checkouts whose
     /// folder is gone missing and clear those whose folder is back. One report per folder
     /// (external folders only get the missing check). Nothing is ever deregistered. Bounded and
