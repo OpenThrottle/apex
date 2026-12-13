@@ -12165,6 +12165,79 @@ public func FfiConverterTypeDriverChoiceView_lift(_ buf: RustBuffer) throws -> D
 }
 
 
+/**
+ * One driver/model's win rate and cost over the plan's races.
+ */
+public struct DriverStatView: Equatable, Hashable {
+    public var label: String
+    public var entered: UInt32
+    public var wins: UInt32
+    public var winRate: String
+    public var cost: String
+    public var averageCost: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, entered: UInt32, wins: UInt32, winRate: String, cost: String, averageCost: String) {
+        self.label = label
+        self.entered = entered
+        self.wins = wins
+        self.winRate = winRate
+        self.cost = cost
+        self.averageCost = averageCost
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DriverStatView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDriverStatView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DriverStatView {
+        return
+            try DriverStatView(
+                label: FfiConverterString.read(from: &buf), 
+                entered: FfiConverterUInt32.read(from: &buf), 
+                wins: FfiConverterUInt32.read(from: &buf), 
+                winRate: FfiConverterString.read(from: &buf), 
+                cost: FfiConverterString.read(from: &buf), 
+                averageCost: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DriverStatView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterUInt32.write(value.entered, into: &buf)
+        FfiConverterUInt32.write(value.wins, into: &buf)
+        FfiConverterString.write(value.winRate, into: &buf)
+        FfiConverterString.write(value.cost, into: &buf)
+        FfiConverterString.write(value.averageCost, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDriverStatView_lift(_ buf: RustBuffer) throws -> DriverStatView {
+    return try FfiConverterTypeDriverStatView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDriverStatView_lower(_ value: DriverStatView) -> RustBuffer {
+    return FfiConverterTypeDriverStatView.lower(value)
+}
+
+
 public struct DuplicatePromptView: Equatable, Hashable {
     public var heading: String
     public var label: String
@@ -28722,6 +28795,229 @@ public func FfiConverterTypeQueuedTurnView_lift(_ buf: RustBuffer) throws -> Que
 }
 
 
+/**
+ * One raced candidate's score on the run screen.
+ */
+public struct RaceCandidateView: Equatable, Hashable {
+    public var label: String
+    public var outcome: String
+    public var outcomeTone: Tone
+    public var validation: String
+    public var validationTone: Tone
+    public var diff: String
+    public var cost: String
+    public var time: String
+    public var winner: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, outcome: String, outcomeTone: Tone, validation: String, validationTone: Tone, diff: String, cost: String, time: String, winner: Bool) {
+        self.label = label
+        self.outcome = outcome
+        self.outcomeTone = outcomeTone
+        self.validation = validation
+        self.validationTone = validationTone
+        self.diff = diff
+        self.cost = cost
+        self.time = time
+        self.winner = winner
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RaceCandidateView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRaceCandidateView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RaceCandidateView {
+        return
+            try RaceCandidateView(
+                label: FfiConverterString.read(from: &buf), 
+                outcome: FfiConverterString.read(from: &buf), 
+                outcomeTone: FfiConverterTypeTone.read(from: &buf), 
+                validation: FfiConverterString.read(from: &buf), 
+                validationTone: FfiConverterTypeTone.read(from: &buf), 
+                diff: FfiConverterString.read(from: &buf), 
+                cost: FfiConverterString.read(from: &buf), 
+                time: FfiConverterString.read(from: &buf), 
+                winner: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RaceCandidateView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.outcome, into: &buf)
+        FfiConverterTypeTone.write(value.outcomeTone, into: &buf)
+        FfiConverterString.write(value.validation, into: &buf)
+        FfiConverterTypeTone.write(value.validationTone, into: &buf)
+        FfiConverterString.write(value.diff, into: &buf)
+        FfiConverterString.write(value.cost, into: &buf)
+        FfiConverterString.write(value.time, into: &buf)
+        FfiConverterBool.write(value.winner, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRaceCandidateView_lift(_ buf: RustBuffer) throws -> RaceCandidateView {
+    return try FfiConverterTypeRaceCandidateView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRaceCandidateView_lower(_ value: RaceCandidateView) -> RustBuffer {
+    return FfiConverterTypeRaceCandidateView.lower(value)
+}
+
+
+/**
+ * One raced task: its candidates and the verdict.
+ */
+public struct RaceView: Equatable, Hashable {
+    public var taskId: String?
+    public var heading: String
+    public var verdict: String
+    public var verdictTone: Tone
+    public var detail: String?
+    public var cost: String
+    public var candidates: [RaceCandidateView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(taskId: String?, heading: String, verdict: String, verdictTone: Tone, detail: String?, cost: String, candidates: [RaceCandidateView]) {
+        self.taskId = taskId
+        self.heading = heading
+        self.verdict = verdict
+        self.verdictTone = verdictTone
+        self.detail = detail
+        self.cost = cost
+        self.candidates = candidates
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RaceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRaceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RaceView {
+        return
+            try RaceView(
+                taskId: FfiConverterOptionString.read(from: &buf), 
+                heading: FfiConverterString.read(from: &buf), 
+                verdict: FfiConverterString.read(from: &buf), 
+                verdictTone: FfiConverterTypeTone.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                cost: FfiConverterString.read(from: &buf), 
+                candidates: FfiConverterSequenceTypeRaceCandidateView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RaceView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.taskId, into: &buf)
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterString.write(value.verdict, into: &buf)
+        FfiConverterTypeTone.write(value.verdictTone, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterString.write(value.cost, into: &buf)
+        FfiConverterSequenceTypeRaceCandidateView.write(value.candidates, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRaceView_lift(_ buf: RustBuffer) throws -> RaceView {
+    return try FfiConverterTypeRaceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRaceView_lower(_ value: RaceView) -> RustBuffer {
+    return FfiConverterTypeRaceView.lower(value)
+}
+
+
+/**
+ * The races of a run and the drivers' totals.
+ */
+public struct RacesView: Equatable, Hashable {
+    public var races: [RaceView]
+    public var drivers: [DriverStatView]
+    public var summary: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(races: [RaceView], drivers: [DriverStatView], summary: String) {
+        self.races = races
+        self.drivers = drivers
+        self.summary = summary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RacesView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRacesView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RacesView {
+        return
+            try RacesView(
+                races: FfiConverterSequenceTypeRaceView.read(from: &buf), 
+                drivers: FfiConverterSequenceTypeDriverStatView.read(from: &buf), 
+                summary: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RacesView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeRaceView.write(value.races, into: &buf)
+        FfiConverterSequenceTypeDriverStatView.write(value.drivers, into: &buf)
+        FfiConverterString.write(value.summary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRacesView_lift(_ buf: RustBuffer) throws -> RacesView {
+    return try FfiConverterTypeRacesView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRacesView_lower(_ value: RacesView) -> RustBuffer {
+    return FfiConverterTypeRacesView.lower(value)
+}
+
+
 public struct RailGroupView: Equatable, Hashable {
     public var header: String?
     public var note: String?
@@ -32930,6 +33226,7 @@ public struct RunView: Equatable, Hashable {
     public var findMatches: UInt64
     public var follow: Bool
     public var blocks: [OutputBlockView]
+    public var races: RacesView
     public var outputMessage: String?
     public var logLines: [String]
     public var logHidden: UInt64
@@ -32947,7 +33244,7 @@ public struct RunView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(planId: String, runId: String?, title: String, subtitle: String, progress: Float, runStatusLabel: String, runTone: Tone, runDetail: String?, billedAccount: String?, isRunning: Bool, tasks: [TaskRowView], facts: [FactView], rail: RailView, railOpen: Bool, taskOnly: Bool, taskScopeLabel: String, canScopeTask: Bool, find: String, findMatches: UInt64, follow: Bool, blocks: [OutputBlockView], outputMessage: String?, logLines: [String], logHidden: UInt64, banner: String?, bannerTone: Tone, canStart: Bool, startDisabledReason: String?, canCancel: Bool, cancelDisabledReason: String?, closeOut: CloseOutView?, recover: RecoverView?, isLive: Bool, stale: Bool, loading: Bool) {
+    public init(planId: String, runId: String?, title: String, subtitle: String, progress: Float, runStatusLabel: String, runTone: Tone, runDetail: String?, billedAccount: String?, isRunning: Bool, tasks: [TaskRowView], facts: [FactView], rail: RailView, railOpen: Bool, taskOnly: Bool, taskScopeLabel: String, canScopeTask: Bool, find: String, findMatches: UInt64, follow: Bool, blocks: [OutputBlockView], races: RacesView, outputMessage: String?, logLines: [String], logHidden: UInt64, banner: String?, bannerTone: Tone, canStart: Bool, startDisabledReason: String?, canCancel: Bool, cancelDisabledReason: String?, closeOut: CloseOutView?, recover: RecoverView?, isLive: Bool, stale: Bool, loading: Bool) {
         self.planId = planId
         self.runId = runId
         self.title = title
@@ -32969,6 +33266,7 @@ public struct RunView: Equatable, Hashable {
         self.findMatches = findMatches
         self.follow = follow
         self.blocks = blocks
+        self.races = races
         self.outputMessage = outputMessage
         self.logLines = logLines
         self.logHidden = logHidden
@@ -33022,6 +33320,7 @@ public struct FfiConverterTypeRunView: FfiConverterRustBuffer {
                 findMatches: FfiConverterUInt64.read(from: &buf), 
                 follow: FfiConverterBool.read(from: &buf), 
                 blocks: FfiConverterSequenceTypeOutputBlockView.read(from: &buf), 
+                races: FfiConverterTypeRacesView.read(from: &buf), 
                 outputMessage: FfiConverterOptionString.read(from: &buf), 
                 logLines: FfiConverterSequenceString.read(from: &buf), 
                 logHidden: FfiConverterUInt64.read(from: &buf), 
@@ -33061,6 +33360,7 @@ public struct FfiConverterTypeRunView: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.findMatches, into: &buf)
         FfiConverterBool.write(value.follow, into: &buf)
         FfiConverterSequenceTypeOutputBlockView.write(value.blocks, into: &buf)
+        FfiConverterTypeRacesView.write(value.races, into: &buf)
         FfiConverterOptionString.write(value.outputMessage, into: &buf)
         FfiConverterSequenceString.write(value.logLines, into: &buf)
         FfiConverterUInt64.write(value.logHidden, into: &buf)
@@ -77000,6 +77300,31 @@ fileprivate struct FfiConverterSequenceTypeDriverChoiceView: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDriverStatView: FfiConverterRustBuffer {
+    typealias SwiftType = [DriverStatView]
+
+    public static func write(_ value: [DriverStatView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDriverStatView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DriverStatView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DriverStatView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDriverStatView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeEditorRun: FfiConverterRustBuffer {
     typealias SwiftType = [EditorRun]
 
@@ -79642,6 +79967,56 @@ fileprivate struct FfiConverterSequenceTypeQueuedTurnView: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeQueuedTurnView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRaceCandidateView: FfiConverterRustBuffer {
+    typealias SwiftType = [RaceCandidateView]
+
+    public static func write(_ value: [RaceCandidateView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRaceCandidateView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RaceCandidateView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RaceCandidateView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRaceCandidateView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRaceView: FfiConverterRustBuffer {
+    typealias SwiftType = [RaceView]
+
+    public static func write(_ value: [RaceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRaceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RaceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RaceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRaceView.read(from: &buf))
         }
         return seq
     }

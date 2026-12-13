@@ -139,6 +139,7 @@ pub mod project_picker;
 pub mod projects;
 pub mod properties;
 pub mod publish;
+pub mod race_view;
 pub mod rail;
 mod remote;
 pub mod repositories;
@@ -392,6 +393,7 @@ pub use projects::{
 };
 pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
+pub use race_view::{DriverStatView, RaceCandidateView, RaceView, RacesView};
 pub use rail::{RailGroupView, RailRowView, RailView};
 pub use repositories::{
     CheckoutRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,

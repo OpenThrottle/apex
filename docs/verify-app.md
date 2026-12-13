@@ -27,6 +27,8 @@ Scenarios:
   (`docksend`), and the Chat tab at full height (`plantab:chat`).
 - `plan-tabs-narrow`: the seeded plan in a 520 px window: icon tabs with only the selected one
   labelled, on Tasks and on Chat.
+- `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
+  per-driver win rate and cost.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 

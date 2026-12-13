@@ -84,6 +84,10 @@ use crate::pr_body::{self, BodyTask};
 use crate::prompt::{
     PromptInput, build_prompt, commit_fix_prompt, final_fix_prompt, tail, validation_fix_prompt,
 };
+use crate::race::{
+    self, CandidateResult, DiffSize, Finish, RaceCandidate, RaceConfig, Tiebreak, Validation,
+    Verdict, run_race,
+};
 use crate::reaper;
 use crate::routing;
 use crate::share;
@@ -2354,6 +2358,12 @@ impl Inner {
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
             .await?;
         self.start_plan(ctx).await?;
+        if round.is_none()
+            && let Some(race) = ctx.config.race.clone()
+            && race.applies_to(&task.id.to_string())
+        {
+            return self.race_task(ctx, task, &race).await;
+        }
         let Choice {
             model,
             recorded,
@@ -4178,6 +4188,417 @@ impl Inner {
                 Ok(())
             }
             Err(err) => Err(err),
+        }
+    }
+}
+
+/// Race-and-judge (OT plan 01a24a2c): one task on several drivers, the best result continues the
+/// plan. See [`crate::race`] for the scoring.
+impl Inner {
+    /// Work `task` as a race: every candidate gets its own worktree and branch from the task's
+    /// start, one agent turn and the repository's validation; the winner's commit is
+    /// fast-forwarded onto the run's branch and the scores go to the plan output.
+    async fn race_task(
+        &self,
+        ctx: &mut Ctx<'_>,
+        task: &Task,
+        race: &RaceConfig,
+    ) -> Result<TaskEnd, Stop> {
+        let git = &self.git;
+        let cancel = ctx.cancel;
+        let session = self
+            .store
+            .begin_task_session(ctx.plan.id, task.id, None)
+            .await?;
+        let done: Vec<Task> = self
+            .store
+            .list_tasks(ctx.plan.id)
+            .await?
+            .into_iter()
+            .filter(|t| t.status == WorkStatus::Completed)
+            .collect();
+        let prompt = build_prompt(PromptInput {
+            plan: &ctx.plan,
+            context: ctx.context.as_deref().unwrap_or_default(),
+            task,
+            done: &done,
+            messages: &[],
+            validation: &ctx.config.validation.commands,
+            final_validation: &[],
+            answers_review: false,
+        });
+        let start = ctx.ws.head(git, cancel).await?;
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!(
+                    "[race] racing {} candidates on: {} (race cap ${:.2})",
+                    race.candidates.len(),
+                    task.title.trim(),
+                    race.max_cost_micros as f64 / 1_000_000.0
+                ),
+            )
+            .await;
+        let report = {
+            let shared: &Ctx<'_> = ctx;
+            run_race(race, |index, candidate, budget| {
+                let (prompt, start, budget) = (&prompt, &start, budget);
+                async move {
+                    self.race_candidate(
+                        shared, task, race, index, candidate, &budget, prompt, start,
+                    )
+                    .await
+                }
+            })
+            .await
+        };
+        if cancel.is_cancelled() {
+            return Err(Stop::LeaseLost);
+        }
+        ctx.timings.add_cost(Some(report.spent_usd));
+        ctx.out.lines(Some(task.id), report.lines()).await;
+        if race.tiebreak == Tiebreak::Grader && race::tied_on_size(&report.results) {
+            ctx.out
+                .line(
+                    Some(task.id),
+                    "[race] the grader tiebreak is not calibrated (kappa 0.25 against 0.6); the \
+                     cheapest candidate won the tie",
+                )
+                .await;
+        }
+        let Verdict::Winner(winner) = &report.verdict else {
+            let Verdict::Blocked(why) = &report.verdict else {
+                unreachable!("a verdict is a winner or blocked");
+            };
+            let reason = format!("race: {why}\n{}", report.lines().join("\n"));
+            return self.block(ctx, task, session.id, &reason).await;
+        };
+        let won = &report.results[*winner];
+        let sha = won.sha.clone().unwrap_or_default();
+        git.run(&ctx.ws.path, &["merge", "--ff-only", &sha], cancel)
+            .await?;
+        self.record_commit(ctx, &ctx.ws, task.id, &sha).await?;
+        ctx.out
+            .line(Some(task.id), &format!("[loop] committed {}", short(&sha)))
+            .await;
+        for (index, result) in report.results.iter().enumerate() {
+            self.race_cleanup(ctx, task, race, index, result, index == *winner)
+                .await;
+        }
+        self.store.end_session(session.id).await?;
+        ctx.last_worked = Some(LastWorked {
+            task: task.clone(),
+            session_id: None,
+            model: won.candidate.model.clone(),
+            effort: ctx.config.effort.clone(),
+        });
+        let summary = cut(
+            &format!(
+                "Raced {} candidates; {} won.\n{}",
+                report.results.len(),
+                won.candidate.label(),
+                report.lines().join("\n")
+            ),
+            MAX_SUMMARY,
+        );
+        let left = self
+            .store
+            .finish_task_turn(task.id, ctx.run.id, &summary, ctx.config.review_each_task)
+            .await?;
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!(
+                    "[loop] task {}: {} ({})",
+                    if left.is_none() {
+                        "completed"
+                    } else {
+                        "worked"
+                    },
+                    task.title.trim(),
+                    ctx.timings.task_summary()
+                ),
+            )
+            .await;
+        self.after_turn(ctx, task, left).await
+    }
+
+    /// One candidate: its worktree, setup, turn, commit and validation. Never fails the race: what
+    /// went wrong is the candidate's [`Finish`].
+    #[allow(clippy::too_many_arguments)]
+    async fn race_candidate(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        race: &RaceConfig,
+        index: usize,
+        candidate: RaceCandidate,
+        budget: &race::Budget,
+        prompt: &str,
+        start: &str,
+    ) -> CandidateResult {
+        let began = Instant::now();
+        let mut result = CandidateResult::skipped(candidate.clone());
+        let work = self.race_work(
+            ctx,
+            task,
+            index,
+            &candidate,
+            budget,
+            prompt,
+            start,
+            &mut result,
+        );
+        let ended = match race.timeout {
+            Some(limit) => tokio::time::timeout(limit, work).await.ok(),
+            None => Some(work.await),
+        };
+        match ended {
+            Some(Ok(())) => {}
+            Some(Err(why)) => result.finish = Finish::Failed(why),
+            None => result.finish = Finish::TimedOut,
+        }
+        result.elapsed = began.elapsed();
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn race_work(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        index: usize,
+        candidate: &RaceCandidate,
+        budget: &race::Budget,
+        prompt: &str,
+        start: &str,
+        result: &mut CandidateResult,
+    ) -> Result<(), String> {
+        let git = &self.git;
+        let cancel = ctx.cancel;
+        let stop = |err: Stop| match err {
+            Stop::LeaseLost => "the run's lease was lost".to_owned(),
+            Stop::Store(err) => err.to_string(),
+            Stop::Fail(why) => why,
+        };
+        let driver = self
+            .drivers
+            .get(&candidate.driver)
+            .ok_or_else(|| format!("no driver named {}", candidate.driver))?;
+        // A sibling of the run's worktree, on its own branch from the task's start.
+        let branch = format!("{}-race-{}", ctx.ws.branch, index + 1);
+        let mut path = ctx.ws.path.clone().into_os_string();
+        path.push(format!("-race-{}", index + 1));
+        let path = PathBuf::from(path);
+        {
+            let _locked = ot_git::lock_repository(&ctx.ws.primary, cancel)
+                .await
+                .map_err(|err| err.to_string())?;
+            let path_text = path.to_string_lossy().into_owned();
+            git.run(&ctx.ws.primary, &["worktree", "prune"], cancel)
+                .await
+                .map_err(|err| err.to_string())?;
+            git.run(
+                &ctx.ws.primary,
+                &["worktree", "add", "-b", &branch, &path_text, start],
+                cancel,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+        result.branch = Some(branch.clone());
+        let managed_ignored = worktree::managed_ignored(git, &path, cancel)
+            .await
+            .map_err(|err| err.to_string())?;
+        let ws = Workspace {
+            path,
+            branch,
+            managed_ignored,
+            ..ctx.ws.clone()
+        };
+        let mut config = ctx.config.clone();
+        config.race = None;
+        config.model = candidate.model.clone();
+        // No MCP servers, browser or hidden skills: a candidate is the driver on the bare task.
+        let cctx = Ctx {
+            run: ctx.run.clone(),
+            plan: ctx.plan.clone(),
+            config,
+            repository: ctx.repository,
+            driver: Arc::clone(&driver),
+            ws,
+            out: PlanOutput::new(self.store.clone(), ctx.plan.id),
+            cancel,
+            started: ctx.started,
+            mcp: PreparedMcp::default(),
+            browser: None,
+            hidden_skills: Vec::new(),
+            context: ctx.context.clone(),
+            overrides: ctx.overrides.clone(),
+            timings: Timings::start(),
+            last_worked: None,
+            sessions: HashMap::new(),
+            session_folders: SessionFolders::new(driver),
+            announced_share: AtomicUsize::new(0),
+            gate: GateLog::new(None),
+        };
+        if let Some(hooks) = &self.config.hooks
+            && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin)
+        {
+            tracing::warn!(%err, "could not register the agent hooks in a race worktree");
+        }
+        let label = candidate.label();
+        // The worktree's own setup, then the loop's, as the run's worktree had.
+        let worktree_setup = self
+            .worktree_setup(ctx.repository, &cctx.ws.path)
+            .await
+            .map_err(stop)?;
+        for (stage, list) in [
+            (Stage::WorktreeSetup, worktree_setup),
+            (Stage::Setup, Some(cctx.config.setup.clone())),
+        ] {
+            let Some(list) = list.filter(|list| !list.commands.is_empty()) else {
+                continue;
+            };
+            if let ListEnd::Failed(why) = self
+                .run_list(&cctx, &list, stage, Some(task.id), None)
+                .await
+                .map_err(stop)?
+            {
+                return Err(format!("setup failed: {why}"));
+            }
+        }
+        cctx.out
+            .line(
+                Some(task.id),
+                &format!("[race] {label} started in {}", cctx.ws.path.display()),
+            )
+            .await;
+        let ask = Ask {
+            model: candidate.model.as_deref(),
+            effort: cctx.config.effort.as_deref(),
+        };
+        let turn = self
+            .turn(
+                &cctx,
+                task.id,
+                Session::New(Uuid::now_v7()),
+                prompt.to_owned(),
+                ask,
+            )
+            .await
+            .map_err(stop)?;
+        result.cost_usd = turn.cost_usd;
+        match &turn.outcome {
+            Outcome::Success => {}
+            Outcome::Error { message } => {
+                return Err(format!("the agent failed: {}", message.trim()));
+            }
+            Outcome::UsageLimited(_) => return Err("usage limit reached".to_owned()),
+        }
+        if let Some(blocked) = turn.result.as_deref().and_then(blocked_reply) {
+            return Err(format!(
+                "the agent reported the task blocked: {}",
+                blocked.reason
+            ));
+        }
+        // The cap is checked when a turn reports its cost: a turn cannot be stopped mid-way.
+        if turn
+            .cost_usd
+            .is_some_and(|cost| budget.over_candidate_cap(cost))
+        {
+            result.finish = Finish::OverBudget;
+            return Ok(());
+        }
+        let message = task_message(&ctx.plan, task);
+        match cctx
+            .ws
+            .commit(git, &message, cancel)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Committed::Sha(sha) => {
+                result.sha = Some(sha);
+                result.finish = Finish::Committed;
+            }
+            Committed::Nothing => {
+                result.finish = Finish::NoCommit;
+                return Ok(());
+            }
+            Committed::Refused(output) => {
+                return Err(format!("the commit was refused:\n{}", tail(&output, 20)));
+            }
+        }
+        let numstat = git
+            .run(&cctx.ws.path, &["diff", "--numstat", start, "HEAD"], cancel)
+            .await
+            .map_err(|err| err.to_string())?;
+        result.diff = DiffSize::from_numstat(&numstat);
+        result.validation = match self
+            .current_list(&cctx, LoopListKind::Validation)
+            .await
+            .map_err(stop)?
+        {
+            Err(reason) => Validation::Failed(reason),
+            Ok(list) if list.commands.is_empty() => Validation::NoCommands,
+            Ok(list) => match self
+                .validate(&cctx, &list, task.id, start)
+                .await
+                .map_err(stop)?
+            {
+                ListEnd::Passed => Validation::Passed,
+                ListEnd::Failed(reason) => Validation::Failed(reason),
+                ListEnd::Cancelled => Validation::Failed("cancelled".to_owned()),
+            },
+        };
+        Ok(())
+    }
+
+    /// Keep a candidate's commit under `refs/openthrottle/race/<task>/<n>` (so its diff survives)
+    /// and remove its worktree and branch, unless the race is `keepLosers`. Best effort.
+    async fn race_cleanup(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        race: &RaceConfig,
+        index: usize,
+        result: &race::CandidateResult,
+        winner: bool,
+    ) {
+        let (Some(branch), Some(sha)) = (&result.branch, &result.sha) else {
+            return;
+        };
+        let git = &self.git;
+        let cancel = ctx.cancel;
+        let primary = &ctx.ws.primary;
+        if !winner {
+            let name = format!("refs/openthrottle/race/{}/{}", task.id, index + 1);
+            match git.run(primary, &["update-ref", &name, sha], cancel).await {
+                Ok(_) => {
+                    ctx.out
+                        .line(
+                            Some(task.id),
+                            &format!("[race] {} kept as {name}", result.candidate.label()),
+                        )
+                        .await;
+                }
+                Err(err) => tracing::warn!(%err, "could not keep a race candidate's commit"),
+            }
+            if race.keep_losers {
+                return;
+            }
+        }
+        let mut path = ctx.ws.path.clone().into_os_string();
+        path.push(format!("-race-{}", index + 1));
+        let path = PathBuf::from(path);
+        if let Err(err) =
+            ot_git::remove_worktree(git, primary, &path.to_string_lossy(), true, cancel).await
+        {
+            tracing::warn!(%err, "could not remove a race worktree");
+            return;
+        }
+        if let Err(err) = ot_git::delete_branch(git, primary, branch, true, cancel).await {
+            tracing::warn!(%err, "could not delete a race branch");
         }
     }
 }

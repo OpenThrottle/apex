@@ -496,3 +496,52 @@ async fn the_scripted_driver_answers_a_review_with_a_commit() -> anyhow::Result<
     assert_eq!(rig.end(live).await?, RunStatus::Completed);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::Result<()> {
+    let mut rig = Rig::new(
+        json!({ "race": {
+            "candidates": [{ "driver": "claude" }, { "driver": "codex" }],
+            "maxCostUsd": 5
+        }}),
+        CHANGE,
+    )
+    .await?;
+    rig.runner = PlanRunner::new(
+        rig.fx.store.clone(),
+        RunnerConfig {
+            cancel_poll: Duration::from_millis(10),
+            ..RunnerConfig::new(rig.fx.worktrees())
+        },
+        Drivers::default()
+            .with("claude", ScriptedDriver::shared("claude"))
+            .with("codex", ScriptedDriver::shared("codex")),
+        Arc::new(ForgeRegistry::fake(rig.fx.store.clone(), None)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    let live = rig.start().await?;
+    assert_eq!(rig.end(live).await?, RunStatus::Completed);
+    let task = rig.task().await?;
+    assert_eq!(task.status, WorkStatus::Completed);
+    assert_eq!(rig.fx.store.task_commits(task.id).await?.len(), 1);
+    let output = rig.fx.store.list_output(rig.plan, 0, None, 5_000).await?;
+    let text: String = output
+        .iter()
+        .map(|c| c.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("[race] claude: committed"), "{text}");
+    assert!(text.contains("[race] codex: committed"), "{text}");
+    assert!(text.contains("winner claude of 2 candidates"), "{text}");
+    let repo = rig.fx.root.join("repo");
+    let refs = git_out(&repo, &["for-each-ref", "refs/openthrottle/race/"])?;
+    assert!(refs.contains("/2"), "the loser's commit is kept: {refs}");
+    let branches = git_out(&repo, &["branch", "--list", "*-race-*"])?;
+    assert!(
+        branches.trim().is_empty(),
+        "race branches are gone: {branches}"
+    );
+    Ok(())
+}

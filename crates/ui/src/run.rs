@@ -4,7 +4,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RecoverView, RunView, Tone,
+    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RacesView, RecoverView,
+    RunView, Tone,
 };
 
 use crate::common::{Dot, Modal, Pill, Wide, send};
@@ -258,6 +259,9 @@ fn Output(view: RunView, wide: bool) -> Element {
                 if view.log_hidden > 0 {
                     div { class: "run-hidden", "… {view.log_hidden} earlier lines" }
                 }
+                if !view.races.is_empty() {
+                    RacePanel { races: view.races.clone(), plan_id: plan_id.clone() }
+                }
                 for block in view.blocks.iter() {
                     Block {
                         key: "{block.task_id.clone().unwrap_or_default()}{block.heading}",
@@ -267,6 +271,88 @@ fn Output(view: RunView, wide: bool) -> Element {
                 }
                 if let Some(message) = &view.output_message {
                     div { class: "empty", "{message}" }
+                }
+            }
+        }
+    }
+}
+
+/// The plan's races: per driver/model win rate and cost, then each raced task's candidates, their
+/// scores and the pick.
+#[component]
+fn RacePanel(races: RacesView, plan_id: String) -> Element {
+    rsx! {
+        section { class: "race-panel", aria_label: "Races",
+            header { class: "race-head",
+                span { class: "race-title", "Races" }
+                span { class: "race-summary", "{races.summary}" }
+            }
+            table { class: "race-table", aria_label: "Win rate and cost per driver",
+                thead {
+                    tr {
+                        th { "Driver / model" }
+                        th { class: "num", "Raced" }
+                        th { class: "num", "Won" }
+                        th { class: "num", "Win rate" }
+                        th { class: "num", "Cost" }
+                        th { class: "num", "Avg per run" }
+                    }
+                }
+                tbody {
+                    for driver in races.drivers.iter() {
+                        tr { key: "{driver.label}",
+                            td { class: "race-label", "{driver.label}" }
+                            td { class: "num", "{driver.entered}" }
+                            td { class: "num", "{driver.wins}" }
+                            td { class: "num", "{driver.win_rate}" }
+                            td { class: "num", "{driver.cost}" }
+                            td { class: "num", "{driver.average_cost}" }
+                        }
+                    }
+                }
+            }
+            for (at , race) in races.races.iter().enumerate() {
+                article { key: "{at}", class: "race-card",
+                    header { class: "race-card-head",
+                        {
+                            let task_id = race.task_id.clone();
+                            let plan_id = plan_id.clone();
+                            rsx! {
+                                if let Some(task_id) = task_id {
+                                    button {
+                                        class: "run-block-title",
+                                        onclick: move |_| send(Intent::OpenTask {
+                                            plan_id: plan_id.clone(),
+                                            task_id: task_id.clone(),
+                                        }),
+                                        "{race.heading}"
+                                    }
+                                } else {
+                                    span { class: "run-block-title plain", "{race.heading}" }
+                                }
+                            }
+                        }
+                        span { class: "race-verdict {crate::common::tone(race.verdict_tone)}", "{race.verdict}" }
+                        span { class: "race-cost", "{race.cost}" }
+                    }
+                    if let Some(detail) = &race.detail {
+                        div { class: "race-detail", "{detail}" }
+                    }
+                    for candidate in race.candidates.iter() {
+                        div {
+                            key: "{candidate.label}",
+                            class: if candidate.winner { "race-candidate winner" } else { "race-candidate" },
+                            span { class: "race-label", "{candidate.label}" }
+                            if candidate.winner {
+                                span { class: "race-badge", "Winner" }
+                            }
+                            span { class: "race-fact {crate::common::tone(candidate.outcome_tone)}", "{candidate.outcome}" }
+                            span { class: "race-fact {crate::common::tone(candidate.validation_tone)}", "{candidate.validation}" }
+                            span { class: "race-fact", "{candidate.diff}" }
+                            span { class: "race-fact", "{candidate.cost}" }
+                            span { class: "race-fact", "{candidate.time}" }
+                        }
+                    }
                 }
             }
         }

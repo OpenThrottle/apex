@@ -160,8 +160,8 @@ use ot_app_core::{
     NewIssueSheetView, PickerRowView, PickerView,
 };
 use ot_app_core::{
-    BlockNoticeView, FactView, LineSegmentView, OutputBlockView, OutputLineView, RailGroupView,
-    RailRowView, RailView,
+    BlockNoticeView, DriverStatView, FactView, LineSegmentView, OutputBlockView, OutputLineView,
+    RaceCandidateView, RaceView, RacesView, RailGroupView, RailRowView, RailView,
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -7554,6 +7554,51 @@ pub struct OutputBlockView {
     pub notice: Option<BlockNoticeView>,
 }
 
+/// One raced candidate's score on the run screen.
+#[uniffi::remote(Record)]
+pub struct RaceCandidateView {
+    pub label: String,
+    pub outcome: String,
+    pub outcome_tone: Tone,
+    pub validation: String,
+    pub validation_tone: Tone,
+    pub diff: String,
+    pub cost: String,
+    pub time: String,
+    pub winner: bool,
+}
+
+/// One raced task: its candidates and the verdict.
+#[uniffi::remote(Record)]
+pub struct RaceView {
+    pub task_id: Option<String>,
+    pub heading: String,
+    pub verdict: String,
+    pub verdict_tone: Tone,
+    pub detail: Option<String>,
+    pub cost: String,
+    pub candidates: Vec<RaceCandidateView>,
+}
+
+/// One driver/model's win rate and cost over the plan's races.
+#[uniffi::remote(Record)]
+pub struct DriverStatView {
+    pub label: String,
+    pub entered: u32,
+    pub wins: u32,
+    pub win_rate: String,
+    pub cost: String,
+    pub average_cost: String,
+}
+
+/// The races of a run and the drivers' totals.
+#[uniffi::remote(Record)]
+pub struct RacesView {
+    pub races: Vec<RaceView>,
+    pub drivers: Vec<DriverStatView>,
+    pub summary: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct RunView {
     pub plan_id: String,
@@ -7577,6 +7622,7 @@ pub struct RunView {
     pub find_matches: u64,
     pub follow: bool,
     pub blocks: Vec<OutputBlockView>,
+    pub races: RacesView,
     pub output_message: Option<String>,
     pub log_lines: Vec<String>,
     pub log_hidden: u64,

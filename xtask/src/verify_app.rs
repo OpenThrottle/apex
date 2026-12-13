@@ -90,6 +90,14 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
     },
     Scenario {
+        name: "race-panel",
+        about: "the plan's Output tab: the seeded race's candidates, scores and winner, and the per-driver win rate and cost",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        script: "sleep:1500,plantab:output,sleep:1500,shot:race-panel",
+    },
+    Scenario {
         name: "review-round-trip",
         about: "comment on a diff line, send it, wait for the scripted fix turn, approve",
         open_task: true,

@@ -20,6 +20,7 @@ use crate::common::{Clock, OFFLINE_REASON, Tone, progress, run_label, task_label
 use crate::effect::Effect;
 use crate::plan_layout::{progress_label, resume_position};
 use crate::plan_rail::{RailTask, rail_of};
+use crate::race_view::RacesView;
 use crate::rail::RailView;
 use crate::route_toolbar::{RouteToolbarView, ToolbarActionView};
 use crate::run_layout::{self, FactView};
@@ -251,6 +252,9 @@ pub struct RunView {
     /// The output grouped by task: a block for the run's own lines, then one per task in plan
     /// order (or the one task selected).
     pub blocks: Vec<OutputBlockView>,
+    /// The races the output holds, and the drivers' totals over them; empty when the plan has not
+    /// raced.
+    pub races: RacesView,
     /// Said in place of the blocks when there is nothing to draw: no output yet, or no match.
     pub output_message: Option<String>,
     /// The newest [`LOG_WINDOW`] shown lines as plain text, oldest first.
@@ -1242,6 +1246,7 @@ impl RunScreen {
             find_matches,
             follow: self.follow,
             blocks,
+            races: crate::race_view::races(&self.log, &block_tasks),
             output_message,
             log_lines,
             log_hidden: hidden_before,

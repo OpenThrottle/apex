@@ -166,6 +166,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
+        seed_race_output(&client, plan, task).await?;
         println!(
             "{}",
             json!({
@@ -177,4 +178,34 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         );
         anyhow::Ok(())
     })
+}
+
+/// The `[race]` lines `ot-loop` writes for a raced task, so the Output tab has a race to draw. Written
+/// once: a sandbox that already has a `[race]` line keeps what it has.
+async fn seed_race_output(
+    client: &impl OtApiClient,
+    plan: PlanId,
+    task: TaskId,
+) -> anyhow::Result<()> {
+    const LINES: [&str; 5] = [
+        "[race] claude/opus: committed, validation passed, 12 lines in 2 files, $0.41, 95s <- winner",
+        "[race] codex/gpt-5: committed, validation passed, 31 lines in 3 files, $0.28, 128s",
+        "[race] gemini: committed, validation failed (cargo test: 2 failed), 9 lines in 1 files, $0.17, 74s",
+        "[race] claude/sonnet: timed out, validation not run, 0 lines in 0 files, $0.22, 600s",
+        "[race] winner claude/opus of 4 candidates; race cost $1.08",
+    ];
+    let seeded = client
+        .output_list(plan, None, Some(task), None)
+        .await?
+        .iter()
+        .any(|chunk| chunk.content.starts_with("[race] "));
+    if !seeded {
+        for line in LINES {
+            client
+                .output_append(plan, line.to_owned(), Some(task), None)
+                .await
+                .context("writing the seeded race output")?;
+        }
+    }
+    Ok(())
 }
