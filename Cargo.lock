@@ -4733,6 +4733,7 @@ name = "ot-import"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "ot-git",
  "ot-schedule",
  "ot-search",

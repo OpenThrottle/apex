@@ -217,6 +217,54 @@ enum ImportFrom {
     /// Import v1's Postgres (projects, repositories, plans, tasks, runs, sessions, output, ledger, notes, embeddings).
     #[command(after_long_help = V1_RULES)]
     V1(V1Args),
+    /// Import a Vibe Kanban export zip: each project becomes a project and a plan, each issue a task.
+    #[command(after_long_help = VK_RULES)]
+    VibeKanban(VibeKanbanArgs),
+    /// Import Claude Code's session history (~/.claude/projects) as read-only chats, so it is searchable.
+    #[command(after_long_help = CLAUDE_HISTORY_RULES)]
+    ClaudeHistory(ClaudeHistoryArgs),
+}
+
+/// Printed by `ot import claude-history --help`.
+const CLAUDE_HISTORY_RULES: &str = "\
+Reads the session files under ~/.claude/projects (never writes them). Only runs when you run it.
+  * Each session becomes one chat (driver claude, no resume id: it is history, not a live session),
+    titled by the session's name or its first prompt. Prompts and replies are searchable.
+  * Tool calls and their results are kept (results cut at 8000 characters); thinking, hooks and
+    sub-agent transcripts are not.
+  * Safe to re-run: a session whose chat already exists is skipped.";
+
+#[derive(Debug, clap::Args)]
+struct ClaudeHistoryArgs {
+    /// Claude Code's projects folder; defaults to ~/.claude/projects.
+    #[arg(long, value_name = "DIR")]
+    projects_dir: Option<PathBuf>,
+    /// Only the project folders whose name contains this text (a path with `/` and `.` as `-`).
+    #[arg(long, value_name = "TEXT")]
+    project: Option<String>,
+    /// The apex SQLite file to write; created and migrated if missing.
+    #[arg(long, value_name = "PATH")]
+    db: Option<PathBuf>,
+}
+
+/// Printed by `ot import vibe-kanban --help`.
+const VK_RULES: &str = "\
+Reads the zip VK's export page gives you (or a folder holding its issues.csv and projects.csv).
+Only runs when you run it; nothing is imported automatically.
+  * A project becomes an apex project and one plan of its name, tagged vibe-kanban.
+  * An issue becomes a task: Backlog -> BACKLOG, To do -> PENDING, In progress and In review ->
+    IN_PROGRESS, Done -> COMPLETED, Cancelled -> CANCELED. A parent issue becomes the parent task.
+  * VK's export has no issue relations, so `blocking` links cannot be imported. Attachments are
+    not imported.
+  * Safe to re-run: a project whose plan already exists is skipped.";
+
+#[derive(Debug, clap::Args)]
+struct VibeKanbanArgs {
+    /// The export: vibe-kanban-export-<date>.zip, or a folder with its CSV files.
+    path: PathBuf,
+    /// The apex SQLite file to write; created and migrated if missing.
+    #[arg(long, value_name = "PATH")]
+    db: Option<PathBuf>,
 }
 
 /// Printed by `ot import v1 --help`; the same rules as the `ot-import` crate docs.
@@ -306,6 +354,12 @@ fn main() -> anyhow::Result<()> {
         Command::Import {
             from: ImportFrom::V1(args),
         } => import_v1(&args),
+        Command::Import {
+            from: ImportFrom::VibeKanban(args),
+        } => import_vibe_kanban(&args),
+        Command::Import {
+            from: ImportFrom::ClaudeHistory(args),
+        } => import_claude_history(&args),
     }
 }
 
@@ -338,6 +392,45 @@ fn import_v1(args: &V1Args) -> anyhow::Result<()> {
         .build()?;
     let summary = runtime.block_on(ot_import::import_v1(&db, options))?;
     println!("{summary}");
+    Ok(())
+}
+
+/// `ot import claude-history`: read the session files, write chats, print the counts.
+fn import_claude_history(args: &ClaudeHistoryArgs) -> anyhow::Result<()> {
+    let home = home()?;
+    let db = match &args.db {
+        Some(db) => db.clone(),
+        None => ot_client::domain::data_dir(&home).join("otd.db"),
+    };
+    let root = args
+        .projects_dir
+        .clone()
+        .unwrap_or_else(|| home.join(".claude/projects"));
+    println!("importing {} into {}", root.display(), db.display());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let report = runtime.block_on(ot_import::claude_history::import_into(
+        &db,
+        &root,
+        args.project.as_deref(),
+    ))?;
+    println!("{report}");
+    Ok(())
+}
+
+/// `ot import vibe-kanban`: read the export, write plans and tasks, print the counts.
+fn import_vibe_kanban(args: &VibeKanbanArgs) -> anyhow::Result<()> {
+    let db = match &args.db {
+        Some(db) => db.clone(),
+        None => ot_client::domain::data_dir(&home()?).join("otd.db"),
+    };
+    println!("importing {} into {}", args.path.display(), db.display());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let report = runtime.block_on(ot_import::vibe_kanban::import_into(&db, &args.path))?;
+    println!("{report}");
     Ok(())
 }
 

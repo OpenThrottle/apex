@@ -55,11 +55,13 @@
 //! function in `write.rs`; the pure rules are in `rows.rs`.
 
 mod chat;
+pub mod claude_history;
 mod primaries;
 mod rows;
 mod schedule;
 mod summary;
 pub mod v1;
+pub mod vibe_kanban;
 mod write;
 
 use std::path::Path;
