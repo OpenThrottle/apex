@@ -145,7 +145,7 @@ The API key needs the App Manager role or higher for TestFlight uploads. Registe
 
 ```bash
 cargo xtask local-signing                    # once per Mac: a signing identity for local builds
-cargo xtask package-dioxus --version 0.1.0   # APPLE_SIGNING_IDENTITY, else the local identity, else ad hoc
+cargo xtask package-dioxus --version 0.1.0   # APPLE_SIGNING_IDENTITY, else Apple Development, else the local identity, else ad hoc
 cargo xtask package-dioxus-mobile            # the device app; signed into an IPA only with credentials
 cargo xtask package-dioxus-mobile --upload   # and to TestFlight (needs the API key variables)
 ```
@@ -167,7 +167,19 @@ switch on, and the app is asked again. `cargo xtask local-signing` fixes that, o
 self-signed certificate, `OpenThrottle Local Signing`, in its own keychain under
 `~/.openthrottle/signing/` (beside the password that unlocks it, so signing never prompts; the login
 keychain is untouched). `package-dioxus` and `package-macos` sign with it whenever
-`APPLE_SIGNING_IDENTITY` is unset, and macOS then knows the app by bundle id and certificate.
+`APPLE_SIGNING_IDENTITY` is unset and no Apple Development identity is in the keychains, and macOS
+then knows the app by bundle id and certificate.
+
+An Apple Development certificate (a free Apple account gives one, through Xcode › Settings ›
+Accounts) is better still, and the packaging commands pick it before the local identity: it has a
+team id. SMAppService constrains the login item's program by what it was registered with. With a
+team id that is the team and signing identifier, which every build meets. Without one (local, ad
+hoc) it is `otd`'s cdhash, and re-registering after an update keeps the old record, so the kernel
+kills the new `otd` at launch (`otd-*.ips` in `~/Library/Logs/DiagnosticReports`, namespace
+`CODESIGNING`, "Launch Constraint Violation") until launchd drops the record and the app registers
+again, a second or two later. `launchctl print gui/$(id -u)/ai.openthrottle.otd` shows the
+constraint under `LWCR`: `cdhash` or `team-identifier`. The first build signed with a team id still
+meets the old cdhash record once.
 
 The first build signed this way is new to macOS too. Clear the old grant, open the app and approve
 once:
