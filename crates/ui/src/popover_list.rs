@@ -63,6 +63,7 @@ pub(crate) fn SearchPopover(
             on_type: move |()| {},
             on_query: move |query: String| list.write().set_query(query),
             enter_toggles: true,
+            place: true,
             div { class: "popover-groups", role: "listbox", aria_label: "{view.query}",
                 for (at , group) in view.groups.iter().enumerate() {
                     div {

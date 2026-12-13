@@ -162,7 +162,7 @@ fn scroll_selected_mention_into_view() {
 /// above the anchor's line.
 fn place_popover(anchor: u32) {
     document::eval(&format!(
-        "const el = document.getElementById('composer-input'); \
+        "{core} const el = document.getElementById('composer-input'); \
          const pop = document.getElementById('composer-popover'); \
          if (el && pop && el.parentNode) {{ \
            const field = el.parentNode; const cs = getComputedStyle(el); \
@@ -183,8 +183,15 @@ fn place_popover(anchor: u32) {
            copy.remove(); \
            const left = Math.max(0, Math.min(x, field.clientWidth - pop.offsetWidth)); \
            pop.style.left = left + 'px'; \
-           pop.style.bottom = Math.max(0, field.clientHeight - y) + 'px'; \
-         }}"
+           const fr = field.getBoundingClientRect(); \
+           const lh = parseFloat(cs.lineHeight) || mark.offsetHeight; \
+           pop.style.top = 'auto'; pop.style.bottom = Math.max(0, field.clientHeight - y) + 'px'; \
+           const side = window.__otPlace(pop, {{ x: fr.left + x, y: fr.top + y, w: 0, h: lh }}, 'top').side; \
+           if (side === 'bottom') {{ \
+             pop.style.bottom = 'auto'; pop.style.top = (y + lh) + 'px'; \
+           }} \
+         }}",
+        core = crate::popover_place::core_js()
     ));
 }
 
@@ -276,6 +283,7 @@ fn CaretPopover(
         div {
             id: "composer-popover",
             class: "composer-popover",
+            "data-place": "caret",
             role: "listbox",
             aria_label: label,
             // Keep the textarea focused through a click anywhere in the menu.
@@ -1007,6 +1015,8 @@ fn PlusMenu(
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div {
                     class: "popover menu plus-menu",
+                    "data-place": "anchor",
+                    onmounted: move |_| crate::popover_place::place_anchored(),
                     role: "menu",
                     onkeydown: move |event| {
                         if event.key() == Key::Escape {
@@ -1134,6 +1144,8 @@ fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div {
                     class: "popover access-popover",
+                    "data-place": "anchor",
+                    onmounted: move |_| crate::popover_place::place_anchored(),
                     role: "dialog",
                     aria_label: "Access",
                     onkeydown: move |event| {
@@ -1326,6 +1338,8 @@ fn ModelPopover(picker: ModelPickerView) -> Element {
     rsx! {
         div {
             class: "popover model-popover",
+                    "data-place": "anchor",
+                    onmounted: move |_| crate::popover_place::place_anchored(),
             role: "dialog",
             aria_label: "Agent, model and effort",
             onkeydown: move |event| {

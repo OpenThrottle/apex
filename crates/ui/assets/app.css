@@ -872,7 +872,7 @@ details > summary::-webkit-details-marker { display: none; }
 .bar-access .select { font-size: var(--ot-font-size-caption); }
 /* The model picker (board 4 A): a fixed size, so a long rail or model list never grows it.
    The search and the effort stay pinned; the rail and the list scroll on their own. */
-.popover.model-popover { width: calc(440px * var(--ot-text-scale)); max-width: 90vw; height: calc(400px * var(--ot-text-scale)); max-height: 70vh; box-sizing: border-box; gap: var(--ot-space-sm); }
+.popover.model-popover { width: calc(440px * var(--ot-text-scale)); max-width: 90vw; height: calc(400px * var(--ot-text-scale)); max-height: var(--popover-max-h, 70vh); box-sizing: border-box; gap: var(--ot-space-sm); }
 .model-search { flex: none; display: flex; align-items: center; gap: var(--ot-space-xs); border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-input-background); padding: 0 var(--ot-space-sm); color: var(--ot-color-text-muted); }
 .model-search:focus-within { border-color: var(--ot-color-input-border-focus); }
 .model-search .icon { flex: none; width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
@@ -3140,3 +3140,12 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
   /* The chips start at the left edge there, so their menus open to the right. */
   .skl .issue-menu.end .menu { left: 0; right: auto; }
 }
+
+/* Placement (popover_place.rs): the helper sets data-side and --popover-max-h so an anchored popover
+   stays inside the visible bounds. The scrolling parts inside (the model list, the groups) shrink
+   first; the header and footer controls keep their size. */
+.popover[data-side=top] { top: auto; bottom: calc(100% + var(--ot-space-xs)); }
+.popover[data-side=bottom] { top: calc(100% + var(--ot-space-xs)); bottom: auto; }
+.popover[data-side] { max-height: var(--popover-max-h); overflow-y: auto; }
+.popover.model-popover[data-side] { overflow-y: visible; }
+.composer-popover[data-side] { max-height: min(40vh, 20rem, var(--popover-max-h)); }
