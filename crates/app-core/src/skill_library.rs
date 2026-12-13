@@ -23,6 +23,7 @@ use crate::repository_skills::{self, RepositorySkillsScreen, SKILL_FILE};
 use crate::stepper::StepDirection;
 
 mod attention;
+pub mod copy;
 mod list;
 mod page;
 

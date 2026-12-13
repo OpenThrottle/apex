@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use ot_app_core::charts::{ProportionBar, percent};
+use ot_app_core::skill_library::copy;
 use ot_app_core::{
     Intent, SkillActivityView, SkillAgentBadgeView, SkillCallRowView, SkillCallsTabView,
     SkillCallsView, SkillChartView, SkillChipView, SkillCompareView, SkillCountView,
@@ -135,7 +136,7 @@ pub fn SkillsScreen(view: SkillLibraryView) -> Element {
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
             div { class: "plans-tabs issues-tabs",
                 UnderlineTabs {
-                    label: "Skills",
+                    label: copy::TABS_LABEL,
                     tabs,
                     onpick: move |index: usize| {
                         if let Some(tab) = tab_inputs.get(index) {
@@ -169,12 +170,12 @@ pub fn SkillsScreen(view: SkillLibraryView) -> Element {
                         // Sighted orientation only: each row names its own parts.
                         div { class: "skl-cols", aria_hidden: "true",
                             span {}
-                            span { "Skill" }
-                            span { class: "skl-what", "What it does" }
-                            span { class: "skl-where", "Where it lives" }
-                            span { class: "skl-agents", "Agent" }
-                            span { "Calls and how they ended" }
-                            span { class: "skl-last", "Last" }
+                            span { {copy::COLUMN_SKILL} }
+                            span { class: "skl-what", {copy::COLUMN_WHAT} }
+                            span { class: "skl-where", {copy::COLUMN_WHERE} }
+                            span { class: "skl-agents", {copy::COLUMN_AGENT} }
+                            span { {copy::COLUMN_CALLS} }
+                            span { class: "skl-last", {copy::COLUMN_LAST} }
                         }
                         for group in view.groups.iter() {
                             ListGroup {
@@ -309,7 +310,7 @@ fn FilterChip(chip: SkillChipView) -> Element {
 #[component]
 fn Ranges(ranges: Vec<SkillRangeChoiceView>) -> Element {
     rsx! {
-        div { class: "segmented", role: "radiogroup", aria_label: "Range",
+        div { class: "segmented", role: "radiogroup", aria_label: copy::RANGE_LABEL,
             for choice in ranges.iter() {
                 {
                     let range = choice.range;
@@ -339,7 +340,7 @@ fn DetailsButton(onopen: EventHandler<()>) -> Element {
             class: "btn toolbar-btn",
             aria_haspopup: "dialog",
             onclick: move |_| onopen.call(()),
-            "Details"
+            {copy::DETAILS}
         }
     }
 }
@@ -480,7 +481,7 @@ fn OutcomeBar(
 #[component]
 fn Legend(entries: Vec<(String, String)>) -> Element {
     rsx! {
-        ul { class: "oc-legend", aria_label: "Outcomes",
+        ul { class: "oc-legend", aria_label: copy::OUTCOMES_LABEL,
             for (key , text) in entries.iter() {
                 li { key: "{key}",
                     span { class: "usage-swatch oc-swatch {outcome_tone(key)}" }
@@ -743,7 +744,7 @@ fn Reader(name: String, show_files: bool, view: SkillReaderView) -> Element {
     let editor_name = name.clone();
     rsx! {
         if show_files && !view.files.is_empty() {
-            div { role: "group", aria_label: "Files",
+            div { role: "group", aria_label: copy::FILES_LABEL,
                 for file in view.files.iter() {
                     {
                         let path = file.path.clone();
@@ -926,7 +927,7 @@ fn CopyRow(row: SkillRepositoryRowView) -> Element {
                 span { class: "mono skl-card-label skl-copy-path", title: "{row.path}", "{row.path}" }
                 div { class: "skl-copy-actions",
                     if row.can_compare {
-                        {action("Compare", SkillLibraryInput::CompareCopies { path: path() }, None)}
+                        {action(copy::COMPARE, SkillLibraryInput::CompareCopies { path: path() }, None)}
                     }
                     if let (Some(label), Some(id)) = (&row.toggle_label, &row.repository_id) {
                         {
@@ -940,8 +941,8 @@ fn CopyRow(row: SkillRepositoryRowView) -> Element {
                             )
                         }
                     }
-                    {action("Reveal in Finder", SkillLibraryInput::RevealCopy { path: path() }, None)}
-                    {action("Open in editor", SkillLibraryInput::OpenCopyInEditor { path: path() }, None)}
+                    {action(copy::REVEAL_IN_FINDER, SkillLibraryInput::RevealCopy { path: path() }, None)}
+                    {action(copy::OPEN_IN_EDITOR, SkillLibraryInput::OpenCopyInEditor { path: path() }, None)}
                 }
             }
         }
@@ -979,10 +980,10 @@ fn Compare(view: SkillCompareView) -> Element {
                     r#type: "button",
                     class: "btn toolbar-btn",
                     onclick: |_| input(SkillLibraryInput::CloseComparison),
-                    "Close"
+                    {copy::CLOSE}
                 }
             }
-            div { role: "group", aria_label: "Files that differ",
+            div { role: "group", aria_label: copy::FILES_DIFFER_LABEL,
                 for file in view.files.iter() {
                     {
                         let path = file.path.clone();
@@ -1226,7 +1227,7 @@ fn PageInspector(
                     }
                 }
             }
-            Properties { title: "Keys", rows: view.keys.clone() }
+            Properties { title: copy::KEYS_TITLE, rows: view.keys.clone() }
         }
     }
 }
