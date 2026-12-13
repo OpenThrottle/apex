@@ -288,7 +288,7 @@ fn a_permission_request_shows_the_command_with_allow_once_and_deny() {
     let NeedsYouRequestView::Permission { view: card } = &view.request else {
         panic!("not a permission: {:?}", view.request);
     };
-    assert_eq!(card.title, "Wants to run a command");
+    assert_eq!(card.title, "Run this command?");
     assert_eq!(card.command, "cargo test");
     assert_eq!(
         (card.allow_label.as_str(), card.allow_key.as_str()),
@@ -537,6 +537,7 @@ fn allow_deny_and_a_reply_to_a_permission_are_the_threads_allow_and_deny() {
         request_id: "p1".to_owned(),
         choice,
         message: message.map(str::to_owned),
+        scope: None,
     };
     let allow = thread.update(tap(PermissionChoice::Allow, None));
     assert_eq!(

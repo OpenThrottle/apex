@@ -74,6 +74,18 @@ impl ChangesBaseChoice {
     }
 }
 
+/// What a thread shows under its header: the switch's Chat and Changes, or both side by side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThreadPane {
+    /// The transcript and the composer.
+    #[default]
+    Chat,
+    /// The changes on their own: the file list, the diff and the commit bar.
+    Changes,
+    /// The changes beside the chat (a wide window only; a narrow one shows Changes).
+    Split,
+}
+
 /// What the user can do in the changes panel. A UI sends these through `Intent::Changes`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangesInput {
@@ -91,9 +103,14 @@ pub enum ChangesInput {
         key: String,
         path: String,
     },
-    /// Show or fold the changes panel (the toolbar's Changes button and the panel's own bar).
+    /// Show the changes or go back to the chat (the toolbar's Changes, a changed file, Esc).
+    /// Opening keeps a split; closing returns to Chat.
     SetOpen {
         open: bool,
+    },
+    /// Pick what the thread shows: the header's Chat / Changes switch and its split button.
+    SetPane {
+        pane: ThreadPane,
     },
     /// Open the panel at a file: its repository's group unfolded and its hunks open (the
     /// properties column's changed files). `key` is `ChangeGroupView::key`.
@@ -151,7 +168,8 @@ pub enum ChangesInput {
     SetCommentText {
         text: String,
     },
-    /// Add the comment to the message being written. The app does this one
+    /// "Ask about this line": add the picked line, with the comment when there is one, to the
+    /// message being written and go back to the chat. The app does this one
     /// ([`ChatChangesModel::take_comment`]); the model itself does nothing.
     SubmitComment,
 }
@@ -325,6 +343,8 @@ pub struct ChangeGroupView {
     /// The commit message box's text. Empty lets otd write it.
     pub commit_message: String,
     pub commit_placeholder: String,
+    /// "Commit 2 files", or "Commit" with no file changed.
+    pub commit_label: String,
     pub can_commit: bool,
     pub commit_disabled_reason: Option<String>,
     pub can_push: bool,
@@ -371,11 +391,15 @@ pub struct ChangesView {
     pub shipping: bool,
     /// "Ship all", or "Shipping…" while it runs.
     pub ship_all_label: String,
-    /// The panel is open. It is the app's state, so the toolbar and a changed file can open it.
+    /// The changes show (`pane` is Changes or Split). It is the app's state, so the toolbar and a
+    /// changed file can open them.
     pub open: bool,
-    /// The wide layout's review: tabs, the file list by repository and directory, and the
-    /// selected file's diff. Present while the panel is open; the app drops it on a narrow
-    /// window, which keeps the panel above the composer.
+    /// What the thread shows under its header; the app remembers it per thread.
+    pub pane: ThreadPane,
+    /// The split button works: a wide window. A narrow one draws a split as Changes.
+    pub can_split: bool,
+    /// The Changes view: tabs, the file list by repository and directory, and the selected
+    /// file's diff. Present while the changes show.
     pub review: Option<ChangesReviewView>,
     /// How many of the changed files the user has looked at.
     pub progress: ReviewProgressView,
@@ -692,7 +716,7 @@ pub struct ChatChangesModel {
     busy: BTreeMap<CheckoutId, GroupAction>,
     shipping: bool,
     results: BTreeMap<String, GroupResultView>,
-    open: bool,
+    pane: ThreadPane,
     /// The file the review shows, as (group key, path); the first file while unset or gone.
     selected: Option<(String, String)>,
     /// The diff line the comment box is about.
@@ -778,6 +802,31 @@ impl ChatChangesModel {
     pub(crate) const fn set_chat(&mut self, chat_id: ChatId) {
         if self.chat_id.is_none() {
             self.chat_id = Some(chat_id);
+        }
+    }
+
+    /// What the thread shows: the app keeps it per thread.
+    #[must_use]
+    pub const fn pane(&self) -> ThreadPane {
+        self.pane
+    }
+
+    /// Show `pane` again, as the thread was left (a thread not started has only the chat).
+    pub(crate) const fn restore_pane(&mut self, pane: ThreadPane) {
+        if self.chat_id.is_some() {
+            self.pane = pane;
+        }
+    }
+
+    /// The changes show.
+    const fn open(&self) -> bool {
+        !matches!(self.pane, ThreadPane::Chat)
+    }
+
+    /// Open the changes, keeping a split.
+    const fn show(&mut self) {
+        if matches!(self.pane, ThreadPane::Chat) {
+            self.pane = ThreadPane::Changes;
         }
     }
 
@@ -976,9 +1025,6 @@ impl ChatChangesModel {
     /// The comment as a block for the message, once there is a picked line and a text; the box is
     /// empty and the line let go. None while it cannot be added.
     pub fn take_comment(&mut self) -> Option<String> {
-        if self.comment_text.trim().is_empty() {
-            return None;
-        }
         let (path, line, removed, repository, text) = self.comment_target()?;
         let block = comment_block(
             &path,
@@ -987,9 +1033,15 @@ impl ChatChangesModel {
             repository.as_deref(),
             &text,
             &self.comment_text,
-        );
+        )
+        .trim_end()
+        .to_owned();
         self.comment_text.clear();
         self.comment_line = None;
+        // The question is asked in the chat: a full-width Changes view gives way to it.
+        if matches!(self.pane, ThreadPane::Changes) {
+            self.pane = ThreadPane::Chat;
+        }
         Some(block)
     }
 
@@ -997,23 +1049,18 @@ impl ChatChangesModel {
         let target = self
             .comment_target()
             .filter(|_| self.picked_in(key, path).is_some());
-        let has_text = !self.comment_text.trim().is_empty();
         ReviewCommentView {
             target: target
                 .as_ref()
                 .map(|(path, line, ..)| format!("{path}:{line}")),
             line_text: target.as_ref().map(|(.., text)| text.clone()),
             text: self.comment_text.clone(),
-            placeholder: "Comment on a line, and the agent takes it as the next message".to_owned(),
-            submit_label: "Add to message".to_owned(),
-            can_submit: target.is_some() && has_text,
-            submit_disabled_reason: if target.is_none() {
-                Some("Pick a line first".to_owned())
-            } else if !has_text {
-                Some("Write a comment first".to_owned())
-            } else {
-                None
-            },
+            placeholder: "What to ask about it (optional)".to_owned(),
+            submit_label: "Ask about this line".to_owned(),
+            can_submit: target.is_some(),
+            submit_disabled_reason: target
+                .is_none()
+                .then(|| "Pick a line number in the diff first".to_owned()),
             editing: false,
         }
     }
@@ -1266,14 +1313,26 @@ impl ChatChangesModel {
                 Vec::new()
             }
             ChangesInput::SetOpen { open } => {
-                self.open = open && self.chat_id.is_some();
+                if !open {
+                    self.pane = ThreadPane::Chat;
+                } else if self.chat_id.is_some() {
+                    self.show();
+                }
+                Vec::new()
+            }
+            ChangesInput::SetPane { pane } => {
+                self.pane = if self.chat_id.is_some() {
+                    pane
+                } else {
+                    ThreadPane::Chat
+                };
                 Vec::new()
             }
             ChangesInput::Reveal { key, path } => {
                 if self.chat_id.is_none() {
                     return Vec::new();
                 }
-                self.open = true;
+                self.show();
                 self.collapsed.remove(&key);
                 self.open_files.insert((key.clone(), path.clone()));
                 self.selected = Some((key, path));
@@ -1284,7 +1343,7 @@ impl ChatChangesModel {
                 Vec::new()
             }
             ChangesInput::StepFile { direction } => {
-                if !self.open {
+                if !self.open() {
                     return Vec::new();
                 }
                 let order = self.review_order();
@@ -1319,7 +1378,7 @@ impl ChatChangesModel {
             }
             ChangesInput::ToggleLookedAt { key, path } => self.toggle_looked_at(&key, &path),
             ChangesInput::ToggleSelectedLookedAt => {
-                if !self.open {
+                if !self.open() {
                     return Vec::new();
                 }
                 let order = self.review_order();
@@ -1421,6 +1480,26 @@ impl ChatChangesModel {
         (!any).then(|| "Nothing to ship".to_owned())
     }
 
+    /// Pull requests open as drafts unless the user said otherwise.
+    fn draft(&self) -> bool {
+        self.draft.unwrap_or(true)
+    }
+
+    /// "Ship as draft PR", "Ship all as draft PRs" with several repositories to ship, or
+    /// "Shipping…" while it runs.
+    fn ship_label(&self, repositories: u32) -> String {
+        if self.shipping {
+            return "Shipping…".to_owned();
+        }
+        match (repositories > 1, self.draft()) {
+            (false, true) => "Ship as draft PR",
+            (false, false) => "Ship as PR",
+            (true, true) => "Ship all as draft PRs",
+            (true, false) => "Ship all as PRs",
+        }
+        .to_owned()
+    }
+
     fn ship(&mut self) -> Vec<Effect> {
         let (Some(chat_id), None) = (self.chat_id, self.ship_block()) else {
             return Vec::new();
@@ -1439,7 +1518,7 @@ impl ChatChangesModel {
         vec![Effect::ShipChat {
             chat_id,
             messages,
-            draft: self.draft,
+            draft: Some(self.draft()),
         }]
     }
 
@@ -1501,17 +1580,14 @@ impl ChatChangesModel {
             files_changed,
             additions,
             deletions,
-            draft: self.draft.unwrap_or(true),
+            draft: self.draft(),
             can_ship_all: ship_block.is_none(),
             ship_all_disabled_reason: ship_block,
             shipping: self.shipping,
-            ship_all_label: if self.shipping {
-                "Shipping…"
-            } else {
-                "Ship all"
-            }
-            .to_owned(),
-            open: self.open,
+            ship_all_label: self.ship_label(with_changes),
+            open: self.open(),
+            pane: self.pane,
+            can_split: true,
             review,
             progress: self.progress(),
         }
@@ -1542,7 +1618,7 @@ impl ChatChangesModel {
         groups: &[ChangeGroupView],
         files_changed: u32,
     ) -> Option<ChangesReviewView> {
-        if !self.open || self.chat_id.is_none() {
+        if !self.open() || self.chat_id.is_none() {
             return None;
         }
         let order = self.review_order();
@@ -1634,6 +1710,12 @@ impl ChatChangesModel {
             (0, b) => Some(format!("{b} behind")),
             (a, b) => Some(format!("{a} ahead, {b} behind")),
         };
+        let commit_label = if files.is_empty() {
+            "Commit".to_owned()
+        } else {
+            let count = u32::try_from(files.len()).unwrap_or(u32::MAX);
+            format!("Commit {}", count_of(count, "file", "files"))
+        };
         let commit_block = self.commit_block(group);
         let push_block = self.push_block(group);
         let pr_block = self.pull_request_block(group);
@@ -1670,6 +1752,7 @@ impl ChatChangesModel {
             error: group.error.clone(),
             commit_message: self.messages.get(&key).cloned().unwrap_or_default(),
             commit_placeholder: "Leave empty and OpenThrottle writes it".to_owned(),
+            commit_label,
             can_commit: commit_block.is_none(),
             commit_disabled_reason: commit_block,
             can_push: push_block.is_none(),
@@ -2089,7 +2172,7 @@ mod tests {
             [Effect::ShipChat {
                 chat_id: chat,
                 messages: BTreeMap::from([(ida, "feat: x".to_owned())]),
-                draft: None
+                draft: Some(true)
             }]
         );
         assert!(model.view().shipping);
@@ -2499,8 +2582,11 @@ mod tests {
         assert!(shown.comment.can_submit);
         let block = model.take_comment().expect("a comment");
         assert_eq!(block, "> a.rs:2\n>     b();\nwhy?");
-        // It is taken: the box is empty and the line let go.
+        // It is taken: the box is empty, the line let go, and the thread is back on its chat.
         assert_eq!(model.take_comment(), None);
+        assert_eq!(model.pane(), ThreadPane::Chat);
+        assert!(model.view().review.is_none());
+        input(&mut model, ChangesInput::SetOpen { open: true });
         assert!(
             review(&model)
                 .selected
@@ -2527,6 +2613,87 @@ mod tests {
                 .target
                 .is_none()
         );
+    }
+
+    #[test]
+    fn asking_about_a_line_needs_no_comment_and_a_split_stays() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &["a.rs"])]);
+        input(
+            &mut model,
+            ChangesInput::SetPane {
+                pane: ThreadPane::Split,
+            },
+        );
+        input(
+            &mut model,
+            ChangesInput::PickCommentLine { hunk: 0, line: 1 },
+        );
+        let comment = review(&model).selected.expect("selected").comment;
+        assert_eq!(comment.submit_label, "Ask about this line");
+        assert!(comment.can_submit, "the line alone is enough");
+        let block = model.take_comment().expect("the reference");
+        assert_eq!(block, "> a.rs:2\n>     b();");
+        // Beside the chat, the changes stay where they are.
+        assert_eq!(model.pane(), ThreadPane::Split);
+    }
+
+    #[test]
+    fn the_switch_picks_chat_changes_or_the_split_and_opening_keeps_a_split() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &["a.rs"])]);
+        assert_eq!(model.view().pane, ThreadPane::Chat);
+        input(
+            &mut model,
+            ChangesInput::SetPane {
+                pane: ThreadPane::Changes,
+            },
+        );
+        let view = model.view();
+        assert!(view.open && view.review.is_some() && view.can_split);
+        input(
+            &mut model,
+            ChangesInput::SetPane {
+                pane: ThreadPane::Split,
+            },
+        );
+        // The toolbar's Changes and a changed file open the changes without undoing a split.
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        assert_eq!(model.pane(), ThreadPane::Split);
+        input(&mut model, ChangesInput::SetOpen { open: false });
+        assert_eq!(model.pane(), ThreadPane::Chat);
+        assert!(model.view().review.is_none());
+
+        // A thread not started has only its chat.
+        let mut new = ChatChangesModel::new(None);
+        new.update(Event::Input(ChangesInput::SetPane {
+            pane: ThreadPane::Changes,
+        }));
+        new.restore_pane(ThreadPane::Split);
+        assert_eq!(new.pane(), ThreadPane::Chat);
+    }
+
+    #[test]
+    fn the_bar_says_how_many_files_commit_and_ship_opens_a_draft_by_default() {
+        let chat = ChatId::new_v7();
+        let mut model = open(chat, vec![group("apex", &["a.rs", "b.rs"])]);
+        let view = model.view();
+        assert_eq!(view.groups[0].commit_label, "Commit 2 files");
+        assert_eq!(view.ship_all_label, "Ship as draft PR");
+        let effects = model.update(Event::Input(ChangesInput::ShipAll));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::ShipChat {
+                draft: Some(true),
+                ..
+            }]
+        ));
+        let mut two = open(
+            chat,
+            vec![group("apex", &["a.rs"]), group("web", &["b.rs"])],
+        );
+        two.update(Event::Input(ChangesInput::SetDraft { draft: false }));
+        assert_eq!(two.view().ship_all_label, "Ship all as PRs");
     }
 
     #[test]

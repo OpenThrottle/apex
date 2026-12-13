@@ -1,16 +1,17 @@
-//! A conversation's changes, one group per repository (OT plan a2a61f62): files and their hunks,
-//! a commit message and Commit, Push and Open pull request for each repository, and Ship all with
-//! the draft switch on top. Which button works, why one does not, and every label come from the
-//! `ChangesView`; the only local state is whether the panel is open.
+//! A thread's changes as their own view (board 3 of the threads revamp, OT plan a2a61f62 before
+//! it): the header's Chat / Changes / Terminal switch, the file list with its All and Uncommitted
+//! tabs and looked-at marks, the selected file's diff with "Ask about this line", and a bottom bar
+//! with the commit message, Commit, Push and Ship. Which button works, why one does not, and every
+//! label come from the `ChangesView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesInput, ChangesReviewView,
-    ChangesView, DiffHunkView, DiffLineKindView, Intent, LineCommentView, ReviewCommentView,
-    ReviewFileView, ReviewRepositoryView, StepDirection, Tone, UnderlineTabView,
+    ChangeGroupView, ChangesBaseChoice, ChangesInput, ChangesReviewView, ChangesView, DiffHunkView,
+    DiffLineKindView, Intent, LineCommentView, ReviewCommentView, ReviewFileView,
+    ReviewRepositoryView, StepDirection, ThreadPane, Tone, UnderlineTabView,
 };
 
-use crate::common::{Banner, Disclosure, Icon, Segmented, Switch, open_url, send};
+use crate::common::{Banner, Icon, open_url, send};
 use crate::popover_list::UnderlineTabs;
 
 const ICON_TICK: &str = "M5 12l5 5 9-10";
@@ -18,9 +19,11 @@ const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
 const ICON_REFRESH: &str =
     "M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5";
+/// Two columns side by side: the chat with the changes beside it.
+const ICON_SPLIT: &str = "M4 5h16v14H4zM12 5v14";
 
-/// Whether the changes panel and the new chat's worktree popover start open (screenshots and
-/// demos set it; otherwise they start folded).
+/// Whether the changes and the new chat's worktree popover start open (screenshots and demos set
+/// it; otherwise a thread starts on its chat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChangesOpen(pub bool);
 
@@ -28,11 +31,11 @@ fn changes(input: ChangesInput) {
     send(Intent::Changes { input });
 }
 
-/// The panel between the thread and the composer: a summary bar that folds it, then the groups.
+/// The thread header's switch: Chat, Changes with the lines added and removed, and Terminal (the
+/// bottom panel, pressed while it shows), then the button that puts the changes beside the chat.
 #[component]
-pub fn ChangesPanel(view: ChangesView) -> Element {
-    // The panel's open state is app-core's (the toolbar's Changes and a changed file open it too).
-    // Screenshots and demos that ask for it open it once, as they did before.
+pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32) -> Element {
+    // Screenshots and demos that ask for the changes open them once.
     let start = try_use_context::<ChangesOpen>().is_some_and(|open| open.0);
     let visible = view.visible;
     use_hook(|| {
@@ -40,129 +43,62 @@ pub fn ChangesPanel(view: ChangesView) -> Element {
             changes(ChangesInput::SetOpen { open: true });
         }
     });
-    let open = view.open;
     if !view.visible {
         return rsx! {};
     }
+    let on_changes = view.pane != ThreadPane::Chat;
+    let split = view.pane == ThreadPane::Split;
+    let has_stat = view.additions > 0 || view.deletions > 0;
     rsx! {
-        section { class: "changes", aria_label: "Changes",
-            button {
-                class: "changes-bar",
-                aria_expanded: "{open}",
-                onclick: move |_| changes(ChangesInput::SetOpen { open: !open }),
-                span { class: "target-chevron", Disclosure { open } }
-                span { class: "row-title", "Changes" }
-                span { class: "caption", "{view.summary}" }
-                if view.additions > 0 || view.deletions > 0 {
-                    span { class: "diff-add", "+{view.additions}" }
-                    span { class: "diff-del", "−{view.deletions}" }
+        div { class: "pane-switch", role: "group", aria_label: "Show",
+            div { class: "segmented pane-segments",
+                button {
+                    class: if on_changes { "seg" } else { "seg selected" },
+                    aria_pressed: "{!on_changes}",
+                    onclick: move |_| changes(ChangesInput::SetPane { pane: ThreadPane::Chat }),
+                    "Chat"
                 }
-                if view.loading {
-                    span { class: "spinner", "Loading…" }
+                button {
+                    class: if on_changes { "seg selected" } else { "seg" },
+                    aria_pressed: "{on_changes}",
+                    title: "{view.summary}",
+                    onclick: move |_| {
+                        // From a split, Changes takes the whole thread.
+                        changes(ChangesInput::SetPane { pane: ThreadPane::Changes });
+                    },
+                    "Changes"
+                    if has_stat {
+                        span { class: "diff-add", "+{view.additions}" }
+                        span { class: "diff-del", "\u{2212}{view.deletions}" }
+                    }
                 }
-            }
-            if open {
-                div { class: "changes-body",
-                    Controls { controls: controls(&view, true) }
-                    Notices { error: view.error.clone(), message: view.empty_message.clone() }
-                    for group in view.groups.iter().cloned() {
-                        Group { key: "{group.key}", group }
+                button {
+                    class: if terminal_open { "seg pressed" } else { "seg" },
+                    aria_pressed: "{terminal_open}",
+                    title: if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
+                    onclick: move |_| send(Intent::ToggleTerminalPanel),
+                    "Terminal"
+                    if terminal_running > 0 {
+                        span { class: "term-badge", "{terminal_running}" }
                     }
                 }
             }
-        }
-    }
-}
-
-/// What [`Controls`] draws: the compare-against choice (the panel only; the review has tabs),
-/// the draft switch and Ship all.
-#[derive(Clone, PartialEq)]
-struct ControlsView {
-    items: Vec<(String, bool)>,
-    bases: Vec<ChangesBaseChoice>,
-    draft: bool,
-    can_ship_all: bool,
-    ship_tip: String,
-    ship_label: String,
-}
-
-fn controls(view: &ChangesView, base_picker: bool) -> ControlsView {
-    let options = if base_picker {
-        &view.base_options[..]
-    } else {
-        &[]
-    };
-    ControlsView {
-        items: options
-            .iter()
-            .map(|option| (option.label.clone(), option.selected))
-            .collect(),
-        bases: options.iter().map(|o| o.base).collect(),
-        draft: view.draft,
-        can_ship_all: view.can_ship_all,
-        ship_tip: if view.can_ship_all {
-            String::new()
-        } else {
-            view.ship_all_disabled_reason.clone().unwrap_or_default()
-        },
-        ship_label: view.ship_all_label.clone(),
-    }
-}
-
-/// Refresh, the draft switch and Ship all, and the compare-against choice when given.
-#[component]
-fn Controls(controls: ControlsView) -> Element {
-    let ControlsView {
-        items,
-        bases,
-        draft,
-        can_ship_all,
-        ship_tip,
-        ship_label,
-    } = controls;
-    rsx! {
-        div { class: "changes-controls",
-            if !items.is_empty() {
-                Segmented {
-                    label: "Compare against",
-                    items,
-                    onpick: move |index: usize| {
-                        if let Some(base) = bases.get(index) {
-                            changes(ChangesInput::SetBase { base: *base });
-                        }
-                    },
-                }
-            }
             button {
-                class: "icon-btn",
-                title: "Refresh changes",
-                aria_label: "Refresh changes",
-                onclick: move |_| changes(ChangesInput::Refresh),
-                Icon { d: ICON_REFRESH }
-            }
-            span { class: "spacer" }
-            span { class: "remember",
-                "Open as draft"
-                Switch {
-                    label: "Open pull requests as drafts",
-                    on: draft,
-                    enabled: true,
-                    reason: None,
-                    onchange: move |draft| changes(ChangesInput::SetDraft { draft }),
-                }
-            }
-            button {
-                class: "btn primary",
-                disabled: !can_ship_all,
-                title: "{ship_tip}",
-                onclick: move |_| changes(ChangesInput::ShipAll),
-                "{ship_label}"
+                class: if split { "icon-btn pressed" } else { "icon-btn" },
+                aria_pressed: "{split}",
+                aria_label: "Show changes beside the chat",
+                title: if view.can_split { "Show changes beside the chat" } else { "Widen the window to show changes beside the chat" },
+                disabled: !view.can_split,
+                onclick: move |_| changes(ChangesInput::SetPane {
+                    pane: if split { ThreadPane::Chat } else { ThreadPane::Split },
+                }),
+                Icon { d: ICON_SPLIT }
             }
         }
     }
 }
 
-/// The load error and the empty message, above the groups.
+/// The load error and the empty message, above the files.
 #[component]
 fn Notices(error: Option<String>, message: Option<String>) -> Element {
     rsx! {
@@ -171,39 +107,6 @@ fn Notices(error: Option<String>, message: Option<String>) -> Element {
         }
         if let Some(message) = &message {
             div { class: "caption", "{message}" }
-        }
-    }
-}
-
-#[component]
-fn Group(group: ChangeGroupView) -> Element {
-    let key = group.key.clone();
-    let head_key = group.key.clone();
-    rsx! {
-        div { class: "change-group",
-            button {
-                class: "change-group-head",
-                aria_expanded: "{group.expanded}",
-                onclick: move |_| changes(ChangesInput::ToggleGroup { key: head_key.clone() }),
-                span { class: "target-chevron", Disclosure { open: group.expanded } }
-                span { class: "target-group-name", "{group.name}" }
-                span { class: "tag", "{group.branch_label}" }
-                if let Some(sync) = &group.sync_label {
-                    span { class: "caption", "{sync}" }
-                }
-                span { class: "caption target-count", "{group.files_label}" }
-                span { class: "diff-add", "+{group.additions}" }
-                span { class: "diff-del", "−{group.deletions}" }
-            }
-            if group.expanded {
-                div { class: "change-group-body",
-                    GroupNotes { note: group.note.clone(), error: group.error.clone() }
-                    for file in group.files.iter().cloned() {
-                        File { key: "{file.path}", group_key: key.clone(), file }
-                    }
-                    GroupTail { group: group.clone() }
-                }
-            }
         }
     }
 }
@@ -221,118 +124,119 @@ fn GroupNotes(note: Option<String>, error: Option<String>) -> Element {
     }
 }
 
-/// What follows a repository's files: the size note, Commit, Push and Open pull request, the pull
-/// request link and the last result.
+/// The bottom bar: the commit message, Commit, Push and Ship for the repository of the file on
+/// show, then what is running, its pull request and its last result.
 #[component]
-fn GroupTail(group: ChangeGroupView) -> Element {
+fn CommitBar(view: ChangesView, group: Option<ChangeGroupView>) -> Element {
+    let ship_tip = tip(view.can_ship_all, &view.ship_all_disabled_reason);
+    let several = view.groups.len() > 1;
+    rsx! {
+        div { class: "commit-bar", role: "group", aria_label: "Commit and ship",
+            if let Some(group) = group.filter(|g| g.checkout_id.is_some()) {
+                CommitControls { group, several }
+            } else {
+                span { class: "spacer" }
+            }
+            button {
+                class: "btn primary",
+                disabled: !view.can_ship_all,
+                title: "{ship_tip}",
+                onclick: move |_| changes(ChangesInput::ShipAll),
+                "{view.ship_all_label}"
+            }
+        }
+    }
+}
+
+#[component]
+fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
     let key = group.key.clone();
     let busy = group.busy.is_some();
     let commit_tip = tip(group.can_commit, &group.commit_disabled_reason);
     let push_tip = tip(group.can_push, &group.push_disabled_reason);
-    let pr_tip = tip(
-        group.can_open_pull_request,
-        &group.pull_request_disabled_reason,
-    );
-    let has_actions = group.checkout_id.is_some();
     rsx! {
-                    if let Some(label) = &group.truncated_label {
-                        div { class: "caption warn", "{label}" }
+        if several {
+            span { class: "tag", title: "{group.path}", "{group.name}" }
+        }
+        input {
+            class: "field commit-message",
+            r#type: "text",
+            aria_label: "Commit message for {group.name}",
+            placeholder: "{group.commit_placeholder}",
+            spellcheck: "false",
+            value: "{group.commit_message}",
+            disabled: busy,
+            oninput: {
+                let key = key.clone();
+                move |e: FormEvent| changes(ChangesInput::SetCommitMessage { key: key.clone(), text: e.value() })
+            },
+            onkeydown: {
+                let can_commit = group.can_commit && !busy;
+                let key = key.clone();
+                move |event: KeyboardEvent| {
+                    if event.key() == Key::Enter && can_commit {
+                        changes(ChangesInput::Commit { key: key.clone() });
                     }
-                    if has_actions {
-                        div { class: "change-actions",
-                            input {
-                                class: "field",
-                                r#type: "text",
-                                aria_label: "Commit message for {group.name}",
-                                placeholder: "{group.commit_placeholder}",
-                                spellcheck: "false",
-                                value: "{group.commit_message}",
-                                disabled: busy,
-                                oninput: {
-                                    let key = key.clone();
-                                    move |e| changes(ChangesInput::SetCommitMessage { key: key.clone(), text: e.value() })
-                                },
-                                onkeydown: {
-                                    let can_commit = group.can_commit && !busy;
-                                    let enter_key = key.clone();
-                                    move |event| {
-                                        if event.key() == Key::Enter && can_commit {
-                                            changes(ChangesInput::Commit { key: enter_key.clone() });
-                                        }
-                                    }
-                                },
-                            }
-                            div { class: "actions",
-                                button {
-                                    class: "btn",
-                                    disabled: !group.can_commit,
-                                    title: "{commit_tip}",
-                                    onclick: {
-                                        let key = key.clone();
-                                        move |_| changes(ChangesInput::Commit { key: key.clone() })
-                                    },
-                                    "Commit"
-                                }
-                                button {
-                                    class: "btn",
-                                    disabled: !group.can_push,
-                                    title: "{push_tip}",
-                                    onclick: {
-                                        let key = key.clone();
-                                        move |_| changes(ChangesInput::Push { key: key.clone() })
-                                    },
-                                    "Push"
-                                }
-                                button {
-                                    class: "btn",
-                                    disabled: !group.can_open_pull_request,
-                                    title: "{pr_tip}",
-                                    onclick: {
-                                        let key = key.clone();
-                                        move |_| changes(ChangesInput::OpenPullRequest { key: key.clone() })
-                                    },
-                                    "Open pull request"
-                                }
-                                if let Some(busy) = &group.busy {
-                                    span { class: "spinner", "{busy}" }
-                                }
-                            }
-                        }
+                }
+            },
+        }
+        button {
+            class: "btn",
+            disabled: !group.can_commit,
+            title: "{commit_tip}",
+            onclick: {
+                let key = key.clone();
+                move |_| changes(ChangesInput::Commit { key: key.clone() })
+            },
+            "{group.commit_label}"
+        }
+        button {
+            class: "btn",
+            disabled: !group.can_push,
+            title: "{push_tip}",
+            onclick: {
+                let key = key.clone();
+                move |_| changes(ChangesInput::Push { key: key.clone() })
+            },
+            "Push"
+        }
+        if let Some(busy) = &group.busy {
+            span { class: "spinner", "{busy}" }
+        }
+        if let Some(pr) = &group.pull_request {
+            {
+                let url = pr.url.clone();
+                rsx! {
+                    button {
+                        class: "link",
+                        title: "{pr.url}",
+                        onclick: move |_| open_url(&url),
+                        "{pr.label}"
                     }
-                    if let Some(pr) = &group.pull_request {
-                        {
-                            let url = pr.url.clone();
-                            rsx! {
-                                button {
-                                    class: "link",
-                                    title: "{pr.url}",
-                                    onclick: move |_| open_url(&url),
-                                    "{pr.label}"
-                                }
-                            }
-                        }
-                    }
-                    if let Some(result) = &group.result {
-                        div { class: "change-result", role: "status",
-                            for line in result.lines.iter() {
-                                div { class: "caption", "{line}" }
-                            }
-                            if let Some(error) = &result.error {
-                                Banner { text: error.clone(), tone: Tone::Danger }
-                            }
-                            for warning in result.warnings.iter() {
-                                div { class: "caption warn", "{warning}" }
-                            }
-                            button {
-                                class: "link",
-                                onclick: {
-                                    let key = key.clone();
-                                    move |_| changes(ChangesInput::DismissResult { key: key.clone() })
-                                },
-                                "Dismiss"
-                            }
-                        }
-                    }
+                }
+            }
+        }
+        if let Some(result) = &group.result {
+            div { class: "change-result", role: "status",
+                for line in result.lines.iter() {
+                    span { class: "caption", "{line}" }
+                }
+                if let Some(error) = &result.error {
+                    span { class: "caption danger", "{error}" }
+                }
+                for warning in result.warnings.iter() {
+                    span { class: "caption warn", "{warning}" }
+                }
+                button {
+                    class: "link",
+                    onclick: {
+                        let key = key.clone();
+                        move |_| changes(ChangesInput::DismissResult { key: key.clone() })
+                    },
+                    "Dismiss"
+                }
+            }
+        }
     }
 }
 
@@ -341,43 +245,6 @@ fn tip(enabled: bool, reason: &Option<String>) -> String {
         String::new()
     } else {
         reason.clone().unwrap_or_default()
-    }
-}
-
-#[component]
-fn File(group_key: String, file: ChangedFileView) -> Element {
-    let (key, path) = (group_key, file.path.clone());
-    let can_open = file.has_hunks;
-    rsx! {
-        div { class: "change-file",
-            button {
-                class: "change-file-head",
-                aria_expanded: "{file.expanded}",
-                disabled: !can_open,
-                onclick: move |_| changes(ChangesInput::ToggleFile { key: key.clone(), path: path.clone() }),
-                span { class: "target-chevron",
-                    if can_open {
-                        Disclosure { open: file.expanded }
-                    }
-                }
-                span { class: "tag", "{file.kind_label}" }
-                span { class: "mono change-path", title: "{file.path}", "{file.path}" }
-                if let Some(original) = &file.original_path {
-                    span { class: "caption", "from {original}" }
-                }
-                if !file.binary {
-                    span { class: "diff-add", "+{file.additions}" }
-                    span { class: "diff-del", "−{file.deletions}" }
-                }
-            }
-            if file.expanded {
-                div { class: "diff", tabindex: "0", aria_label: "Diff of {file.path}",
-                    for (n, hunk) in file.hunks.iter().enumerate() {
-                        Hunk { key: "{n}", hunk: hunk.clone(), index: n }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -502,34 +369,44 @@ fn Comment(
     }
 }
 
-/// The wide window's review: the file list (tabs, files by repository and directory, each
-/// repository's actions, Ship all) and the selected file's diff. The conversation column beside
-/// it is `chat.rs`'s. Only the selected file's hunks are in the view, so selecting a file draws
-/// one diff, never every file's. `data-review-keys` and the `data-step-*` flags are for the
-/// window's J and K keys (`shell.rs`).
+/// The Changes view: the file list (tabs, the looked-at count, files by repository and
+/// directory) and the selected file's diff, over the commit bar. It fills the thread, or sits
+/// beside the chat in a split (`chat.rs` draws the chat column). Only the selected file's hunks
+/// are in the view, so selecting a file draws one diff, never every file's. `data-review-keys`
+/// and the `data-step-*` flags are for the window's J, K and V keys (`shell.rs`).
 #[component]
-pub fn Review(view: ChangesView) -> Element {
+pub fn ChangesScreen(view: ChangesView) -> Element {
     let Some(review) = view.review.clone() else {
         return rsx! {};
     };
+    // The bar acts on the repository of the file on show, else the first one it can act on.
+    let group = review
+        .selected
+        .as_ref()
+        .and_then(|s| view.groups.iter().find(|g| g.key == s.key))
+        .or_else(|| view.groups.iter().find(|g| g.checkout_id.is_some()))
+        .cloned();
     let (can_previous, can_next) = review
         .selected
         .as_ref()
         .map_or((false, false), |s| (s.can_previous, s.can_next));
     let can_mark = review.selected.as_ref().is_some_and(|s| s.can_mark);
     rsx! {
-        div {
-            class: "review-panes",
-            "data-review-keys": "",
-            "data-step-previous": "{can_previous}",
-            "data-step-next": "{can_next}",
-            "data-can-mark": "{can_mark}",
-            FileList { view: view.clone(), review: review.clone() }
-            Diff {
-                review,
-                groups: view.groups.len(),
-                on: Callback::new(changes),
+        section { class: "changes-view", aria_label: "Changes",
+            div {
+                class: "review-panes",
+                "data-review-keys": "",
+                "data-step-previous": "{can_previous}",
+                "data-step-next": "{can_next}",
+                "data-can-mark": "{can_mark}",
+                FileList { view: view.clone(), review: review.clone() }
+                Diff {
+                    review,
+                    groups: view.groups.len(),
+                    on: Callback::new(changes),
+                }
             }
+            CommitBar { view, group }
         }
     }
 }
@@ -579,6 +456,24 @@ fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
                 if view.loading {
                     span { class: "spinner", aria_label: "Loading changes" }
                 }
+                button {
+                    class: "icon-btn",
+                    title: "Refresh changes",
+                    aria_label: "Refresh changes",
+                    onclick: move |_| changes(ChangesInput::Refresh),
+                    Icon { d: ICON_REFRESH }
+                }
+            }
+            div { class: "review-progress", aria_label: "Looked at {review.progress.count_label}",
+                div { class: "review-progress-row",
+                    span { class: "caption", "{review.progress.label} {review.progress.count_label}" }
+                }
+                div { class: "review-progress-bar",
+                    div {
+                        class: "review-progress-fill",
+                        style: "width: {review.progress.percent}%",
+                    }
+                }
             }
             div { class: "review-files-list",
                 Notices { error: view.error.clone(), message: view.empty_message.clone() }
@@ -592,21 +487,10 @@ fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
                     }
                 }
             }
-            div { class: "review-files-foot",
-                div { class: "review-progress", aria_label: "Looked at {review.progress.count_label}",
-                    div { class: "review-progress-row",
-                        span { class: "caption", "{review.progress.label}" }
-                        span { class: "caption", "{review.progress.count_label}" }
-                    }
-                    div { class: "review-progress-bar",
-                        div {
-                            class: "review-progress-fill",
-                            style: "width: {review.progress.percent}%",
-                        }
-                    }
-                }
-                span { class: "caption", "{view.summary}" }
-                Controls { controls: controls(&view, false) }
+            div { class: "review-keys review-files-keys caption",
+                span { "Next / previous file " span { class: "keycap", "J" } " " span { class: "keycap", "K" } }
+                span { "Mark looked at " span { class: "keycap", "V" } }
+                span { "Back to chat " span { class: "keycap", "Esc" } }
             }
         }
     }
@@ -640,9 +524,6 @@ fn Repository(
                         FileRow { key: "{file.path}", file, on, marks }
                     }
                 }
-            }
-            if let Some(group) = group {
-                div { class: "review-repo-tail", GroupTail { group } }
             }
         }
     }
@@ -765,13 +646,6 @@ fn Diff(
             } else {
                 div { class: "caption review-diff-note", "No files to review." }
             }
-            if chat {
-                div { class: "review-keys caption",
-                    span { "Previous / next file " span { class: "keycap", "K" } " " span { class: "keycap", "J" } }
-                    span { "Mark looked at " span { class: "keycap", "V" } }
-                    span { "Back to the conversation " span { class: "keycap", "Esc" } }
-                }
-            }
         }
     }
 }
@@ -854,15 +728,15 @@ mod tests {
     }
 
     #[test]
-    fn the_review_and_the_panel_build() {
+    fn the_changes_view_and_the_switch_build() {
         #[derive(Clone, PartialEq, Props)]
         struct Root {
             view: ChangesView,
         }
         fn root(props: Root) -> Element {
             rsx! {
-                Review { view: props.view.clone() }
-                ChangesPanel { view: props.view.clone() }
+                ChangesScreen { view: props.view.clone() }
+                PaneSwitch { view: props.view.clone(), terminal_open: false, terminal_running: 2 }
             }
         }
         VirtualDom::new_with_props(root, Root { view: view() }).rebuild_in_place();

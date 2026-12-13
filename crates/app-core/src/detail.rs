@@ -457,6 +457,11 @@ impl PlanDetailScreen {
         }
     }
 
+    /// The tab on show.
+    pub(crate) const fn tab(&self) -> PlanTab {
+        self.tab
+    }
+
     pub(crate) fn set_agent_setup(
         &mut self,
         agents: &[AgentStatus],

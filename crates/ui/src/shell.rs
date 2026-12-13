@@ -499,8 +499,17 @@ pub fn Shell(view: AppView) -> Element {
         .toolbar
         .clone()
         .or_else(|| {
+            // The status strip above the composer is the thread's one status and holds Stop.
+            // The header's switch reaches the changes and the terminal.
             shown
-                .map(|chat| chat.toolbar.clone())
+                .map(|chat| {
+                    let toolbar = ot_app_core::thread_chrome::without_run_status(&chat.toolbar);
+                    if chat.changes.visible {
+                        ot_app_core::thread_chrome::without_pane_actions(&toolbar)
+                    } else {
+                        toolbar
+                    }
+                })
                 .filter(|toolbar| !toolbar.is_empty())
         })
         // The open issue's title bar rides on the Issues view, with its status menu.
@@ -513,9 +522,19 @@ pub fn Shell(view: AppView) -> Element {
             .detail
             .as_ref()
             .map(|detail| rsx! { issues::StatusMenu { menu: detail.status_menu.clone() } }),
+        // A started thread's Chat / Changes / Terminal switch and its split button.
+        ScreenView::Chat { view: chat, .. } if chat.changes.visible => Some(rsx! {
+            crate::changes::PaneSwitch {
+                view: chat.changes.clone(),
+                terminal_open: view.terminal_panel.open,
+                terminal_running: view.terminal_panel.running_count,
+            }
+        }),
         _ => None,
     };
-    let review_open = wide() && shown.is_some_and(|chat| chat.changes.review.is_some());
+    // The switch carries the terminal's toggle, so the header leaves its own out.
+    let terminal_in_switch = shown.is_some_and(|chat| chat.changes.visible);
+    let review_open = shown.is_some_and(|chat| chat.changes.review.is_some());
     let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
         view.screen,
@@ -620,6 +639,7 @@ pub fn Shell(view: AppView) -> Element {
                     inspector,
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
+                    terminal_in_switch,
                     toolbar,
                     toolbar_extra,
                 }
@@ -693,6 +713,8 @@ fn Header(
     inspector: Option<bool>,
     terminal_open: bool,
     terminal_running: u32,
+    /// The thread header's switch has Terminal: the header draws no button of its own.
+    terminal_in_switch: bool,
     /// A screen's route toolbar: breadcrumb, secondary actions and the primary action. The
     /// breadcrumb replaces the plain `title`; the plan detail supplies one.
     toolbar: Option<RouteToolbarView>,
@@ -705,11 +727,12 @@ fn Header(
         Control::HideSidebar
     };
     // A thread's toolbar has its own Terminal button, with the running count.
-    let terminal_in_toolbar = toolbar.as_ref().is_some_and(|t| {
-        t.secondary
-            .iter()
-            .any(|a| a.intent == Intent::ToggleTerminalPanel)
-    });
+    let terminal_in_toolbar = terminal_in_switch
+        || toolbar.as_ref().is_some_and(|t| {
+            t.secondary
+                .iter()
+                .any(|a| a.intent == Intent::ToggleTerminalPanel)
+        });
     let details = if drawer == Some(true) {
         Control::HideSessionDetails
     } else {

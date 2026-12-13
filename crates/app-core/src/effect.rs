@@ -4,14 +4,14 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ArtifactId, AttachmentId, AttachmentMime, ChatGroupId, ChatId, ChatRuleId, ChatTurnId,
-    CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter,
+    ArtifactId, AttachmentId, AttachmentMime, ChatBulkAction, ChatGroupId, ChatId, ChatRuleId,
+    ChatTurnId, CheckoutId, ContextItemId, ContextOverrideMode, DeviceId, ForgeKind, IssueFilter,
     IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
     McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment,
     PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec,
-    SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId, UsageRange,
-    WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
+    QuestionAnswers, RepositoryId, RuleSpec, RunId, RunStatus, ScheduleId, ScheduleRunId,
+    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId,
+    UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -935,6 +935,13 @@ pub enum Effect {
     MarkChatRead {
         chat_id: ChatId,
     },
+    /// Do one thing to many chats (`chat.bulk`): answered as `chat_list::Event::BulkDone`, or
+    /// `BulkFailed` when the call itself fails.
+    BulkChats {
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    },
     MarkChatUnread {
         chat_id: ChatId,
     },
@@ -1004,6 +1011,9 @@ pub enum Effect {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+        /// The "always allow" scope the user picked on the card; none for the default rule, and
+        /// for allow and deny.
+        rule: Option<RuleSpec>,
     },
     /// Revoke one of a thread's "always allow" rules (`chat.rules.revoke`). The thread's session
     /// arrives again without it.

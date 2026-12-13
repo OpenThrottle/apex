@@ -24,10 +24,19 @@ pub enum PlanTab {
     /// The plan's loop and every attempt (its runs), labelled "Loop".
     Runs,
     Output,
+    /// The plan's chat at the page's full height, with the full composer. Every other tab docks
+    /// the compact composer under it instead.
+    Chat,
 }
 
 impl PlanTab {
-    pub const ALL: [Self; 4] = [Self::Tasks, Self::Brief, Self::Runs, Self::Output];
+    pub const ALL: [Self; 5] = [
+        Self::Tasks,
+        Self::Brief,
+        Self::Runs,
+        Self::Output,
+        Self::Chat,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -36,6 +45,7 @@ impl PlanTab {
             Self::Brief => "Brief",
             Self::Runs => "Loop",
             Self::Output => "Output",
+            Self::Chat => "Chat",
         }
     }
 
@@ -48,7 +58,8 @@ impl PlanTab {
 
 /// The tab row: Tasks and Runs carry their counts (a zero count is not drawn) and a status dot,
 /// Tasks in the plan's tone (`plan`, the header pill's) and Runs in the newest run's. A plan not
-/// loaded yet, or one that has not run, draws no dot on that tab.
+/// loaded yet, or one that has not run, draws no dot on that tab. Chat's count is the chat's
+/// messages, which the app knows: [`set_chat_count`].
 #[must_use]
 pub fn tab_views(
     selected: PlanTab,
@@ -64,7 +75,7 @@ pub fn tab_views(
             let (n, dot) = match tab {
                 PlanTab::Tasks => (count(tasks), plan),
                 PlanTab::Runs => (count(runs), latest_run.map(Tone::of_run)),
-                PlanTab::Brief | PlanTab::Output => (None, None),
+                PlanTab::Brief | PlanTab::Output | PlanTab::Chat => (None, None),
             };
             UnderlineTabView {
                 dot,
@@ -72,6 +83,16 @@ pub fn tab_views(
             }
         })
         .collect()
+}
+
+/// Give the Chat tab its count: the plan chat's messages (a zero count is not drawn).
+pub fn set_chat_count(tabs: &mut [UnderlineTabView], messages: u32) {
+    let label = PlanTab::Chat.label();
+    if let Some(tab) = tabs.iter_mut().find(|t| t.label == label) {
+        let count = Some(messages).filter(|n| *n > 0);
+        tab.count = count;
+        tab.count_label = count.map(|n| n.to_string());
+    }
 }
 
 /// The 1-based position of the first task that is not finished, when the newest run stopped short
@@ -271,13 +292,25 @@ mod tests {
         let tabs = tab_views(PlanTab::Tasks, 9, 0, None, None);
         assert_eq!(
             tabs.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
-            ["Tasks", "Brief", "Loop", "Output"]
+            ["Tasks", "Brief", "Loop", "Output", "Chat"]
         );
         assert_eq!(tabs[0].count, Some(9));
         assert_eq!(tabs[2].count, None);
         assert!(tabs[0].selected && !tabs[1].selected);
         assert_eq!(PlanTab::at(2), Some(PlanTab::Runs));
-        assert_eq!(PlanTab::at(4), None);
+        assert_eq!(PlanTab::at(4), Some(PlanTab::Chat));
+        assert_eq!(PlanTab::at(5), None);
+    }
+
+    #[test]
+    fn the_chat_tab_counts_the_chats_messages() {
+        let mut tabs = tab_views(PlanTab::Chat, 0, 0, None, None);
+        assert!(tabs[4].selected && tabs[4].count.is_none());
+        set_chat_count(&mut tabs, 12);
+        assert_eq!(tabs[4].count, Some(12));
+        assert_eq!(tabs[4].accessible_label(), "Chat, 12");
+        set_chat_count(&mut tabs, 0);
+        assert_eq!(tabs[4].count_label, None, "a zero count is not drawn");
     }
 
     #[test]
@@ -290,7 +323,10 @@ mod tests {
             Some(RunStatus::InProgress),
         );
         let dots: Vec<_> = tabs.iter().map(|t| t.dot).collect();
-        assert_eq!(dots, [Some(Tone::Warning), None, Some(Tone::Active), None]);
+        assert_eq!(
+            dots,
+            [Some(Tone::Warning), None, Some(Tone::Active), None, None]
+        );
         let unrun = tab_views(PlanTab::Tasks, 3, 0, Some(Tone::Neutral), None);
         assert_eq!(unrun[2].dot, None, "no run, no dot");
     }

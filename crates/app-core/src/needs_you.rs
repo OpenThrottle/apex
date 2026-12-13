@@ -282,6 +282,7 @@ impl NeedsYou {
                         request_id: request_id.clone(),
                         choice,
                         message: None,
+                        rule: None,
                     })
                 })
             }
@@ -312,6 +313,7 @@ impl NeedsYou {
                             request_id: request_id.clone(),
                             choice: PermissionChoice::Deny,
                             message: Some(text.clone()),
+                            rule: None,
                         }),
                         Request::Question { .. } => {
                             let (question, request_id) = single_choice(request)?;
@@ -865,7 +867,7 @@ pub struct NeedsYouOptionView {
 pub struct NeedsYouPermissionView {
     /// Names the request in every intent (`NeedsYouAllow`, `NeedsYouDeny`, `NeedsYouReply`).
     pub request_id: String,
-    /// "Wants to run a command".
+    /// "Run this command?".
     pub title: String,
     /// What it would do: the command, the file or the address.
     pub command: String,

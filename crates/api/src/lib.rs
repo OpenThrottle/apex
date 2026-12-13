@@ -57,26 +57,27 @@ pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
     ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
-    ChatAccess, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
-    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
-    McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem, NewIssue, NewNote,
-    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
-    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange,
-    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
+    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
+    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk,
+    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
+    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TaskReviewComment,
+    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
@@ -1745,6 +1746,19 @@ pub trait OtApi {
     #[method(name = "chat.settle", param_kind = map)]
     async fn chat_settle(&self, id: ChatId) -> RpcResult<Chat>;
 
+    /// Do one thing to many chats at once (the threads list's bulk bar): each id is handled as
+    /// the one-chat method `action` names would handle it (`chat.archive` without cancelling
+    /// delegated chats, `chat.settle`, `chat.setGroup` with `groupId`, `chat.markRead`,
+    /// `chat.delete`), in order, and one refusal does not stop the rest. The answer lists the
+    /// chats changed and, with the reason, those left unchanged. A repeated id is handled once.
+    #[method(name = "chat.bulk", param_kind = map)]
+    async fn chat_bulk(
+        &self,
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    ) -> RpcResult<ChatBulkResult>;
+
     /// Bring a settled chat back to the active list. Does not change its `updatedAt`.
     #[method(name = "chat.unsettle", param_kind = map)]
     async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat>;
@@ -1873,8 +1887,11 @@ pub trait OtApi {
     /// `alwaysAllow` allows this request and stores the rule formed from it for the chat
     /// (`ot_domain::RuleSpec`: the command family, exact command, path or input as the card
     /// showed it, never wider); it is `INVALID_PARAMS` when no safe rule can be formed, and
-    /// nothing is answered then. Later requests the rule covers are answered by the daemon
-    /// (`permissionResolved` with `by: rule`).
+    /// nothing is answered then. `rule` is the scope the user picked on the card: it must equal
+    /// one of `RuleSpec::scopes_for_request` for the stored request (`INVALID_PARAMS`
+    /// otherwise, nothing answered), and is what is stored; without it the default
+    /// (`RuleSpec::for_request`) is. It is ignored for `allow` and `deny`. Later requests the
+    /// rule covers are answered by the daemon (`permissionResolved` with `by: rule`).
     /// Answered once: a second answer is refused (`PERMISSION_ALREADY_ANSWERED`), as is one for a
     /// turn that is no longer running (`PERMISSION_TURN_SETTLED`); an unknown `requestId`, or a
     /// `turnId` that is not the chat's, is not found. The answer reaches subscribers as a
@@ -1887,6 +1904,7 @@ pub trait OtApi {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+        rule: Option<RuleSpec>,
     ) -> RpcResult<()>;
 
     /// The chat's "always allow in this thread" rules, oldest first. They also arrive as

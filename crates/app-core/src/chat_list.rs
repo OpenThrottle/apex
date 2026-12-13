@@ -49,13 +49,16 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    CHAT_GROUP_NAME_MAX, Chat, ChatActivityKind, ChatAttention, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatListFilter, ChatListItem, ChatListView as ListKind, ChatRowDetail, ChatSettledBy,
-    ChatSort, ChatState as ChatStateKind, DriverCapabilities, ProjectId, SearchHit, SearchResults,
-    SearchSource, TurnStatus,
+    CHAT_GROUP_NAME_MAX, Chat, ChatActivityKind, ChatAttention, ChatBulkAction, ChatBulkResult,
+    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
+    ChatListView as ListKind, ChatRowDetail, ChatSettledBy, ChatSort, ChatState as ChatStateKind,
+    DriverCapabilities, ProjectId, SearchHit, SearchResults, SearchSource, TurnStatus,
 };
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
+
+mod bulk;
+pub use bulk::{BulkAction, ChatBulkConfirmView, ChatBulkView, PickMode};
 
 use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
@@ -686,6 +689,33 @@ pub enum Event {
         token: u64,
         message: Option<String>,
     },
+    /// A row's box was clicked (or the row alt- or shift-clicked): see [`PickMode`].
+    PickTapped {
+        chat_id: ChatId,
+        mode: PickMode,
+    },
+    /// "Select all N": pick every row the list draws.
+    PickAll,
+    /// Esc, or the bar's close: pick nothing.
+    PicksCleared,
+    /// A bulk bar button; Delete only asks.
+    BulkTapped(BulkAction),
+    /// The bar's Move to group menu: into a group, or out of its group with `None`.
+    BulkMoveTapped {
+        group_id: Option<ChatGroupId>,
+    },
+    BulkDeleteConfirmed,
+    BulkDeleteCancelled,
+    /// `chat.bulk` answered, from [`Effect::BulkChats`].
+    BulkDone {
+        action: ChatBulkAction,
+        result: ChatBulkResult,
+    },
+    /// `chat.bulk` itself failed: nothing is known to have changed.
+    BulkFailed {
+        action: ChatBulkAction,
+        failure: ClientFailure,
+    },
 }
 
 /// What undoes an optimistic group change.
@@ -720,6 +750,10 @@ pub struct ChatRowView {
     pub state: ChatRowState,
     /// The tone of the state's badge: the state's own, or danger for a failed or lost turn.
     pub tone: Tone,
+    /// The status the row shows beside its dot, in [`Self::tone`]: the state's label ("Working",
+    /// "Needs you", "To review", "Idle"), or "Failed" / "Lost" for a turn that ended that way. The
+    /// row shows this and not the command at work.
+    pub status: String,
     /// The lead word of the status line: the tool at work ("Editing"), "Question", "Approval",
     /// "Failed", "Lost", "Done"; empty when there is nothing to say.
     pub lead: String,
@@ -756,6 +790,8 @@ pub struct ChatRowView {
     pub caption: Option<String>,
     /// The conversation open next to the list.
     pub selected: bool,
+    /// The row's box is ticked: it is part of the bulk selection.
+    pub picked: bool,
     /// The context menu, in order.
     pub actions: Vec<RowActionView>,
     /// The menu's "Copy …" entries, after `actions`: the UI copies their text itself.
@@ -854,15 +890,21 @@ pub struct ChatListView {
     pub tab: ChatTab,
     pub sort: ChatSort,
     pub sort_options: Vec<ChatSortOptionView>,
+    /// The sort is not the default (last activity): its toolbar button shows it is set.
+    pub sort_active: bool,
     /// The title filter as typed; empty when there is none.
     pub title_filter: String,
     /// The project the list is limited to, when it is.
     pub project_filter: Option<String>,
     pub grouping: ChatGrouping,
     pub grouping_options: Vec<ChatGroupingOptionView>,
+    /// The grouping is not the default (your groups): its toolbar button shows it is set.
+    pub grouping_active: bool,
     /// The panel for the thread that needs you, one at a time with previous and next; `None`
     /// while no loaded thread waits on a question or a permission request.
     pub needs_you: Option<NeedsYouView>,
+    /// The bulk bar, drawn in the tab strip's place while any listed row is picked.
+    pub bulk: Option<ChatBulkView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -986,6 +1028,8 @@ pub struct ChatListScreen {
     filter_failed: bool,
     /// The last answer: the query it was for and its chat hits, best first.
     filter_answer: Option<(String, Vec<SearchHit>)>,
+    /// The bulk selection.
+    picks: bulk::Picks,
 }
 
 /// Whether a chat sits in Settled: settled and not archived (archiving ends settling).
@@ -1106,6 +1150,7 @@ fn tool_lead(tool: &str) -> &'static str {
 
 /// A row's status line: the lead word, the line, the tone, and the inline action's kind.
 pub(crate) struct RowSummary {
+    pub(crate) status: String,
     pub(crate) lead: String,
     pub(crate) line: String,
     pub(crate) tone: Tone,
@@ -1198,7 +1243,13 @@ pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummar
         }
         (ChatRowState::Idle | ChatRowState::Archived, _) => ("", String::new(), state.tone(), None),
     };
+    let status = match lead {
+        "Failed" | "Lost" => lead,
+        _ => state.label(),
+    }
+    .to_owned();
     RowSummary {
+        status,
         lead: lead.to_owned(),
         line,
         tone,
@@ -1214,6 +1265,7 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64) -> ChatRowView {
     ChatRowView {
         state,
         tone: summary.tone,
+        status: summary.status,
         lead: summary.lead,
         line: summary.line,
         project: item.detail.place.as_ref().and_then(|p| p.project.clone()),
@@ -1248,6 +1300,7 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64) -> ChatRowView {
         settled: is_settled(&item.chat),
         caption: settled_caption(&item.chat),
         selected: false,
+        picked: false,
         actions: Vec::new(),
         copy_actions: Vec::new(),
         can_rename: false,
@@ -1319,6 +1372,7 @@ impl ChatListScreen {
             filter_searching: false,
             filter_failed: false,
             filter_answer: None,
+            picks: bulk::Picks::default(),
         }
     }
 
@@ -2281,6 +2335,15 @@ impl ChatListScreen {
             | Event::FilterDebounceElapsed { .. }
             | Event::FilterAnswered { .. }
             | Event::FilterFailed { .. }) => self.handle_filter(event),
+            event @ (Event::PickTapped { .. }
+            | Event::PickAll
+            | Event::PicksCleared
+            | Event::BulkTapped(_)
+            | Event::BulkMoveTapped { .. }
+            | Event::BulkDeleteConfirmed
+            | Event::BulkDeleteCancelled
+            | Event::BulkDone { .. }
+            | Event::BulkFailed { .. }) => self.handle_bulk(event),
             Event::NeedsYou(event) => self.needs_you_event(event),
             Event::GroupsLoaded { groups } => {
                 self.groups_loading = false;
@@ -2469,6 +2532,7 @@ impl ChatListScreen {
                 if tab == self.tab {
                     return Vec::new();
                 }
+                self.clear_picks();
                 let was_archived = self.archived;
                 self.tab = tab;
                 self.archived = tab == ChatTab::Archived;
@@ -2541,6 +2605,7 @@ impl ChatListScreen {
                 self.refresh(Duration::ZERO)
             }
             Event::ArchivedToggled => {
+                self.clear_picks();
                 self.archived = !self.archived;
                 self.tab = if self.archived {
                     ChatTab::Archived
@@ -3028,6 +3093,15 @@ impl ChatListScreen {
             }
             // Handled by `handle`.
             Event::TabSelected(_)
+            | Event::PickTapped { .. }
+            | Event::PickAll
+            | Event::PicksCleared
+            | Event::BulkTapped(_)
+            | Event::BulkMoveTapped { .. }
+            | Event::BulkDeleteConfirmed
+            | Event::BulkDeleteCancelled
+            | Event::BulkDone { .. }
+            | Event::BulkFailed { .. }
             | Event::SortChanged(_)
             | Event::TitleFilterChanged(_)
             | Event::ProjectFilterChanged(_)
@@ -3116,6 +3190,7 @@ impl ChatListScreen {
                             last_activity: String::new(),
                             state: ChatRowState::Idle,
                             tone: Tone::Neutral,
+                            status: ChatRowState::Idle.label().to_owned(),
                             lead: String::new(),
                             line: String::new(),
                             project: None,
@@ -3131,6 +3206,7 @@ impl ChatListScreen {
                             settled: self.resolved.get(&id).is_some_and(is_settled),
                             caption: self.resolved.get(&id).and_then(settled_caption),
                             selected: selected == Some(id),
+                            picked: self.is_picked(id),
                             actions: Vec::new(),
                             copy_actions: chat_ref::copy_actions(&id, None),
                             can_rename: false,
@@ -3176,6 +3252,7 @@ impl ChatListScreen {
         let row_view = |item: &ChatListItem| -> ChatRowView {
             ChatRowView {
                 selected: selected == Some(item.chat.id),
+                picked: self.is_picked(item.chat.id),
                 actions: self.row_actions(item),
                 copy_actions: chat_ref::copy_actions(
                     &item.chat.id,
@@ -3332,7 +3409,7 @@ impl ChatListScreen {
                 restoring: undo.restoring,
             }
         });
-        ChatListView {
+        let mut view = ChatListView {
             row_count: u32::try_from(self.rows.len()).unwrap_or(u32::MAX),
             running_count: u32::try_from(self.rows.iter().filter(|r| r.running).count())
                 .unwrap_or(u32::MAX),
@@ -3400,6 +3477,7 @@ impl ChatListScreen {
                     selected: sort == self.sort,
                 })
                 .collect(),
+            sort_active: self.sort != ChatSort::default(),
             title_filter: self.title_filter.clone(),
             project_filter: self.project.map(|id| id.to_string()),
             grouping: self.grouping,
@@ -3411,8 +3489,12 @@ impl ChatListScreen {
                     selected: grouping == self.grouping,
                 })
                 .collect(),
+            grouping_active: self.grouping != ChatGrouping::default(),
             needs_you: self.needs_you_view(),
-        }
+            bulk: None,
+        };
+        view.bulk = self.bulk_view(&view);
+        view
     }
 
     /// The Needs-you panel, when a loaded thread waits on the user.
@@ -3505,13 +3587,17 @@ pub(crate) mod tests {
         }
     }
 
-    fn screen() -> ChatListScreen {
+    pub(crate) fn screen() -> ChatListScreen {
         let mut screen = ChatListScreen::new(Clock::fixed(NOW));
         screen.set_online(true);
         screen
     }
 
-    fn load(screen: &mut ChatListScreen, items: Vec<ChatListItem>, next: Option<Cursor>) {
+    pub(crate) fn load(
+        screen: &mut ChatListScreen,
+        items: Vec<ChatListItem>,
+        next: Option<Cursor>,
+    ) {
         let effects = screen.update(Event::Opened);
         assert_eq!(effects.len(), 4);
         let generation = screen.generation;
@@ -6459,6 +6545,34 @@ pub(crate) mod tests {
             ("Done", "All set")
         );
         assert_eq!(done.inline_action, None);
+
+        // The row's status is the state, never the command at work; a failed turn says so.
+        let statuses: Vec<(&str, &str)> = ["editing", "approve", "ask", "failed", "lost", "done"]
+            .iter()
+            .map(|title| (*title, row(&view, title).status.as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                ("editing", "Working"),
+                ("approve", "Needs you"),
+                ("ask", "Needs you"),
+                ("failed", "Failed"),
+                ("lost", "Lost"),
+                ("done", "Idle"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_toolbar_marks_a_group_or_sort_that_is_not_the_default() {
+        let mut screen = screen();
+        load(&mut screen, vec![], None);
+        let view = screen.view(None);
+        assert!(!view.grouping_active && !view.sort_active);
+        screen.update(Event::GroupingChanged(ChatGrouping::Status));
+        let view = screen.view(None);
+        assert!(view.grouping_active && !view.sort_active);
     }
 
     #[test]

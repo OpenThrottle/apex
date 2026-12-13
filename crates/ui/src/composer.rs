@@ -16,13 +16,14 @@ use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    AttachmentState, ChoiceView, ComposerAttachmentView, ComposerStyle, ComposerView,
-    DictationModelStatus, DictationPhase, DictationView, DriverChoiceView, FileIconKind,
-    FileMentionView, Intent, MentionKey, SetupCellView, SlashCommandView,
+    AttachmentState, BrowserToggleView, ChoiceView, ComposerAttachmentView, ComposerStyle,
+    ComposerView, DictationModelStatus, DictationPhase, DictationView, EffortSliderView,
+    FileIconKind, FileMentionView, Intent, MentionKey, ModelPickerAgentView, ModelPickerView,
+    ModelRowView, QueuedTurnView, SetupCellView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images, read_images};
-use crate::common::{Icon, Switch, send};
+use crate::common::{Icon, send};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
@@ -38,6 +39,16 @@ const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
+const ICON_PLUS: &str = "M12 5v14M5 12h14";
+const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
+/// The shield in its neutral, checked form.
+const ICON_SHIELD: &str = "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8.5 12l2.5 2.5l4.5-5";
+/// The shield for full access on a primary checkout: an exclamation mark, drawn orange.
+const ICON_SHIELD_RISKY: &str = "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM12 8v5M12 16h.01";
+const ICON_EDIT: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
+const ICON_SAVE: &str = "M5 12l5 5 9-10";
+const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9M12 3c-2.5 2.5-3.5 5.5-3.5 9s1 6.5 3.5 9";
 /// The image types the picker offers; app-core checks the bytes either way.
 const IMAGE_TYPES: &str = "image/png,image/jpeg,image/gif,image/webp";
 
@@ -211,6 +222,8 @@ struct PopoverRow {
     selected: bool,
     /// The label in the monospaced face (a `/command`).
     mono: bool,
+    /// The heading drawn above it: the first row of a section ("Skills", "Actions · apex").
+    heading: Option<String>,
 }
 
 impl PopoverRow {
@@ -223,6 +236,7 @@ impl PopoverRow {
             icon: Some(mention.icon),
             selected: mention.selected,
             mono: false,
+            heading: None,
         }
     }
 
@@ -235,6 +249,7 @@ impl PopoverRow {
             icon: None,
             selected: command.selected,
             mono: true,
+            heading: command.heading.clone(),
         }
     }
 }
@@ -245,7 +260,8 @@ fn option_id(index: usize) -> String {
 }
 
 /// The caret menu shared by `@` (files and folders the draft's `@word` matches, with an indexing
-/// hint while a checkout's index is still being built) and `/` (session commands and skills).
+/// hint while a checkout's index is still being built) and `/` (session commands, skills and
+/// project actions, each section under its heading).
 /// It is a listbox anchored at the word's first character (see [`place_popover`]); the textarea
 /// keeps focus and points at the selected row with `aria-activedescendant`. A click picks a row;
 /// the keys are the page script's.
@@ -265,27 +281,36 @@ fn CaretPopover(
             // Keep the textarea focused through a click anywhere in the menu.
             onmousedown: move |event| event.prevent_default(),
             for (index , row) in rows.iter().cloned().enumerate() {
-                div {
-                    key: "{row.key}",
-                    id: option_id(index),
-                    class: if row.selected { "composer-option selected" } else { "composer-option" },
-                    role: "option",
-                    aria_selected: "{row.selected}",
-                    onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
-                    if let Some(kind) = row.icon {
-                        FileIcon { kind, class: "mention-icon" }
-                    }
-                    span { class: if row.mono { "option-label mono" } else { "option-label" },
-                        for (segment , on) in highlight_segments(&row.label, &row.highlights) {
-                            if on {
-                                b { class: "option-match", "{segment}" }
-                            } else {
-                                "{segment}"
-                            }
+                // A skill and an action can share a name: the index keeps the keys apart.
+                Fragment { key: "{row.key}\u{0}{index}",
+                    if let Some(heading) = &row.heading {
+                        div {
+                            class: "composer-option-heading",
+                            role: "presentation",
+                            "{heading}"
                         }
                     }
-                    if !row.detail.is_empty() {
-                        span { class: "option-detail", "{row.detail}" }
+                    div {
+                        id: option_id(index),
+                        class: if row.selected { "composer-option selected" } else { "composer-option" },
+                        role: "option",
+                        aria_selected: "{row.selected}",
+                        onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
+                        if let Some(kind) = row.icon {
+                            FileIcon { kind, class: "mention-icon" }
+                        }
+                        span { class: if row.mono { "option-label mono" } else { "option-label" },
+                            for (segment , on) in highlight_segments(&row.label, &row.highlights) {
+                                if on {
+                                    b { class: "option-match", "{segment}" }
+                                } else {
+                                    "{segment}"
+                                }
+                            }
+                        }
+                        if !row.detail.is_empty() {
+                            span { class: "option-detail", "{row.detail}" }
+                        }
                     }
                 }
             }
@@ -415,6 +440,13 @@ pub fn Composer(
     /// under it draws (Works in, Worktree, Agent, Access), so nothing is shown twice.
     #[props(default)]
     setup: Vec<SetupCellView>,
+    /// The messages queued behind the running turn, in the order they go: a row each at the top
+    /// of the composer.
+    #[props(default)]
+    queued: Vec<QueuedTurnView>,
+    /// Why the queue waits when nothing runs (app-core's `queue_note`), under its rows.
+    #[props(default)]
+    queue_note: Option<String>,
 ) -> Element {
     // What is typed. The model's draft only feeds it when it is cleared (after a send) or restored
     // into an empty field, so a late echo of the draft never overwrites fresh typing.
@@ -485,7 +517,7 @@ pub fn Composer(
     // One caret menu: `/` while the draft's `/word` is open, else `@` (or its indexing hint).
     let popover: Option<(&'static str, Vec<PopoverRow>, bool)> = if slash_open {
         Some((
-            "Commands",
+            "Skills and actions",
             composer
                 .slash_commands
                 .iter()
@@ -535,7 +567,11 @@ pub fn Composer(
     if *sendable.peek() != can_send {
         sendable.set(can_send);
     }
-    let rows = text.read().lines().count().clamp(1, 8);
+    let rows = if compact {
+        1
+    } else {
+        text.read().lines().count().clamp(1, 8)
+    };
     let mut submit = move || {
         if can_send {
             send(style.send_intent());
@@ -553,9 +589,161 @@ pub fn Composer(
         composer
             .send_disabled_reason
             .clone()
-            .unwrap_or_else(|| composer.send_label.clone())
+            .unwrap_or_else(|| composer.send_hint.clone())
     } else {
         "You are offline".to_owned()
+    };
+    let field = rsx! {
+        div { class: if live { "composer-field live" } else { "composer-field" },
+            if let Some((label, rows, indexing)) = popover.clone() {
+                CaretPopover {
+                    label,
+                    rows,
+                    indexing,
+                    onpick: move |index| {
+                        picked.set(true);
+                        if slash_open {
+                            send(Intent::PickSlashCommand { index });
+                        } else {
+                            send(Intent::PickMention { index });
+                        }
+                    },
+                }
+            }
+            if live {
+                Mirror { runs: composer_editor::highlight(&text.read()) }
+            }
+            textarea {
+                id: "composer-input",
+                class: if live { "field composer-input live" } else { "field composer-input" },
+                "data-live": "{live}",
+                "data-issues": "{can_link_issues}",
+                "data-mentions": "{mentions_open}",
+                "data-attach": "{can_attach}",
+                aria_label: "Message",
+                aria_autocomplete: "list",
+                aria_controls: popover_open.then_some("composer-popover"),
+                aria_activedescendant: active_option.clone(),
+                rows: "{rows}",
+                onmounted: move |event| {
+                    field.set(Some(event.data()));
+                    spawn(async move {
+                        let mut listener = document::eval(FIELD_SCRIPT);
+                        while let Ok(message) = listener.recv::<serde_json::Value>().await {
+                            let number = |n: usize| {
+                                message
+                                    .get(n)
+                                    .and_then(serde_json::Value::as_u64)
+                                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+                            };
+                            match message.get(0).and_then(serde_json::Value::as_str) {
+                                Some("key") => {
+                                    let key = match message.get(1).and_then(serde_json::Value::as_str) {
+                                        Some("enter") => EditorKey::Enter,
+                                        Some("tab") => EditorKey::Tab,
+                                        Some("shift-tab") => EditorKey::ShiftTab,
+                                        Some("backspace") => EditorKey::Backspace,
+                                        Some("delete") => EditorKey::Delete,
+                                        _ => continue,
+                                    };
+                                    let value = message
+                                        .get(4)
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    match composer_editor::handle_key(&value, number(2), number(3), key) {
+                                        KeyOutcome::Send => {
+                                            if *sendable.peek() {
+                                                send(style.send_intent());
+                                                text.set(String::new());
+                                            }
+                                        }
+                                        KeyOutcome::Edit(edit) => apply(edit),
+                                        KeyOutcome::Ignore => native_key(key),
+                                    }
+                                }
+                                Some("caret") => send(Intent::SetChatCaret { position: number(1) }),
+                                Some("images") => {
+                                    let images = pasted_images(message.get(1));
+                                    if !images.is_empty() {
+                                        send(Intent::AttachChatImages { images, paste_has_text: false });
+                                    }
+                                }
+                                Some("mention") => {
+                                    let key = match message.get(1).and_then(serde_json::Value::as_str) {
+                                        Some("up") => MentionKey::Up,
+                                        Some("down") => MentionKey::Down,
+                                        Some("accept") => MentionKey::Accept,
+                                        Some("dismiss") => MentionKey::Dismiss,
+                                        _ => continue,
+                                    };
+                                    if key == MentionKey::Accept {
+                                        picked.set(true);
+                                    }
+                                    send(Intent::MentionKey { key });
+                                }
+                                Some("paste") => {
+                                    let pasted = message
+                                        .get(3)
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default();
+                                    let current = text.peek().clone();
+                                    match composer_editor::paste_action(
+                                        &current,
+                                        number(1),
+                                        number(2),
+                                        pasted,
+                                        &refs.peek(),
+                                        *link_issues.peek(),
+                                    ) {
+                                        PasteAction::Edit(edit) => apply(edit),
+                                        PasteAction::LinkIssue { url } => {
+                                            send(Intent::LinkPastedIssue { url });
+                                        }
+                                        PasteAction::Insert => insert_in_field(pasted),
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    });
+                },
+                placeholder: "{composer.placeholder}",
+                value: "{text}",
+                disabled: !editable,
+                oninput: move |event| {
+                    let value = event.value();
+                    text.set(value.clone());
+                    picked.set(false);
+                    send(Intent::SetChatDraft { text: value });
+                },
+                onkeydown: move |event| {
+                    if event.is_composing() {
+                        return;
+                    }
+                    // The page script takes the menu's keys; this is its fallback.
+                    if mentions_open
+                        && matches!(event.key(), Key::ArrowUp | Key::ArrowDown | Key::Escape | Key::Tab)
+                    {
+                        return;
+                    }
+                    let modifiers = event.modifiers();
+                    let command = modifiers.meta() || modifiers.ctrl();
+                    if event.key() == Key::Enter && command && !modifiers.alt() {
+                        event.prevent_default();
+                        submit();
+                        return;
+                    }
+                    // The live editor's other keys are the page script's. An Enter the menu took
+                    // never gets here (the script stops it); one it let go (the caret already
+                    // left the `@word`) sends.
+                    if !live && event.key() == Key::Enter && !modifiers.shift() {
+                        event.prevent_default();
+                        submit();
+                    }
+                },
+            }
+        }
     };
     let in_strip = !setup.is_empty();
     rsx! {
@@ -565,6 +753,9 @@ pub fn Composer(
             }
             if !compact {
                 DictationStrip { dictation: composer.dictation.clone() }
+            }
+            if compact && !queued.is_empty() {
+                QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
             div {
                 class: if dragging() { "composer-box dropping" } else { "composer-box" },
@@ -594,6 +785,9 @@ pub fn Composer(
                         }
                     });
                 },
+            if !compact && !queued.is_empty() {
+                QueueRows { queued: queued.clone(), note: queue_note.clone() }
+            }
             if attach_visible && !composer.attachments.is_empty() {
                 div { class: "attachment-chips", role: "list", aria_label: "Attached images",
                     for attachment in composer.attachments.iter().cloned() {
@@ -601,244 +795,31 @@ pub fn Composer(
                     }
                 }
             }
-            div { class: if live { "composer-field live" } else { "composer-field" },
-                if let Some((label, rows, indexing)) = popover.clone() {
-                    CaretPopover {
-                        label,
-                        rows,
-                        indexing,
-                        onpick: move |index| {
-                            picked.set(true);
-                            if slash_open {
-                                send(Intent::PickSlashCommand { index });
-                            } else {
-                                send(Intent::PickMention { index });
-                            }
-                        },
-                    }
-                }
-                if live {
-                    Mirror { runs: composer_editor::highlight(&text.read()) }
-                }
-                textarea {
-                    id: "composer-input",
-                    class: if live { "field composer-input live" } else { "field composer-input" },
-                    "data-live": "{live}",
-                    "data-issues": "{can_link_issues}",
-                    "data-mentions": "{mentions_open}",
-                    "data-attach": "{can_attach}",
-                    aria_label: "Message",
-                    aria_autocomplete: "list",
-                    aria_controls: popover_open.then_some("composer-popover"),
-                    aria_activedescendant: active_option.clone(),
-                    rows: "{rows}",
-                    onmounted: move |event| {
-                        field.set(Some(event.data()));
-                        spawn(async move {
-                            let mut listener = document::eval(FIELD_SCRIPT);
-                            while let Ok(message) = listener.recv::<serde_json::Value>().await {
-                                let number = |n: usize| {
-                                    message
-                                        .get(n)
-                                        .and_then(serde_json::Value::as_u64)
-                                        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
-                                };
-                                match message.get(0).and_then(serde_json::Value::as_str) {
-                                    Some("key") => {
-                                        let key = match message.get(1).and_then(serde_json::Value::as_str) {
-                                            Some("enter") => EditorKey::Enter,
-                                            Some("tab") => EditorKey::Tab,
-                                            Some("shift-tab") => EditorKey::ShiftTab,
-                                            Some("backspace") => EditorKey::Backspace,
-                                            Some("delete") => EditorKey::Delete,
-                                            _ => continue,
-                                        };
-                                        let value = message
-                                            .get(4)
-                                            .and_then(serde_json::Value::as_str)
-                                            .unwrap_or_default()
-                                            .to_owned();
-                                        match composer_editor::handle_key(&value, number(2), number(3), key) {
-                                            KeyOutcome::Send => {
-                                                if *sendable.peek() {
-                                                    send(style.send_intent());
-                                                    text.set(String::new());
-                                                }
-                                            }
-                                            KeyOutcome::Edit(edit) => apply(edit),
-                                            KeyOutcome::Ignore => native_key(key),
-                                        }
-                                    }
-                                    Some("caret") => send(Intent::SetChatCaret { position: number(1) }),
-                                    Some("images") => {
-                                        let images = pasted_images(message.get(1));
-                                        if !images.is_empty() {
-                                            send(Intent::AttachChatImages { images, paste_has_text: false });
-                                        }
-                                    }
-                                    Some("mention") => {
-                                        let key = match message.get(1).and_then(serde_json::Value::as_str) {
-                                            Some("up") => MentionKey::Up,
-                                            Some("down") => MentionKey::Down,
-                                            Some("accept") => MentionKey::Accept,
-                                            Some("dismiss") => MentionKey::Dismiss,
-                                            _ => continue,
-                                        };
-                                        if key == MentionKey::Accept {
-                                            picked.set(true);
-                                        }
-                                        send(Intent::MentionKey { key });
-                                    }
-                                    Some("paste") => {
-                                        let pasted = message
-                                            .get(3)
-                                            .and_then(serde_json::Value::as_str)
-                                            .unwrap_or_default();
-                                        let current = text.peek().clone();
-                                        match composer_editor::paste_action(
-                                            &current,
-                                            number(1),
-                                            number(2),
-                                            pasted,
-                                            &refs.peek(),
-                                            *link_issues.peek(),
-                                        ) {
-                                            PasteAction::Edit(edit) => apply(edit),
-                                            PasteAction::LinkIssue { url } => {
-                                                send(Intent::LinkPastedIssue { url });
-                                            }
-                                            PasteAction::Insert => insert_in_field(pasted),
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        });
-                    },
-                    placeholder: "{composer.placeholder}",
-                    value: "{text}",
-                    disabled: !editable,
-                    oninput: move |event| {
-                        let value = event.value();
-                        text.set(value.clone());
-                        picked.set(false);
-                        send(Intent::SetChatDraft { text: value });
-                    },
-                    onkeydown: move |event| {
-                        if event.is_composing() {
-                            return;
-                        }
-                        // The page script takes the menu's keys; this is its fallback.
-                        if mentions_open
-                            && matches!(event.key(), Key::ArrowUp | Key::ArrowDown | Key::Escape | Key::Tab)
-                        {
-                            return;
-                        }
-                        let modifiers = event.modifiers();
-                        let command = modifiers.meta() || modifiers.ctrl();
-                        if event.key() == Key::Enter && command && !modifiers.alt() {
-                            event.prevent_default();
-                            submit();
-                            return;
-                        }
-                        // The live editor's other keys are the page script's. An Enter the menu took
-                        // never gets here (the script stops it); one it let go (the caret already
-                        // left the `@word`) sends.
-                        if !live && event.key() == Key::Enter && !modifiers.shift() {
-                            event.prevent_default();
-                            submit();
-                        }
-                    },
-                }
+            if !compact {
+                {field.clone()}
             }
             if attach_visible && let Some(error) = &composer.attachment_error {
                 div { class: "composer-error", role: "alert", "{error}" }
             }
+            // One row, the same everywhere: every control is always drawn at a fixed size, so a
+            // change of agent, model, effort, access or browser never moves the others.
             div { class: "composer-bar",
-                if attach_visible {
-                    button {
-                        class: "bar-btn attach-btn",
-                        aria_label: "Attach images",
-                        title: composer
-                            .attach_disabled_reason
-                            .clone()
-                            .unwrap_or_else(|| "Attach images (PNG, JPEG, GIF or WebP)".to_owned()),
-                        disabled: !can_attach,
-                        onclick: move |_| {
-                            document::eval(
-                                "const input = document.getElementById('composer-file'); \
-                                 if (input) { input.value = ''; input.click(); }",
-                            );
-                        },
-                        Icon { d: ICON_ATTACH }
-                    }
-                    input {
-                        id: "composer-file",
-                        hidden: true,
-                        r#type: "file",
-                        accept: IMAGE_TYPES,
-                        multiple: true,
-                        tabindex: "-1",
-                        aria_hidden: "true",
-                        disabled: !can_attach,
-                        onchange: move |event| {
-                            let files = event.files();
-                            spawn(async move {
-                                let images = read_images(files).await;
-                                if !images.is_empty() {
-                                    send(Intent::AttachChatImages { images, paste_has_text: false });
-                                }
-                            });
-                        },
-                    }
+                PlusMenu { attach_visible, can_attach, attach_reason: composer.attach_disabled_reason.clone(), editable }
+                if compact {
+                    {field}
                 }
-                if !compact {
-                    button {
-                        class: "bar-btn mention-btn",
-                        aria_label: "Mention a file",
-                        title: "Mention a file (@)",
-                        disabled: !editable,
-                        // Keep the textarea focused through the click.
-                        onmousedown: move |event| event.prevent_default(),
-                        onclick: move |_| insert_mention_at(),
-                        "@"
-                    }
-                    if !in_strip {
-                        AgentPicker { composer: composer.clone(), disabled: !editable }
-                        label { class: "bar-access", title: access_title(&composer),
-                            span { class: "bar-label", "Access" }
-                            AccessSelect { composer: composer.clone(), disabled: !editable }
-                        }
-                        div { class: "bar-access",
-                            span { class: "bar-label", "{composer.browser.label}" }
-                            BrowserToggle { composer: composer.clone(), disabled: !editable }
-                        }
-                        Targets { composer: composer.clone(), disabled: !editable }
-                        WorktreePicker { picker: composer.worktree.clone() }
-                    }
-                }
+                ModelChip { composer: composer.clone(), disabled: !editable }
+                AccessShield { composer: composer.clone(), disabled: !editable, where_: !in_strip }
+                BrowserButton { browser: composer.browser.clone(), disabled: !editable }
                 div { class: "composer-actions",
-                    if composer.can_remember_access && !compact {
-                        label { class: "remember", title: "Keep this access level for new threads",
-                            input {
-                                r#type: "checkbox",
-                                checked: composer.remember_access,
-                                disabled: !editable,
-                                onchange: move |event| send(Intent::SetChatRemember { remember: event.checked() }),
-                            }
-                            "Remember"
-                        }
-                    }
-                    if !compact {
-                        DictationButton { dictation: composer.dictation.clone() }
-                    }
+                    DictationButton { dictation: composer.dictation.clone() }
                     button {
                         class: "btn primary send",
                         disabled: !can_send,
                         title: "{send_title}",
+                        aria_label: "{composer.send_label}",
                         onclick: move |_| submit(),
                         Icon { d: if composer.will_queue { ICON_QUEUE } else { ICON_SEND } }
-                        "{composer.send_label}"
                     }
                 }
             }
@@ -849,18 +830,416 @@ pub fn Composer(
             if let Some(warning) = &composer.driver_warning {
                 div { class: "composer-error", "{warning}" }
             }
-            if let Some(warning) = &composer.warning {
-                div { class: "composer-warning",
-                    Icon { d: ICON_WARN }
-                    "{warning}"
-                }
-            }
             if composer.browser.enabled && let Some(hint) = &composer.browser.hint {
                 div { class: "composer-warning",
                     Icon { d: ICON_WARN }
                     "{hint}"
                 }
             }
+        }
+    }
+}
+
+/// The queued messages at the top of the composer (board 4, D), one row each in the order they
+/// go: the message on one line, when it sends, then Edit, Send now and Remove as icons that take
+/// their colour only on hover or focus. app-core words it all.
+#[component]
+fn QueueRows(queued: Vec<QueuedTurnView>, note: Option<String>) -> Element {
+    rsx! {
+        div { class: "queue", role: "list", aria_label: "Queued messages",
+            for turn in queued.iter() {
+                QueuedRow { key: "{turn.id}", turn: turn.clone() }
+            }
+            if let Some(note) = &note {
+                div { class: "caption queue-note", "{note}" }
+            }
+        }
+    }
+}
+
+/// One queued message. Edit swaps the text for a field: Enter or the tick saves, Esc or the cross
+/// cancels.
+#[component]
+fn QueuedRow(turn: QueuedTurnView) -> Element {
+    let mut editing = use_signal(|| false);
+    let mut draft = use_signal(String::new);
+    let (id, prompt) = (turn.id.clone(), turn.prompt.clone());
+    let mut save = {
+        let (id, prompt) = (id.clone(), prompt.clone());
+        move || {
+            editing.set(false);
+            let new = draft.peek().trim().to_owned();
+            if !new.is_empty() && new != prompt {
+                send(Intent::EditQueuedTurn {
+                    turn_id: id.clone(),
+                    prompt: new,
+                });
+            }
+        }
+    };
+    let mut save_on_click = save.clone();
+    let hint = |hint: &String| turn.disabled_reason.clone().unwrap_or_else(|| hint.clone());
+    let (edit_title, send_title, remove_title) = (
+        hint(&turn.edit_hint),
+        hint(&turn.send_now_hint),
+        hint(&turn.remove_hint),
+    );
+    rsx! {
+        div { class: "queued-turn", role: "listitem",
+            if editing() {
+                input {
+                    class: "field queued-field",
+                    aria_label: "Queued message",
+                    value: "{draft}",
+                    onmounted: move |event| async move {
+                        let _ = event.set_focus(true).await;
+                    },
+                    oninput: move |event| draft.set(event.value()),
+                    onkeydown: move |event| match event.key() {
+                        Key::Enter => {
+                            event.prevent_default();
+                            save();
+                        }
+                        Key::Escape => {
+                            event.stop_propagation();
+                            editing.set(false);
+                        }
+                        _ => {}
+                    },
+                }
+                button {
+                    class: "queued-btn edit",
+                    title: "Save",
+                    aria_label: "Save",
+                    onclick: move |_| save_on_click(),
+                    Icon { d: ICON_SAVE }
+                }
+                button {
+                    class: "queued-btn remove",
+                    title: "Cancel",
+                    aria_label: "Cancel",
+                    onclick: move |_| editing.set(false),
+                    Icon { d: ICON_REMOVE }
+                }
+            } else {
+                span { class: "queued-text", title: "{turn.prompt}", "{turn.prompt}" }
+                span { class: "caption queued-when", "{turn.sends_label}" }
+                button {
+                    class: "queued-btn edit",
+                    title: "{edit_title}",
+                    aria_label: "{turn.edit_label}",
+                    disabled: !turn.can_edit,
+                    onclick: move |_| {
+                        draft.set(prompt.clone());
+                        editing.set(true);
+                    },
+                    Icon { d: ICON_EDIT }
+                }
+                button {
+                    class: "queued-btn send-now",
+                    title: "{send_title}",
+                    aria_label: "{turn.send_now_label}",
+                    disabled: !turn.can_send_now,
+                    onclick: {
+                        let id = id.clone();
+                        move |_| send(Intent::SendQueuedTurnNow { turn_id: id.clone() })
+                    },
+                    Icon { d: ICON_SEND }
+                }
+                button {
+                    class: "queued-btn remove",
+                    title: "{remove_title}",
+                    aria_label: "{turn.remove_label}",
+                    disabled: !turn.can_remove,
+                    onclick: move |_| send(Intent::RemoveQueuedTurn { turn_id: id.clone() }),
+                    Icon { d: ICON_REMOVE }
+                }
+            }
+        }
+    }
+}
+
+/// The plus (board "Component · Composer"): attach images, mention a file, use a skill, run an
+/// action. Each item does what typing its trigger does: `@` opens the file menu, `/` the menu of
+/// skills and actions. The attach input lives here, hidden.
+#[component]
+fn PlusMenu(
+    attach_visible: bool,
+    can_attach: bool,
+    attach_reason: Option<String>,
+    editable: bool,
+) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "targets",
+            button {
+                class: "bar-icon",
+                aria_label: "Add",
+                title: "Attach, mention a file, use a skill or run an action",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                disabled: !editable,
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_PLUS }
+            }
+            if attach_visible {
+                input {
+                    id: "composer-file",
+                    hidden: true,
+                    r#type: "file",
+                    accept: IMAGE_TYPES,
+                    multiple: true,
+                    tabindex: "-1",
+                    aria_hidden: "true",
+                    disabled: !can_attach,
+                    onchange: move |event| {
+                        let files = event.files();
+                        spawn(async move {
+                            let images = read_images(files).await;
+                            if !images.is_empty() {
+                                send(Intent::AttachChatImages { images, paste_has_text: false });
+                            }
+                        });
+                    },
+                }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "popover menu plus-menu",
+                    role: "menu",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            open.set(false);
+                        }
+                    },
+                    if attach_visible {
+                        button {
+                            role: "menuitem",
+                            title: attach_reason.clone().unwrap_or_else(|| "PNG, JPEG, GIF or WebP".to_owned()),
+                            disabled: !can_attach,
+                            onclick: move |_| {
+                                open.set(false);
+                                document::eval(
+                                    "const input = document.getElementById('composer-file'); \
+                                     if (input) { input.value = ''; input.click(); }",
+                                );
+                            },
+                            span { class: "plus-item", Icon { d: ICON_ATTACH } "Attach images" }
+                        }
+                    }
+                    button {
+                        role: "menuitem",
+                        // Keep the textarea focused through the click.
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| {
+                            open.set(false);
+                            insert_mention_at();
+                        },
+                        span { class: "plus-item", span { class: "plus-at", "@" } "Mention a file" }
+                    }
+                    button {
+                        role: "menuitem",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| {
+                            open.set(false);
+                            insert_trigger_at('/');
+                        },
+                        span { class: "plus-item", span { class: "plus-at", "/" } "Use a skill" }
+                    }
+                    button {
+                        role: "menuitem",
+                        title: "Your project actions are listed under the skills",
+                        onmousedown: move |event| event.prevent_default(),
+                        onclick: move |_| {
+                            open.set(false);
+                            insert_trigger_at('/');
+                        },
+                        span { class: "plus-item", Icon { d: crate::terminal::ICON_TERMINAL } "Run an action" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The model chip: the model's name and the effort as bars, at a fixed width. It opens the
+/// model picker, whose open state is app-core's.
+#[component]
+fn ModelChip(composer: ComposerView, disabled: bool) -> Element {
+    let chip = composer.model_chip.clone();
+    let open = composer.model_picker.open;
+    rsx! {
+        div { class: "targets",
+            button {
+                class: if chip.warn { "model-chip elevated" } else { "model-chip" },
+                title: "{chip.title}",
+                aria_label: "{chip.title}",
+                aria_haspopup: "dialog",
+                aria_expanded: "{open}",
+                disabled,
+                onclick: move |_| send(if open { Intent::CloseModelPicker } else { Intent::OpenModelPicker }),
+                span { class: "model-chip-name", "{chip.label}" }
+                EffortBars { level: chip.effort_level, steps: chip.effort_steps }
+            }
+            if open {
+                div { class: "menu-backdrop", onclick: move |_| send(Intent::CloseModelPicker) }
+                ModelPopover { picker: composer.model_picker.clone() }
+            }
+        }
+    }
+}
+
+/// The effort as rising bars, the chosen step and those under it lit. Always the same box.
+#[component]
+fn EffortBars(level: u32, steps: u32) -> Element {
+    rsx! {
+        span { class: "effort-bars", aria_hidden: "true",
+            for step in 1..=steps {
+                span {
+                    key: "{step}",
+                    class: if step <= level { "effort-bar lit" } else { "effort-bar" },
+                    style: "height: {25 + 75 * step / steps.max(1)}%",
+                }
+            }
+        }
+    }
+}
+
+/// The access shield: the neutral checked form, or orange with an exclamation mark only for full
+/// access on a primary checkout. Its popover lists the access levels, says where the thread
+/// runs and offers "Move to a worktree"; the warning line shows only when the shield is orange.
+/// Outside the new thread page (whose strip has them) a new thread's folder pickers follow.
+#[component]
+fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element {
+    let shield = composer.access_shield.clone();
+    let mut open = use_signal(|| false);
+    let move_tip = shield.move_disabled_reason.clone().unwrap_or_else(|| {
+        "Start the thread in a new worktree instead of the primary checkout".to_owned()
+    });
+    rsx! {
+        div { class: "targets",
+            button {
+                class: if shield.risky { "bar-icon risky" } else { "bar-icon" },
+                title: "{shield.title}",
+                aria_label: "{shield.accessible_name}",
+                aria_haspopup: "dialog",
+                aria_expanded: "{open()}",
+                onclick: move |_| open.toggle(),
+                Icon { d: if shield.risky { ICON_SHIELD_RISKY } else { ICON_SHIELD } }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "popover access-popover",
+                    role: "dialog",
+                    aria_label: "Access",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            open.set(false);
+                        }
+                    },
+                    div { class: "access-levels", role: "radiogroup", aria_label: "Access level",
+                        for mode in composer.access_modes.iter().cloned() {
+                            button {
+                                key: "{mode.label}",
+                                class: if mode.selected { "access-level selected" } else { "access-level" },
+                                role: "radio",
+                                aria_checked: mode.selected,
+                                disabled,
+                                onclick: move |_| send(Intent::SetChatAccess { access: mode.access }),
+                                span { class: "popover-check", "✓" }
+                                span { class: "access-level-text",
+                                    span { class: "access-level-name", "{mode.label}" }
+                                    span { class: "access-level-description", "{mode.description}" }
+                                }
+                            }
+                        }
+                    }
+                    if shield.risky && let Some(warning) = &composer.warning {
+                        div { class: "composer-warning", role: "note",
+                            Icon { d: ICON_WARN }
+                            "{warning}"
+                        }
+                    }
+                    if composer.can_remember_access {
+                        label { class: "remember", title: "Keep this access level for new threads",
+                            input {
+                                r#type: "checkbox",
+                                checked: composer.remember_access,
+                                disabled,
+                                onchange: move |event| send(Intent::SetChatRemember { remember: event.checked() }),
+                            }
+                            "Remember for new threads"
+                        }
+                    }
+                    div { class: "access-place",
+                        span { class: "bar-label", "Runs in" }
+                        span { class: "access-place-text",
+                            span { class: "access-place-name", title: "{shield.place}", "{shield.place}" }
+                            if let Some(kind) = &shield.place_kind {
+                                span { class: "access-place-kind", "{kind}" }
+                            }
+                        }
+                    }
+                    if shield.can_offer_move {
+                        button {
+                            class: "bar-btn access-move",
+                            disabled: disabled || shield.move_repository_id.is_none(),
+                            title: "{move_tip}",
+                            onclick: {
+                                let repository = shield.move_repository_id.clone();
+                                move |_| {
+                                    if let Some(repository_id) = repository.clone() {
+                                        send(Intent::ToggleWorktreeRepository { repository_id });
+                                    }
+                                }
+                            },
+                            Icon { d: ICON_BRANCH }
+                            "Move to a worktree"
+                        }
+                    }
+                    // A new thread's folder pickers, where the page has no setup strip for them.
+                    if where_ && composer.can_pick_driver {
+                        div { class: "agent-row",
+                            span { class: "bar-label", "Works in" }
+                            Targets { composer: composer.clone(), disabled }
+                        }
+                        if composer.worktree.visible {
+                            div { class: "agent-row",
+                                span { class: "bar-label", "Worktree" }
+                                WorktreePicker { picker: composer.worktree.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The browser switch as an icon: pressed while the thread has the browser tools.
+#[component]
+fn BrowserButton(browser: BrowserToggleView, disabled: bool) -> Element {
+    let tip = browser
+        .disabled_reason
+        .clone()
+        .or(browser.hint.clone())
+        .unwrap_or_else(|| browser.description.clone());
+    let on = browser.enabled;
+    rsx! {
+        button {
+            class: if on { "bar-icon on" } else { "bar-icon" },
+            title: "{browser.label}: {tip}",
+            aria_label: "{browser.label}",
+            aria_pressed: on,
+            disabled: disabled || !browser.can_toggle,
+            onclick: move |_| send(Intent::SetChatBrowser { enabled: !on }),
+            Icon { d: ICON_GLOBE }
         }
     }
 }
@@ -921,190 +1300,250 @@ pub(crate) fn AttachmentThumb(image_key: String, name: String) -> Element {
     }
 }
 
-/// The Browser switch: the thread's browser toolset on or off. Its tooltip is why it cannot be
-/// turned on, else the hint that no site is signed in yet, else what it does.
-#[component]
-pub(crate) fn BrowserToggle(composer: ComposerView, disabled: bool) -> Element {
-    let browser = composer.browser.clone();
-    let tip = browser
-        .disabled_reason
-        .clone()
-        .or(browser.hint.clone())
-        .unwrap_or_else(|| browser.description.clone());
-    rsx! {
-        span { title: "{tip}",
-            Switch {
-                label: browser.label.clone(),
-                on: browser.enabled,
-                enabled: browser.can_toggle && !disabled,
-                reason: browser.disabled_reason.clone(),
-                onchange: move |enabled| send(Intent::SetChatBrowser { enabled }),
-            }
-        }
-    }
-}
-
-/// What the access select's title says: the selected mode's description.
-fn access_title(composer: &ComposerView) -> String {
-    composer
-        .access_modes
-        .iter()
-        .find(|mode| mode.selected)
-        .map(|mode| mode.description.clone())
-        .unwrap_or_default()
-}
-
-/// The access select: one option per mode of the agent, the elevated ones warned.
-#[component]
-pub(crate) fn AccessSelect(composer: ComposerView, disabled: bool) -> Element {
-    let modes = composer.access_modes.clone();
-    let elevated = modes.iter().any(|mode| mode.selected && mode.elevated);
-    rsx! {
-        select {
-            class: if elevated { "select elevated" } else { "select" },
-            aria_label: "Access",
-            disabled,
-            onchange: {
-                let modes = modes.clone();
-                move |event| {
-                    if let Some(mode) = event.value().parse::<usize>().ok().and_then(|n| modes.get(n)) {
-                        send(Intent::SetChatAccess { access: mode.access });
-                    }
-                }
-            },
-            for (n, mode) in modes.iter().enumerate() {
-                option {
-                    key: "{n}",
-                    value: "{n}",
-                    selected: mode.selected,
-                    title: "{mode.description}",
-                    "{mode.label}"
-                }
-            }
-        }
-    }
-}
-
 /// Puts an `@` at the caret (after a space when it follows a word), so the file menu opens. The
 /// page does it as typing would, so the draft, the caret and the menu follow from the input event.
 fn insert_mention_at() {
-    document::eval(
-        "const el = document.getElementById('composer-input'); if (el && !el.disabled) { el.focus(); \
-         const before = el.value.slice(0, el.selectionStart); \
-         const lead = before.length > 0 && !/\\s$/.test(before) ? ' ' : ''; \
-         document.execCommand('insertText', false, lead + '@'); }",
-    );
+    insert_trigger_at('@');
 }
 
-/// The agent, model and effort as one button (`agent_summary`, or `summary` when the page says
-/// it) that opens a popover with the three pickers. Only whether the popover is open is local.
+/// Type `trigger` (`@`, `/`) at the caret as the start of a new word, as if the user had: the
+/// field's input handler opens its menu.
+fn insert_trigger_at(trigger: char) {
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); if (el && !el.disabled) {{ el.focus(); \
+         const before = el.value.slice(0, el.selectionStart); \
+         const lead = before.length > 0 && !/\\s$/.test(before) ? ' ' : ''; \
+         document.execCommand('insertText', false, lead + '{trigger}'); }}",
+    ));
+}
+
+/// The model picker the model chip opens (board 4 A): a search over every agent's models, the
+/// agent rail, the browsed agent's models with the recent ones first, the effort slider and "Use
+/// this for new threads". Its size is fixed; the rail and the list scroll on their own, and the
+/// search and the effort stay pinned. Its state is app-core's (`ComposerView::model_picker`).
 #[component]
-pub(crate) fn AgentPicker(
-    composer: ComposerView,
-    disabled: bool,
-    #[props(default)] summary: Option<String>,
-) -> Element {
-    let mut open = use_signal(|| false);
-    let summary = if let Some(summary) = summary {
-        summary
-    } else if composer.agent_summary.is_empty() {
-        "Agent".to_owned()
-    } else {
-        composer.agent_summary.clone()
-    };
+fn ModelPopover(picker: ModelPickerView) -> Element {
     rsx! {
-        div { class: "targets",
-            button {
-                class: if composer.driver_warning.is_some() { "bar-btn elevated" } else { "bar-btn" },
-                title: "Agent, model and effort",
-                aria_haspopup: "dialog",
-                aria_expanded: "{open()}",
-                onclick: move |_| open.toggle(),
-                span { class: "targets-title", "{summary}" }
+        div {
+            class: "popover model-popover",
+            role: "dialog",
+            aria_label: "Agent, model and effort",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    send(Intent::CloseModelPicker);
+                }
+            },
+            div { class: "model-search",
+                Icon { d: ICON_SEARCH }
+                input {
+                    r#type: "search",
+                    aria_label: "Search models",
+                    placeholder: "Search every agent's models",
+                    autofocus: true,
+                    value: "{picker.query}",
+                    oninput: move |event| send(Intent::SetModelPickerQuery { text: event.value() }),
+                }
             }
-            if open() {
-                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
-                div {
-                    class: "popover agent-popover",
-                    role: "dialog",
-                    aria_label: "Agent, model and effort",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Escape {
-                            event.prevent_default();
-                            event.stop_propagation();
-                            open.set(false);
-                        }
-                    },
-                    div { class: "agent-row",
-                        span { class: "bar-label", "Agent" }
-                        DriverPicker {
-                            name: composer.driver_name.clone(),
-                            drivers: composer.drivers.clone(),
-                            can_pick: composer.can_pick_driver,
-                            reason: composer.driver_disabled_reason.clone(),
-                            warned: composer.driver_warning.is_some(),
-                            onselect: move |driver| send(Intent::SetChatDriver { driver }),
-                        }
+            div { class: "model-panes",
+                nav { class: "model-rail", aria_label: "Agents",
+                    for agent in picker.agents.iter().filter(|a| a.set_up).cloned() {
+                        RailAgent { key: "{agent.id}", agent }
                     }
-                    div { class: "agent-row",
-                        span { class: "bar-label", "Model" }
-                        Picker {
-                            title: "Model",
-                            choices: composer.models.clone(),
-                            disabled,
-                            onselect: move |model| send(Intent::SetChatModel { model }),
-                        }
+                    if let Some(label) = &picker.not_set_up_label {
+                        div { class: "model-rail-heading", "{label}" }
                     }
-                    div { class: "agent-row",
-                        span { class: "bar-label", "Effort" }
-                        Picker {
-                            title: "Effort",
-                            choices: composer.efforts.clone(),
-                            disabled,
-                            onselect: move |effort| send(Intent::SetChatEffort { effort }),
-                        }
+                    for agent in picker.agents.iter().filter(|a| !a.set_up).cloned() {
+                        RailAgent { key: "{agent.id}", agent }
                     }
                 }
+                div { class: "model-list-pane",
+                    div { class: "model-list", role: "listbox", aria_label: "Models",
+                        for group in picker.groups.iter() {
+                            div { key: "{group.label}", class: "popover-group", role: "group", aria_label: "{group.label}",
+                                div { class: "popover-group-label", "{group.label}" }
+                                for model in group.models.iter().cloned() {
+                                    ModelRow { key: "{model.driver}/{model.id}", model }
+                                }
+                            }
+                        }
+                        if let Some(empty) = &picker.empty_label {
+                            div { class: "model-empty", "{empty}" }
+                        }
+                    }
+                    div { class: "model-count", "{picker.count_label} · Scroll, or type to filter" }
+                }
+            }
+            if let Some(effort) = picker.effort.clone() {
+                EffortSlider { effort }
+            }
+            label {
+                class: if picker.can_use_for_new_threads { "ot-check-row model-default" } else { "ot-check-row model-default disabled" },
+                title: "Start new threads on this agent, model and effort",
+                input {
+                    r#type: "checkbox",
+                    checked: picker.use_for_new_threads,
+                    disabled: !picker.can_use_for_new_threads,
+                    onchange: move |event| send(Intent::SetUseForNewThreads { on: event.checked() }),
+                }
+                "Use this for new threads"
             }
         }
     }
 }
 
-/// The agent driver: a select on a new chat, a fixed label once the chat has started. A driver
-/// that cannot run is disabled and its option says why, with the fix.
+/// An agent on the rail: shows its models. One not set up is muted and says why.
 #[component]
-fn DriverPicker(
-    name: String,
-    drivers: Vec<DriverChoiceView>,
-    can_pick: bool,
-    reason: Option<String>,
-    warned: bool,
-    onselect: EventHandler<String>,
-) -> Element {
-    if !can_pick {
-        return rsx! {
-            span {
-                class: "select fixed muted",
-                title: reason.unwrap_or_default(),
-                "{name}"
-            }
-        };
+fn RailAgent(agent: ModelPickerAgentView) -> Element {
+    let mut class = "model-rail-agent".to_owned();
+    if agent.browsing {
+        class.push_str(" browsing");
     }
+    if !agent.set_up {
+        class.push_str(" muted");
+    }
+    let driver = agent.id.clone();
     rsx! {
-        select {
-            class: if warned { "select elevated" } else { "select" },
-            aria_label: "Agent",
-            title: "Agent",
-            onchange: move |event| onselect.call(event.value()),
-            for driver in drivers.iter() {
-                option {
-                    key: "{driver.id}",
-                    value: "{driver.id}",
-                    selected: driver.selected,
-                    disabled: !driver.can_select,
-                    title: driver.disabled_reason.clone().unwrap_or_default(),
-                    // A few words; the fix is the tooltip.
-                    "{driver.label}"
+        button {
+            class: "{class}",
+            aria_pressed: agent.browsing,
+            aria_current: if agent.selected { "true" } else { "false" },
+            title: agent.note.clone().unwrap_or_else(|| agent.name.clone()),
+            onclick: move |_| send(Intent::BrowseModelPickerAgent { driver: driver.clone() }),
+            span { class: "model-rail-name", "{agent.name}" }
+            if agent.selected {
+                span { class: "model-rail-dot", aria_hidden: "true" }
+            }
+        }
+    }
+}
+
+/// A model in the list: picking it changes the chip at once.
+#[component]
+fn ModelRow(model: ModelRowView) -> Element {
+    let (driver, id) = (model.driver.clone(), model.id.clone());
+    rsx! {
+        button {
+            class: if model.selected { "popover-row selected" } else { "popover-row" },
+            role: "option",
+            aria_selected: model.selected,
+            disabled: !model.can_pick,
+            title: model.disabled_reason.clone().unwrap_or_default(),
+            onclick: move |_| send(Intent::PickChatModel { driver: driver.clone(), model: id.clone() }),
+            span { class: "popover-check", "✓" }
+            span { class: "popover-title", "{model.label}" }
+            if let Some(detail) = &model.detail {
+                span { class: "popover-detail", "{detail}" }
+            }
+        }
+    }
+}
+
+/// How much of the track a stop's hit zone takes: the ends half as much as the others, so each
+/// zone runs from the midpoint before its stop to the one after, and a click lands on the
+/// nearest stop.
+fn zone_weight(at: usize, stops: usize) -> u32 {
+    if stops <= 1 || at == 0 || at + 1 == stops {
+        1
+    } else {
+        2
+    }
+}
+
+/// Where stop `at` sits along the track, in percent.
+fn stop_percent(at: usize, stops: usize) -> f64 {
+    if stops <= 1 {
+        50.0
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let p = at as f64 * 100.0 / (stops - 1) as f64;
+        p
+    }
+}
+
+/// The effort slider: a stop per effort the model takes. A click anywhere on the track moves the
+/// thumb to the nearest stop; the arrow keys step it, Home and End jump to the ends.
+#[component]
+fn EffortSlider(effort: EffortSliderView) -> Element {
+    let n = effort.stops.len();
+    let selected = effort.selected.map(|at| at as usize);
+    let max = n.saturating_sub(1);
+    let thumb = selected.map(|at| stop_percent(at, n));
+    let disabled = !effort.can_change;
+    let by = i32::try_from(n).unwrap_or(i32::MAX);
+    rsx! {
+        div { class: "effort-row",
+            div { class: "effort-head",
+                span { class: "bar-label", "Effort" }
+                span { class: "effort-value", "{effort.label}" }
+            }
+            div {
+                class: if disabled { "effort-slider disabled" } else { "effort-slider" },
+                role: "slider",
+                tabindex: if disabled { "-1" } else { "0" },
+                aria_label: "Effort",
+                aria_valuemin: "0",
+                aria_valuemax: "{max}",
+                aria_valuenow: selected.map(|at| at.to_string()).unwrap_or_default(),
+                aria_valuetext: "{effort.label}",
+                aria_disabled: disabled,
+                onkeydown: move |event| {
+                    let step = match event.key() {
+                        Key::ArrowLeft | Key::ArrowDown => -1,
+                        Key::ArrowRight | Key::ArrowUp => 1,
+                        Key::Home => -by,
+                        Key::End => by,
+                        _ => return,
+                    };
+                    event.prevent_default();
+                    event.stop_propagation();
+                    if !disabled {
+                        send(Intent::StepChatEffort { by: step });
+                    }
+                },
+                div { class: "effort-track",
+                    if let Some(at) = thumb {
+                        div { class: "effort-fill", style: "width: {at}%" }
+                    }
+                    for (at, stop) in effort.stops.iter().enumerate() {
+                        span {
+                            key: "{stop.id}",
+                            class: if selected.is_some_and(|s| at <= s) { "effort-stop lit" } else { "effort-stop" },
+                            style: "left: {stop_percent(at, n)}%",
+                        }
+                    }
+                    if let Some(at) = thumb {
+                        span { class: "effort-thumb", style: "left: {at}%" }
+                    }
+                }
+                div { class: "effort-zones",
+                    for (at, stop) in effort.stops.iter().enumerate() {
+                        div {
+                            key: "{stop.id}",
+                            class: "effort-zone",
+                            style: "flex-grow: {zone_weight(at, n)}",
+                            title: "{stop.label}",
+                            onclick: {
+                                let id = stop.id.clone();
+                                move |_| {
+                                    if !disabled {
+                                        send(Intent::SetChatEffort { effort: id.clone() });
+                                    }
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+            div { class: "effort-labels", aria_hidden: "true",
+                for (at, stop) in effort.stops.iter().enumerate() {
+                    span {
+                        key: "{stop.id}",
+                        class: if stop.selected { "effort-label selected" } else { "effort-label" },
+                        style: "left: {stop_percent(at, n)}%",
+                        "{stop.label}"
+                    }
                 }
             }
         }
@@ -1221,12 +1660,58 @@ fn DictationStrip(dictation: DictationView) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use ot_app_core::HighlightRange;
+    use dioxus::prelude::*;
+    use ot_app_core::{HighlightRange, QueuedTurnView};
 
-    use super::highlight_segments;
+    use super::{QueueRows, highlight_segments};
+
+    fn queued(id: &str, number: u32) -> QueuedTurnView {
+        QueuedTurnView {
+            id: id.to_owned(),
+            number,
+            prompt: format!("message {number}"),
+            sends_label: "Sends after this turn".to_owned(),
+            can_edit: true,
+            can_remove: true,
+            can_send_now: number == 1,
+            disabled_reason: None,
+            edit_label: "Edit".to_owned(),
+            remove_label: "Remove".to_owned(),
+            send_now_label: "Send now".to_owned(),
+            edit_hint: "Edit this message".to_owned(),
+            remove_hint: "Remove it from the queue".to_owned(),
+            send_now_hint: "Stop the running turn and send this next".to_owned(),
+        }
+    }
+
+    #[test]
+    fn queued_messages_build_as_rows_in_order_with_a_note() {
+        fn root() -> Element {
+            rsx! { QueueRows { queued: vec![queued("a", 1), queued("b", 2)], note: Some("paused".to_owned()) } }
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+    }
 
     fn range(start: u32, end: u32) -> HighlightRange {
         HighlightRange { start, end }
+    }
+
+    #[test]
+    fn each_effort_zone_reaches_halfway_to_the_next_stop() {
+        use super::{stop_percent, zone_weight};
+        let weights: Vec<u32> = (0..5).map(|at| zone_weight(at, 5)).collect();
+        assert_eq!(weights, [1, 2, 2, 2, 1]);
+        // A zone's right edge is the midpoint between its stop and the next.
+        let total: u32 = weights.iter().sum();
+        let mut edge = 0;
+        for (at, weight) in weights.iter().take(4).enumerate() {
+            edge += weight;
+            let midpoint = (stop_percent(at, 5) + stop_percent(at + 1, 5)) / 2.0;
+            assert!((f64::from(edge) * 100.0 / f64::from(total) - midpoint).abs() < 1e-9);
+        }
+        assert_eq!(zone_weight(0, 1), 1);
+        assert!((stop_percent(0, 1) - 50.0).abs() < 1e-9);
     }
 
     #[test]

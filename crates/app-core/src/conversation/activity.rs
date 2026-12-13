@@ -1,23 +1,30 @@
-//! Activity groups: the thinking and tool calls between two pieces of assistant text, folded into
-//! one summary per stretch of work.
+//! The activity line: every thought and tool call of a turn, folded into one line (board 5 of
+//! plan 01a26c40).
 //!
-//! A *run* is a maximal sequence of consecutive thoughts and tool calls in a turn. Anything else
-//! (text, a permission or question card, a warning, a visual, an app, a child-agent card) ends the
-//! run and is never folded in. Each run becomes one [`ActivityGroupView`]: a verb for the kind of
-//! work, the elapsed time, counts by kind, a failure note, and the steps in order. The group in
-//! flight also exposes its current step as a live line. Counts, durations and notes are computed
-//! here; a UI only draws them.
+//! A turn's steps are its thoughts and tool calls. However many stretches of work a turn had
+//! between its pieces of text, they fold into one [`ActivityGroupView`] that sits where the first
+//! step happened: a step count, the elapsed time, counts by kind, the failed steps, the cost
+//! where known, and the steps in order. Everything else a turn holds (text, a permission or
+//! question card, a warning, a visual, an app, a child-agent card) stays in its own place. Counts,
+//! durations, notes and filters are computed here; a UI only draws them.
 //!
-//! Open or closed is view state, held by the conversation per group id (closed by default) and per
-//! step. A group's id comes from its first event, so it survives streaming: later steps join the
-//! group without changing it.
+//! While the turn runs the line only counts ("7 steps so far"); the step in flight is
+//! the live line the status strip above the composer draws, so the transcript does not move on
+//! every step.
+//!
+//! Open or closed is view state, held by the conversation per group id (closed by default), per
+//! step, and the filter per group. A group's id comes from its first event, so it survives
+//! streaming: later steps join the group without changing it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 use super::{SUMMARY_MAX, ToolCallView, ToolCategory, drawer};
 use crate::common::{Tone, clip};
+
+/// From how many steps an open line shows its filter row.
+pub const FILTER_MIN_STEPS: usize = 6;
 
 /// What kind of step a [`ActivityStepView`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,20 +50,20 @@ impl ActivityKind {
         }
     }
 
-    /// The step's label: "Read", "Ran", "Thought".
+    /// The step's label: "Read", "Run", "Thought".
     const fn label(self) -> &'static str {
         match self {
             Self::Thought => "Thought",
             Self::Read => "Read",
             Self::Search => "Search",
             Self::Edit => "Edit",
-            Self::Command => "Ran",
+            Self::Command => "Run",
             Self::Web => "Web",
             Self::Other => "Tool",
         }
     }
 
-    /// What the group's live line says while a step of this kind runs.
+    /// What the live line says while a step of this kind runs.
     const fn live_verb(self) -> &'static str {
         match self {
             Self::Thought => "Thinking",
@@ -83,10 +90,63 @@ impl ActivityKind {
         format!("{n} {}", if n == 1 { one } else { many })
     }
 
-    /// Whether a group with this step has changed or run something, rather than only looked.
+    /// Whether a turn with this step has changed or run something, rather than only looked.
     const fn works(self) -> bool {
         matches!(self, Self::Edit | Self::Command | Self::Other)
     }
+}
+
+/// Which steps an open line lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ActivityFilter {
+    #[default]
+    All,
+    Edits,
+    Commands,
+    Failed,
+}
+
+impl ActivityFilter {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Edits => "Edits",
+            Self::Commands => "Commands",
+            Self::Failed => "Failed",
+        }
+    }
+
+    fn matches(self, step: &ActivityStepView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Edits => step.kind == ActivityKind::Edit,
+            Self::Commands => step.kind == ActivityKind::Command,
+            Self::Failed => failed(step),
+        }
+    }
+}
+
+/// One button of the filter row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityFilterView {
+    pub filter: ActivityFilter,
+    /// "Edits".
+    pub label: String,
+    pub count: u32,
+    pub selected: bool,
+}
+
+/// What the folded line says about the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityState {
+    /// Finished, nothing failed.
+    Done,
+    /// Finished with at least one failed step.
+    Failed,
+    /// The turn is working.
+    Running,
+    /// The turn waits on the user: a permission or a question.
+    Waiting,
 }
 
 /// How many steps of one kind a group has.
@@ -98,7 +158,7 @@ pub struct ActivityCountView {
     pub label: String,
 }
 
-/// A failed step on a group's closed summary.
+/// The failed steps on a group's folded line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityFailureView {
     pub failed: u32,
@@ -106,9 +166,11 @@ pub struct ActivityFailureView {
     pub fixed: u32,
     /// "1 step failed", "2 steps failed, then fixed" or "2 steps failed, 1 fixed later".
     pub note: String,
+    /// The folded line's badge: "1 failed", or "2 failed, fixed" when later steps fixed them all.
+    pub badge: String,
 }
 
-/// The group in flight: its current step.
+/// The step in flight: what the status strip says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityLiveView {
     /// "Reading".
@@ -132,13 +194,13 @@ pub enum ActivityDetailView {
     Tool { call: ToolCallView },
 }
 
-/// One thought or tool call of a group.
+/// One thought or tool call of a turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivityStepView {
     /// Stable within the group: the tool call's id, or `thought-<event id>`.
     pub id: String,
     pub kind: ActivityKind,
-    /// "Read", "Ran", "Thought".
+    /// "Read", "Run", "Thought".
     pub kind_label: String,
     /// One line: the path, command, query or URL, or the first line of the thought.
     pub target: String,
@@ -151,16 +213,24 @@ pub struct ActivityStepView {
     /// The step's detail is showing: the user's choice.
     pub open: bool,
     pub detail: ActivityDetailView,
+    /// A command step's command, whole: what Copy command and Open in Terminal use.
+    pub command: Option<String>,
+    /// A finished command's exit code, when its output names one (0 for one that succeeded).
+    pub exit_code: Option<i32>,
+    /// Under the output: "exit 100 · 44 lines".
+    pub output_note: Option<String>,
 }
 
-/// A run of thoughts and tool calls, folded.
+/// Every thought and tool call of a turn, folded into one line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivityGroupView {
     /// Stable across live updates.
     pub id: String,
     /// "Explored" or "Worked" ("Thought" when only thinking); "Exploring", "Working" and
-    /// "Thinking" while the group runs.
+    /// "Thinking" while the turn runs.
     pub verb: String,
+    pub state: ActivityState,
+    pub step_count: u32,
     pub elapsed_ms: Option<i64>,
     /// "12s".
     pub elapsed_label: Option<String>,
@@ -168,17 +238,27 @@ pub struct ActivityGroupView {
     /// order, those with none left out.
     pub counts: Vec<ActivityCountView>,
     pub failure: Option<ActivityFailureView>,
-    /// The closed summary in one line: "Explored · 12s · 3 files read, 2 searches · 1 step failed".
+    /// The folded line, before its badges: "9 steps · 9m 12s · 1 thought, 1 edit, 7 commands",
+    /// or "7 steps so far" while the turn runs or waits: its time is the status strip's.
+    pub line: String,
+    /// "Needs approval" or "Needs your answer" while the turn waits on the user.
+    pub waiting_label: Option<String>,
+    /// "$1.35", once the turn reported a cost.
+    pub cost_label: Option<String>,
+    /// The whole line in words, for a tooltip and assistive technology.
     pub summary: String,
-    /// Danger for a failure no later step fixed, Warning for one that was fixed, Active while
-    /// running, else Neutral.
+    /// Danger for a failure no later step fixed, Warning for one that was fixed or while waiting,
+    /// Active while running, else Neutral.
     pub tone: Tone,
     pub running: bool,
-    /// Only while running.
+    /// Only while a step is in flight.
     pub live: Option<ActivityLiveView>,
     /// The steps are showing: the user's choice, closed by default.
     pub open: bool,
-    /// Empty while the group is closed.
+    /// The filter row: All, Edits, Commands, and Failed when a step failed. Empty while closed or
+    /// under [`FILTER_MIN_STEPS`] steps.
+    pub filters: Vec<ActivityFilterView>,
+    /// The steps the selected filter keeps, in order. Empty while the line is closed.
     pub steps: Vec<ActivityStepView>,
 }
 
@@ -196,10 +276,24 @@ pub(super) enum StepBody {
     Tool { call: ToolCallView, input: Value },
 }
 
-/// What the user opened.
+/// What the user opened and picked.
 pub(super) struct OpenState<'a> {
     pub groups: &'a HashSet<String>,
     pub steps: &'a HashSet<(String, String)>,
+    pub filters: &'a HashMap<String, ActivityFilter>,
+}
+
+/// Where the turn is, for its line.
+pub(super) struct TurnActivity<'a> {
+    pub turn_id: &'a str,
+    /// The turn is still open.
+    pub running: bool,
+    /// Its last step is the newest thing in the turn, so it is the step in flight.
+    pub live: bool,
+    /// What the turn waits on the user for: "Needs approval".
+    pub waiting: Option<&'static str>,
+    pub cost_label: Option<String>,
+    pub now_ms: i64,
 }
 
 /// The id of the group whose first step is `event_id` in turn `turn_id`.
@@ -207,17 +301,15 @@ pub(super) fn group_id(turn_id: &str, event_id: i64) -> String {
     format!("activity-{turn_id}-{event_id}")
 }
 
-/// Fold one run into a group. `running` is whether the turn is still working on it: nothing
-/// followed it and the turn is open.
+/// Fold a turn's steps into its line.
 pub(super) fn group(
-    turn_id: &str,
+    turn: &TurnActivity<'_>,
     run: Vec<StepSource>,
-    running: bool,
-    now_ms: i64,
     open: &OpenState<'_>,
 ) -> Option<ActivityGroupView> {
     let first = run.first()?;
-    let id = group_id(turn_id, first.event_id);
+    let id = group_id(turn.turn_id, first.event_id);
+    let (running, now_ms) = (turn.running, turn.now_ms);
     let started = first.at_ms;
     let finished = run.iter().filter_map(|s| s.end_ms).max();
     let elapsed_ms = if running {
@@ -226,15 +318,12 @@ pub(super) fn group(
         finished.map(|end| (end - started).max(0))
     };
 
-    let mut steps: Vec<ActivityStepView> = Vec::with_capacity(run.len());
-    let mut live_source = None;
-    for (index, source) in run.iter().enumerate() {
-        let step = step_view(source, now_ms, running && index + 1 == run.len(), &id, open);
-        if running && index + 1 == run.len() {
-            live_source = Some((source, step.clone(), index));
-        }
-        steps.push(step);
-    }
+    let live_index = (running && turn.live).then(|| run.len() - 1);
+    let steps: Vec<ActivityStepView> = run
+        .iter()
+        .enumerate()
+        .map(|(index, source)| step_view(source, now_ms, live_index == Some(index), &id, open))
+        .collect();
 
     let counts = counts(&steps);
     let failure = failure(&steps);
@@ -250,10 +339,26 @@ pub(super) fn group(
     }
     .to_owned();
     let elapsed_label = elapsed_ms.map(duration);
+    let step_count = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+    let waiting_label = turn.waiting.filter(|_| running).map(str::to_owned);
+    let state = match (&waiting_label, running, &failure) {
+        (Some(_), _, _) => ActivityState::Waiting,
+        (None, true, _) => ActivityState::Running,
+        (None, false, Some(_)) => ActivityState::Failed,
+        (None, false, None) => ActivityState::Done,
+    };
 
-    let mut parts = vec![verb.clone()];
-    parts.extend(elapsed_label.clone());
-    if !counts.is_empty() {
+    let steps_word = if step_count == 1 { "step" } else { "steps" };
+    let mut parts = vec![if running {
+        format!("{step_count} {steps_word} so far")
+    } else {
+        format!("{step_count} {steps_word}")
+    }];
+    // The running time lives in the status strip above the composer; the line keeps still.
+    if !running {
+        parts.extend(elapsed_label.clone());
+    }
+    if !running && !counts.is_empty() {
         parts.push(
             counts
                 .iter()
@@ -262,15 +367,23 @@ pub(super) fn group(
                 .join(", "),
         );
     }
-    parts.extend(failure.as_ref().map(|f| f.note.clone()));
+    let line = parts.join(" · ");
+    let cost_label = turn.cost_label.clone().filter(|_| !running);
+    let summary = std::iter::once(line.clone())
+        .chain(failure.as_ref().map(|f| f.note.clone()))
+        .chain(waiting_label.clone())
+        .chain(cost_label.clone())
+        .collect::<Vec<_>>()
+        .join(" · ");
 
-    let tone = match &failure {
-        Some(f) if f.fixed < f.failed => Tone::Danger,
-        Some(_) => Tone::Warning,
-        None if running => Tone::Active,
-        None => Tone::Neutral,
+    let tone = match (&failure, state) {
+        (Some(f), _) if f.fixed < f.failed => Tone::Danger,
+        (Some(_), _) | (None, ActivityState::Waiting) => Tone::Warning,
+        (None, ActivityState::Running) => Tone::Active,
+        (None, _) => Tone::Neutral,
     };
-    let live = live_source.map(|(source, step, index)| {
+    let live = live_index.map(|index| {
+        let (source, step) = (&run[index], &steps[index]);
         let elapsed_ms = (now_ms - source.at_ms).max(0);
         let step_number = u32::try_from(index + 1).unwrap_or(u32::MAX);
         let elapsed_label = duration(elapsed_ms);
@@ -282,31 +395,69 @@ pub(super) fn group(
             )
             .replace("  ", " "),
             verb: step.kind.live_verb().to_owned(),
-            target: step.target,
+            target: step.target.clone(),
             step_number,
-            step_count: u32::try_from(steps.len()).unwrap_or(u32::MAX),
+            step_count,
             elapsed_ms,
             elapsed_label,
         }
     });
 
     let is_open = open.groups.contains(&id);
+    let any_failed = failure.is_some();
+    // A stale "Failed" (nothing fails any more) falls back to All.
+    let filter = open
+        .filters
+        .get(&id)
+        .copied()
+        .filter(|f| *f != ActivityFilter::Failed || any_failed)
+        .unwrap_or_default();
+    let filters = if is_open && steps.len() >= FILTER_MIN_STEPS {
+        [
+            ActivityFilter::All,
+            ActivityFilter::Edits,
+            ActivityFilter::Commands,
+            ActivityFilter::Failed,
+        ]
+        .into_iter()
+        .filter(|f| *f != ActivityFilter::Failed || any_failed)
+        .map(|f| ActivityFilterView {
+            filter: f,
+            label: f.label().to_owned(),
+            count: u32::try_from(steps.iter().filter(|s| f.matches(s)).count()).unwrap_or(u32::MAX),
+            selected: f == filter,
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    // A closed line draws its summary, counts and live line, all worked out above; its steps
+    // (each tool call's full input and output) are drawn only once it is opened, so they are not
+    // sent until then: they crossed the FFI on every push (plan f7745a8b).
+    let steps = if is_open {
+        steps.into_iter().filter(|s| filter.matches(s)).collect()
+    } else {
+        Vec::new()
+    };
     Some(ActivityGroupView {
         open: is_open,
         id,
         verb,
+        state,
+        step_count,
         elapsed_ms,
         elapsed_label,
         counts,
         failure,
-        summary: parts.join(" · "),
+        line,
+        waiting_label,
+        cost_label,
+        summary,
         tone,
         running,
         live,
-        // A closed group draws its summary, counts and live line, all worked out above; its steps
-        // (each tool call's full input and output) are drawn only once it is opened, so they are
-        // not sent until then: they crossed the FFI on every push (plan f7745a8b).
-        steps: if is_open { steps } else { Vec::new() },
+        filters,
+        steps,
     })
 }
 
@@ -354,6 +505,19 @@ fn step_view(
         StepBody::Tool { call, .. } if kind == ActivityKind::Other => call.name.clone(),
         _ => kind.label().to_owned(),
     };
+    let (command, exit_code, output_note) = match &source.body {
+        StepBody::Tool { call, input } if kind == ActivityKind::Command => {
+            let command = input
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| Some(call.summary.clone()).filter(|s| !s.is_empty()));
+            let exit_code = (!call.pending).then(|| exit_code(call)).flatten();
+            (command, exit_code, output_note(call, exit_code))
+        }
+        StepBody::Tool { call, .. } => (None, None, output_note(call, None)),
+        StepBody::Thought { .. } => (None, None, None),
+    };
     ActivityStepView {
         open: open.steps.contains(&(group_id.to_owned(), id.clone())),
         id,
@@ -365,7 +529,44 @@ fn step_view(
         duration_label: duration_ms.map(duration),
         tone,
         detail,
+        command,
+        exit_code,
+        output_note,
     }
+}
+
+/// A finished command's exit code: the one its output names ("Exit code 100", "exit status: 2",
+/// "EXIT CODE: 1"), else 0 for one that succeeded.
+fn exit_code(call: &ToolCallView) -> Option<i32> {
+    let output = call.output.as_deref().unwrap_or_default();
+    let named = output.lines().find_map(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        ["exit code", "exit status", "exited with code"]
+            .iter()
+            .find_map(|prefix| lower.strip_prefix(prefix))
+            .and_then(|rest| {
+                let digits: String = rest
+                    .trim_start_matches([':', ' ', '='])
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '-')
+                    .collect();
+                digits.parse().ok()
+            })
+    });
+    named.or((!call.is_error).then_some(0))
+}
+
+/// "exit 100 · 44 lines": under a step's output.
+fn output_note(call: &ToolCallView, exit_code: Option<i32>) -> Option<String> {
+    let lines = call.output.as_deref().map(|o| o.lines().count())?;
+    let lines = match lines {
+        1 => "1 line".to_owned(),
+        n => format!("{n} lines"),
+    };
+    Some(match exit_code {
+        Some(code) => format!("exit {code} \u{b7} {lines}"),
+        None => lines,
+    })
 }
 
 fn counts(steps: &[ActivityStepView]) -> Vec<ActivityCountView> {
@@ -421,10 +622,16 @@ fn failure(steps: &[ActivityStepView]) -> Option<ActivityFailureView> {
     } else {
         format!("{failed} {steps_word} failed, {fixed} fixed later")
     };
+    let badge = if fixed == failed {
+        format!("{failed} failed, fixed")
+    } else {
+        format!("{failed} failed")
+    };
     Some(ActivityFailureView {
         failed,
         fixed,
         note,
+        badge,
     })
 }
 
@@ -573,50 +780,66 @@ mod tests {
         }
     }
 
-    fn closed() -> (HashSet<String>, HashSet<(String, String)>) {
-        (HashSet::new(), HashSet::new())
+    fn turn(running: bool, now: i64) -> TurnActivity<'static> {
+        TurnActivity {
+            turn_id: "t1",
+            running,
+            live: running,
+            waiting: None,
+            cost_label: None,
+            now_ms: now,
+        }
     }
 
-    /// The group of `run`, opened, so its steps are in the view.
-    fn build(run: Vec<StepSource>, running: bool, now: i64) -> ActivityGroupView {
-        let (_, steps) = closed();
-        let groups = HashSet::from([format!("activity-t1-{}", run[0].event_id)]);
+    /// The group of `run`, with `groups` open and `filter` picked for `activity-t1-1`.
+    fn view(
+        turn: &TurnActivity<'_>,
+        run: Vec<StepSource>,
+        groups: &HashSet<String>,
+        filter: Option<ActivityFilter>,
+    ) -> ActivityGroupView {
+        let steps = HashSet::new();
+        let filters: HashMap<String, ActivityFilter> = filter
+            .map(|f| ("activity-t1-1".to_owned(), f))
+            .into_iter()
+            .collect();
         group(
-            "t1",
+            turn,
             run,
-            running,
-            now,
             &OpenState {
-                groups: &groups,
+                groups,
                 steps: &steps,
+                filters: &filters,
             },
         )
         .expect("a group")
     }
 
+    /// The group of `run`, opened, so its steps are in the view.
+    fn build(run: Vec<StepSource>, running: bool, now: i64) -> ActivityGroupView {
+        let groups = HashSet::from([format!("activity-t1-{}", run[0].event_id)]);
+        view(&turn(running, now), run, &groups, None)
+    }
+
     #[test]
     fn a_closed_group_sends_its_summary_but_not_its_steps() {
-        let (groups, steps) = closed();
-        let g = group(
-            "t1",
+        let g = view(
+            &turn(false, 10),
             vec![step(
                 1,
                 0,
                 Some(5),
                 call("a", "Read", &json!({"file_path": "a"}), Some("x"), false),
             )],
-            false,
-            10,
-            &OpenState {
-                groups: &groups,
-                steps: &steps,
-            },
-        )
-        .expect("a group");
+            &HashSet::new(),
+            None,
+        );
         assert!(!g.open);
-        assert!(g.steps.is_empty());
+        assert!(g.steps.is_empty() && g.filters.is_empty());
         assert_eq!(g.counts.len(), 1);
-        assert!(g.summary.starts_with("Explored"), "{}", g.summary);
+        assert_eq!(g.verb, "Explored");
+        assert_eq!(g.state, ActivityState::Done);
+        assert_eq!(g.line, "1 step · <1s · 1 file read");
     }
 
     #[test]
@@ -669,10 +892,8 @@ mod tests {
         assert_eq!(g.steps[2].result_note.as_deref(), Some("3 hits"));
         assert_eq!(g.steps[1].duration_label.as_deref(), Some("1s"));
         assert!(g.failure.is_none());
-        assert_eq!(
-            g.summary,
-            "Explored · 3s · 1 thought, 1 file read, 1 search"
-        );
+        assert_eq!(g.line, "3 steps · 3s · 1 thought, 1 file read, 1 search");
+        assert_eq!(g.summary, g.line);
         assert_eq!(g.id, "activity-t1-1");
     }
 
@@ -737,6 +958,8 @@ mod tests {
         assert_eq!(f.note, "1 step failed");
         assert_eq!(unfixed.tone, Tone::Danger);
         assert_eq!(unfixed.steps[0].result_note.as_deref(), Some("2 failed"));
+        assert_eq!(f.badge, "1 failed");
+        assert_eq!(unfixed.state, ActivityState::Failed);
         assert!(unfixed.summary.ends_with("1 step failed"));
 
         let fixed = build(
@@ -784,6 +1007,7 @@ mod tests {
         let f = fixed.failure.as_ref().expect("failure");
         assert_eq!((f.failed, f.fixed), (1, 1));
         assert_eq!(f.note, "1 step failed, then fixed");
+        assert_eq!(f.badge, "1 failed, fixed");
         assert_eq!(fixed.tone, Tone::Warning);
     }
 
@@ -810,6 +1034,9 @@ mod tests {
         assert_eq!(g.verb, "Exploring");
         assert!(g.running);
         assert_eq!(g.elapsed_ms, Some(13_000));
+        assert_eq!(g.state, ActivityState::Running);
+        // While running the line only counts; the live step is the status strip's.
+        assert_eq!(g.line, "2 steps so far");
         let live = g.live.expect("live");
         assert_eq!((live.step_number, live.step_count), (2, 2));
         assert_eq!(live.verb, "Searching");
@@ -829,14 +1056,14 @@ mod tests {
         };
         let groups = HashSet::from(["activity-t1-7".to_owned()]);
         let steps = HashSet::from([("activity-t1-7".to_owned(), "a".to_owned())]);
+        let filters = HashMap::new();
         let g = group(
-            "t1",
+            &turn(false, 0),
             run(),
-            false,
-            0,
             &OpenState {
                 groups: &groups,
                 steps: &steps,
+                filters: &filters,
             },
         )
         .expect("group");
@@ -845,13 +1072,12 @@ mod tests {
         let mut longer = run();
         longer.push(step(8, 10, None, StepBody::Thought { text: "hm".into() }));
         let g = group(
-            "t1",
+            &turn(true, 20),
             longer,
-            true,
-            20,
             &OpenState {
                 groups: &groups,
                 steps: &steps,
+                filters: &filters,
             },
         )
         .expect("group");
@@ -872,5 +1098,186 @@ mod tests {
             5000,
         );
         assert_eq!(g.verb, "Thought");
+    }
+
+    /// A turn's worth of steps: two thoughts, two edits, three commands (one failed), a read.
+    fn mixed_turn() -> Vec<StepSource> {
+        let bash = |id: &str, cmd: &str, out: &str, err: bool| {
+            call(id, "Bash", &json!({ "command": cmd }), Some(out), err)
+        };
+        vec![
+            step(
+                1,
+                0,
+                Some(1_000),
+                StepBody::Thought {
+                    text: "Plan it".into(),
+                },
+            ),
+            step(
+                2,
+                1_000,
+                Some(2_000),
+                call("r", "Read", &json!({"file_path": "a.rs"}), Some("x"), false),
+            ),
+            step(
+                3,
+                2_000,
+                Some(3_000),
+                call(
+                    "e1",
+                    "Edit",
+                    &json!({"file_path": "a.rs", "old_string": "x", "new_string": "y"}),
+                    Some("ok"),
+                    false,
+                ),
+            ),
+            step(
+                4,
+                3_000,
+                Some(30_000),
+                bash(
+                    "c1",
+                    "cargo nextest run",
+                    "FAIL a\nFAIL b\nExit code 100\n31 passed, 4 failed",
+                    true,
+                ),
+            ),
+            step(
+                5,
+                30_000,
+                Some(31_000),
+                StepBody::Thought { text: "Hm".into() },
+            ),
+            step(
+                6,
+                31_000,
+                Some(32_000),
+                call(
+                    "e2",
+                    "Write",
+                    &json!({"file_path": "b.rs", "content": "1\n2"}),
+                    Some("ok"),
+                    false,
+                ),
+            ),
+            step(
+                7,
+                32_000,
+                Some(33_000),
+                bash("c2", "git status", "clean", false),
+            ),
+            step(
+                8,
+                33_000,
+                Some(40_000),
+                bash("c3", "git push", "done", false),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_turn_counts_its_edits_commands_thoughts_and_failure_on_one_line() {
+        let mut t = turn(false, 50_000);
+        t.cost_label = Some("$1.35".into());
+        let g = view(&t, mixed_turn(), &HashSet::new(), None);
+        assert_eq!(g.step_count, 8);
+        let counts: Vec<_> = g.counts.iter().map(|c| (c.kind, c.count)).collect();
+        assert_eq!(
+            counts,
+            [
+                (ActivityKind::Thought, 2),
+                (ActivityKind::Read, 1),
+                (ActivityKind::Edit, 2),
+                (ActivityKind::Command, 3),
+            ]
+        );
+        assert_eq!(
+            g.line,
+            "8 steps · 40s · 2 thoughts, 1 file read, 2 edits, 3 commands"
+        );
+        // A later command succeeded, so the failure counts as fixed, but it still shows.
+        let f = g.failure.as_ref().expect("a failure");
+        assert_eq!((f.failed, f.fixed), (1, 1));
+        assert_eq!(f.badge, "1 failed, fixed");
+        assert_eq!(g.state, ActivityState::Failed);
+        assert_eq!(g.cost_label.as_deref(), Some("$1.35"));
+        assert!(
+            g.summary.ends_with("1 step failed, then fixed · $1.35"),
+            "{}",
+            g.summary
+        );
+    }
+
+    #[test]
+    fn filters_keep_only_their_steps_and_failed_hides_when_nothing_failed() {
+        let groups = HashSet::from(["activity-t1-1".to_owned()]);
+        let t = turn(false, 50_000);
+        let all = view(&t, mixed_turn(), &groups, None);
+        let row: Vec<_> = all
+            .filters
+            .iter()
+            .map(|f| (f.label.as_str(), f.count, f.selected))
+            .collect();
+        assert_eq!(
+            row,
+            [
+                ("All", 8, true),
+                ("Edits", 2, false),
+                ("Commands", 3, false),
+                ("Failed", 1, false),
+            ]
+        );
+        assert_eq!(all.steps.len(), 8);
+
+        let ids = |g: &ActivityGroupView| g.steps.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        let edits = view(&t, mixed_turn(), &groups, Some(ActivityFilter::Edits));
+        assert_eq!(ids(&edits), ["e1", "e2"]);
+        let commands = view(&t, mixed_turn(), &groups, Some(ActivityFilter::Commands));
+        assert_eq!(ids(&commands), ["c1", "c2", "c3"]);
+        let failed = view(&t, mixed_turn(), &groups, Some(ActivityFilter::Failed));
+        assert_eq!(ids(&failed), ["c1"]);
+        let c1 = &failed.steps[0];
+        assert_eq!(c1.exit_code, Some(100));
+        assert_eq!(c1.command.as_deref(), Some("cargo nextest run"));
+        assert_eq!(c1.output_note.as_deref(), Some("exit 100 \u{b7} 4 lines"));
+
+        // Nothing failed: no Failed filter, and a stale pick of it falls back to All.
+        let mut clean = mixed_turn();
+        clean.remove(3);
+        let g = view(&t, clean, &groups, Some(ActivityFilter::Failed));
+        assert!(g.failure.is_none());
+        let labels: Vec<_> = g.filters.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["All", "Edits", "Commands"]);
+        assert_eq!(g.steps.len(), 7);
+        assert_eq!(g.steps[5].exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_short_turn_has_no_filter_row() {
+        let groups = HashSet::from(["activity-t1-1".to_owned()]);
+        let mut run = mixed_turn();
+        run.truncate(FILTER_MIN_STEPS - 1);
+        let g = view(&turn(false, 50_000), run, &groups, None);
+        assert!(g.filters.is_empty());
+        assert_eq!(g.steps.len(), FILTER_MIN_STEPS - 1);
+    }
+
+    #[test]
+    fn a_turn_waiting_on_the_user_says_so() {
+        let mut t = turn(true, 65_000);
+        t.live = false;
+        t.waiting = Some("Needs approval");
+        t.cost_label = Some("$0.10".into());
+        let mut run = mixed_turn();
+        run.truncate(3);
+        let g = view(&t, run, &HashSet::new(), None);
+        assert_eq!(g.state, ActivityState::Waiting);
+        assert_eq!(g.line, "3 steps so far");
+        assert_eq!(g.waiting_label.as_deref(), Some("Needs approval"));
+        assert_eq!(g.tone, Tone::Warning);
+        assert!(g.live.is_none());
+        // The cost is not final until the turn ends.
+        assert!(g.cost_label.is_none());
     }
 }

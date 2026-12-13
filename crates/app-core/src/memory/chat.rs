@@ -667,9 +667,12 @@ impl ChatState {
     /// Always allow what `tool` called with `input` asks, as the daemon forms the rule. A request
     /// no safe rule covers adds none, and a rule that exists is kept as it is.
     fn add_rule(&mut self, chat_id: ChatId, tool: &str, input: &Value) {
-        let Some(spec) = RuleSpec::for_request(tool, input, None) else {
-            return;
-        };
+        if let Some(spec) = RuleSpec::for_request(tool, input, None) {
+            self.add_spec(chat_id, spec);
+        }
+    }
+
+    fn add_spec(&mut self, chat_id: ChatId, spec: RuleSpec) {
         let rules = self.rules.entry(chat_id).or_default();
         if rules.iter().any(|rule| rule.spec == spec) {
             return;
@@ -2725,13 +2728,28 @@ impl MemoryDaemon {
         &self,
         chat_id: ChatId,
         choice: PermissionChoice,
+        rule: Option<RuleSpec>,
     ) -> Fallible<()> {
         if choice != PermissionChoice::AlwaysAllow {
             return Ok(());
         }
         let mut state = self.state();
         if let Some(DemoAsk::Approval { tool, input }) = state.chat.asks.get(&chat_id).cloned() {
-            state.chat.add_rule(chat_id, &tool, &input);
+            // As the daemon: a picked scope counts only when the request offers it.
+            let scopes = RuleSpec::scopes_for_request(&tool, &input, None);
+            let spec = match rule {
+                Some(picked) if scopes.contains(&picked) => Some(picked),
+                Some(_) => {
+                    return Err(ClientFailure::new(
+                        FailureKind::Invalid,
+                        "that rule is not one this request offers",
+                    ));
+                }
+                None => RuleSpec::for_request(&tool, &input, None),
+            };
+            if let Some(spec) = spec {
+                state.chat.add_spec(chat_id, spec);
+            }
             state.chat.publish_chat(chat_id);
         }
         Ok(())
@@ -3190,7 +3208,7 @@ mod tests {
         // The demo's waiting prompt makes the rule its card shows.
         let asking = find("Run the sqlx migrations")?;
         daemon
-            .chat_permission_respond_now(asking, PermissionChoice::AlwaysAllow)
+            .chat_permission_respond_now(asking, PermissionChoice::AlwaysAllow, None)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let rules: Vec<String> = session(asking)?
             .allowed

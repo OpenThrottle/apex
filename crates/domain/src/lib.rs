@@ -82,13 +82,13 @@ pub use chain::{
 };
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
-    ChatActivity, ChatActivityKind, ChatAgentEvent, ChatAttention, ChatChild, ChatCounts,
-    ChatEvent, ChatGroup, ChatListFilter, ChatListItem, ChatListView, ChatParseError, ChatPlace,
-    ChatPullRequest, ChatRowDetail, ChatRunOutcome, ChatSettledBy, ChatSort, ChatState,
-    ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
-    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
-    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
-    QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    ChatActivity, ChatActivityKind, ChatAgentEvent, ChatAttention, ChatBulkAction, ChatBulkFailure,
+    ChatBulkResult, ChatChild, ChatCounts, ChatEvent, ChatGroup, ChatListFilter, ChatListItem,
+    ChatListView, ChatParseError, ChatPlace, ChatPullRequest, ChatRowDetail, ChatRunOutcome,
+    ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnKind, ChildRequest,
+    ChildState, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn,
+    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL,
+    Question, QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{

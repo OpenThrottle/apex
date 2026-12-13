@@ -253,6 +253,44 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
     }
 }
 
+/// The toolbar for a UI that draws the status strip above the composer (the Dioxus app): the
+/// strip is then the thread's one status, so the toolbar drops its status pill and its Stop.
+#[must_use]
+pub fn without_run_status(toolbar: &RouteToolbarView) -> RouteToolbarView {
+    RouteToolbarView {
+        status: None,
+        primary: toolbar
+            .primary
+            .clone()
+            .filter(|p| p.action.intent != Intent::StopChat),
+        ..toolbar.clone()
+    }
+}
+
+/// The toolbar for a UI that draws the Chat / Changes / Terminal switch in the thread header (the
+/// Dioxus app): the switch reaches the changes and the terminal, so the toolbar drops its own
+/// Changes and Terminal buttons.
+#[must_use]
+pub fn without_pane_actions(toolbar: &RouteToolbarView) -> RouteToolbarView {
+    RouteToolbarView {
+        secondary: toolbar
+            .secondary
+            .iter()
+            .filter(|action| {
+                !matches!(
+                    action.intent,
+                    Intent::ToggleTerminalPanel
+                        | Intent::Changes {
+                            input: ChangesInput::SetOpen { .. }
+                        }
+                )
+            })
+            .cloned()
+            .collect(),
+        ..toolbar.clone()
+    }
+}
+
 /// "Open pull request 96": the newest pull request still open, else the newest one.
 #[must_use]
 pub fn pull_request_action(pull_requests: &[ChatPullRequest]) -> Option<ToolbarActionView> {
@@ -652,10 +690,25 @@ mod tests {
         assert_eq!(bar.secondary[1].count, Some(2));
         assert_eq!(bar.secondary[1].intent, Intent::ToggleTerminalPanel);
         assert_eq!(bar.secondary[2].intent, Intent::OpenThreadWorktree);
-        let stop = bar.primary.expect("stop").action;
+        let stop = bar.primary.clone().expect("stop").action;
         assert_eq!((stop.label.as_str(), stop.enabled()), ("Stop", true));
         assert_eq!(stop.intent, Intent::StopChat);
-        assert_eq!(bar.status.expect("pill").label, "Working · 4m");
+        assert_eq!(bar.status.as_ref().expect("pill").label, "Working · 4m");
+
+        // Where the status strip shows the run, the toolbar keeps the rest but not the status.
+        let quiet = without_run_status(&bar);
+        assert!(quiet.status.is_none() && quiet.primary.is_none());
+        assert_eq!(quiet.secondary, bar.secondary);
+
+        // Where the header's switch reaches the changes and the terminal, the toolbar drops them.
+        let switched = without_pane_actions(&bar);
+        let labels: Vec<&str> = switched
+            .secondary
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Open worktree"]);
+        assert_eq!(switched.more, bar.more);
     }
 
     #[test]

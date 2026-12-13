@@ -225,6 +225,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.app.resolve",
     "chat.app.resolveMany",
     "chat.archive",
+    "chat.bulk",
     "chat.cancel",
     "chat.capabilities",
     "chat.children",

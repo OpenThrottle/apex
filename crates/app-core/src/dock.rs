@@ -11,19 +11,27 @@
 //! Each turn carries what it is about ([`ChatSubject`]): the plan, and the task on a task screen.
 //! The chip shows it; clearing it sends turns without one until the subject changes. Stepping to
 //! another task, or moving between the plan and a task, is a new subject, so the chip comes back.
+//!
+//! On the plan screen the chat is a tab of its own at the page's full height (`PlanTab::Chat`);
+//! under every other tab, and on a task screen, the dock is a strip (the message count, the start
+//! of the last reply and "Open chat") over the compact composer. Sending from it stays on the tab.
 
 use ot_client::domain::{ChatId, ChatListItem, ChatSubject, PlanId};
 
 use crate::client::ClientFailure;
-use crate::conversation::ChatView;
+use crate::conversation::{ChatView, TurnItemView};
 use crate::effect::Effect;
 
 /// The plan chat dock, ready to draw on the plan and task screens.
 ///
-/// Collapsed (`expanded` false), draw one composer row: the chip and `thread.composer`. Expanded,
-/// draw `thread` above it, capped at about half the column (a sheet on a narrow window). The
-/// expand button sends `Intent::ToggleChatDock`; the collapse control, Escape while expanded and
-/// the narrow sheet's presentation binding send `Intent::SetChatDockExpanded`. The composer's own
+/// Collapsed (`expanded` false), draw the strip (`messages_label`, `last_reply`, "Open chat") over
+/// one compact composer row: the chip and `thread.composer`. "Open chat" sends
+/// `Intent::SetPlanTab { tab: PlanTab::Chat }` when `chat_is_tab`, else
+/// `Intent::SetChatDockExpanded { expanded: true }`. Expanded (a task screen only), draw `thread`
+/// above the composer, capped at about half the column (a sheet on a narrow window). While
+/// `on_chat_tab`, draw no dock: the Chat tab draws `thread` at full height with the full composer.
+/// The collapse control, Escape while expanded and the narrow sheet's presentation binding send
+/// `Intent::SetChatDockExpanded`. The composer's own
 /// intents (`SetChatDraft`, the pickers, dictation) work as on the Chats tab, and
 /// Return sends `Intent::SendDockChat`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,8 +51,90 @@ pub struct DockView {
     /// The next turn carries the chip's subject. False after `Intent::ClearDockSubject`: draw the
     /// chip cleared, and the turn goes without one.
     pub has_subject: bool,
-    /// Expanded into the thread rather than one composer row; remembered per width class.
+    /// Expanded into the thread rather than one composer row; remembered per width class. Never
+    /// on the plan screen, where the Chat tab is the expanded chat.
     pub expanded: bool,
+    /// The chat's messages: the prompts sent and the replies to them.
+    pub message_count: u32,
+    /// The strip's count: "12 messages", "1 message", "No messages yet".
+    pub messages_label: String,
+    /// The start of the newest reply, on one line; `None` before the first.
+    pub last_reply: Option<String>,
+    /// The full chat is the plan screen's Chat tab ("Open chat" picks it), not the expanded dock.
+    pub chat_is_tab: bool,
+    /// The plan screen's Chat tab is on show: the dock is not drawn.
+    pub on_chat_tab: bool,
+}
+
+/// How much of the newest reply the strip keeps; the line is cut off with an ellipsis anyway.
+const REPLY_CHARS: usize = 160;
+
+/// The strip's summary of `thread`: how many messages (each prompt, and each turn's reply once it
+/// has text) and the start of the newest reply, its whitespace folded onto one line.
+#[must_use]
+pub fn chat_summary(thread: Option<&ChatView>) -> (u32, Option<String>) {
+    let Some(thread) = thread else {
+        return (0, None);
+    };
+    let mut count = 0_u32;
+    let mut last = None;
+    for turn in thread.turns.iter().filter(|t| !t.is_rewind_marker) {
+        count = count.saturating_add(1);
+        let reply = turn
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                TurnItemView::Text { doc } => Some(doc),
+                _ => None,
+            })
+            .or(turn.streaming.as_ref())
+            .map(ot_markdown::to_plain_text)
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty());
+        if let Some(reply) = reply {
+            count = count.saturating_add(1);
+            last = Some(match reply.char_indices().nth(REPLY_CHARS) {
+                Some((at, _)) => format!("{}…", reply[..at].trim_end()),
+                None => reply,
+            });
+        }
+    }
+    (count, last)
+}
+
+/// "12 messages", "1 message", "No messages yet".
+#[must_use]
+pub fn messages_label(count: u32) -> String {
+    match count {
+        0 => "No messages yet".to_owned(),
+        1 => "1 message".to_owned(),
+        n => format!("{n} messages"),
+    }
+}
+
+/// Where the dock is drawn, for [`Dock::view`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DockPlace {
+    /// Expanded into the thread (a task screen's choice).
+    pub(crate) expanded: bool,
+    /// On the plan screen, where the chat is a tab.
+    pub(crate) chat_is_tab: bool,
+    /// The plan screen's Chat tab is on show.
+    pub(crate) on_chat_tab: bool,
+}
+
+impl DockPlace {
+    /// Fill `view`'s place and its strip from `view.thread`.
+    pub(crate) fn apply(self, view: &mut DockView) {
+        let (count, last) = chat_summary(view.thread.as_ref());
+        view.expanded = self.expanded && !self.chat_is_tab;
+        view.chat_is_tab = self.chat_is_tab;
+        view.on_chat_tab = self.on_chat_tab;
+        view.message_count = count;
+        view.messages_label = messages_label(count);
+        view.last_reply = last;
+    }
 }
 
 /// What the dock knows of the plan's chat.
@@ -212,17 +302,19 @@ impl Dock {
         thread: Option<ChatView>,
         subject_label: String,
         has_subject: bool,
-        expanded: bool,
+        place: DockPlace,
     ) -> DockView {
-        DockView {
+        let mut view = DockView {
             chat_id: self.chat().id().map(|id| id.to_string()),
             finding: self.lookup == Lookup::Finding,
             error: self.error.clone(),
             thread,
             subject_label,
             has_subject,
-            expanded,
-        }
+            ..DockView::default()
+        };
+        place.apply(&mut view);
+        view
     }
 }
 
@@ -240,10 +332,17 @@ mod tests {
         assert!(dock.find(false).is_empty(), "offline it waits");
         assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
         assert!(dock.find(true).is_empty(), "already on its way");
-        assert!(dock.view(None, String::new(), true, false).finding);
+        assert!(
+            dock.view(None, String::new(), true, DockPlace::default())
+                .finding
+        );
         dock.found(&Err(ClientFailure::new(FailureKind::Other, "boom")));
         assert_eq!(dock.chat(), PlanChat::Unknown);
-        assert!(dock.view(None, String::new(), true, false).error.is_some());
+        assert!(
+            dock.view(None, String::new(), true, DockPlace::default())
+                .error
+                .is_some()
+        );
         assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
         let chat = crate::chat_list::tests::chat("Plan chat", 1, false);
         dock.found(&Ok(Some(ChatListItem {
@@ -254,9 +353,37 @@ mod tests {
         })));
         assert_eq!(dock.chat(), PlanChat::Chat(chat.id));
         assert!(dock.find(true).is_empty(), "known");
-        let view = dock.view(None, "Plan".to_owned(), true, false);
+        let view = dock.view(None, "Plan".to_owned(), true, DockPlace::default());
         assert_eq!(view.chat_id, Some(chat.id.to_string()));
         assert!(!view.finding && view.error.is_none());
+    }
+
+    #[test]
+    fn the_strip_counts_messages_in_words() {
+        assert_eq!(messages_label(0), "No messages yet");
+        assert_eq!(messages_label(1), "1 message");
+        assert_eq!(messages_label(12), "12 messages");
+        assert_eq!(chat_summary(None), (0, None));
+    }
+
+    #[test]
+    fn a_task_screen_dock_expands_and_the_plan_screen_never_does() {
+        let mut view = DockView::default();
+        DockPlace {
+            expanded: true,
+            chat_is_tab: false,
+            on_chat_tab: false,
+        }
+        .apply(&mut view);
+        assert!(view.expanded && !view.chat_is_tab);
+        DockPlace {
+            expanded: true,
+            chat_is_tab: true,
+            on_chat_tab: true,
+        }
+        .apply(&mut view);
+        assert!(!view.expanded && view.chat_is_tab && view.on_chat_tab);
+        assert_eq!(view.messages_label, "No messages yet");
     }
 
     #[test]

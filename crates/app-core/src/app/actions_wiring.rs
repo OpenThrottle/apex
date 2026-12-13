@@ -13,6 +13,7 @@ use crate::actions::{
 use crate::chat_prefs::WidthClass;
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
+use crate::slash_commands::SlashEntry;
 use crate::terminal::{Labels, TerminalPanelView};
 
 fn terminal_id(id: String) -> ot_client::TerminalId {
@@ -163,6 +164,12 @@ impl App {
                 effects
             }
             Intent::NewTerminal => self.new_terminal(),
+            Intent::OpenCommandInTerminal { command } => {
+                let checkout_id = self
+                    .actions_repository()
+                    .and_then(|repository_id| self.repository_checkout(repository_id));
+                self.terminals.open_shell_typing(checkout_id, command)
+            }
             Intent::StepTerminal { direction } => self.terminals.step(direction),
             Intent::CloseFocusedTerminal => self.terminals.close_focused(),
             Intent::FocusTerminal { terminal_id: id } => self.terminals.focus(&terminal_id(id)),
@@ -216,6 +223,40 @@ impl App {
         if let Some(settings) = self.actions_settings.as_mut() {
             effects.extend(settings.update(input, &list, suggestions.as_deref(), online));
         }
+        effects
+    }
+
+    /// Give the composer's `/` menu the actions of the thread's repository.
+    pub(super) fn composer_actions_sync(&mut self) -> Vec<Effect> {
+        let repository_id = self.thread_repository();
+        let entries = repository_id.map_or_else(Vec::new, |id| {
+            self.actions
+                .list(id)
+                .iter()
+                .map(|a| SlashEntry::action(a.id, &a.name, &first_line(&a.command)))
+                .collect()
+        });
+        self.composer.set_slash_actions(repository_id, entries)
+    }
+
+    /// An action picked in the composer's `/` menu: run it, take its `/word` out of the message
+    /// (the rest stays), and note the run in the thread.
+    pub(super) fn run_slash_action(&mut self, action_id: ProjectActionId) -> Vec<Effect> {
+        let Some((name, command)) = self
+            .actions
+            .action(action_id)
+            .map(|a| (a.name.clone(), first_line(&a.command)))
+        else {
+            return Vec::new();
+        };
+        let mut effects = self.run_action(action_id);
+        let ran = effects
+            .iter()
+            .any(|e| matches!(e, Effect::RunProjectAction { .. }));
+        if ran && let Some(conversation) = self.conversation.as_mut() {
+            conversation.record_action_run(name, command);
+        }
+        effects.extend(self.composer.take_slash_word());
         effects
     }
 

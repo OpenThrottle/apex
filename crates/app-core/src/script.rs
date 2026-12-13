@@ -23,7 +23,7 @@
 //! is Return) and `panel:<px>` sets the terminal panel's height; `query:<text>` searches; `sched`
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
-//! `provider:<id>` filters Usage to one provider.
+//! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker.
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -42,6 +42,7 @@ use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
 use crate::common::IN_REVIEW;
 use crate::conversation::ChatView;
+use crate::plan_layout::PlanTab;
 use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
@@ -136,12 +137,24 @@ enum Step {
     Send(String),
     Type(Field, String),
     OpenCommander,
+    /// Open the composer's model picker, as the model chip does.
+    ModelPicker,
+    /// Tick the box of the threads list's `n`th drawn row (1-based), as a click does; `range`
+    /// is a shift-click.
+    Pick {
+        n: usize,
+        range: bool,
+    },
     /// The field's text reached the view: the typing really went through.
     Echo(Field, String),
     Earlier,
     Scroll(Edge),
     Shown,
     Plan(String),
+    /// Pick a tab of the plan on screen.
+    PlanTab(PlanTab),
+    /// Send this from the plan chat dock's composer, as Return there does.
+    DockSend(String),
     Task(usize),
     TaskNext,
     NewTerminal,
@@ -177,6 +190,7 @@ enum Check {
     CommanderOpen,
     MoreTurns(usize),
     PlanOpen(String),
+    PlanTabShown(PlanTab),
     TaskOpen(String),
     TaskOtherThan(String),
     MoreTerminals(usize),
@@ -469,6 +483,14 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             ],
         ),
         "earlier" => one(Step::Earlier),
+        "modelpicker" => one(Step::ModelPicker),
+        "pick" | "pickrange" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Pick {
+                n,
+                range: verb == "pickrange",
+            }),
+            _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+        },
         "scroll" => match arg {
             "top" => one(Step::Scroll(Edge::Top)),
             "bottom" => one(Step::Scroll(Edge::Bottom)),
@@ -476,6 +498,13 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "shown" => one(Step::Shown),
         "plan" if !arg.is_empty() => one(Step::Plan(arg.to_owned())),
+        "plantab" => one(Step::PlanTab(
+            PlanTab::ALL
+                .into_iter()
+                .find(|tab| tab.label().eq_ignore_ascii_case(arg))
+                .ok_or_else(|| format!("`{raw}`: no plan tab `{arg}`"))?,
+        )),
+        "docksend" if !arg.is_empty() => one(Step::DockSend(arg.to_owned())),
         "task" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Task(n)),
             _ => Err(format!("`{raw}`: task takes a number from 1")),
@@ -718,6 +747,35 @@ impl Step {
             Self::OpenCommander => {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
+            Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::Pick { n, range } => {
+                let rows: Vec<&crate::ChatRowView> = chat_list(view)
+                    .map(|list| {
+                        list.sections
+                            .iter()
+                            .filter(|section| !section.collapsed)
+                            .flat_map(|section| &section.rows)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match rows.get(n - 1) {
+                    Some(row) => Act::Send(
+                        vec![Intent::PickChat {
+                            chat_id: row.id.clone(),
+                            mode: if *range {
+                                crate::PickMode::Range
+                            } else {
+                                crate::PickMode::Toggle
+                            },
+                        }],
+                        None,
+                    ),
+                    None => Act::NotYet(format!(
+                        "the threads list shows {} rows, not {n}",
+                        rows.len()
+                    )),
+                }
+            }
             Self::Earlier => match open_chat(view) {
                 Some(chat) if chat.can_load_earlier && !chat.loading_earlier => Act::Send(
                     vec![Intent::LoadEarlierTurns],
@@ -742,6 +800,32 @@ impl Step {
                 }],
                 Some(Check::PlanOpen(id.clone())),
             ),
+            Self::PlanTab(tab) => match &view.screen {
+                ScreenView::PlanDetail { .. } => Act::Send(
+                    vec![Intent::SetPlanTab { tab: *tab }],
+                    Some(Check::PlanTabShown(*tab)),
+                ),
+                _ => not_yet("no plan on screen"),
+            },
+            Self::DockSend(text) => {
+                let dock = match &view.screen {
+                    ScreenView::PlanDetail { view } => Some(&view.dock),
+                    ScreenView::TaskDetail { view } => Some(&view.dock),
+                    _ => None,
+                };
+                match dock.and_then(|d| d.thread.as_ref()) {
+                    Some(chat) if chat.composer.ready && chat.composer.can_edit => Act::Send(
+                        vec![
+                            Intent::SetChatDraft { text: text.clone() },
+                            Intent::SendDockChat,
+                        ],
+                        None,
+                    ),
+                    Some(_) => not_yet("the dock's composer cannot send yet"),
+                    None if dock.is_some() => not_yet("the plan's chat is not found yet"),
+                    None => not_yet("no plan or task on screen"),
+                }
+            }
             Self::Task(n) => match &view.screen {
                 ScreenView::PlanDetail { view: plan } => match plan.tasks.get(n - 1) {
                     Some(task) => Act::Send(
@@ -1003,6 +1087,9 @@ impl Check {
             Self::PlanOpen(id) => {
                 matches!(&view.screen, ScreenView::PlanDetail { view } if view.plan_id == *id)
             }
+            Self::PlanTabShown(tab) => {
+                matches!(&view.screen, ScreenView::PlanDetail { view } if view.tab == *tab)
+            }
             Self::TaskOpen(id) => {
                 matches!(&view.screen, ScreenView::TaskDetail { view } if view.task_id == *id)
             }
@@ -1097,6 +1184,38 @@ mod tests {
         let script = Script::parse("shown,startrun").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
         assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
+        let script = Script::parse("modelpicker").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(script.steps[0].1, Step::ModelPicker);
+    }
+
+    #[test]
+    fn pick_and_pickrange_name_a_row_from_one() {
+        let script = Script::parse("pick:1,pickrange:3").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Pick { n: 1, range: false },
+                &Step::Pick { n: 3, range: true }
+            ]
+        );
+        assert!(Script::parse("pick:0").is_err());
+    }
+
+    #[test]
+    fn plantab_names_a_tab_by_its_label_and_docksend_takes_text() {
+        let script = Script::parse("plantab:chat,plantab:Loop,docksend:hi")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::PlanTab(PlanTab::Chat),
+                &Step::PlanTab(PlanTab::Runs),
+                &Step::DockSend("hi".to_owned())
+            ]
+        );
+        assert!(Script::parse("plantab:nope").is_err());
     }
 
     #[test]

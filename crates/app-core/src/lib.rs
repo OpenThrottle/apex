@@ -118,6 +118,7 @@ pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
 pub mod model_fetch;
+pub mod model_picker;
 pub mod needs_you;
 pub mod new_thread;
 pub mod notifications;
@@ -220,13 +221,13 @@ pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
     LineCommentView, PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView,
-    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
+    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, ThreadPane,
 };
 pub use chat_list::{
-    ChatDropTarget, ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView,
-    ChatListView, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
-    ChatTab, GroupTargetKind, GroupTargetView, NewGroupView, RowAction, RowActionView, UndoView,
-    row_state,
+    BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,
+    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatRowState,
+    ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, GroupTargetKind,
+    GroupTargetView, NewGroupView, PickMode, RowAction, RowActionView, UndoView, row_state,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};
@@ -237,9 +238,9 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
-    AccessChoiceView, BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind,
-    FileMentionView, MentionKey, TargetChoiceView, TargetGroupView, WorktreePickerView,
-    WorktreeRepositoryView,
+    AccessChoiceView, AccessShieldView, BrowserToggleView, ChoiceView, ComposerStyle, ComposerView,
+    FileMentionKind, FileMentionView, MentionKey, ModelChipView, TargetChoiceView, TargetGroupView,
+    WorktreePickerView, WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
@@ -251,12 +252,14 @@ pub use connection::{
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
-    ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityGroupView, ActivityKind,
-    ActivityLiveView, ActivityStepView, AppAskView, AppDecidedView, AppSurfaceView,
-    ArchivedBarView, ChatPhase, ChatView, LinkedIssueChipView, OpenLinkView, PermissionCardView,
+    ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter,
+    ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
+    ActivityStepView, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView,
+    CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView, OpenLinkView, PermissionCardView,
     PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView,
-    TurnView, UsageView, WorktreePromptView, app_ask_card, permission_card,
+    QuestionView, QueueHeaderView, QueuedTurnView, RuleScopeView, StatusStripView, StripState,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
+    app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -324,6 +327,10 @@ pub use mcp_settings::{
     McpTransportOverrideView, OAUTH_REDIRECT_URL, name_problem as mcp_name_problem,
 };
 pub use model_fetch::{ModelDownloadState, ModelDownloadView};
+pub use model_picker::{
+    EffortSliderView, EffortStopView, ModelGroupView, ModelPickerAgentView, ModelPickerView,
+    ModelRowView,
+};
 pub use needs_you::{
     NEXT_KEY as NEEDS_YOU_NEXT_KEY, NeedsYouOptionView, NeedsYouPermissionView,
     NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouView,
@@ -343,7 +350,7 @@ pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
 pub use plan_context::{PlanContextInput, PlanContextRowView, PlanContextView};
 pub use plan_layout::{
     PlanTab, RunBannerView, SegmentView, ToolbarInput, plan_toolbar, primary_label, progress_label,
-    resume_position, run_banner, run_summary, segment, tab_views,
+    resume_position, run_banner, run_summary, segment, set_chat_count, tab_views,
 };
 pub use plan_rail::{RailTask, plan_task_rail, rail_of};
 pub use plan_state::{
