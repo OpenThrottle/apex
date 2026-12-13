@@ -101,12 +101,6 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
         if file.starts_with("tests/") || file.contains("/tests/") {
             checks.insert(Check::TestLayout);
         }
-        if file.starts_with("skills/")
-            || file.starts_with(".agents/skills/")
-            || file == "skills-lock.json"
-        {
-            checks.insert(Check::SkillLayout);
-        }
         if matches!(
             file,
             ".agents/agent-config.json" | ".claude/settings.json" | ".mcp.json"
@@ -114,6 +108,9 @@ fn checks_for(files: &[String], uses_sqlx_query: impl Fn(&str) -> bool) -> BTree
             checks.insert(Check::AgentConfig);
         }
     }
+    // The skill layout check takes seconds and looks at the checkout the gate runs in, so every
+    // scoped run does it: a stale link shows up whatever the change touched.
+    checks.insert(Check::SkillLayout);
     checks
 }
 
@@ -196,45 +193,64 @@ mod tests {
 
     #[test]
     fn docs_call_for_no_conditional_check() {
-        assert!(checks(&["docs/browser.md", "README.md", "AGENTS.md"]).is_empty());
+        assert_eq!(
+            checks(&["docs/browser.md", "README.md", "AGENTS.md"]),
+            [Check::SkillLayout]
+        );
     }
 
     #[test]
     fn plain_source_calls_for_no_conditional_check() {
-        assert!(checks(&["crates/domain/src/lib.rs", "xtask/src/ci.rs"]).is_empty());
+        assert_eq!(
+            checks(&["crates/domain/src/lib.rs", "xtask/src/ci.rs"]),
+            [Check::SkillLayout]
+        );
     }
 
     #[test]
     fn ffi_calls_for_codegen() {
-        assert_eq!(checks(&["crates/ffi/src/lib.rs"]), [Check::Codegen]);
+        assert_eq!(
+            checks(&["crates/ffi/src/lib.rs"]),
+            [Check::Codegen, Check::SkillLayout]
+        );
     }
 
     #[test]
     fn a_migration_or_a_query_calls_for_sqlx_prepare() {
         assert_eq!(
             checks(&["databases/openthrottle/migrations/0003_x.sql"]),
-            [Check::SqlxPrepare]
+            [Check::SqlxPrepare, Check::SkillLayout]
         );
-        assert_eq!(checks(&[".sqlx/query-ab.json"]), [Check::SqlxPrepare]);
-        assert_eq!(checks(&["crates/store/src/query.rs"]), [Check::SqlxPrepare]);
-        assert!(checks(&["crates/store/src/other.rs"]).is_empty());
+        assert_eq!(
+            checks(&[".sqlx/query-ab.json"]),
+            [Check::SqlxPrepare, Check::SkillLayout]
+        );
+        assert_eq!(
+            checks(&["crates/store/src/query.rs"]),
+            [Check::SqlxPrepare, Check::SkillLayout]
+        );
+        assert_eq!(checks(&["crates/store/src/other.rs"]), [Check::SkillLayout]);
         // Only product code runs queries; xtask names the macro in strings and docs.
-        assert!(checks(&["xtask/src/query.rs"]).is_empty());
+        assert_eq!(checks(&["xtask/src/query.rs"]), [Check::SkillLayout]);
     }
 
     #[test]
     fn ui_css_and_rsx_call_for_check_spacing() {
-        assert_eq!(checks(&["crates/ui/assets/app.css"]), [Check::Spacing]);
-        assert_eq!(checks(&["crates/ui/src/button.rs"]), [Check::Spacing]);
-        assert!(checks(&["crates/ui/README.md"]).is_empty());
-        assert!(checks(&["crates/app-core/src/lib.rs"]).is_empty());
+        let spacing = [Check::Spacing, Check::SkillLayout];
+        assert_eq!(checks(&["crates/ui/assets/app.css"]), spacing);
+        assert_eq!(checks(&["crates/ui/src/button.rs"]), spacing);
+        assert_eq!(checks(&["crates/ui/README.md"]), [Check::SkillLayout]);
+        assert_eq!(
+            checks(&["crates/app-core/src/lib.rs"]),
+            [Check::SkillLayout]
+        );
     }
 
     #[test]
     fn design_tokens_call_for_tokens() {
         assert_eq!(
             checks(&["crates/design-tokens/tokens.toml"]),
-            [Check::Tokens]
+            [Check::Tokens, Check::SkillLayout]
         );
     }
 
@@ -242,26 +258,32 @@ mod tests {
     fn a_manifest_calls_for_boundaries_and_deny() {
         assert_eq!(
             checks(&["crates/new/Cargo.toml"]),
-            [Check::Boundaries, Check::Deny]
+            [Check::Boundaries, Check::SkillLayout, Check::Deny]
         );
-        assert_eq!(checks(&["Cargo.lock"]), [Check::Deny]);
+        assert_eq!(checks(&["Cargo.lock"]), [Check::SkillLayout, Check::Deny]);
     }
 
     #[test]
     fn a_tests_folder_calls_for_check_tests() {
-        assert_eq!(checks(&["crates/store/tests/a.rs"]), [Check::TestLayout]);
-        assert_eq!(checks(&["tests/b.rs"]), [Check::TestLayout]);
-        assert!(checks(&["crates/store/src/tests.rs"]).is_empty());
+        let layout = [Check::TestLayout, Check::SkillLayout];
+        assert_eq!(checks(&["crates/store/tests/a.rs"]), layout);
+        assert_eq!(checks(&["tests/b.rs"]), layout);
+        assert_eq!(checks(&["crates/store/src/tests.rs"]), [Check::SkillLayout]);
     }
 
     #[test]
-    fn skills_call_for_the_skill_layout() {
+    fn every_scoped_run_checks_the_skill_layout() {
         assert_eq!(checks(&["skills/ot-plans/SKILL.md"]), [Check::SkillLayout]);
+        assert_eq!(checks(&["crates/loop/src/runner.rs"]), [Check::SkillLayout]);
+        assert_eq!(checks(&[]), [Check::SkillLayout]);
     }
 
     #[test]
     fn agent_config_calls_for_its_check() {
-        assert_eq!(checks(&[".agents/agent-config.json"]), [Check::AgentConfig]);
+        assert_eq!(
+            checks(&[".agents/agent-config.json"]),
+            [Check::AgentConfig, Check::SkillLayout]
+        );
     }
 
     #[test]

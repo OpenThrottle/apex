@@ -10,6 +10,7 @@ mod commit_lint;
 mod daemon_repro;
 mod dev_app;
 mod local_signing;
+mod nightly;
 mod package;
 mod package_dioxus;
 mod port_palettes;
@@ -51,6 +52,10 @@ enum Command {
         #[arg(long)]
         base: Option<String>,
     },
+    /// Run the whole `ci` gate, then, even if it failed, the agent drivers' live tests (real
+    /// turns on the local logins), one CLI at a time. A CLI that is not installed or not signed in
+    /// is skipped; a failure is retried once. Reports `ci` and the live drivers apart.
+    Nightly,
     /// Run a check scoped to what changed since `--base`: fmt, then clippy and nextest over the
     /// affected crates, then each conditional check the changed files call for.
     ValidateTask {
@@ -296,6 +301,7 @@ fn main() -> anyhow::Result<()> {
     let root = workspace::root()?;
     match Cli::parse().command {
         Command::Ci { base } => ci::run(&root, base.as_deref()),
+        Command::Nightly => nightly::run(&root),
         Command::ValidateTask { base } => validate_task::run(&root, &base),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::CheckSpacing => spacing::run(&root),

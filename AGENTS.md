@@ -117,7 +117,7 @@ cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
 cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target/
-cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
+cargo xtask install-hooks                # once per clone: commit-msg lint, attribution guard, post-merge/post-checkout skill sync
 cargo xtask local-signing                # once per Mac: sign local app builds so macOS keeps privacy grants
 cargo xtask dev-app                      # macOS: the dev ot-app as target/dev-app/OpenThrottle Dev.app, own bundle id, for computer use
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
@@ -133,8 +133,9 @@ compiled none (1 s, measured 2026-12-09), and each such selection keeps another 
 and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target/` (see below); a
 failed sweep prints `sweep failed: …` and the gate still passes. With `--base <rev>` it is scoped to
 what changed since the merge-base with `<rev>`: fmt, clippy and nextest over the affected crates and
-their dependents (the output names how many), the drift checks the changed files call for, and
-swift-smoke when `ot-ffi` is affected or `native/` changed. It runs the whole gate instead when the
+their dependents (the output names how many), the skill layout check every time (it takes seconds and
+checks this checkout; a failure says to run `bash skills/ot-skill-sync/scripts/sync.sh`), the other drift
+checks the changed files call for, and swift-smoke when `ot-ffi` is affected or `native/` changed. It runs the whole gate instead when the
 toolchain, `Cargo.lock`, a root `Cargo.toml` or lint config, `.cargo/`, `.config/`, `xtask/`,
 `fixtures/` or `tests/support/` changed (`UNSCOPED` in `xtask/src/ci.rs`). The scoped gate does not
 run cargo-deny unless a manifest or `deny.toml` changed, nor the tests of crates the change does not
