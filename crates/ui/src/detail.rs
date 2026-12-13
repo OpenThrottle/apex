@@ -16,18 +16,30 @@ use crate::markdown::Markdown;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
 
+/// The plan tabs' icons, in `PlanTab::ALL` order: Tasks, Brief, Loop, Output, Chat.
+const TAB_ICONS: [&str; 5] = [
+    "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
+    "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6",
+    "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3",
+    "M4 17l6-6-6-6M12 19h8",
+    "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+];
+
 #[component]
 pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Element {
+    let on_chat = view.tab == PlanTab::Chat;
     rsx! {
         DetailLayout {
             open: view.inspector_open,
             dock: rsx! {
-                Dock { dock: view.dock.clone(), online }
+                if !view.dock.on_chat_tab {
+                    Dock { dock: view.dock.clone(), online }
+                }
             },
             inspector: rsx! {
                 Inspector { view: view.clone() }
             },
-            div { class: "screen plan-detail",
+            div { class: if on_chat { "screen plan-detail chat-tab" } else { "screen plan-detail" },
                 ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
                 PlanHeader { view: view.clone() }
                 if let Some(problem) = &view.start_problem {
@@ -36,6 +48,7 @@ pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Ele
                 UnderlineTabs {
                     label: "Plan sections",
                     tabs: view.tabs.clone(),
+                    icons: TAB_ICONS.to_vec(),
                     onpick: move |index: usize| {
                         if let Some(tab) = PlanTab::at(index) {
                             send(Intent::SetPlanTab { tab });
@@ -55,7 +68,41 @@ pub fn DetailScreen(view: PlanDetailView, online: bool, loops: LoopsView) -> Ele
                     PlanTab::Output => rsx! {
                         OutputTab { view: view.clone() }
                     },
+                    PlanTab::Chat => rsx! {
+                        ChatTab { dock: view.dock.clone(), online }
+                    },
                 }
+            }
+        }
+    }
+}
+
+/// The plan's chat at the page's full height: the thread, its status strip and the full composer.
+/// The dock is not drawn meanwhile.
+#[component]
+fn ChatTab(dock: ot_app_core::DockView, online: bool) -> Element {
+    rsx! {
+        section { class: "plan-chat", aria_label: "Plan chat",
+            match &dock.thread {
+                Some(thread) => rsx! {
+                    crate::chat::Thread { view: thread.clone() }
+                    div { class: if dock.finding { "plan-chat-foot busy" } else { "plan-chat-foot" },
+                        crate::chat::ThreadFoot {
+                            view: thread.clone(),
+                            online: online && !dock.finding,
+                            key_: dock.chat_id.clone().unwrap_or_default(),
+                            style: ot_app_core::ComposerStyle::Dock,
+                        }
+                    }
+                },
+                None => rsx! {
+                    if dock.finding {
+                        Empty { text: "Finding the plan's chat…" }
+                    }
+                },
+            }
+            if let Some(error) = &dock.error {
+                div { class: "dock-note muted", "{error}" }
             }
         }
     }

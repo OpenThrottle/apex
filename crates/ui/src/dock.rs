@@ -1,22 +1,23 @@
-//! The plan chat dock (plan 43854e09): a composer at the foot of the plan and task screens that
-//! grows upward into the plan's chat. Collapsed it is one row, the context chip and the composer;
-//! expanded the thread sits above it, capped at about half the column. On a narrow window the dock
-//! spans the screen above the tab bar, and expanded it is a sheet over the screen.
+//! The plan chat dock (plan 43854e09): a strip at the foot of the plan and task screens, over a
+//! compact composer. The strip says how many messages the plan's chat has and how its last reply
+//! starts, and "Open chat" opens it: the plan screen's Chat tab, or on a task screen the dock
+//! expanded into the thread, capped at about half the column. On a narrow window the dock spans
+//! the screen above the tab bar, and expanded it is a sheet over the screen.
 //!
 //! The dock decides nothing: `DockView` says what is drawn and each control sends its intent
-//! (`ToggleChatDock`, `SetChatDockExpanded`, `ClearDockSubject`, `OpenDockChat`; Return in the
-//! composer sends `SendDockChat`). Esc is handled by the shell's key listener, which finds the
-//! dock by its `.dock` class.
+//! (`SetPlanTab`, `SetChatDockExpanded`, `ClearDockSubject`, `OpenDockChat`; Return in the
+//! composer sends `SendDockChat`, which stays on the tab). Esc is handled by the shell's key
+//! listener, which finds the dock by its `.dock` class.
 
 use dioxus::prelude::*;
-use ot_app_core::{ComposerStyle, DockView, Intent};
+use ot_app_core::{ComposerStyle, DockView, Intent, PlanTab, TurnItemView};
 
-use crate::chat::{PhaseStrip, Thread};
+use crate::chat::{StatusStrip, Thread};
 use crate::common::{Icon, Wide, send};
 use crate::composer::Composer;
+use crate::request_card::DockedAsks;
 
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
-const ICON_EXPAND: &str = "M6 15l6-6 6 6";
 const ICON_COLLAPSE: &str = "M6 9l6 6 6-6";
 const ICON_OPEN: &str = "M14 4h6v6M20 4l-9 9M18 14v5H5V6h5";
 
@@ -37,10 +38,10 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
             }
         }
         section { class: "{class}", aria_label: "Plan chat",
-            div { class: "dock-head",
-                Chip { dock: dock.clone() }
-                span { class: "spacer" }
-                if dock.expanded {
+            if dock.expanded {
+                div { class: "dock-head",
+                    Chip { dock: dock.clone() }
+                    span { class: "spacer" }
                     if dock.chat_id.is_some() {
                         button {
                             class: "icon-btn",
@@ -57,22 +58,27 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                         onclick: move |_| send(Intent::SetChatDockExpanded { expanded: false }),
                         Icon { d: ICON_COLLAPSE }
                     }
-                } else {
-                    button {
-                        class: "icon-btn",
-                        aria_label: "Expand chat",
-                        title: "Expand chat",
-                        onclick: move |_| send(Intent::ToggleChatDock),
-                        Icon { d: ICON_EXPAND }
-                    }
                 }
+            } else {
+                Strip { dock: dock.clone() }
             }
             match &dock.thread {
                 Some(thread) => rsx! {
                     if dock.expanded {
                         div { class: "dock-thread", Thread { view: thread.clone() } }
-                        if thread.phase != ot_app_core::ChatPhase::Idle || thread.can_stop {
-                            PhaseStrip { view: thread.clone() }
+                        StatusStrip { strip: thread.status_strip.clone() }
+                    }
+                    if let Some(turn) = thread.turns.last().filter(|t| t.is_running) {
+                        if dock.expanded {
+                            DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
+                        } else if turn.items.iter().any(|i| matches!(i, TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. })) {
+                            // Collapsed, the card is off screen: the strip says so and opens it.
+                            button {
+                                class: "asks-strip asks-strip-button",
+                                onclick: move |_| send(Intent::SetChatDockExpanded { expanded: true }),
+                                span { class: "asks-strip-label", "Needs you" }
+                                span { class: "asks-strip-what", "Open the chat to answer" }
+                            }
                         }
                     }
                     div { class: if dock.finding { "dock-composer busy" } else { "dock-composer" },
@@ -83,6 +89,8 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                             online: online && !dock.finding,
                             focus: thread.focus_composer,
                             style: if dock.expanded { ComposerStyle::Dock } else { ComposerStyle::DockRow },
+                            queued: if dock.expanded { thread.queued.clone() } else { Vec::new() },
+                            queue_note: if dock.expanded { thread.queue_note.clone() } else { None },
                         }
                     }
                 },
@@ -94,6 +102,35 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
             }
             if let Some(error) = &dock.error {
                 div { class: "dock-note muted", "{error}" }
+            }
+        }
+    }
+}
+
+/// The collapsed dock's strip: the chip, the message count, the start of the last reply and
+/// "Open chat".
+#[component]
+fn Strip(dock: DockView) -> Element {
+    let chat_is_tab = dock.chat_is_tab;
+    rsx! {
+        div { class: "dock-strip",
+            Chip { dock: dock.clone() }
+            span { class: "dock-count", "{dock.messages_label}" }
+            if let Some(reply) = &dock.last_reply {
+                span { class: "dock-reply", title: "{reply}", "{reply}" }
+            } else {
+                span { class: "spacer" }
+            }
+            button {
+                class: "link dock-open",
+                onclick: move |_| {
+                    if chat_is_tab {
+                        send(Intent::SetPlanTab { tab: PlanTab::Chat });
+                    } else {
+                        send(Intent::SetChatDockExpanded { expanded: true });
+                    }
+                },
+                "Open chat"
             }
         }
     }

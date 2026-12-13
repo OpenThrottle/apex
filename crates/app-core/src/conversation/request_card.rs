@@ -2,11 +2,17 @@
 //! say, how long they have waited, and which number key does what. A UI draws these and sends the
 //! intent of the button a key stands for; it decides no wording and no key itself.
 //!
+//! A permission card is a choice list (plan threads-chat-ui-revamp, board 7): a heading that asks
+//! the question ("Run this command?"), the command, diff or nothing as its body, then one row per
+//! answer with a short label and its explanation as secondary text ([`AnswerRowView`]). "Always
+//! allow" opens a choice of scope ([`RuleScopeView`], narrowest first); its key answers at once
+//! with the default scope.
+//!
 //! Keys: `1` allows once, `2` always allows in this thread and `3` denies, and a
 //! question's options are numbered `1` to `9` in the order they are drawn, across all of the
 //! card's questions. A UI acts on a number key only while no text field has the keyboard.
 
-use ot_client::domain::RuleSpec;
+use ot_client::domain::{PermissionChoice, RuleKind, RuleSpec};
 use serde_json::Value;
 
 use crate::common::clip;
@@ -23,18 +29,74 @@ const MAX_OPTION_KEYS: usize = 9;
 
 /// Longest "why" line before it is cut.
 const WHY_MAX: usize = 160;
+/// An edit card shows at most this many diff lines; "Open in Changes" has the rest.
+const DIFF_LINES_MAX: usize = 8;
+/// Longest diff line before it is cut.
+const DIFF_LINE_MAX: usize = 200;
 
-/// A permission request's card, ready to draw: its title, the one line on why it is waiting, how
-/// long it has waited, and its two buttons with their keys.
+/// One answer of a permission card, as a row of its choice list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerRowView {
+    /// What choosing the row sends.
+    pub choice: PermissionChoice,
+    /// "Allow once", "Always allow", "Deny".
+    pub label: String,
+    /// The explanation under the label: "Just this run".
+    pub detail: String,
+    /// The number key that answers with it.
+    pub key: String,
+}
+
+/// One scope "Always allow" can save, as the card offers it: a label and, for a pattern, the
+/// pattern in code type ("Any" `pnpm run social:x-post *`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleScopeView {
+    /// "This exact command", "Any", "Any file in", "Any page on".
+    pub label: String,
+    /// The pattern or place after the label; empty when the label says it all.
+    pub pattern: String,
+    /// The rule as the thread's rules list words it ([`RuleSpec::subject`]).
+    pub subject: String,
+}
+
+/// One line of an edit card's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardDiffLine {
+    /// `+`, `-` or a space.
+    pub sign: String,
+    pub text: String,
+}
+
+/// A permission request's card, ready to draw: its heading, the one line on why it is waiting, how
+/// long it has waited, its answers as rows with their keys, and the scopes "Always allow" offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PermissionCardView {
-    /// "Wants to run a command".
+    /// The question: "Run this command?", "Edit this file?", "Open this site?".
     pub title: String,
+    /// What is asked, for the docked card's "Needs you" strip: "Run a command", "Edit a file".
+    pub kind: String,
+    /// What the heading is about, beside it: the file of an edit, the host of a site; empty when
+    /// the body shows it.
+    pub target: String,
+    /// The command as the card's body; empty when the heading or the diff says it all.
+    pub body: String,
+    /// An edit's change, at most [`DIFF_LINES_MAX`] lines, with `diff_stat` ("+1 −1") and
+    /// `diff_more` when lines were left out.
+    pub diff: Vec<CardDiffLine>,
+    pub diff_stat: String,
+    pub diff_more: bool,
+    /// The choice list, in key order.
+    pub answers: Vec<AnswerRowView>,
+    /// The scopes the "Always allow" row opens, narrowest first; empty when it has no row.
+    pub scopes: Vec<RuleScopeView>,
+    /// The scope the "Always allow" key and an unopened row save (`RuleSpec::for_request`).
+    pub default_scope: u32,
     /// One line on why the request is waiting.
     pub why: String,
     /// "Waiting 18 minutes"; empty when the request's time is not known.
     pub waiting_label: String,
-    /// "Allow once", and the number key that presses it.
+    /// "Allow once", and the number key that presses it. (The `answers` rows say the same; these
+    /// stay for the Needs-you panel and the frozen SwiftUI app.)
     pub allow_label: String,
     pub allow_key: String,
     /// "Always allow cargo test in this thread": the rule exactly as the daemon will match it
@@ -58,17 +120,177 @@ pub struct QuestionCardView {
     pub key_hint: String,
 }
 
-/// The verb phrase a tool's request is titled with.
+/// The question a tool's request is headed with.
 fn title(tool: &str) -> String {
     match tool {
-        "Bash" => "Wants to run a command".to_owned(),
-        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "Wants to change a file".to_owned(),
-        "Read" => "Wants to read a file".to_owned(),
-        "Glob" | "Grep" => "Wants to search the files".to_owned(),
-        "WebFetch" => "Wants to fetch a page".to_owned(),
-        "WebSearch" => "Wants to search the web".to_owned(),
-        other => format!("Wants to use {other}"),
+        "Bash" => "Run this command?".to_owned(),
+        "Write" => "Write this file?".to_owned(),
+        "Edit" | "MultiEdit" | "NotebookEdit" => "Edit this file?".to_owned(),
+        "Read" => "Read this file?".to_owned(),
+        "Glob" | "Grep" => "Search the files?".to_owned(),
+        "WebFetch" => "Open this site?".to_owned(),
+        "WebSearch" => "Search the web?".to_owned(),
+        other => format!("Use {other}?"),
     }
+}
+
+/// What a tool's request asks for, in the "Needs you" strip.
+fn kind(tool: &str) -> &'static str {
+    match tool {
+        "Bash" => "Run a command",
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "Edit a file",
+        "Read" => "Read a file",
+        "Glob" | "Grep" => "Search the files",
+        "WebFetch" => "Open a site",
+        "WebSearch" => "Search the web",
+        _ => "Use a tool",
+    }
+}
+
+/// What the "Allow once" and "Deny" rows say under their labels for `tool`.
+fn details(tool: &str) -> (&'static str, &'static str) {
+    match tool {
+        "Bash" => ("Just this run", "The agent stops and waits for you"),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            ("Just this edit", "The agent keeps the file as it is")
+        }
+        "WebFetch" => ("This page load only", "The agent works without the page"),
+        _ => ("Just this once", "The agent stops and waits for you"),
+    }
+}
+
+/// How the card offers `rule`.
+fn scope_view(rule: &RuleSpec) -> RuleScopeView {
+    let (label, pattern) = match rule.kind {
+        RuleKind::ExactCommand => ("This exact command", String::new()),
+        RuleKind::Command | RuleKind::Prefix => ("Any", format!("{} *", rule.value)),
+        RuleKind::Target if rule.tool == "WebFetch" => ("This exact page", String::new()),
+        RuleKind::Target => ("This file", String::new()),
+        RuleKind::Folder => ("Any file in", format!("{}/", rule.value)),
+        RuleKind::Site => ("Any page on", rule.value.clone()),
+        RuleKind::Input => ("This exact call", String::new()),
+    };
+    RuleScopeView {
+        label: label.to_owned(),
+        pattern,
+        subject: rule.subject(),
+    }
+}
+
+/// A string field of `input`.
+fn field<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str))
+}
+
+/// The removed and added text of an edit tool's input, in order.
+fn edit_pairs(tool: &str, input: &Value) -> Vec<(String, String)> {
+    let pair = |v: &Value| {
+        (
+            field(v, &["old_string"]).unwrap_or_default().to_owned(),
+            field(v, &["new_string"]).unwrap_or_default().to_owned(),
+        )
+    };
+    match tool {
+        "Edit" => vec![pair(input)],
+        "MultiEdit" => input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|edits| edits.iter().map(pair).collect())
+            .unwrap_or_default(),
+        "Write" => vec![(
+            String::new(),
+            field(input, &["content"]).unwrap_or_default().to_owned(),
+        )],
+        "NotebookEdit" => vec![(
+            String::new(),
+            field(input, &["new_source"]).unwrap_or_default().to_owned(),
+        )],
+        _ => Vec::new(),
+    }
+}
+
+/// An edit's diff, capped, with its stat and whether lines were left out.
+fn edit_diff(tool: &str, input: &Value) -> (Vec<CardDiffLine>, String, bool) {
+    let mut lines = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    for (old, new) in edit_pairs(tool, input) {
+        for text in old.lines() {
+            removed += 1;
+            lines.push(CardDiffLine {
+                sign: "-".to_owned(),
+                text: clip(text, DIFF_LINE_MAX),
+            });
+        }
+        for text in new.lines() {
+            added += 1;
+            lines.push(CardDiffLine {
+                sign: "+".to_owned(),
+                text: clip(text, DIFF_LINE_MAX),
+            });
+        }
+    }
+    if lines.is_empty() {
+        return (Vec::new(), String::new(), false);
+    }
+    let more = lines.len() > DIFF_LINES_MAX;
+    lines.truncate(DIFF_LINES_MAX);
+    (lines, format!("+{added} \u{2212}{removed}"), more)
+}
+
+/// The file name of a path, for the heading.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(path)
+}
+
+/// The host of a URL, for the heading.
+fn url_host(url: &str) -> &str {
+    url.split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+}
+
+/// The choice list: allow once, always allow when a scope can be saved, deny.
+fn answer_rows(tool: &str, scopes: &[RuleScopeView]) -> Vec<AnswerRowView> {
+    let (once, deny) = details(tool);
+    let row = |choice, label: &str, detail: String, key: &str| AnswerRowView {
+        choice,
+        label: label.to_owned(),
+        detail,
+        key: key.to_owned(),
+    };
+    let mut rows = vec![row(
+        PermissionChoice::Allow,
+        "Allow once",
+        once.to_owned(),
+        ALLOW_KEY,
+    )];
+    let always = match scopes {
+        [] => None,
+        [only] if only.pattern.is_empty() => Some(format!("{}, in this thread", only.label)),
+        [only] => Some(format!("{} {}, in this thread", only.label, only.pattern)),
+        _ => Some("In this thread. Pick how much".to_owned()),
+    };
+    if let Some(detail) = always {
+        rows.push(row(
+            PermissionChoice::AlwaysAllow,
+            "Always allow",
+            detail,
+            ALWAYS_ALLOW_KEY,
+        ));
+    }
+    rows.push(row(
+        PermissionChoice::Deny,
+        "Deny",
+        deny.to_owned(),
+        DENY_KEY,
+    ));
+    rows
 }
 
 /// How long a request has waited, in words a card shows: "Waiting 12 seconds", "Waiting 18
@@ -115,7 +337,9 @@ pub fn permission_card(
         }
         _ => "It runs only if you allow it; the thread's access mode asks first.".to_owned(),
     };
-    let (always_label, always_key) = RuleSpec::for_request(tool, input, blocked_path)
+    let default_rule = RuleSpec::for_request(tool, input, blocked_path);
+    let (always_label, always_key) = default_rule
+        .as_ref()
         .map(|rule| {
             (
                 format!("Always allow {} in this thread", rule.subject()),
@@ -123,8 +347,42 @@ pub fn permission_card(
             )
         })
         .unwrap_or_default();
+    let rules = RuleSpec::scopes_for_request(tool, input, blocked_path);
+    let default_scope = default_rule
+        .and_then(|d| rules.iter().position(|r| *r == d))
+        .and_then(|i| u32::try_from(i).ok())
+        .unwrap_or_default();
+    let scopes: Vec<RuleScopeView> = rules.iter().map(scope_view).collect();
+    let (diff, diff_stat, diff_more) = edit_diff(tool, input);
+    let path = || {
+        field(input, &["file_path", "notebook_path", "path"])
+            .map(file_name)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (target, body) = match tool {
+        "Bash" => (
+            String::new(),
+            field(input, &["command"]).unwrap_or_default().to_owned(),
+        ),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Read" => (path(), String::new()),
+        "WebFetch" => (
+            url_host(field(input, &["url"]).unwrap_or_default()).to_owned(),
+            String::new(),
+        ),
+        _ => (String::new(), String::new()),
+    };
     PermissionCardView {
         title: title(tool),
+        kind: kind(tool).to_owned(),
+        target,
+        body,
+        diff,
+        diff_stat,
+        diff_more,
+        answers: answer_rows(tool, &scopes),
+        scopes,
+        default_scope,
         why,
         waiting_label: waited_ms.map(waiting_label).unwrap_or_default(),
         allow_label: "Allow once".to_owned(),
@@ -266,9 +524,10 @@ mod tests {
 
     #[test]
     fn the_title_names_what_the_tool_wants() {
-        assert_eq!(title("Bash"), "Wants to run a command");
-        assert_eq!(title("Edit"), "Wants to change a file");
-        assert_eq!(title("mcp__x__y"), "Wants to use mcp__x__y");
+        assert_eq!(title("Bash"), "Run this command?");
+        assert_eq!(title("Edit"), "Edit this file?");
+        assert_eq!(title("WebFetch"), "Open this site?");
+        assert_eq!(title("mcp__x__y"), "Use mcp__x__y?");
     }
 
     #[test]
@@ -316,6 +575,113 @@ mod tests {
         assert_eq!(card.why, "The visual asks");
         assert_eq!(card.allow_key, "1");
         assert_eq!(card.waiting_label, "");
+    }
+
+    fn rows(card: &PermissionCardView) -> Vec<(&str, &str, &str)> {
+        card.answers
+            .iter()
+            .map(|a| (a.key.as_str(), a.label.as_str(), a.detail.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn every_answer_is_a_row_with_a_short_label_its_explanation_and_a_key() {
+        let card = permission_card(
+            "Bash",
+            &json!({"command": "pnpm run social:x-post --dry"}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            rows(&card),
+            [
+                ("1", "Allow once", "Just this run"),
+                ("2", "Always allow", "In this thread. Pick how much"),
+                ("3", "Deny", "The agent stops and waits for you"),
+            ]
+        );
+        // The label never carries the command.
+        assert!(card.answers.iter().all(|a| !a.label.contains("pnpm")));
+        assert_eq!(card.body, "pnpm run social:x-post --dry");
+        let scopes: Vec<(&str, &str)> = card
+            .scopes
+            .iter()
+            .map(|s| (s.label.as_str(), s.pattern.as_str()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("This exact command", ""),
+                ("Any", "pnpm run social:x-post *"),
+            ]
+        );
+        // The default is the rule the daemon forms without a pick: here the exact command.
+        assert_eq!(card.default_scope, 0);
+        let family = permission_card(
+            "Bash",
+            &json!({"command": "cargo test -p x"}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(family.default_scope, 1);
+        assert_eq!(family.scopes[1].pattern, "cargo test *");
+    }
+
+    #[test]
+    fn one_scope_says_itself_and_none_drops_the_row() {
+        let one = permission_card("Bash", &json!({"command": "ls -la"}), None, None, None);
+        assert_eq!(
+            rows(&one)[1],
+            ("2", "Always allow", "This exact command, in this thread")
+        );
+        let none = permission_card("Bash", &json!({"command": "rm -rf x"}), None, None, None);
+        let keys: Vec<&str> = none.answers.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["1", "3"]);
+        assert!(none.scopes.is_empty());
+    }
+
+    #[test]
+    fn an_edit_shows_its_diff_and_a_site_only_its_host() {
+        let edit = permission_card(
+            "Edit",
+            &json!({"file_path": "/w/repo/.npmrc", "old_string": "a=1", "new_string": "a=2"}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            (edit.title.as_str(), edit.target.as_str()),
+            ("Edit this file?", ".npmrc")
+        );
+        assert_eq!(edit.diff_stat, "+1 \u{2212}1");
+        let signs: Vec<&str> = edit.diff.iter().map(|l| l.sign.as_str()).collect();
+        assert_eq!(signs, ["-", "+"]);
+        assert_eq!(rows(&edit)[0].2, "Just this edit");
+        let long = permission_card(
+            "Write",
+            &json!({"file_path": "/w/a", "content": "1\n2\n3\n4\n5\n6\n7\n8\n9"}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!((long.diff.len(), long.diff_more), (8, true));
+        let site = permission_card(
+            "WebFetch",
+            &json!({"url": "https://x.com/home"}),
+            None,
+            None,
+            None,
+        );
+        assert_eq!((site.target.as_str(), site.body.as_str()), ("x.com", ""));
+        assert_eq!(
+            (
+                site.scopes[1].label.as_str(),
+                site.scopes[1].pattern.as_str()
+            ),
+            ("Any page on", "x.com")
+        );
     }
 
     #[test]

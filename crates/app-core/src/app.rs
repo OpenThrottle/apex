@@ -36,7 +36,8 @@ use crate::composer::{self, ComposerScreen};
 use crate::connection::{Connection, DaemonLifecycle};
 pub use crate::connection::{ConnectionEvent, ConnectionStatus, ConnectionView};
 use crate::conversation::{
-    self, APP_MESSAGE_TOKEN, ChatView, ConversationScreen, QuestionReply, RETRY_TOKEN,
+    self, APP_MESSAGE_TOKEN, ActivityFilter, ChatView, ConversationScreen, QuestionReply,
+    RETRY_TOKEN,
 };
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::dictation;
@@ -760,6 +761,27 @@ pub enum Intent {
         chat_id: String,
         action: chat_list::RowAction,
     },
+    /// Click a row's box (or alt- or shift-click the row) to pick it for the bulk bar.
+    PickChat {
+        chat_id: String,
+        mode: chat_list::PickMode,
+    },
+    /// The bulk bar's "Select all N".
+    PickAllChats,
+    /// Esc in the list, or the bulk bar's close: pick nothing.
+    ClearChatPicks,
+    /// A bulk bar button (`ChatListView::bulk`); Delete opens its confirmation.
+    BulkChats {
+        action: chat_list::BulkAction,
+    },
+    /// The bulk bar's Move to group menu (`ChatBulkView::group_targets`); no id takes the
+    /// picked threads out of their group.
+    BulkMoveChats {
+        group_id: Option<String>,
+    },
+    /// Delete the picked threads, after the bar's confirmation.
+    ConfirmBulkDelete,
+    CancelBulkDelete,
     /// A letter typed while the list has focus and no text field is editing: acts on the selected
     /// row. Case-insensitive; only the first character counts.
     /// Show the previous or next thread that needs you in the list's panel (`N` is the next one,
@@ -842,12 +864,14 @@ pub enum Intent {
     StopChat,
     LoadEarlierTurns,
     /// Answer a permission prompt on a running turn: `choice` allow, or deny with an optional
-    /// `message` (blank is none; ignored for allow).
+    /// `message` (blank is none; ignored for allow). With `AlwaysAllow`, `scope` is the index of
+    /// the picked `PermissionCardView::scopes` entry; none is the card's default scope.
     AnswerPermission {
         turn_id: String,
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+        scope: Option<u32>,
     },
     /// Revoke the "always allow" rule `rule_id` of the thread on screen
     /// (`AllowedRuleView::rule_id`): its next request asks again.
@@ -948,6 +972,32 @@ pub enum Intent {
     },
     SetChatEffort {
         effort: String,
+    },
+    /// The model chip opened its picker: the search is empty and the rail shows the composer's
+    /// agent.
+    OpenModelPicker,
+    CloseModelPicker,
+    /// The model picker's search text: it lists every agent's models that match.
+    SetModelPickerQuery {
+        text: String,
+    },
+    /// The model picker's rail: show this agent's models.
+    BrowseModelPickerAgent {
+        driver: String,
+    },
+    /// A model in the picker, of any agent: another agent's switches a new thread to it first.
+    PickChatModel {
+        driver: String,
+        model: String,
+    },
+    /// The effort slider's arrow keys: this many stops up, or down when negative.
+    StepChatEffort {
+        by: i32,
+    },
+    /// "Use this for new threads" in the model picker: new threads start on the agent, model
+    /// and effort on screen. Kept across launches.
+    SetUseForNewThreads {
+        on: bool,
     },
     SetChatAccess {
         access: ChatAccess,
@@ -1079,6 +1129,21 @@ pub enum Intent {
     },
     /// Open every activity group of the thread, or close them all when every one is open.
     ToggleAllActivityGroups,
+    /// Pick which steps an open activity line lists.
+    SetActivityFilter {
+        group_id: String,
+        filter: ActivityFilter,
+    },
+    /// The failure badge on a folded activity line: open it on the Failed filter, with its first
+    /// failed step open.
+    ShowActivityFailures {
+        group_id: String,
+    },
+    /// Open in Terminal on a command step: a new shell where "current" points (the thread's
+    /// worktree), with the command typed at its prompt but not run.
+    OpenCommandInTerminal {
+        command: String,
+    },
     /// Open or close a resolved question's or permission request's full card (its `id`).
     ToggleResolvedCard {
         card_id: String,
@@ -2017,6 +2082,9 @@ pub struct App {
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
     composer_focus_epoch: u64,
+    /// What each thread showed when it was left: the header's Chat / Changes switch and the split.
+    /// Kept for the app session; a thread not listed shows Chat.
+    thread_panes: std::collections::HashMap<ChatId, crate::chat_changes::ThreadPane>,
     /// Project actions and the checkouts they run in (plan 69db36ec).
     actions: Actions,
     /// The actions editor of the repository the user last changed something in.
@@ -2179,6 +2247,7 @@ impl App {
             settings_return: Vec::new(),
             composer_focus: 0,
             composer_focus_epoch: 0,
+            thread_panes: std::collections::HashMap::new(),
             actions: Actions::default(),
             actions_settings: None,
             loop_validation: None,
@@ -2340,6 +2409,7 @@ impl App {
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
         effects.extend(self.actions_sync());
+        effects.extend(self.composer_actions_sync());
         effects.extend(self.loop_validation_sync());
         effects.extend(self.repository_browser_sync());
         effects.extend(self.new_thread_sync());
@@ -3307,6 +3377,9 @@ impl App {
             conversation.restore(snapshot.clone());
         }
         conversation.set_online(self.online());
+        if let Some(pane) = chat_id.and_then(|id| self.thread_panes.get(&id)) {
+            conversation.restore_changes_pane(*pane);
+        }
         let chat = known
             .map(|item| item.chat)
             .or_else(|| conversation.chat().cloned());
@@ -4831,6 +4904,7 @@ impl App {
                         crate::chat_changes::ChangesInput::SetOpen { open: true },
                     ),
                 }));
+                self.remember_thread_pane();
                 effects
             }
             Intent::SelectChat { chat_id } => self.open_chat_focused(chat_id, false),
@@ -4899,6 +4973,32 @@ impl App {
                     .update(chat_list::Event::ActionTapped { chat_id, action }),
                 Err(_) => Vec::new(),
             },
+            Intent::PickChat { chat_id, mode } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::PickTapped { chat_id, mode }),
+                Err(_) => Vec::new(),
+            },
+            Intent::PickAllChats => self.chat_list.update(chat_list::Event::PickAll),
+            Intent::ClearChatPicks => self.chat_list.update(chat_list::Event::PicksCleared),
+            Intent::BulkChats { action } => {
+                self.chat_list.update(chat_list::Event::BulkTapped(action))
+            }
+            Intent::BulkMoveChats { group_id } => match group_id.as_deref().map(str::parse) {
+                None => self
+                    .chat_list
+                    .update(chat_list::Event::BulkMoveTapped { group_id: None }),
+                Some(Ok(id)) => self
+                    .chat_list
+                    .update(chat_list::Event::BulkMoveTapped { group_id: Some(id) }),
+                Some(Err(_)) => Vec::new(),
+            },
+            Intent::ConfirmBulkDelete => {
+                self.chat_list.update(chat_list::Event::BulkDeleteConfirmed)
+            }
+            Intent::CancelBulkDelete => {
+                self.chat_list.update(chat_list::Event::BulkDeleteCancelled)
+            }
             Intent::NeedsYouStep { direction } => {
                 self.chat_list
                     .update(chat_list::Event::NeedsYou(needs_you::Event::Step(
@@ -5058,6 +5158,7 @@ impl App {
                 request_id,
                 choice,
                 message,
+                scope,
             } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => {
                     self.conversation_intent(conversation::Event::PermissionAnswerTapped {
@@ -5065,6 +5166,7 @@ impl App {
                         request_id,
                         choice,
                         message,
+                        scope: scope.and_then(|s| usize::try_from(s).ok()),
                     })
                 }
                 Err(_) => Vec::new(),
@@ -5182,6 +5284,23 @@ impl App {
             Intent::SetChatEffort { effort } => self
                 .composer
                 .update(composer::Event::EffortSelected(effort)),
+            Intent::OpenModelPicker => self.composer.update(composer::Event::ModelPickerOpened),
+            Intent::CloseModelPicker => self.composer.update(composer::Event::ModelPickerClosed),
+            Intent::SetModelPickerQuery { text } => self
+                .composer
+                .update(composer::Event::ModelPickerQueryChanged(text)),
+            Intent::BrowseModelPickerAgent { driver } => self
+                .composer
+                .update(composer::Event::ModelPickerAgentBrowsed(driver)),
+            Intent::PickChatModel { driver, model } => self
+                .composer
+                .update(composer::Event::ModelPicked { driver, model }),
+            Intent::StepChatEffort { by } => {
+                self.composer.update(composer::Event::EffortStepped(by))
+            }
+            Intent::SetUseForNewThreads { on } => self
+                .composer
+                .update(composer::Event::UseForNewThreadsChanged(on)),
             Intent::SetChatAccess { access } => self
                 .composer
                 .update(composer::Event::AccessSelected(access)),
@@ -5255,11 +5374,19 @@ impl App {
             )),
             Intent::Changes {
                 input: crate::chat_changes::ChangesInput::SubmitComment,
-            } => self.submit_review_comment(),
-            Intent::Changes { input } => self.conversation_intent(conversation::Event::Changes {
-                chat_id: None,
-                event: crate::chat_changes::Event::Input(input),
-            }),
+            } => {
+                let effects = self.submit_review_comment();
+                self.remember_thread_pane();
+                effects
+            }
+            Intent::Changes { input } => {
+                let effects = self.conversation_intent(conversation::Event::Changes {
+                    chat_id: None,
+                    event: crate::chat_changes::Event::Input(input),
+                });
+                self.remember_thread_pane();
+                effects
+            }
             Intent::Rewind { input } => self.conversation_intent(conversation::Event::Rewind {
                 chat_id: None,
                 event: crate::rewind::Event::Input(input),
@@ -5305,6 +5432,11 @@ impl App {
                 .conversation_intent(conversation::Event::ToggleActivityStep { group_id, step_id }),
             Intent::ToggleAllActivityGroups => {
                 self.conversation_intent(conversation::Event::ToggleAllActivityGroups)
+            }
+            Intent::SetActivityFilter { group_id, filter } => self
+                .conversation_intent(conversation::Event::SetActivityFilter { group_id, filter }),
+            Intent::ShowActivityFailures { group_id } => {
+                self.conversation_intent(conversation::Event::ShowActivityFailures { group_id })
             }
             Intent::ToggleResolvedCard { card_id } => {
                 self.conversation_intent(conversation::Event::ToggleResolvedCard { card_id })
@@ -5418,6 +5550,7 @@ impl App {
             | Intent::RunActionShortcut { .. }
             | Intent::ToggleTerminalPanel
             | Intent::NewTerminal
+            | Intent::OpenCommandInTerminal { .. }
             | Intent::StepTerminal { .. }
             | Intent::CloseFocusedTerminal
             | Intent::FocusTerminal { .. }
@@ -5691,22 +5824,29 @@ impl App {
     }
 
     /// A key for the composer's open menu. Accept on a session command of the `/` menu runs it on
-    /// the conversation; anything else is the composer's.
+    /// the conversation, and on a project action runs that; anything else is the composer's.
     fn popover_key(&mut self, key: composer::MentionKey) -> Vec<Effect> {
-        if key == composer::MentionKey::Accept
-            && let Some(command) = self.composer.slash_session_command(None)
-        {
-            return self.session_command(command);
+        if key == composer::MentionKey::Accept {
+            if let Some(command) = self.composer.slash_session_command(None) {
+                return self.session_command(command);
+            }
+            if let Some(action_id) = self.composer.slash_action(None) {
+                return self.run_slash_action(action_id);
+            }
         }
         self.composer.update(composer::Event::MentionKey(key))
     }
 
-    /// `Intent::PickSlashCommand`: run a session command, or write a skill into the draft.
+    /// `Intent::PickSlashCommand`: run a session command or a project action, or write a skill
+    /// into the draft.
     fn pick_slash_command(&mut self, index: usize) -> Vec<Effect> {
-        match self.composer.slash_session_command(Some(index)) {
-            Some(command) => self.session_command(command),
-            None => self.composer.update(composer::Event::SlashPicked(index)),
+        if let Some(command) = self.composer.slash_session_command(Some(index)) {
+            return self.session_command(command);
         }
+        if let Some(action_id) = self.composer.slash_action(Some(index)) {
+            return self.run_slash_action(action_id);
+        }
+        self.composer.update(composer::Event::SlashPicked(index))
     }
 
     /// Run a session command on the conversation on screen. From the `/` menu, or sent as its
@@ -5749,7 +5889,21 @@ impl App {
             return Vec::new();
         };
         let draft = crate::chat_changes::append_to_draft(self.composer.draft(), &block);
+        // The chat comes back with the reference in the draft and the caret in the composer.
+        self.composer_focus += 1;
+        self.composer_focus_epoch = self.conversation_epoch;
         self.composer.update(composer::Event::DraftChanged(draft))
+    }
+
+    /// Keep what the thread on show shows (Chat, Changes or the split), for when it opens again.
+    fn remember_thread_pane(&mut self) {
+        let Some(conversation) = &self.conversation else {
+            return;
+        };
+        if let Some(chat_id) = conversation.chat_id() {
+            self.thread_panes
+                .insert(chat_id, conversation.changes_pane());
+        }
     }
 
     fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
@@ -6131,9 +6285,12 @@ impl App {
                 | crate::conversation::ChatPhase::RunningTool
                 | crate::conversation::ChatPhase::Writing
         );
-        // The review is the wide layout's; a narrow window keeps the panel above the composer.
+        // The split is the wide layout's: a narrow window shows the changes on their own.
         if self.width != WidthClass::Wide {
-            view.changes.review = None;
+            view.changes.can_split = false;
+            if view.changes.pane == crate::chat_changes::ThreadPane::Split {
+                view.changes.pane = crate::chat_changes::ThreadPane::Changes;
+            }
         }
         // The open review takes the drawer's side of the window; the drawer returns on close.
         if view.changes.review.is_some() {
@@ -6516,6 +6673,7 @@ impl App {
                 };
                 view.inspector_open = self.composer.inspector_open(self.inspector_width());
                 view.dock = self.dock_view(*plan_id, None);
+                crate::plan_layout::set_chat_count(&mut view.tabs, view.dock.message_count);
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
             }
@@ -7011,6 +7169,68 @@ mod tests {
             app.composer.draft(),
             "Fix this please\n\n> src/lib.rs:41\n>     start();\nWhy start here?\n"
         );
+        // The question is asked in the chat: the thread is back on it, the composer focused.
+        let ScreenView::Chat { view, .. } = app.view().screen else {
+            panic!("expected the chat screen");
+        };
+        assert_eq!(view.changes.pane, crate::chat_changes::ThreadPane::Chat);
+        assert!(view.changes.review.is_none());
+        assert_ne!(view.focus_composer, 0);
+    }
+
+    #[test]
+    fn each_thread_remembers_its_view_and_a_narrow_window_shows_a_split_as_changes() {
+        use crate::chat_changes::{ChangesInput, ThreadPane};
+        use ot_client::domain::ChatId;
+
+        let pane = |app: &App| match app.view().screen {
+            ScreenView::Chat { view, .. } => (view.changes.pane, view.changes.can_split),
+            _ => panic!("expected the chat screen"),
+        };
+        let mut app = app();
+        let (first, second) = (ChatId::new_v7(), ChatId::new_v7());
+        let open = |app: &mut App, chat: ChatId| {
+            intent(
+                app,
+                Intent::OpenChat {
+                    chat_id: Some(chat.to_string()),
+                },
+            );
+        };
+        open(&mut app, first);
+        assert_eq!(pane(&app), (ThreadPane::Chat, true));
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: ChangesInput::SetPane {
+                    pane: ThreadPane::Split,
+                },
+            },
+        );
+        open(&mut app, second);
+        assert_eq!(
+            pane(&app).0,
+            ThreadPane::Chat,
+            "another thread starts on Chat"
+        );
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: ChangesInput::SetPane {
+                    pane: ThreadPane::Changes,
+                },
+            },
+        );
+        open(&mut app, first);
+        assert_eq!(pane(&app), (ThreadPane::Split, true));
+        open(&mut app, second);
+        assert_eq!(pane(&app).0, ThreadPane::Changes);
+
+        open(&mut app, first);
+        app.update(Event::Intent(Intent::SetWidthClass {
+            width: WidthClass::Narrow,
+        }));
+        assert_eq!(pane(&app), (ThreadPane::Changes, false));
     }
 
     #[test]

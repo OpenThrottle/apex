@@ -1,7 +1,7 @@
-//! The threads list page (ADR-24): a toolbar (title filter, Group, Sort, New thread), status tabs
-//! with counts and one row per thread under group headers. A row has a status dot, the title over
-//! its project and branch, the lead word and line in the row's tone, the last activity and the
-//! inline Reply or Approve; the menu, inline rename, groups with drag between them, the undo toast
+//! The threads list page (ADR-24): a toolbar (the filter, then Group, Sort and New group as icons
+//! with menus, then New thread), status tabs with counts and one row per thread under group
+//! headers. A row has the title over its repository and plan, the status (a dot and its label, not
+//! the command at work), the last activity and the inline Reply or Approve; the menu, inline rename, groups with drag between them, the undo toast
 //! and "Load more" stay. Every decision (what can be renamed, when undo ends, what a tab holds)
 //! comes from the `ChatListView`; this file draws it and sends intents.
 //!
@@ -15,22 +15,39 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChatDropTarget, ChatGrouping, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView,
-    GroupTargetKind, GroupTargetView, Intent, Tone, UndoView,
+    BulkAction, ChatBulkView, ChatDropTarget, ChatGrouping, ChatListView, ChatRowView,
+    ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView, Intent, PickMode, Tone,
+    UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Wide, control_tooltip, send, tone};
+use crate::common::{
+    Banner, Disclosure, Dot, Empty, Icon, Modal, Wide, control_tooltip, send, tone,
+};
 use crate::needs_you::NeedsYouPanel;
 use crate::popover_list::UnderlineTabs;
 use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
-const ICON_PLAN: &str = "M4 6h16M4 12h16M4 18h10";
+/// Group: stacked layers.
+const ICON_GROUP: &str = "M12 3 2 8l10 5 10-5zM2 13l10 5 10-5";
+/// Sort: an arrow up beside an arrow down.
+const ICON_SORT: &str = "M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4";
+/// New group: a folder with a plus.
+const ICON_NEW_GROUP: &str =
+    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6";
 pub(crate) const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 const ICON_CHEVRON: &str = "M9 18l6-6-6-6";
 const ICON_TRASH: &str = "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14";
+/// The bulk bar's icons: archive (a box with a lid), settle (a check in a circle), move (a folder
+/// with an arrow), mark read (an open envelope), close (a cross) and a row box's tick.
+const ICON_ARCHIVE: &str = "M3 4h18v4H3zM5 8v12h14V8M10 12h4";
+const ICON_SETTLE: &str = "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM8 12l3 3 5-6";
+const ICON_MOVE: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM10 13h6M13 10l3 3-3 3";
+const ICON_READ: &str = "M3 9l9-6 9 6v11H3zM3 9l9 6 9-6";
+const ICON_CLOSE: &str = "M6 6l12 12M18 6 6 18";
+const ICON_TICK: &str = "M5 12l5 5 9-10";
 
 /// What the pointer holds while a drag is under way. Ids are the view's string ids.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,13 +98,19 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
         .as_ref()
         .map(|panel| panel.title.clone())
         .unwrap_or_default();
+    let picking = view.bulk.is_some();
     rsx! {
-        div { class: "chat-list",
+        div { class: if picking { "chat-list picking" } else { "chat-list" },
             div {
                 class: "chat-list-scroll",
                 tabindex: "0",
                 onkeydown: move |event| {
                     // Text fields inside the list stop their own key events, so only list focus gets here.
+                    if event.key() == Key::Escape && picking {
+                        event.prevent_default();
+                        send(Intent::ClearChatPicks);
+                        return;
+                    }
                     let mods = event.modifiers();
                     if mods.ctrl() || mods.alt() || mods.meta() {
                         return;
@@ -99,46 +122,12 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                         send(Intent::ChatShortcut { key });
                     }
                 },
-                div { class: "plans-toolbar",
+                div { class: "plans-toolbar chat-toolbar",
                     TitleFilter {
                         initial_title: view.title_filter.clone(),
                         initial_search: view.filter.clone(),
                     }
                     div { class: "plans-toolbar-actions",
-                        ChoiceButton {
-                            label: "Group",
-                            options: view
-                                .grouping_options
-                                .iter()
-                                .map(|o| (o.label.clone(), o.selected))
-                                .collect::<Vec<_>>(),
-                            onpick: {
-                                let options = view.grouping_options.clone();
-                                move |index: usize| {
-                                    if let Some(option) = options.get(index) {
-                                        send(Intent::SetChatGrouping {
-                                            grouping: option.grouping,
-                                        });
-                                    }
-                                }
-                            },
-                        }
-                        ChoiceButton {
-                            label: "Sort",
-                            options: view
-                                .sort_options
-                                .iter()
-                                .map(|o| (o.label.clone(), o.selected))
-                                .collect::<Vec<_>>(),
-                            onpick: {
-                                let options = view.sort_options.clone();
-                                move |index: usize| {
-                                    if let Some(option) = options.get(index) {
-                                        send(Intent::SetChatSort { sort: option.sort });
-                                    }
-                                }
-                            },
-                        }
                         // The open column hides itself from its header, so the button shows only
                         // while it is folded or on a narrow window, where it opens the sheet.
                         if let Some(panel) = view.needs_you.as_ref().filter(|_| !wide || ny_collapsed()) {
@@ -157,36 +146,82 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 "{panel.badge_label}"
                             }
                         }
+                        IconChoiceButton {
+                            label: "Group",
+                            icon: ICON_GROUP,
+                            active: view.grouping_active,
+                            options: view
+                                .grouping_options
+                                .iter()
+                                .map(|o| (o.label.clone(), o.selected))
+                                .collect::<Vec<_>>(),
+                            onpick: {
+                                let options = view.grouping_options.clone();
+                                move |index: usize| {
+                                    if let Some(option) = options.get(index) {
+                                        send(Intent::SetChatGrouping {
+                                            grouping: option.grouping,
+                                        });
+                                    }
+                                }
+                            },
+                        }
+                        IconChoiceButton {
+                            label: "Sort",
+                            icon: ICON_SORT,
+                            active: view.sort_active,
+                            options: view
+                                .sort_options
+                                .iter()
+                                .map(|o| (o.label.clone(), o.selected))
+                                .collect::<Vec<_>>(),
+                            onpick: {
+                                let options = view.sort_options.clone();
+                                move |index: usize| {
+                                    if let Some(option) = options.get(index) {
+                                        send(Intent::SetChatSort { sort: option.sort });
+                                    }
+                                }
+                            },
+                        }
                         if your_groups && !archived {
                             button {
-                                class: "btn toolbar-btn",
+                                class: "btn toolbar-btn icon",
                                 disabled: !can_write,
                                 aria_label: Control::NewGroup.label(),
                                 title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewGroup)),
                                 onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
-                                "New group"
+                                Icon { d: ICON_NEW_GROUP }
                             }
                         }
+                        // In a narrow window the label goes and the pencil stays (board 1b).
                         button {
-                            class: "btn primary toolbar-btn",
+                            class: "btn primary toolbar-btn chat-new",
                             disabled: !can_write,
                             aria_label: Control::NewThread.label(),
                             title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewThread)),
                             onclick: move |_| open_chat(None),
                             Icon { d: ICON_NEW }
-                            "New thread"
+                            span { class: "chat-new-label", "New thread" }
                         }
                     }
                 }
-                div { class: "plans-tabs",
-                    UnderlineTabs {
-                        label: "Thread status",
-                        tabs,
-                        onpick: move |index: usize| {
-                            if let Some(tab) = tab_order.get(index) {
-                                send(Intent::SetChatTab { tab: *tab });
-                            }
-                        },
+                // The bulk bar lies over the tab strip, which keeps its height underneath, so
+                // picking a row never moves the list.
+                div { class: if picking { "plans-tabs chat-tabs picking" } else { "plans-tabs chat-tabs" },
+                    div { class: "chat-tabs-strip", inert: picking,
+                        UnderlineTabs {
+                            label: "Thread status",
+                            tabs,
+                            onpick: move |index: usize| {
+                                if let Some(tab) = tab_order.get(index) {
+                                    send(Intent::SetChatTab { tab: *tab });
+                                }
+                            },
+                        }
+                    }
+                    if let Some(bulk) = view.bulk.clone() {
+                        BulkBar { bulk }
                     }
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
@@ -289,6 +324,23 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
             if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
             }
+            if let Some(confirm) = view.bulk.as_ref().and_then(|bulk| bulk.confirm_delete.clone()) {
+                Modal {
+                    title: confirm.title.clone(),
+                    small: true,
+                    focus: ".btn.danger".to_owned(),
+                    onclose: move |()| send(Intent::CancelBulkDelete),
+                    footer: rsx! {
+                        button { class: "btn", onclick: move |_| send(Intent::CancelBulkDelete), "Cancel" }
+                        button {
+                            class: "btn danger",
+                            onclick: move |_| send(Intent::ConfirmBulkDelete),
+                            "{confirm.confirm_label}"
+                        }
+                    },
+                    p { "{confirm.message}" }
+                }
+            }
         }
         if let Some(panel) = needs_you {
             if wide && !ny_collapsed() {
@@ -314,6 +366,108 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The bar that takes the tab strip's place while threads are picked (board 1): the count, then
+/// Archive, Settle, Move to group, Mark read and Delete, then "Select all N" and a close. A narrow
+/// list keeps the icons and drops the labels. Everything it can do comes from `ChatBulkView`.
+#[component]
+fn BulkBar(bulk: ChatBulkView) -> Element {
+    let mut moving = use_signal(|| false);
+    let enabled = bulk.can_act;
+    let tip = |label: &str| {
+        bulk.disabled_reason
+            .clone()
+            .unwrap_or_else(|| label.to_owned())
+    };
+    rsx! {
+        div { class: "chat-bulk", role: "toolbar", aria_label: "Selected threads",
+            span { class: "chat-bulk-count", aria_live: "polite", "{bulk.label}" }
+            div { class: "chat-bulk-actions",
+                if bulk.can_archive {
+                    BulkButton { label: "Archive", icon: ICON_ARCHIVE, enabled, tip: tip("Archive"), action: BulkAction::Archive }
+                }
+                if bulk.can_settle {
+                    BulkButton { label: "Settle", icon: ICON_SETTLE, enabled, tip: tip("Settle"), action: BulkAction::Settle }
+                }
+                if bulk.can_move {
+                    div { class: "plans-sort",
+                        button {
+                            class: "btn toolbar-btn chat-bulk-btn",
+                            disabled: !enabled,
+                            aria_haspopup: "menu",
+                            aria_expanded: "{moving()}",
+                            aria_label: "Move to group",
+                            title: tip("Move to group"),
+                            onclick: move |_| moving.toggle(),
+                            Icon { d: ICON_MOVE }
+                            span { class: "chat-bulk-label", "Move to group…" }
+                        }
+                        if moving() {
+                            div { class: "menu-backdrop", onclick: move |_| moving.set(false) }
+                            div {
+                                class: "menu chat-tool-menu",
+                                role: "menu",
+                                aria_label: "Move to group",
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Escape {
+                                        event.stop_propagation();
+                                        moving.set(false);
+                                    }
+                                },
+                                for target in bulk.group_targets.iter().cloned() {
+                                    button {
+                                        key: "{target.label}",
+                                        class: if target.kind == GroupTargetKind::RemoveFromGroup { "menu-sep-above" } else { "" },
+                                        role: "menuitem",
+                                        onclick: move |_| {
+                                            moving.set(false);
+                                            send(Intent::BulkMoveChats { group_id: target.group_id.clone() });
+                                        },
+                                        span { class: "menu-label", "{target.label}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                BulkButton { label: "Mark read", icon: ICON_READ, enabled, tip: tip("Mark read"), action: BulkAction::MarkRead }
+                BulkButton { label: "Delete", icon: ICON_TRASH, enabled, tip: tip("Delete…"), action: BulkAction::Delete, danger: true }
+            }
+            if let Some(all) = &bulk.select_all_label {
+                button { class: "link chat-bulk-all", onclick: move |_| send(Intent::PickAllChats), "{all}" }
+            }
+            button {
+                class: "icon-btn chat-bulk-close",
+                aria_label: "Clear the selection",
+                title: "Clear the selection (Esc)",
+                onclick: move |_| send(Intent::ClearChatPicks),
+                Icon { d: ICON_CLOSE }
+            }
+        }
+    }
+}
+
+#[component]
+fn BulkButton(
+    label: &'static str,
+    icon: &'static str,
+    enabled: bool,
+    tip: String,
+    action: BulkAction,
+    #[props(default)] danger: bool,
+) -> Element {
+    rsx! {
+        button {
+            class: if danger { "btn toolbar-btn chat-bulk-btn danger" } else { "btn toolbar-btn chat-bulk-btn" },
+            disabled: !enabled,
+            aria_label: label,
+            title: "{tip}",
+            onclick: move |_| send(Intent::BulkChats { action }),
+            Icon { d: icon }
+            span { class: "chat-bulk-label", "{label}" }
         }
     }
 }
@@ -373,8 +527,82 @@ pub(crate) fn ChoiceButton(
     }
 }
 
+/// A toolbar icon that opens a menu of single choices (the threads list's Group and Sort): the
+/// icon alone, its name and current choice as the tooltip and accessible name, and a dot when the
+/// choice is not the default (`active`). Closes on a pick, a click outside and Escape.
+#[component]
+fn IconChoiceButton(
+    label: &'static str,
+    icon: &'static str,
+    active: bool,
+    /// Each choice's text and whether it is the chosen one.
+    options: Vec<(String, bool)>,
+    onpick: EventHandler<usize>,
+) -> Element {
+    let mut open = use_signal(|| false);
+    let current = options
+        .iter()
+        .find(|(_, selected)| *selected)
+        .map_or_else(String::new, |(text, _)| text.clone());
+    let name = if current.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}: {current}")
+    };
+    let class = if active {
+        "btn toolbar-btn icon chat-tool active"
+    } else {
+        "btn toolbar-btn icon chat-tool"
+    };
+    rsx! {
+        div { class: "plans-sort",
+            button {
+                class,
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                aria_label: "{name}",
+                title: "{name}",
+                onclick: move |_| open.toggle(),
+                Icon { d: icon }
+                if active {
+                    span { class: "chat-tool-dot", aria_hidden: "true" }
+                }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu chat-tool-menu",
+                    role: "menu",
+                    aria_label: "{label}",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            open.set(false);
+                        }
+                    },
+                    div { class: "menu-heading", "{label}" }
+                    for (index , (text , selected)) in options.iter().enumerate() {
+                        button {
+                            key: "{text}",
+                            role: "menuitemradio",
+                            aria_checked: "{selected}",
+                            onclick: move |_| {
+                                open.set(false);
+                                onpick.call(index);
+                            },
+                            span { class: "menu-label", "{text}" }
+                            if *selected {
+                                span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The filter field. By default every keystroke is `SetChatTitleFilter` (the daemon filters, so
-/// every page matches). The "Messages" toggle beside it switches the same field to a full-text
+/// every page matches). The Titles / Messages chip inside it switches the same field to a full-text
 /// search of the threads' messages (`SetChatFilter`), which shows the matches with their snippets;
 /// switching moves the text to the other filter and clears the one it leaves. `/` and Cmd+F /
 /// Ctrl+F focus the field (`shortcuts.rs`, by its id); Escape clears it, then leaves it. Its keys
@@ -398,13 +626,13 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
         }
     };
     rsx! {
-        label { class: "plans-filter",
+        div { class: "plans-filter chat-filter",
             input {
                 id: CHAT_FILTER_ID,
                 r#type: "search",
                 aria_label: if messages() { "Search thread messages" } else { "Filter threads" },
                 aria_keyshortcuts: "/",
-                placeholder: if messages() { "Search messages in threads" } else { "Filter threads by title" },
+                placeholder: if messages() { "Search messages in threads" } else { "Filter by title, or switch to messages" },
                 value: "{draft}",
                 oninput: move |event| {
                     draft.set(event.value());
@@ -423,10 +651,11 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
                 },
             }
             kbd { class: "plans-key", aria_hidden: "true", "/" }
-        }
-        button {
-            class: "btn toolbar-btn",
-            aria_pressed: "{messages()}",
+            // What the field searches, as a chip inside it: Titles, or Messages. A click switches.
+            button {
+            r#type: "button",
+            class: "chat-filter-mode",
+            aria_label: if messages() { "Search in: Messages" } else { "Search in: Titles" },
             title: if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles" },
             onclick: move |_| {
                 let text = draft.peek().clone();
@@ -437,7 +666,8 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
                 }
                 messages.set(!was);
             },
-            "Messages"
+            if messages() { "Messages" } else { "Titles" }
+        }
         }
     }
 }
@@ -821,9 +1051,12 @@ fn ChatRow(
 ) -> Element {
     let id = row.id.clone();
     let menu_open = menu.read().as_deref() == Some(row.id.as_str());
-    let mut class = String::from("chat-row");
+    let mut class = String::from("chat-row pickable");
     if row.selected {
         class.push_str(" selected");
+    }
+    if row.picked {
+        class.push_str(" picked");
     }
     if menu_open {
         class.push_str(" menu-open");
@@ -844,8 +1077,17 @@ fn ChatRow(
             ondragend: move |_| drag.set(None),
             onclick: {
                 let id = id.clone();
-                move |_| {
-                    if !renaming {
+                move |event: MouseEvent| {
+                    if renaming {
+                        return;
+                    }
+                    // Shift-click picks a range and alt-click one more row; a plain click opens.
+                    let mods = event.modifiers();
+                    if mods.shift() || mods.alt() {
+                        event.prevent_default();
+                        let mode = if mods.shift() { PickMode::Range } else { PickMode::Toggle };
+                        send(Intent::PickChat { chat_id: id.clone(), mode });
+                    } else {
                         open_chat(Some(id.clone()));
                     }
                 }
@@ -858,7 +1100,6 @@ fn ChatRow(
                 }
             },
             if renaming {
-                Dot { tone: row.tone, active: row.running }
                 div { class: "chat-row-edit",
                     NameField {
                         initial: row.title.clone(),
@@ -871,6 +1112,24 @@ fn ChatRow(
                     }
                 }
             } else {
+                button {
+                    class: "chat-row-pick",
+                    role: "checkbox",
+                    aria_checked: "{row.picked}",
+                    aria_label: "Select “{row.title}”",
+                    title: "Select (shift-click for a range)",
+                    onclick: {
+                        let id = id.clone();
+                        move |event: MouseEvent| {
+                            event.stop_propagation();
+                            let mode = if event.modifiers().shift() { PickMode::Range } else { PickMode::Toggle };
+                            send(Intent::PickChat { chat_id: id.clone(), mode });
+                        }
+                    },
+                    if row.picked {
+                        Icon { d: ICON_TICK }
+                    }
+                }
                 ChatRowCells { row: row.clone(), hide_badge }
                 div { class: "chat-row-action",
                     InlineAction { row: row.clone() }
@@ -916,21 +1175,15 @@ fn ChatRow(
     }
 }
 
-/// One thread on one row, as both lists draw it: the state dot, the title (unread, pinned), the
-/// project or branch and marks under it, the state's lead and line, and the time. The rows around
-/// it decide what else the row does: the Threads list adds rename, drag and the menu; the Project
-/// page's list only opens the thread.
+/// One thread on one row, as both lists draw it: the title (unread, pinned), the repository and
+/// plan as plain text under it with any marks, the status (a dot and its label) and the time. The
+/// row says what state the thread is in, never the command at work. The rows around it decide what
+/// else the row does: the Threads list adds rename, drag and the menu; the Project page's list
+/// only opens the thread.
 #[component]
 pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool) -> Element {
-    let note_class = tone(row.tone);
-    let meta = [row.project.as_deref(), row.branch.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-    let has_note = !row.lead.is_empty() || !row.line.is_empty();
+    let status_class = tone(row.tone);
     rsx! {
-        Dot { tone: row.tone, active: row.running }
         div { class: "chat-row-main",
             // The click bubbles to the row; this is the keyboard's way in.
             button { class: "chat-row-title",
@@ -943,8 +1196,11 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                 span { class: "chat-row-text", "{row.title}" }
             }
             span { class: "chat-row-sub",
-                if !meta.is_empty() {
-                    span { class: "chat-row-meta", "{meta}" }
+                if let Some(project) = &row.project {
+                    span { class: "chat-row-meta", "{project}" }
+                }
+                if let Some(plan) = &row.plan_title {
+                    span { class: "chat-row-plan", title: "Plan: {plan}", "{plan}" }
                 }
                 if row.scheduled {
                     span {
@@ -955,12 +1211,6 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                             Some(name) => format!("Scheduled · {name}"),
                             None => "Scheduled".to_owned(),
                         }
-                    }
-                }
-                if let Some(plan) = &row.plan_title {
-                    span { class: "sched-mark", title: "{plan}",
-                        Icon { d: ICON_PLAN }
-                        "{plan}"
                     }
                 }
                 if row.settled && row.caption.is_none() && !hide_badge {
@@ -974,15 +1224,9 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                 }
             }
         }
-        span { class: "chat-row-note {note_class}",
-            if has_note {
-                if !row.lead.is_empty() {
-                    span { class: "chat-row-lead", "{row.lead}" }
-                }
-                if !row.line.is_empty() {
-                    span { class: "chat-row-line", " {row.line}" }
-                }
-            }
+        span { class: "chat-row-status {status_class}",
+            Dot { tone: row.tone, active: row.running }
+            span { class: "chat-row-status-label", "{row.status}" }
         }
         // Empty when the time is not known (a search hit for a thread the list has not loaded).
         span { class: "chat-row-time", "{row.last_activity}" }

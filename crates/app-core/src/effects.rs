@@ -1781,6 +1781,20 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_list::Event::Updated { chat }
             })));
         }
+        Effect::BulkChats {
+            ids,
+            action,
+            group_id,
+        } => {
+            let event = match client.chat_bulk(ids, action, group_id).await {
+                Ok(result) => chat_list::Event::BulkDone { action, result },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::BulkFailed { action, failure }
+                }
+            };
+            out.send(Event::ChatList(event));
+        }
         Effect::MarkChatUnread { chat_id } => {
             let result = client.chat_mark_unread(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
@@ -1895,11 +1909,19 @@ pub(crate) async fn perform<C: AppClient>(
             request_id,
             choice,
             message,
+            rule,
         } => {
             // On success the stored `permissionResolved` event arrives on the stream and settles
             // the prompt; only a failure needs reporting.
             if let Err(failure) = client
-                .chat_permission_respond(chat_id, turn_id, request_id.clone(), choice, message)
+                .chat_permission_respond(
+                    chat_id,
+                    turn_id,
+                    request_id.clone(),
+                    choice,
+                    message,
+                    rule,
+                )
                 .await
             {
                 out.failed(&failure);

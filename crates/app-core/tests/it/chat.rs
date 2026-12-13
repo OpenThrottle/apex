@@ -648,15 +648,20 @@ async fn the_plan_dock_creates_the_plans_chat_and_the_chats_tab_marks_it() -> an
         .await?;
     controller.intent(Intent::SendDockChat);
     let view = frames
-        .until("the reply, in the plan's new chat", |v| {
-            dock_of(v).is_some_and(|d| {
-                d.expanded
-                    && d.chat_id.is_some()
-                    && d.thread.is_some_and(|t| {
-                        t.turns.len() == 1 && t.phase == ChatPhase::Idle && !t.loading
-                    })
-            })
-        })
+        .until(
+            "the reply, in the plan's new chat, from the dock's strip",
+            |v| {
+                dock_of(v).is_some_and(|d| {
+                    !d.expanded
+                        && d.last_reply.is_some()
+                        && d.message_count == 2
+                        && d.chat_id.is_some()
+                        && d.thread.is_some_and(|t| {
+                            t.turns.len() == 1 && t.phase == ChatPhase::Idle && !t.loading
+                        })
+                })
+            },
+        )
         .await?;
     let chat_id = dock_of(&view)
         .and_then(|d| d.chat_id)

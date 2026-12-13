@@ -274,3 +274,58 @@ async fn chat_pin_true_reactivates_a_settled_chat() -> anyhow::Result<()> {
     assert!(!rig.settled_at(id).await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn chat_bulk_settles_what_it_can_and_names_what_it_could_not() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let a = rig.sent().await?.chat.id;
+    let b = rig.sent().await?.chat.id;
+    let archived = rig.sent().await?.chat.id;
+    let _: Chat = rig.call("chat.archive", json!({"id": archived})).await?;
+
+    let result: ot_api::domain::ChatBulkResult = rig
+        .call(
+            "chat.bulk",
+            json!({"ids": [a, archived, b, a], "action": "settle"}),
+        )
+        .await?;
+
+    let changed: Vec<_> = result.changed.iter().map(|c| c.id).collect();
+    assert_eq!(changed, vec![a, b], "a repeated id is handled once");
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].id, archived);
+    assert!(
+        result.failed[0].message.contains("archived"),
+        "{:?}",
+        result.failed
+    );
+    assert!(rig.settled_at(a).await? && rig.settled_at(b).await?);
+    assert!(!rig.settled_at(archived).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_bulk_marks_read_and_moves_to_a_group() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let a = rig.sent().await?.chat.id;
+    let b = rig.sent().await?.chat.id;
+    let group: ot_api::domain::ChatGroup = rig
+        .call("chat.groupCreate", json!({"name": "Batch"}))
+        .await?;
+
+    let moved: ot_api::domain::ChatBulkResult = rig
+        .call(
+            "chat.bulk",
+            json!({"ids": [a, b], "action": "setGroup", "groupId": group.id}),
+        )
+        .await?;
+    assert!(moved.failed.is_empty(), "{:?}", moved.failed);
+    assert!(moved.changed.iter().all(|c| c.group_id == Some(group.id)));
+
+    let read: ot_api::domain::ChatBulkResult = rig
+        .call("chat.bulk", json!({"ids": [a, b], "action": "markRead"}))
+        .await?;
+    assert_eq!(read.changed.len(), 2);
+    assert!(read.changed.iter().all(|c| !c.unread));
+    Ok(())
+}

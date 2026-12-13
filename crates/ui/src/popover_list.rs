@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use ot_app_core::{PopoverItem, PopoverList, PopoverRowView, UnderlineTabView, step_tab};
 
 use crate::commander::Highlighted;
-use crate::common::tone;
+use crate::common::{Icon, tone};
 use crate::picker::PickerShell;
 
 /// Scrolls the highlighted row into view once the new highlight is painted.
@@ -124,18 +124,22 @@ fn PopoverRow(row: PopoverRowView, on_select: EventHandler<String>) -> Element {
 }
 
 /// A row of underline tabs, each with an optional count. Left and Right move to the neighbouring
-/// tab (wrapping) and pick it; only the selected tab is in the Tab order.
+/// tab (wrapping) and pick it; only the selected tab is in the Tab order. With `icons` (one SVG
+/// path per tab), each tab leads with its icon, and in a narrow column only the selected tab keeps
+/// its label: the others say theirs in a tooltip (`.utabs.iconic` in the stylesheet).
 #[component]
 pub(crate) fn UnderlineTabs(
     label: String,
     tabs: Vec<UnderlineTabView>,
     onpick: EventHandler<usize>,
+    #[props(default)] icons: Vec<&'static str>,
 ) -> Element {
     let len = tabs.len();
     let current = tabs.iter().position(|t| t.selected).unwrap_or(0);
+    let iconic = !icons.is_empty();
     rsx! {
         div {
-            class: "utabs",
+            class: if iconic { "utabs iconic" } else { "utabs" },
             role: "tablist",
             aria_label: "{label}",
             onkeydown: move |event| {
@@ -161,12 +165,20 @@ pub(crate) fn UnderlineTabs(
                     role: "tab",
                     aria_selected: "{tab.selected}",
                     aria_label: tab.accessible_label(),
+                    title: if iconic { tab.accessible_label() } else { String::new() },
                     tabindex: if tab.selected { "0" } else { "-1" },
                     onclick: move |_| onpick.call(index),
+                    if let Some(d) = icons.get(index).copied() {
+                        Icon { d }
+                    }
                     if let Some(dot) = tab.dot {
                         span { class: "utab-dot {tone(dot)}", aria_hidden: "true" }
                     }
-                    "{tab.label}"
+                    if iconic {
+                        span { class: "utab-label", "{tab.label}" }
+                    } else {
+                        "{tab.label}"
+                    }
                     if let Some(count) = tab.count_label.clone() {
                         span { class: "utab-count", aria_hidden: "true", "{count}" }
                     }

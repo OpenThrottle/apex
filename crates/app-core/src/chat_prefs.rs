@@ -50,6 +50,24 @@ impl DriverPrefs {
     }
 }
 
+/// A model used lately, for the model picker's "Recent" group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentModel {
+    pub driver: String,
+    pub model: String,
+}
+
+/// What a new thread starts on: "Use this for new threads" in the model picker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub driver: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The most models the "Recent" list keeps, across every driver.
+pub const RECENT_MODELS: usize = 8;
+
 /// Every driver's last choices.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatPrefs {
@@ -82,6 +100,13 @@ pub struct ChatPrefs {
     /// The same for a narrow window, where the expanded dock is a sheet.
     #[serde(default)]
     pub dock_narrow: Option<bool>,
+    /// The models picked lately, newest first, at most [`RECENT_MODELS`].
+    #[serde(default)]
+    pub recent_models: Vec<RecentModel>,
+    /// The agent, model and effort every new thread starts on, when the user ticked "Use this
+    /// for new threads"; it wins over `last_driver` and the driver's last choices.
+    #[serde(default)]
+    pub new_thread_default: Option<ModelChoice>,
 }
 
 impl ChatPrefs {
@@ -154,6 +179,27 @@ impl ChatPrefs {
         self.last_driver = Some(driver.to_owned());
     }
 
+    /// Put `model` of `driver` first in the recent models.
+    pub fn note_recent_model(&mut self, driver: &str, model: &str) {
+        self.version = VERSION;
+        self.recent_models
+            .retain(|r| !(r.driver == driver && r.model == model));
+        self.recent_models.insert(
+            0,
+            RecentModel {
+                driver: driver.to_owned(),
+                model: model.to_owned(),
+            },
+        );
+        self.recent_models.truncate(RECENT_MODELS);
+    }
+
+    /// Start every new thread on `choice`, or (`None`) on the last choices again.
+    pub fn set_new_thread_default(&mut self, choice: Option<ModelChoice>) {
+        self.version = VERSION;
+        self.new_thread_default = choice;
+    }
+
     /// Record `prefs`, replacing that driver's earlier ones.
     pub fn set(&mut self, prefs: DriverPrefs) {
         self.version = VERSION;
@@ -215,10 +261,20 @@ mod tests {
             ..DriverPrefs::new("other")
         });
         prefs.set_last_driver("codex");
+        prefs.note_recent_model("claude", "opus");
+        prefs.set_new_thread_default(Some(ModelChoice {
+            driver: "codex".to_owned(),
+            model: Some("gpt".to_owned()),
+            effort: Some("high".to_owned()),
+        }));
         save(&dir, &prefs)?;
         let loaded = load(&dir);
         assert_eq!(loaded, prefs);
         assert_eq!(loaded.last_driver.as_deref(), Some("codex"));
+        assert_eq!(
+            loaded.clone().for_new_session().new_thread_default,
+            prefs.new_thread_default
+        );
         let fresh = loaded.for_new_session();
         assert_eq!(
             fresh.driver("claude").map(|d| d.access),
@@ -235,6 +291,25 @@ mod tests {
         std::fs::write(dir.join(FILE), b"junk")?;
         assert_eq!(load(&dir), ChatPrefs::default());
         Ok(())
+    }
+
+    #[test]
+    fn recent_models_put_the_newest_first_without_repeats_and_keep_a_few() {
+        let mut prefs = ChatPrefs::default();
+        prefs.note_recent_model("claude", "opus");
+        prefs.note_recent_model("codex", "gpt");
+        prefs.note_recent_model("claude", "opus");
+        let ids: Vec<_> = prefs
+            .recent_models
+            .iter()
+            .map(|r| r.model.as_str())
+            .collect();
+        assert_eq!(ids, ["opus", "gpt"]);
+        for n in 0..20 {
+            prefs.note_recent_model("claude", &format!("m{n}"));
+        }
+        assert_eq!(prefs.recent_models.len(), RECENT_MODELS);
+        assert_eq!(prefs.recent_models[0].model, "m19");
     }
 
     #[test]

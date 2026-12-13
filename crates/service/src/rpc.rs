@@ -7,30 +7,31 @@ use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
     ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
-    ChatAccess, ChatAgentEvent, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
-    ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort,
-    ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
-    CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch,
-    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
-    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
+    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView,
+    ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator,
+    ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device,
+    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue,
+    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField,
+    McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
+    NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands,
+    ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
+    SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
+    SkillUsageFilter, SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
@@ -3081,6 +3082,36 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn chat_bulk(
+        &self,
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    ) -> RpcResult<ChatBulkResult> {
+        let mut seen = std::collections::HashSet::new();
+        let mut result = ChatBulkResult::default();
+        for id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            let outcome = match action {
+                ChatBulkAction::Archive => self.chat_archive(id, None).await,
+                ChatBulkAction::Settle => self.chat_settle(id).await,
+                ChatBulkAction::SetGroup => self.chat_set_group(id, group_id).await,
+                ChatBulkAction::MarkRead => self.chat_mark_read(id).await,
+                ChatBulkAction::Delete => self.chat_delete(id).await,
+            };
+            match outcome {
+                Ok(chat) => result.changed.push(chat),
+                Err(error) => result.failed.push(ChatBulkFailure {
+                    id,
+                    message: error.message().to_owned(),
+                }),
+            }
+        }
+        Ok(result)
+    }
+
     async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat> {
         self.store.unsettle_chat(id).await.map_err(store_error)
     }
@@ -3663,6 +3694,7 @@ impl OtApiServer for Service {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+        rule: Option<RuleSpec>,
     ) -> RpcResult<()> {
         self.require_chat(chat_id).await?;
         let turn = self
@@ -3681,17 +3713,28 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?
                 .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
-            let spec = (!request.is_question())
-                .then(|| {
-                    RuleSpec::for_request(
-                        &request.tool,
-                        &request.input,
-                        request.blocked_path.as_deref(),
-                    )
-                })
-                .flatten();
-            let Some(spec) = spec else {
+            // The picked scope counts only when it is one this request offers.
+            let scopes = if request.is_question() {
+                Vec::new()
+            } else {
+                RuleSpec::scopes_for_request(
+                    &request.tool,
+                    &request.input,
+                    request.blocked_path.as_deref(),
+                )
+            };
+            if scopes.is_empty() {
                 return invalid("no safe rule can be formed for this request; allow it once");
+            }
+            let spec = match rule {
+                Some(picked) if scopes.contains(&picked) => picked,
+                Some(_) => return invalid("that rule is not one this request offers"),
+                None => RuleSpec::for_request(
+                    &request.tool,
+                    &request.input,
+                    request.blocked_path.as_deref(),
+                )
+                .unwrap_or_else(|| scopes[0].clone()),
             };
             Some(spec)
         } else {

@@ -25,6 +25,22 @@
 //! * **An input** ([`RuleKind::Input`]): any other tool is the tool plus its exact input.
 //!
 //! A rule's tool must equal the request's tool, so an `Edit` rule never allows a `Write`.
+//!
+//! # Scopes the user picks from
+//!
+//! The card's "Always allow" opens a choice of how much to allow ([`RuleSpec::scopes_for_request`],
+//! narrowest first), all formed from the stored request and under the same "never" gates:
+//!
+//! * **A command prefix** ([`RuleKind::Prefix`]): a simple command of a known subcommand program
+//!   with a third word that is not a flag offers its first three words, `pnpm run social:x-post`,
+//!   which matches a simple command starting with exactly those words. It is offered for a risky
+//!   subcommand too, since the user names it on the card; the two-word family still never is.
+//! * **A folder** ([`RuleKind::Folder`]): a file tool's clean path offers the folder it is in
+//!   (at least two levels deep), matching the same tool on any clean path under it.
+//! * **A site** ([`RuleKind::Site`]): a fetch of a clean `https://` URL offers its host, matching
+//!   the same tool on any `https://` URL of exactly that host.
+//!
+//! The daemon saves the picked scope only when it is one of these for the stored request.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -170,6 +186,12 @@ pub enum RuleKind {
     Target,
     /// An exact tool input.
     Input,
+    /// A simple command that starts with these words: `pnpm run social:x-post`.
+    Prefix,
+    /// Any clean path under a folder.
+    Folder,
+    /// Any `https://` URL of one host.
+    Site,
 }
 
 impl RuleKind {
@@ -181,6 +203,9 @@ impl RuleKind {
             Self::ExactCommand => "exactCommand",
             Self::Target => "target",
             Self::Input => "input",
+            Self::Prefix => "prefix",
+            Self::Folder => "folder",
+            Self::Site => "site",
         }
     }
 
@@ -192,6 +217,9 @@ impl RuleKind {
             "exactCommand" => Some(Self::ExactCommand),
             "target" => Some(Self::Target),
             "input" => Some(Self::Input),
+            "prefix" => Some(Self::Prefix),
+            "folder" => Some(Self::Folder),
+            "site" => Some(Self::Site),
             _ => None,
         }
     }
@@ -260,12 +288,10 @@ fn family_of(words: &[&str]) -> Option<String> {
     let [program, sub, ..] = words else {
         return None;
     };
-    let word = sub.starts_with(|c: char| c.is_ascii_lowercase())
-        && sub
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':');
-    (SUBCOMMAND_PROGRAMS.contains(program) && word && !RISKY_SUBCOMMANDS.contains(sub))
-        .then(|| format!("{program} {sub}"))
+    (SUBCOMMAND_PROGRAMS.contains(program)
+        && subcommand_word(sub)
+        && !RISKY_SUBCOMMANDS.contains(sub))
+    .then(|| format!("{program} {sub}"))
 }
 
 /// The path or URL a file or fetch tool names, when it names one cleanly.
@@ -289,6 +315,44 @@ fn target_of(tool: &str, input: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether `sub` reads as a subcommand word: `test`, `run`, `build:web`.
+fn subcommand_word(sub: &str) -> bool {
+    sub.starts_with(|c: char| c.is_ascii_lowercase())
+        && sub
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':')
+}
+
+/// The first three words of a simple command of a known subcommand program, when the third is
+/// not a flag: `pnpm run social:x-post`.
+fn prefix_of(words: &[&str]) -> Option<String> {
+    let [program, sub, arg, ..] = words else {
+        return None;
+    };
+    (SUBCOMMAND_PROGRAMS.contains(program) && subcommand_word(sub) && !arg.starts_with('-'))
+        .then(|| format!("{program} {sub} {arg}"))
+}
+
+/// The folder a clean absolute path is in, when it is at least two levels deep: `/w/src` for
+/// `/w/src/a.rs`, none for `/w/a.rs`.
+fn folder_of(path: &str) -> Option<String> {
+    let (folder, _) = path.rsplit_once('/')?;
+    (folder.matches('/').count() >= 2).then(|| folder.to_owned())
+}
+
+/// The host of a clean `https://` URL: `x.com` for `https://x.com/home?a=1`. None with user info,
+/// a port-only or empty host, or anything but letters, digits, `.`, `-` and a `:port`.
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let clean = !host.is_empty()
+        && host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c));
+    clean.then_some(host)
 }
 
 impl RuleSpec {
@@ -335,6 +399,51 @@ impl RuleSpec {
             .then(|| spec(RuleKind::Input, compact))
     }
 
+    /// Every rule the user may pick for this request on the card, narrowest first: the exact
+    /// command, its three-word prefix, then its family; the exact path then its folder; the exact
+    /// URL then its site; or the exact input. It always holds [`Self::for_request`] when that is
+    /// some, and is empty when no safe rule can be formed.
+    #[must_use]
+    pub fn scopes_for_request(tool: &str, input: &Value, blocked_path: Option<&str>) -> Vec<Self> {
+        let Some(default) = Self::for_request(tool, input, blocked_path) else {
+            return Vec::new();
+        };
+        let spec = |kind, value: String| Self {
+            tool: tool.to_owned(),
+            kind,
+            value,
+        };
+        let mut scopes = Vec::new();
+        if tool == "Bash" {
+            // `for_request` passed the gates, so the command is there, sandboxed and harmless.
+            let command = command_of(input).unwrap_or_default();
+            if command.chars().count() <= EXACT_COMMAND_MAX && !command.contains(['\n', '\r']) {
+                scopes.push(spec(RuleKind::ExactCommand, command.to_owned()));
+            }
+            if let Some(words) = simple_words(command) {
+                if let Some(prefix) = prefix_of(&words) {
+                    scopes.push(spec(RuleKind::Prefix, prefix));
+                }
+                if let Some(family) = family_of(&words) {
+                    scopes.push(spec(RuleKind::Command, family));
+                }
+            }
+        } else if default.kind == RuleKind::Target {
+            scopes.push(default.clone());
+            if tool == "WebFetch" {
+                if let Some(host) = host_of(&default.value) {
+                    scopes.push(spec(RuleKind::Site, host.to_owned()));
+                }
+            } else if let Some(folder) = folder_of(&default.value) {
+                scopes.push(spec(RuleKind::Folder, folder));
+            }
+        }
+        if !scopes.contains(&default) {
+            scopes.push(default);
+        }
+        scopes
+    }
+
     /// Whether a request of `tool` with `input` is covered. `blocked_path` as in
     /// [`Self::for_request`]: a call that needs a path outside the thread's folders is not.
     #[must_use]
@@ -343,7 +452,7 @@ impl RuleSpec {
             return false;
         }
         match self.kind {
-            RuleKind::Command | RuleKind::ExactCommand => {
+            RuleKind::Command | RuleKind::ExactCommand | RuleKind::Prefix => {
                 if unsandboxed(input) {
                     return false;
                 }
@@ -353,11 +462,25 @@ impl RuleSpec {
                 if self.kind == RuleKind::ExactCommand {
                     return command == self.value;
                 }
+                if self.kind == RuleKind::Prefix {
+                    return !has_destructive_word(command)
+                        && simple_words(command).is_some_and(|words| {
+                            let prefix: Vec<&str> = self.value.split(' ').collect();
+                            words.len() >= prefix.len() && words[..prefix.len()] == prefix[..]
+                        });
+                }
                 !has_destructive_word(command)
                     && simple_words(command)
                         .is_some_and(|words| family_of(&words).as_deref() == Some(&self.value))
             }
             RuleKind::Target => target_of(tool, input).as_deref() == Some(&self.value),
+            RuleKind::Folder => target_of(tool, input).is_some_and(|path| {
+                path.strip_prefix(&self.value)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }),
+            RuleKind::Site => {
+                target_of(tool, input).is_some_and(|url| host_of(&url) == Some(&self.value))
+            }
             RuleKind::Input => {
                 serde_json::from_str::<Value>(&self.value).is_ok_and(|stored| &stored == input)
             }
@@ -373,6 +496,9 @@ impl RuleSpec {
             RuleKind::ExactCommand => format!("{} (this exact command)", self.value),
             RuleKind::Target => format!("{} on {}", self.tool, self.value),
             RuleKind::Input => format!("{} with exactly {}", self.tool, self.value),
+            RuleKind::Prefix => format!("{} *", self.value),
+            RuleKind::Folder => format!("{} on any file in {}", self.tool, self.value),
+            RuleKind::Site => format!("{} on {}", self.tool, self.value),
         }
     }
 }
@@ -563,9 +689,121 @@ mod tests {
             RuleKind::ExactCommand,
             RuleKind::Target,
             RuleKind::Input,
+            RuleKind::Prefix,
+            RuleKind::Folder,
+            RuleKind::Site,
         ] {
             assert_eq!(RuleKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(RuleKind::parse("other"), None);
+    }
+
+    fn scopes(tool: &str, input: &Value) -> Vec<(RuleKind, String)> {
+        RuleSpec::scopes_for_request(tool, input, None)
+            .into_iter()
+            .map(|s| (s.kind, s.value))
+            .collect()
+    }
+
+    #[test]
+    fn a_command_offers_exact_then_prefix_then_family() {
+        assert_eq!(
+            scopes("Bash", &bash("cargo test -p ot-chat")),
+            [
+                (RuleKind::ExactCommand, "cargo test -p ot-chat".to_owned()),
+                (RuleKind::Command, "cargo test".to_owned()),
+            ]
+        );
+        assert_eq!(
+            scopes("Bash", &bash("pnpm run social:x-post --dry")),
+            [
+                (
+                    RuleKind::ExactCommand,
+                    "pnpm run social:x-post --dry".to_owned()
+                ),
+                (RuleKind::Prefix, "pnpm run social:x-post".to_owned()),
+            ]
+        );
+        // A compound line is the exact command only.
+        assert_eq!(
+            scopes("Bash", &bash("pnpm run x; echo $?")),
+            [(RuleKind::ExactCommand, "pnpm run x; echo $?".to_owned())]
+        );
+        // The gates still hold: nothing for a destructive or unsandboxed command.
+        assert!(scopes("Bash", &bash("pnpm run x && rm -rf y")).is_empty());
+        assert!(RuleSpec::scopes_for_request("Bash", &bash("cargo test"), Some("/etc")).is_empty());
+    }
+
+    #[test]
+    fn every_scope_covers_the_request_and_the_default_is_offered() {
+        for (tool, input) in [
+            ("Bash", bash("cargo test -p ot-chat")),
+            ("Bash", bash("pnpm run social:x-post")),
+            ("Bash", bash("ls -la")),
+            ("Edit", json!({ "file_path": "/w/src/a.rs" })),
+            ("WebFetch", json!({ "url": "https://x.com/home" })),
+            ("mcp__x__y", json!({ "a": 1 })),
+        ] {
+            let all = RuleSpec::scopes_for_request(tool, &input, None);
+            let default = RuleSpec::for_request(tool, &input, None).expect("a rule");
+            assert!(all.contains(&default), "{input}");
+            for scope in &all {
+                assert!(scope.matches(tool, &input, None), "{scope:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_prefix_matches_simple_commands_starting_with_its_words() {
+        let spec = RuleSpec {
+            tool: "Bash".to_owned(),
+            kind: RuleKind::Prefix,
+            value: "pnpm run social:x-post".to_owned(),
+        };
+        assert_eq!(spec.subject(), "pnpm run social:x-post *");
+        assert!(spec.matches("Bash", &bash("pnpm run social:x-post"), None));
+        assert!(spec.matches("Bash", &bash("pnpm run social:x-post --dry"), None));
+        assert!(!spec.matches("Bash", &bash("pnpm run social:x-postx"), None));
+        assert!(!spec.matches("Bash", &bash("pnpm run social:x-post; rm x"), None));
+        assert!(!spec.matches("Bash", &bash("pnpm run social:x-post && echo"), None));
+        assert!(!spec.matches("Bash", &bash("pnpm run"), None));
+    }
+
+    #[test]
+    fn a_folder_and_a_site_are_offered_and_match_inside_only() {
+        assert_eq!(
+            scopes("Edit", &json!({ "file_path": "/w/src/a.rs" })),
+            [
+                (RuleKind::Target, "/w/src/a.rs".to_owned()),
+                (RuleKind::Folder, "/w/src".to_owned()),
+            ]
+        );
+        // Too shallow a folder is not offered.
+        assert_eq!(scopes("Edit", &json!({ "file_path": "/w/a.rs" })).len(), 1);
+        let folder =
+            RuleSpec::scopes_for_request("Edit", &json!({ "file_path": "/w/src/a.rs" }), None)
+                .pop()
+                .expect("a folder");
+        assert!(folder.matches("Edit", &json!({ "file_path": "/w/src/b/c.rs" }), None));
+        assert!(!folder.matches("Edit", &json!({ "file_path": "/w/srcx/a.rs" }), None));
+        assert!(!folder.matches("Write", &json!({ "file_path": "/w/src/a.rs" }), None));
+        assert!(!folder.matches("Edit", &json!({ "file_path": "/w/src/../x" }), None));
+
+        let site =
+            RuleSpec::scopes_for_request("WebFetch", &json!({ "url": "https://x.com/a" }), None)
+                .pop()
+                .expect("a site");
+        assert_eq!(
+            (site.kind, site.subject()),
+            (RuleKind::Site, "WebFetch on x.com".to_owned())
+        );
+        assert!(site.matches("WebFetch", &json!({ "url": "https://x.com/b?c=1" }), None));
+        assert!(!site.matches(
+            "WebFetch",
+            &json!({ "url": "https://x.com.evil.io/" }),
+            None
+        ));
+        assert!(!site.matches("WebFetch", &json!({ "url": "https://evil.io/x.com" }), None));
+        assert_eq!(host_of("https://u@x.com/"), None);
     }
 }

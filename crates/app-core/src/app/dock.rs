@@ -10,7 +10,7 @@ use crate::client::ClientFailure;
 use crate::composer;
 use crate::conversation::ConversationScreen;
 use crate::detail::{self, PlanDetailScreen};
-use crate::dock::{Dock, DockView, ParkedChat, PlanChat};
+use crate::dock::{Dock, DockPlace, DockView, ParkedChat, PlanChat};
 use crate::effect::Effect;
 use crate::run_config;
 use crate::session_commands::SessionCommand;
@@ -260,22 +260,13 @@ impl App {
         }
     }
 
-    /// `Intent::SendDockChat`: send, and grow a collapsed dock into its thread.
+    /// `Intent::SendDockChat`: send to the plan's chat. A collapsed dock stays collapsed, so a send
+    /// from under a tab stays on that tab; the strip shows the reply's start as it comes.
     pub(super) fn send_dock_draft(&mut self) -> Vec<Effect> {
         if self.dock_on_screen().is_none() {
             return Vec::new();
         }
-        let mut effects = self.send_draft();
-        let went = effects.iter().any(|e| {
-            matches!(
-                e,
-                Effect::SendChat { .. } | Effect::RunSessionCommand { .. }
-            )
-        });
-        if went && !self.composer.dock_expanded(self.width) {
-            effects.extend(self.composer.set_dock_expanded(self.width, true));
-        }
-        effects
+        self.send_draft()
     }
 
     /// `Intent::ToggleChatDock`.
@@ -335,14 +326,25 @@ impl App {
                 .and_then(|tasks| tasks.iter().position(|t| t.id == task_id))
                 .map_or_else(|| "Task".to_owned(), |i| format!("Task {}", i + 1)),
         };
-        let expanded = self.composer.dock_expanded(self.width);
+        let chat_is_tab = task_id.is_none();
+        let place = DockPlace {
+            expanded: self.composer.dock_expanded(self.width),
+            chat_is_tab,
+            on_chat_tab: chat_is_tab
+                && self
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.plan_id() == plan_id)
+                    .is_some_and(|d| d.tab() == crate::PlanTab::Chat),
+        };
         let Some(dock) = self.dock.as_ref().filter(|d| d.plan_id() == plan_id) else {
-            return DockView {
+            let mut view = DockView {
                 subject_label,
                 has_subject: true,
-                expanded,
                 ..DockView::default()
             };
+            place.apply(&mut view);
+            return view;
         };
         let thread = if self.conversation_plan == Some(plan_id) {
             self.conversation_view()
@@ -350,7 +352,7 @@ impl App {
             None
         };
         let has_subject = dock.subject(ChatSubject { plan_id, task_id }).is_some();
-        dock.view(thread, subject_label, has_subject, expanded)
+        dock.view(thread, subject_label, has_subject, place)
     }
 }
 
@@ -453,6 +455,19 @@ mod tests {
             runs: Vec::new(),
         }));
         effects
+    }
+
+    /// Open `p` with one task, then that task: the screen whose dock expands in place.
+    fn open_task_screen(app: &mut App, p: &Plan) {
+        let t = task(p.id, 1, WorkStatus::Pending);
+        open_plan(app, p, std::slice::from_ref(&t));
+        intent(
+            app,
+            Intent::OpenTask {
+                plan_id: p.id.to_string(),
+                task_id: t.id.to_string(),
+            },
+        );
     }
 
     fn found(app: &mut App, plan_id: PlanId, chat: Option<&Chat>) -> Vec<Effect> {
@@ -600,7 +615,10 @@ mod tests {
             task_id: Some(t.id),
         };
         assert_eq!(subject, Some(on_task(&tasks[2])));
-        assert!(dock(&app).expanded, "sending expands the dock");
+        assert!(
+            !dock(&app).expanded,
+            "sending from the collapsed dock stays where it is"
+        );
 
         let mut created = chat("tighten this", 3, false);
         created.plan_id = Some(p.id);
@@ -702,7 +720,7 @@ mod tests {
             "off a plan screen it does nothing"
         );
         let p = plan("Spikes", WorkStatus::InProgress, 1);
-        open_plan(&mut app, &p, &[]);
+        open_task_screen(&mut app, &p);
         let effects = intent(&mut app, Intent::ToggleChatDock);
         let Some(Effect::SaveChatPrefs { prefs }) = effects.first().cloned() else {
             panic!("expected the prefs to be saved, got {effects:?}");
@@ -710,7 +728,7 @@ mod tests {
         assert!(dock(&app).expanded);
 
         let mut relaunched = online(prefs.for_new_session());
-        open_plan(&mut relaunched, &p, &[]);
+        open_task_screen(&mut relaunched, &p);
         assert!(dock(&relaunched).expanded, "wide: expanded");
         intent(
             &mut relaunched,
@@ -719,6 +737,62 @@ mod tests {
             },
         );
         assert!(!dock(&relaunched).expanded, "narrow: its own default");
+    }
+
+    #[test]
+    fn on_the_plan_screen_the_chat_is_a_tab_and_the_dock_a_strip() {
+        let mut app = online(ChatPrefs::default());
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        open_plan(&mut app, &p, &[]);
+        intent(&mut app, Intent::SetChatDockExpanded { expanded: true });
+        let view = dock(&app);
+        assert!(view.chat_is_tab && !view.on_chat_tab);
+        assert!(!view.expanded, "the Chat tab is the expanded chat");
+        assert_eq!(view.messages_label, "No messages yet");
+        assert_eq!(view.last_reply, None);
+
+        intent(
+            &mut app,
+            Intent::SetPlanTab {
+                tab: crate::PlanTab::Chat,
+            },
+        );
+        assert!(dock(&app).on_chat_tab);
+
+        // Sent from under another tab, the message lands in the plan's chat and the tab stays.
+        intent(
+            &mut app,
+            Intent::SetPlanTab {
+                tab: crate::PlanTab::Tasks,
+            },
+        );
+        found(&mut app, p.id, None);
+        let (token, chat_id, plan_id, _) = sent(&send(&mut app, "split task 2"));
+        assert_eq!((chat_id, plan_id), (None, Some(p.id)));
+        let mut created = chat("split task 2", 3, false);
+        created.plan_id = Some(p.id);
+        app.update(Event::ChatSendFinished {
+            token,
+            result: Ok(ChatSent {
+                chat: created.clone(),
+                turn: turn(created.id, 1, TurnStatus::Running, "split task 2"),
+                queued: false,
+            }),
+        });
+        let ScreenView::PlanDetail { view } = app.view().screen else {
+            panic!("left the plan screen");
+        };
+        assert_eq!(view.tab, crate::PlanTab::Tasks, "the send stays on the tab");
+        assert!(!view.dock.expanded && !view.dock.on_chat_tab);
+        assert_eq!(view.dock.chat_id, Some(created.id.to_string()));
+        assert_eq!(
+            view.dock.thread.as_ref().map(|t| t.turns.len()),
+            Some(1),
+            "the Chat tab draws the same thread"
+        );
+        assert_eq!(view.dock.messages_label, "1 message");
+        let chat_tab = view.tabs.iter().find(|t| t.label == "Chat");
+        assert_eq!(chat_tab.and_then(|t| t.count), Some(1));
     }
 
     #[test]
@@ -927,7 +1001,7 @@ mod tests {
             "off a plan screen it does nothing"
         );
         let p = plan("Spikes", WorkStatus::InProgress, 1);
-        open_plan(&mut app, &p, &[]);
+        open_task_screen(&mut app, &p);
 
         // Collapsed by default: collapsing again (a binding writing its value back) saves nothing.
         assert!(intent(&mut app, Intent::SetChatDockExpanded { expanded: false }).is_empty());

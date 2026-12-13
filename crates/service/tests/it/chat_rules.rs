@@ -189,6 +189,43 @@ async fn always_allow_refuses_a_request_no_safe_rule_covers_and_answers_nothing(
 }
 
 #[tokio::test]
+async fn always_allow_saves_the_picked_scope_and_refuses_one_not_offered() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let (chat, turn) = rig.running_chat().await?;
+    rig.ask(turn, "r1", "pnpm run social:x-post --dry").await?;
+    let pick = |rule: Value| {
+        object(json!({
+            "chatId": chat, "turnId": turn, "requestId": "r1", "decision": "alwaysAllow",
+            "rule": rule,
+        }))
+    };
+    // Wider than anything the request offers: refused, nothing answered or saved.
+    let wide = json!({ "tool": "Bash", "kind": "prefix", "value": "pnpm run" });
+    let err = rig
+        .module
+        .call::<_, ()>("chat.permission.respond", pick(wide)?)
+        .await
+        .err();
+    assert_eq!(err.and_then(code_of), Some(codes::INVALID));
+    assert_eq!(rig.waiting(turn).await?.as_deref(), Some("r1"));
+    assert!(rig.rules(chat).await?.is_empty());
+
+    // The offered prefix is what is saved, and it covers a later run of that script.
+    let prefix = json!({ "tool": "Bash", "kind": "prefix", "value": "pnpm run social:x-post" });
+    rig.module
+        .call::<_, ()>("chat.permission.respond", pick(prefix)?)
+        .await?;
+    let rules = rig.rules(chat).await?;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].subject(), "pnpm run social:x-post *");
+    rig.ask(turn, "r2", "pnpm run social:x-post").await?;
+    assert_eq!(rig.waiting(turn).await?, None);
+    rig.ask(turn, "r3", "pnpm run social:x-metrics").await?;
+    assert_eq!(rig.waiting(turn).await?.as_deref(), Some("r3"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_rule_belongs_to_its_chat_alone() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let (one, turn_one) = rig.running_chat().await?;

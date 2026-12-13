@@ -664,6 +664,39 @@ pub struct ChatCounts {
     pub archived: u32,
 }
 
+/// What `chat.bulk` does to every chat it is given: the same as the one-chat method it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatBulkAction {
+    /// `chat.archive`, without cancelling delegated chats.
+    Archive,
+    /// `chat.settle`.
+    Settle,
+    /// `chat.setGroup` with the call's `groupId` (null takes the chats out of their group).
+    SetGroup,
+    /// `chat.markRead`.
+    MarkRead,
+    /// `chat.delete` (a soft delete).
+    Delete,
+}
+
+/// A chat `chat.bulk` left unchanged, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatBulkFailure {
+    pub id: ChatId,
+    pub message: String,
+}
+
+/// What `chat.bulk` did: the chats it changed, as they are now, and those it did not, in the
+/// order they were given.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatBulkResult {
+    pub changed: Vec<Chat>,
+    pub failed: Vec<ChatBulkFailure>,
+}
+
 /// What kind of line a row's [`ChatActivity`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

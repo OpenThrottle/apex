@@ -375,6 +375,8 @@ pub struct Terminals {
     /// The close confirm on screen (plan 01a2445b).
     pending_close: Option<PendingClose>,
     first_shell: FirstShell,
+    /// What to type at the prompt of the shell being opened (Open in Terminal), once it is.
+    typing: Option<String>,
 }
 
 impl Terminals {
@@ -395,6 +397,7 @@ impl Terminals {
             banner: None,
             search: TerminalSearch::default(),
             pending_close: None,
+            typing: None,
         }
     }
 
@@ -505,7 +508,14 @@ impl Terminals {
             Event::Ran(outcome) => self.shown(outcome, "Could not run the action"),
             Event::Opened(outcome) => {
                 self.first_shell = FirstShell::No;
-                self.shown(outcome, "Could not open a terminal")
+                let opened = outcome.as_ref().ok().map(|summary| summary.id.clone());
+                let typing = self.typing.take();
+                let mut effects = self.shown(outcome, "Could not open a terminal");
+                // The command goes to the prompt without a newline: the user runs it.
+                if let (Some(id), Some(command)) = (opened, typing) {
+                    effects.extend(self.input(&id, command.into_bytes()));
+                }
+                effects
             }
             Event::Restarted { old, outcome } => {
                 let replaced = outcome.is_ok();
@@ -897,6 +907,23 @@ impl Terminals {
         self.banner = None;
         let mut effects = vec![Effect::OpenTerminal { checkout_id }];
         effects.extend(self.follow());
+        effects
+    }
+
+    /// Open a new shell in `checkout_id`'s folder, as [`Self::open_shell`], and type `command` at
+    /// its prompt once it is open, without running it.
+    pub(crate) fn open_shell_typing(
+        &mut self,
+        checkout_id: Option<CheckoutId>,
+        command: String,
+    ) -> Vec<Effect> {
+        let effects = self.open_shell(checkout_id);
+        if effects
+            .iter()
+            .any(|e| matches!(e, Effect::OpenTerminal { .. }))
+        {
+            self.typing = Some(command);
+        }
         effects
     }
 

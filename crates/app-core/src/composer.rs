@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use ot_client::domain::{
     AgentStatus, Attachment, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, Repository, RepositoryId,
-    WorktreeRepository,
+    CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository,
+    RepositoryId, WorktreeRepository,
 };
 use ot_client::{
     BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry, TurnSettings,
@@ -18,7 +18,7 @@ use crate::agents::{self, DriverChoiceView};
 use crate::app::Intent;
 use crate::attachments::{self, ComposerAttachmentView, DraftAttachment, ImageInput, Upload};
 use crate::catalog::Catalog;
-use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
+use crate::chat_prefs::{ChatPrefs, DriverPrefs, ModelChoice, WidthClass};
 use crate::chat_ref::ChatRefView;
 use crate::client::ClientFailure;
 use crate::commander::HighlightRange;
@@ -30,10 +30,11 @@ use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPO
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
+use crate::model_picker::{self, ModelPickerState, ModelPickerView};
 use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::SessionCommand;
-use crate::slash_commands::{self, SlashCommandView, SlashEntry, SlashToken};
+use crate::slash_commands::{self, SlashCommandView, SlashEntry, SlashSection, SlashToken};
 
 /// The driver a new chat uses when nothing says otherwise.
 pub const DEFAULT_DRIVER: &str = "claude";
@@ -116,6 +117,25 @@ pub enum Event {
     WorktreeRepositoryMadeFirst(RepositoryId),
     ModelSelected(String),
     EffortSelected(String),
+    /// The model picker opened (from the model chip): its search is empty and its rail shows the
+    /// composer's agent.
+    ModelPickerOpened,
+    ModelPickerClosed,
+    /// The model picker's search changed: it lists every agent's models that match.
+    ModelPickerQueryChanged(String),
+    /// The rail: list this agent's models. It changes nothing until a model is picked.
+    ModelPickerAgentBrowsed(String),
+    /// A model in the picker: another agent's switches the new thread to that agent first (a
+    /// thread that has started keeps its agent).
+    ModelPicked {
+        driver: String,
+        model: String,
+    },
+    /// The effort slider's arrow keys: this many stops up (or down, negative), kept on the track.
+    EffortStepped(i32),
+    /// "Use this for new threads": start every new thread on the agent, model and effort on
+    /// screen (true), or on the last choices again (false). Saved with the preferences.
+    UseForNewThreadsChanged(bool),
     AccessSelected(ChatAccess),
     /// The Browser toggle: give the thread the browser toolset, or take it away. A new thread keeps
     /// it as composer state until its first send; an existing one saves it (`chat.setBrowser`).
@@ -291,16 +311,17 @@ pub enum ComposerStyle {
     /// Under a thread, or on the new thread page: everything.
     #[default]
     Thread,
-    /// Under a thread beside the changes review: one row.
+    /// Under a thread beside the changes review: the compact one-line form.
     ThreadRow,
     /// The expanded plan chat dock: everything.
     Dock,
-    /// The collapsed plan chat dock: one row.
+    /// The collapsed plan chat dock, under the plan's tabs: the compact one-line form.
     DockRow,
 }
 
 impl ComposerStyle {
-    /// One row: the field and Send, without the pickers, remember box, mic and attachments.
+    /// The compact form: the field on one line inside the control row (plus, model chip, access
+    /// shield, browser, dictate, send), without the attachment chips or the dictation strip.
     #[must_use]
     pub const fn is_row(self) -> bool {
         matches!(self, Self::ThreadRow | Self::DockRow)
@@ -314,6 +335,59 @@ impl ComposerStyle {
             Self::Dock | Self::DockRow => Intent::SendDockChat,
         }
     }
+}
+
+/// The model chip in the composer's control row: the model's name and the effort as bars. It
+/// opens the agent, model and effort picker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelChipView {
+    /// "Opus": the chosen model (else the agent's default), else the agent, else "Agent".
+    pub label: String,
+    /// The tooltip: "Claude Code · Opus · medium".
+    pub title: String,
+    /// The bars lit: the chosen effort's place in the agent's list, from 1; 0 with none chosen.
+    pub effort_level: u32,
+    /// The bars drawn: how many efforts the agent has; 0 draws none.
+    pub effort_steps: u32,
+    /// The agent cannot run now (`ComposerView::driver_warning`).
+    pub warn: bool,
+}
+
+/// The access shield in the composer's control row. It opens the access popover: the levels,
+/// where the thread runs and "Move to a worktree".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccessShieldView {
+    /// The chosen access level's name: "Ask first", "Full access"; "Access" before it loads.
+    pub label: String,
+    /// The tooltip: the level and what it means, then the warning when there is one.
+    pub title: String,
+    /// The shield's accessible name: the level and where the thread runs, "Access: Full access,
+    /// on the primary checkout apex · main".
+    pub accessible_name: String,
+    /// Full access on a primary checkout: the only pairing drawn in the warning tone, and the
+    /// only one whose popover shows the warning line.
+    pub risky: bool,
+    /// Where the thread runs: "apex · main", "New worktree of apex", "No folder chosen".
+    pub place: String,
+    /// What kind of place it is: "Primary checkout", "Worktree", "Clone"; none without one.
+    pub place_kind: Option<String>,
+    /// "Move to a worktree" is drawn: the thread runs on a primary checkout.
+    pub can_offer_move: bool,
+    /// The repository "Move to a worktree" starts a new worktree of
+    /// (`Intent::ToggleWorktreeRepository`, the worktree picker's own action). None while the
+    /// move cannot be made; `move_disabled_reason` says why.
+    pub move_repository_id: Option<String>,
+    pub move_disabled_reason: Option<String>,
+}
+
+/// Where a thread runs, as the access popover says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AccessPlace {
+    place: String,
+    kind: Option<&'static str>,
+    on_primary: bool,
+    move_repository: Option<RepositoryId>,
+    move_disabled_reason: Option<String>,
 }
 
 /// The composer, ready to draw.
@@ -358,6 +432,9 @@ pub struct ComposerView {
     pub send_disabled_reason: Option<String>,
     /// "Send", or "Queue" while a turn runs.
     pub send_label: String,
+    /// The send button's tooltip: "Send", or, while a send would queue, that it queues and when
+    /// the message goes.
+    pub send_hint: String,
     pub will_queue: bool,
     /// The text field's hint: it changes while a turn runs or waits on a request, so it says
     /// what a send will do.
@@ -365,6 +442,12 @@ pub struct ComposerView {
     /// The closed agent picker's label: "Claude Code · Opus · medium" (the agent, then the model
     /// and effort that are set, when there are any).
     pub agent_summary: String,
+    /// The control row's model chip.
+    pub model_chip: ModelChipView,
+    /// The popover the model chip opens.
+    pub model_picker: ModelPickerView,
+    /// The control row's access shield.
+    pub access_shield: AccessShieldView,
     pub sending: bool,
     pub error: Option<String>,
     /// The dictation control: speak into the draft.
@@ -420,10 +503,16 @@ impl ComposerView {
     /// knows a request is pending.
     pub fn mark_waiting_on_request(&mut self) {
         self.send_label = "Queue for after".to_owned();
+        self.send_hint = QUEUE_AFTER_REQUEST_HINT.to_owned();
         self.will_queue = true;
         self.placeholder = placeholder(&self.driver_name, true, true);
     }
 }
+
+/// The send button's tooltip while a turn runs: a send queues.
+const QUEUE_HINT: &str = "Queue: sends after this turn";
+/// The send button's tooltip while the agent waits on a request: a send still queues.
+const QUEUE_AFTER_REQUEST_HINT: &str = "Queue: sends after you answer and this turn ends";
 
 /// The text field's hint. While the agent waits on a request the message queues; it is not the
 /// answer.
@@ -454,6 +543,80 @@ fn agent_summary(driver_name: &str, models: &[ChoiceView], efforts: &[ChoiceView
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// The model chip: the model's name (the chosen one, else `default_model`), the agent's name
+/// without one, and the chosen effort's place among the efforts.
+fn model_chip(
+    driver_name: &str,
+    default_model: Option<&str>,
+    models: &[ChoiceView],
+    efforts: &[ChoiceView],
+    warn: bool,
+) -> ModelChipView {
+    let label = models
+        .iter()
+        .find(|m| m.selected)
+        .map(|m| m.label.as_str())
+        .or(default_model)
+        .filter(|label| !label.is_empty())
+        .or_else(|| (!driver_name.is_empty()).then_some(driver_name))
+        .unwrap_or("Agent")
+        .to_owned();
+    let level = efforts
+        .iter()
+        .position(|e| e.selected)
+        .map_or(0, |at| at + 1);
+    let summary = agent_summary(driver_name, models, efforts);
+    ModelChipView {
+        label,
+        title: if summary.is_empty() {
+            "Agent, model and effort".to_owned()
+        } else {
+            summary
+        },
+        effort_level: u32::try_from(level).unwrap_or(u32::MAX),
+        effort_steps: u32::try_from(efforts.len()).unwrap_or(u32::MAX),
+        warn,
+    }
+}
+
+/// The access shield: the chosen level, what it means, the warning that makes it risky, and
+/// where the thread runs.
+fn access_shield(
+    modes: &[AccessChoiceView],
+    warning: Option<&str>,
+    place: AccessPlace,
+) -> AccessShieldView {
+    let chosen = modes.iter().find(|mode| mode.selected);
+    let label = chosen.map_or_else(|| "Access".to_owned(), |mode| mode.label.clone());
+    let mut title = chosen.map_or_else(
+        || "Access".to_owned(),
+        |mode| format!("{}: {}", mode.label, mode.description),
+    );
+    if let Some(warning) = warning {
+        title.push('\n');
+        title.push_str(warning);
+    }
+    let accessible_name = match place.kind {
+        Some(kind) => format!(
+            "Access: {label}, on the {} {}",
+            kind.to_lowercase(),
+            place.place
+        ),
+        None => format!("Access: {label}, {}", place.place),
+    };
+    AccessShieldView {
+        label,
+        title,
+        accessible_name,
+        risky: warning.is_some(),
+        place: place.place,
+        place_kind: place.kind.map(str::to_owned),
+        can_offer_move: place.on_primary,
+        move_repository_id: place.move_repository.map(|id| id.to_string()),
+        move_disabled_reason: place.move_disabled_reason,
+    }
 }
 
 /// A repository of the worktree picker.
@@ -653,8 +816,12 @@ pub struct ComposerScreen {
     mention: PopoverSlot<FileMatch, Mention>,
     mention_token: u64,
     mention_seq: u64,
-    /// The `/` menu, anchored at the `/` that starts the caret's line; its extra is the query.
+    /// The `/` menu, anchored at the `/` that starts the caret's word; its extra is the query.
     slash: PopoverSlot<SlashEntry, String>,
+    /// The project actions of the thread's repository the `/` menu offers, and that repository;
+    /// the app sets them ([`Self::set_slash_actions`]).
+    slash_actions: Vec<SlashEntry>,
+    slash_actions_repository: Option<RepositoryId>,
     /// `skills.available` per checkouts and driver, kept until the setup is read again.
     skills: HashMap<(Vec<CheckoutId>, String), SkillsState>,
     /// The draft's images, in the order attached (plan b8f7f54e).
@@ -667,6 +834,7 @@ pub struct ComposerScreen {
     attachment_seq: u64,
     /// Why the last images attached were refused.
     attachment_error: Option<String>,
+    model_picker: ModelPickerState,
 }
 
 /// Where a caret (UTF-16) at `caret` in `old` lands in `new` after an edit: moved by the length
@@ -753,8 +921,10 @@ impl ComposerScreen {
             setup_loading: false,
             setup_error: None,
             driver: prefs
-                .last_driver
-                .clone()
+                .new_thread_default
+                .as_ref()
+                .map(|d| d.driver.clone())
+                .or_else(|| prefs.last_driver.clone())
                 .unwrap_or_else(|| DEFAULT_DRIVER.to_owned()),
             prefs,
             chat_id: None,
@@ -788,9 +958,12 @@ impl ComposerScreen {
             mention_token: 0,
             mention_seq: 0,
             slash: PopoverSlot::default(),
+            slash_actions: Vec::new(),
+            slash_actions_repository: None,
             skills: HashMap::new(),
             attachments: Vec::new(),
             stored_attachments: HashMap::new(),
+            model_picker: ModelPickerState::default(),
             new_attachments: HashMap::new(),
             attachment_seq: 0,
             attachment_error: None,
@@ -893,8 +1066,10 @@ impl ComposerScreen {
     /// The driver a new chat starts on: the one picked last, else Claude.
     fn default_driver(&self) -> String {
         self.prefs
-            .last_driver
-            .clone()
+            .new_thread_default
+            .as_ref()
+            .map(|d| d.driver.clone())
+            .or_else(|| self.prefs.last_driver.clone())
             .unwrap_or_else(|| DEFAULT_DRIVER.to_owned())
     }
 
@@ -944,6 +1119,17 @@ impl ComposerScreen {
         let prefs = prefs.unwrap_or_else(|| DriverPrefs::new(&self.driver));
         self.model = prefs.model;
         self.effort = prefs.effort;
+        // "Use this for new threads" wins over the driver's last model and effort.
+        if self.chat_id.is_none()
+            && let Some(default) = self
+                .prefs
+                .new_thread_default
+                .as_ref()
+                .filter(|d| d.driver == self.driver)
+        {
+            self.model.clone_from(&default.model);
+            self.effort.clone_from(&default.effort);
+        }
         self.access = prefs.access;
         self.targets = prefs.targets;
         self.remember = prefs.remember_access;
@@ -1372,7 +1558,53 @@ impl ComposerScreen {
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&self.skills_key()) {
             candidates.extend(skills.iter().map(SlashEntry::skill));
         }
+        candidates.extend(self.slash_actions.iter().cloned());
         candidates
+    }
+
+    /// The project actions of `repository` the `/` menu offers, in their order: the app sets them
+    /// from the thread's repository. An open menu ranks them in at once.
+    pub fn set_slash_actions(
+        &mut self,
+        repository: Option<RepositoryId>,
+        actions: Vec<SlashEntry>,
+    ) -> Vec<Effect> {
+        if self.slash_actions == actions && self.slash_actions_repository == repository {
+            return Vec::new();
+        }
+        self.slash_actions = actions;
+        self.slash_actions_repository = repository;
+        self.sync_slash()
+    }
+
+    /// The heading of the `/` menu's actions: "Actions · owner/repo", or "Actions".
+    fn slash_actions_heading(&self) -> String {
+        self.slash_actions_repository
+            .and_then(|id| self.repositories.iter().find(|r| r.id == id))
+            .map_or_else(|| "Actions".to_owned(), |r| format!("Actions · {}", r.name))
+    }
+
+    /// The project action the `/` menu's entry at `index` runs (the highlighted one for `None`),
+    /// if that entry is one: the app runs it, then [`Self::take_slash_word`].
+    #[must_use]
+    pub fn slash_action(&self, index: Option<usize>) -> Option<ProjectActionId> {
+        let open = self.slash.get()?;
+        open.entries()
+            .get(index.unwrap_or_else(|| open.highlighted()))?
+            .action
+    }
+
+    /// Take the caret's `/word` out of the draft and close the menu, keeping the rest of the
+    /// message: what picking an action leaves.
+    pub fn take_slash_word(&mut self) -> Vec<Effect> {
+        let Some(token) = self.wanted_slash() else {
+            return Vec::new();
+        };
+        let (draft, caret) = slash_commands::remove(&self.draft, &token);
+        self.slash.take();
+        let mut effects = self.update(Event::DraftChanged(draft));
+        effects.extend(self.update(Event::CaretMoved(caret)));
+        effects
     }
 
     /// Bring the `/` menu in line with the draft, caret and skills: drop it when the caret is in
@@ -1442,7 +1674,7 @@ impl ComposerScreen {
         let Some(entry) = self.slash.get().and_then(|open| open.entries().get(index)) else {
             return;
         };
-        if entry.command.is_some() {
+        if entry.command.is_some() || entry.action.is_some() {
             return;
         }
         let (draft, caret) = slash_commands::insert(&self.draft, &token, &entry.slug);
@@ -1627,6 +1859,7 @@ impl ComposerScreen {
                 }
                 self.chat_id = chat_id;
                 self.plan_id = plan_id;
+                self.model_picker = ModelPickerState::default();
                 self.error = None;
                 self.sending = None;
                 self.draft = match chat_id {
@@ -1673,14 +1906,85 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::ModelSelected(id) => {
-                let offered = self
+                let driver = self
                     .caps()
-                    .is_some_and(|c| c.models.iter().any(|m| m.id == id));
-                if offered && self.online {
+                    .filter(|c| c.models.iter().any(|m| m.id == id))
+                    .map(|c| c.id.clone());
+                if let Some(driver) = driver
+                    && self.online
+                {
+                    self.prefs.note_recent_model(&driver, &id);
                     self.model = Some(id);
                     return self.remember_choices();
                 }
                 Vec::new()
+            }
+            Event::ModelPickerOpened => {
+                self.model_picker = ModelPickerState {
+                    open: true,
+                    ..ModelPickerState::default()
+                };
+                Vec::new()
+            }
+            Event::ModelPickerClosed => {
+                self.model_picker = ModelPickerState::default();
+                Vec::new()
+            }
+            Event::ModelPickerQueryChanged(query) => {
+                self.model_picker.query = query;
+                Vec::new()
+            }
+            Event::ModelPickerAgentBrowsed(driver) => {
+                if self.capabilities.iter().any(|c| c.id == driver) {
+                    self.model_picker.browsing = Some(driver);
+                }
+                Vec::new()
+            }
+            Event::ModelPicked { driver, model } => {
+                let mut effects = Vec::new();
+                if self.caps().map(|c| c.id.as_str()) != Some(driver.as_str()) {
+                    effects = self.update(Event::DriverSelected(driver.clone()));
+                    if self.caps().map(|c| c.id.as_str()) != Some(driver.as_str()) {
+                        return effects;
+                    }
+                }
+                self.model_picker.browsing = Some(driver);
+                let picked = self.update(Event::ModelSelected(model));
+                if picked.is_empty() { effects } else { picked }
+            }
+            Event::EffortStepped(by) => {
+                let Some(caps) = self.caps() else {
+                    return Vec::new();
+                };
+                let from = self
+                    .effort
+                    .as_ref()
+                    .and_then(|e| caps.efforts.iter().position(|o| o == e));
+                match model_picker::stepped(from, by, caps.efforts.len())
+                    .and_then(|at| caps.efforts.get(at))
+                {
+                    Some(effort) if Some(effort) != self.effort.as_ref() => {
+                        let effort = effort.clone();
+                        self.update(Event::EffortSelected(effort))
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Event::UseForNewThreadsChanged(on) => {
+                if !self.online || self.read_only() {
+                    return Vec::new();
+                }
+                let Some(driver) = self.caps().map(|c| c.id.clone()) else {
+                    return Vec::new();
+                };
+                self.prefs.set_new_thread_default(on.then(|| ModelChoice {
+                    driver,
+                    model: self.model.clone(),
+                    effort: self.effort.clone(),
+                }));
+                vec![Effect::SaveChatPrefs {
+                    prefs: self.prefs.clone(),
+                }]
             }
             Event::EffortSelected(effort) => {
                 let offered = self.caps().is_some_and(|c| c.efforts.contains(&effort));
@@ -2204,8 +2508,59 @@ impl ComposerScreen {
         None
     }
 
+    /// Where the thread runs, for the access popover: a new chat's new worktree, else its first
+    /// folder. "Move to a worktree" is offered on a primary checkout; only a chat not started can
+    /// take it, as the worktree picker's own toggle.
+    fn access_place(&self) -> AccessPlace {
+        if self.new_worktree().is_some() {
+            return AccessPlace {
+                place: self.worktree_picker(None).summary,
+                kind: Some("Worktree"),
+                ..AccessPlace::default()
+            };
+        }
+        let Some(first) = self
+            .targets
+            .iter()
+            .find_map(|id| self.checkouts.iter().find(|c| c.id == *id))
+        else {
+            return AccessPlace {
+                place: "No folder chosen".to_owned(),
+                ..AccessPlace::default()
+            };
+        };
+        let kind = match first.kind {
+            CheckoutKind::Primary => "Primary checkout",
+            CheckoutKind::Worktree => "Worktree",
+            CheckoutKind::Clone => "Clone",
+        };
+        let on_primary = first.kind == CheckoutKind::Primary;
+        let move_disabled_reason = if !on_primary {
+            None
+        } else if self.chat_id.is_some() {
+            Some("A thread stays where it started".to_owned())
+        } else if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.sending.is_some() {
+            Some("Sending…".to_owned())
+        } else if self.worktree_unavailable(first.repository_id) {
+            Some("This repository cannot take a new worktree".to_owned())
+        } else {
+            None
+        };
+        AccessPlace {
+            place: self.target_summary(),
+            kind: Some(kind),
+            on_primary,
+            move_repository: (on_primary && move_disabled_reason.is_none())
+                .then_some(first.repository_id),
+            move_disabled_reason,
+        }
+    }
+
     fn warning(&self) -> Option<String> {
         (self.access == ChatAccess::FullAccess
+            && self.new_worktree().is_none()
             && self.targets.iter().any(|id| {
                 self.checkouts
                     .iter()
@@ -2337,6 +2692,22 @@ impl ComposerScreen {
                 self.effort.as_ref(),
             )
         });
+        let access_modes: Vec<AccessChoiceView> = caps.map_or_else(Vec::new, |c| {
+            c.access_modes
+                .iter()
+                .map(|access| {
+                    let (label, description) = access_text(*access);
+                    AccessChoiceView {
+                        access: *access,
+                        label: label.to_owned(),
+                        description: description.to_owned(),
+                        selected: *access == self.access,
+                        elevated: is_elevated(*access),
+                    }
+                })
+                .collect()
+        });
+        let warning = self.warning();
         ComposerView {
             driver_id: caps.map_or_else(|| self.driver.clone(), |c| c.id.clone()),
             drivers: agents::driver_choices(
@@ -2357,21 +2728,7 @@ impl ComposerScreen {
             draft: self.draft.clone(),
             models: models.clone(),
             efforts: efforts.clone(),
-            access_modes: caps.map_or_else(Vec::new, |c| {
-                c.access_modes
-                    .iter()
-                    .map(|access| {
-                        let (label, description) = access_text(*access);
-                        AccessChoiceView {
-                            access: *access,
-                            label: label.to_owned(),
-                            description: description.to_owned(),
-                            selected: *access == self.access,
-                            elevated: is_elevated(*access),
-                        }
-                    })
-                    .collect()
-            }),
+            access_modes: access_modes.clone(),
             browser: self.browser_view(),
             target_groups: self.target_groups(max),
             target_filter: self.target_picker.query().to_owned(),
@@ -2380,7 +2737,7 @@ impl ComposerScreen {
             target_required: caps.is_some_and(|c| c.target_required),
             remember_access: self.remember,
             can_remember_access: is_elevated(self.access),
-            warning: self.warning(),
+            warning: warning.clone(),
             ready: self.setup_loaded,
             setup_error: self.setup_error.clone(),
             can_edit: self.online,
@@ -2390,9 +2747,39 @@ impl ComposerScreen {
                 _ => None,
             },
             send_label: if busy { "Queue" } else { "Send" }.to_owned(),
+            send_hint: if busy { QUEUE_HINT } else { "Send" }.to_owned(),
             will_queue: busy,
             placeholder: placeholder(&driver_name, busy, false),
             agent_summary: agent_summary(&driver_name, &models, &efforts),
+            model_chip: model_chip(
+                &driver_name,
+                caps.and_then(|c| c.models.iter().find(|m| m.is_default))
+                    .map(|m| m.name.as_str()),
+                &models,
+                &efforts,
+                self.driver_warning().is_some(),
+            ),
+            access_shield: access_shield(&access_modes, warning.as_deref(), self.access_place()),
+            model_picker: model_picker::view(&model_picker::Inputs {
+                state: &self.model_picker,
+                capabilities: &self.capabilities,
+                agents: &self.agents,
+                caps,
+                model: self.model.as_deref(),
+                effort: self.effort.as_deref(),
+                recent: &self.prefs.recent_models,
+                new_thread_default: self.prefs.new_thread_default.as_ref(),
+                can_edit: self.online && self.setup_loaded && !self.read_only(),
+                switch_reason: if !new_chat {
+                    Some("A thread keeps its agent once it has started".to_owned())
+                } else if !self.online {
+                    Some(OFFLINE_REASON.to_owned())
+                } else if self.sending.is_some() {
+                    Some("Sending…".to_owned())
+                } else {
+                    None
+                },
+            }),
             sending: self.sending.is_some(),
             error: self.error.clone(),
             dictation: self
@@ -2402,7 +2789,24 @@ impl ComposerScreen {
                 open.entries()
                     .iter()
                     .enumerate()
-                    .map(|(at, entry)| SlashCommandView::of(entry, at == open.highlighted()))
+                    .map(|(at, entry)| {
+                        let group = entry.section.group();
+                        let first = at == 0 || open.entries()[at - 1].section.group() != group;
+                        let heading = first.then(|| {
+                            if group == SlashSection::Actions {
+                                self.slash_actions_heading()
+                            } else if open
+                                .entries()
+                                .iter()
+                                .any(|e| e.section == SlashSection::Commands)
+                            {
+                                "Commands and skills".to_owned()
+                            } else {
+                                "Skills".to_owned()
+                            }
+                        });
+                        SlashCommandView::of(entry, at == open.highlighted(), heading)
+                    })
                     .collect()
             }),
             file_mentions: self.mention_views(),
@@ -3682,11 +4086,18 @@ mod tests {
         assert!(idle.placeholder.contains('@'));
         let busy = screen.view(true);
         assert_eq!(busy.send_label, "Queue");
+        assert_eq!(idle.send_hint, "Send");
+        assert_eq!(busy.send_hint, "Queue: sends after this turn");
         assert!(busy.placeholder.contains("Queue a message"));
         // A pending request: the send still queues, for after, and no steering is offered.
         let mut waiting = busy;
         waiting.mark_waiting_on_request();
         assert_eq!(waiting.send_label, "Queue for after");
+        assert!(
+            waiting
+                .send_hint
+                .starts_with("Queue: sends after you answer")
+        );
         assert!(waiting.will_queue && waiting.can_send);
         assert!(waiting.placeholder.contains("request"));
     }
@@ -3707,6 +4118,112 @@ mod tests {
         assert_eq!(agent_summary("Claude Code", &[], &[]), "Claude Code");
         assert_eq!(agent_summary("", &models, &[]), "Opus");
         assert_eq!(agent_summary("", &[], &[]), "");
+    }
+
+    #[test]
+    fn the_model_chip_names_the_model_and_lights_a_bar_per_effort_step() {
+        let choice = |label: &str, selected: bool| ChoiceView {
+            id: label.to_lowercase(),
+            label: label.to_owned(),
+            selected,
+        };
+        let models = [choice("Opus", true), choice("Sonnet", false)];
+        let efforts = [
+            choice("low", false),
+            choice("medium", true),
+            choice("high", false),
+        ];
+        let chip = model_chip("Claude Code", None, &models, &efforts, false);
+        assert_eq!(chip.label, "Opus");
+        assert_eq!((chip.effort_level, chip.effort_steps), (2, 3));
+        assert_eq!(chip.title, "Claude Code \u{b7} Opus \u{b7} medium");
+        // No model chosen: the agent's default, else the agent, else a word.
+        let unchosen = [choice("Opus", false)];
+        assert_eq!(
+            model_chip("Claude Code", Some("Sonnet"), &unchosen, &[], false).label,
+            "Sonnet"
+        );
+        let chip = model_chip("Claude Code", None, &unchosen, &[], true);
+        assert_eq!(chip.label, "Claude Code");
+        assert_eq!((chip.effort_level, chip.effort_steps), (0, 0));
+        assert!(chip.warn);
+        assert_eq!(model_chip("", None, &[], &[], false).label, "Agent");
+    }
+
+    #[test]
+    fn the_access_shield_turns_risky_only_with_the_warning() {
+        let mode = |access, label: &str, selected| AccessChoiceView {
+            access,
+            label: label.to_owned(),
+            description: "what it does".to_owned(),
+            selected,
+            elevated: access == ChatAccess::FullAccess,
+        };
+        let modes = [
+            mode(ChatAccess::Supervised, "Ask first", false),
+            mode(ChatAccess::FullAccess, "Full access", true),
+        ];
+        let calm = access_shield(&modes, None, AccessPlace::default());
+        assert_eq!(calm.label, "Full access");
+        assert_eq!(calm.title, "Full access: what it does");
+        assert!(!calm.risky);
+        let primary = AccessPlace {
+            place: "apex · main".to_owned(),
+            kind: Some("Primary checkout"),
+            on_primary: true,
+            ..AccessPlace::default()
+        };
+        let risky = access_shield(&modes, Some(FULL_ACCESS_WARNING), primary);
+        assert!(risky.risky);
+        assert!(risky.title.ends_with(FULL_ACCESS_WARNING));
+        assert_eq!(
+            risky.accessible_name,
+            "Access: Full access, on the primary checkout apex · main"
+        );
+        assert!(risky.can_offer_move);
+        assert_eq!(
+            access_shield(&[], None, AccessPlace::default()).label,
+            "Access"
+        );
+    }
+
+    #[test]
+    fn the_shield_is_risky_only_for_full_access_on_the_primary_checkout() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let main = id_of(&checkouts, "main");
+        let repository = checkouts[1].repository_id;
+        screen.update(Event::TargetToggled(main));
+        let shield = screen.view(false).access_shield;
+        assert!(!shield.risky, "supervised on the primary is calm");
+        assert_eq!(shield.place_kind.as_deref(), Some("Primary checkout"));
+        assert_eq!(
+            shield.move_repository_id,
+            Some(repository.to_string()),
+            "a new thread on the primary can move to a worktree"
+        );
+
+        screen.update(Event::AccessSelected(ChatAccess::FullAccess));
+        let shield = screen.view(false).access_shield;
+        assert!(shield.risky);
+        assert!(shield.accessible_name.contains("Full access"));
+        assert!(shield.accessible_name.contains("primary checkout"));
+
+        // Moving to a worktree (the picker's own toggle) calms it, though the target stays.
+        screen.update(Event::WorktreeRepositoryToggled(repository));
+        let view = screen.view(false);
+        assert!(!view.access_shield.risky);
+        assert!(view.warning.is_none());
+        assert_eq!(view.access_shield.place, "New worktree of apex");
+        assert!(!view.access_shield.can_offer_move);
+
+        // Full access on a worktree is calm too.
+        screen.update(Event::WorktreeRepositoryToggled(repository));
+        screen.update(Event::TargetToggled(main));
+        screen.update(Event::TargetToggled(id_of(&checkouts, "wt-a")));
+        let shield = screen.view(false).access_shield;
+        assert!(!shield.risky);
+        assert_eq!(shield.place_kind.as_deref(), Some("Worktree"));
+        assert!(shield.move_repository_id.is_none());
     }
 
     #[test]
@@ -4683,7 +5200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_chat_offers_skills_only_at_a_line_start() {
+    fn a_new_chat_offers_skills_at_any_word_start() {
         let (mut screen, checkouts) = mentioning();
         let main = id_of(&checkouts, "main");
         let loaded = |result| Event::SkillsLoaded {
@@ -4691,8 +5208,11 @@ mod tests {
             driver: "claude".to_owned(),
             result,
         };
-        assert_eq!(screen.update(Event::DraftChanged("hi /r".to_owned())), []);
-        assert!(slash_names(&screen).is_empty());
+        assert_eq!(
+            screen.update(Event::DraftChanged("see src/r".to_owned())),
+            []
+        );
+        assert!(slash_names(&screen).is_empty(), "a path opens nothing");
         assert_eq!(
             screen.update(Event::DraftChanged("hi\n/r".to_owned())),
             [Effect::LoadSlashSkills {
@@ -4724,6 +5244,63 @@ mod tests {
         screen.update(Event::DraftChanged(String::new()));
         screen.update(Event::DraftChanged("/re".to_owned()));
         assert_eq!(slash_names(&screen), ["/recap", "/review"]);
+
+        // Mid-sentence, a skill goes in at the caret and the text around it stays.
+        screen.update(Event::DraftChanged("Now /rec and then push".to_owned()));
+        screen.update(Event::CaretMoved(8));
+        assert_eq!(slash_names(&screen), ["/recap"]);
+        assert_eq!(screen.view(false).popover_anchor, Some(4));
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        let view = screen.view(false);
+        assert_eq!(view.draft, "Now /recap and then push");
+        assert_eq!(view.draft_caret, 11);
+    }
+
+    #[test]
+    fn the_slash_menu_offers_actions_under_their_heading_and_takes_their_word_out() {
+        let (mut screen, checkouts) = mentioning();
+        let main = id_of(&checkouts, "main");
+        let repository = checkouts
+            .iter()
+            .find(|c| c.id == main)
+            .map(|c| c.repository_id);
+        let action = ProjectActionId::new_v7();
+        screen.update(Event::DraftChanged(
+            "The gate is green. Now /git".to_owned(),
+        ));
+        screen.update(Event::SkillsLoaded {
+            checkout_ids: vec![main],
+            driver: "claude".to_owned(),
+            result: Ok(vec![skill_entry("github-squash", "Squash the branch")]),
+        });
+        screen.set_slash_actions(
+            repository,
+            vec![SlashEntry::action(
+                action,
+                "Git status",
+                "git status --short",
+            )],
+        );
+        let view = screen.view(false);
+        let names: Vec<_> = view
+            .slash_commands
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["/github-squash", "/git-status"]);
+        assert_eq!(view.slash_commands[0].heading.as_deref(), Some("Skills"));
+        let heading = view.slash_commands[1].heading.clone().unwrap_or_default();
+        assert!(heading.starts_with("Actions"), "{heading}");
+        assert_eq!(view.slash_commands[1].action_id, Some(action.to_string()));
+        assert!(view.slash_commands.iter().all(|c| c.command.is_none()));
+
+        // An action is the app's to run: picking it here writes nothing.
+        assert_eq!(screen.slash_action(Some(1)), Some(action));
+        screen.update(Event::SlashPicked(1));
+        assert_eq!(screen.draft(), "The gate is green. Now /git");
+        screen.take_slash_word();
+        assert_eq!(screen.draft(), "The gate is green. Now");
+        assert!(slash_names(&screen).is_empty());
     }
 
     #[test]
@@ -5498,5 +6075,276 @@ mod tests {
             plan_id: None,
         });
         assert_eq!(states(&screen), [AttachmentState::Ready]);
+    }
+
+    fn picker_names(v: &ComposerView) -> Vec<String> {
+        v.model_picker
+            .groups
+            .iter()
+            .flat_map(|g| g.models.iter().map(|m| format!("{}/{}", m.driver, m.id)))
+            .collect()
+    }
+
+    #[test]
+    fn the_model_picker_search_finds_models_of_other_agents() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        screen.update(Event::ModelPickerOpened);
+        let v = screen.view(false);
+        assert!(v.model_picker.open);
+        assert_eq!(picker_names(&v), ["claude/sonnet", "claude/opus"]);
+        assert_eq!(v.model_picker.count_label, "2 models");
+
+        screen.update(Event::ModelPickerQueryChanged("luna".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(picker_names(&v), ["codex/gpt-6-luna"]);
+        assert_eq!(v.model_picker.groups[0].label, "Codex");
+        assert!(v.model_picker.groups[0].models[0].can_pick);
+
+        // The agent's name matches too, and a miss says so.
+        screen.update(Event::ModelPickerQueryChanged("claude opus".to_owned()));
+        assert_eq!(picker_names(&screen.view(false)), ["claude/opus"]);
+        screen.update(Event::ModelPickerQueryChanged("zzz".to_owned()));
+        let v = screen.view(false);
+        assert!(v.model_picker.groups.is_empty());
+        assert_eq!(
+            v.model_picker.empty_label.as_deref(),
+            Some("No model matches “zzz”")
+        );
+
+        // Picking another agent's model moves the new thread to it, and the chip follows.
+        screen.update(Event::ModelPickerQueryChanged("luna".to_owned()));
+        let effects = screen.update(Event::ModelPicked {
+            driver: "codex".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        });
+        assert!(matches!(effects.as_slice(), [Effect::SaveChatPrefs { .. }]));
+        let v = screen.view(false);
+        assert_eq!(v.driver_id, "codex");
+        assert_eq!(v.model_chip.label, "gpt-6-luna");
+        assert!(v.model_picker.open, "the picker stays open");
+
+        // An agent that is not set up cannot be switched to.
+        screen.update(Event::ModelPicked {
+            driver: "antigravity".to_owned(),
+            model: "gemini".to_owned(),
+        });
+        assert_eq!(screen.view(false).driver_id, "codex");
+
+        screen.update(Event::ModelPickerClosed);
+        assert!(!screen.view(false).model_picker.open);
+    }
+
+    #[test]
+    fn a_started_thread_lists_other_agents_models_but_keeps_its_agent() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let started = chat("started", 1, false);
+        screen.update(Event::Opened {
+            chat_id: Some(started.id),
+            chat: Some(started),
+            plan_id: None,
+        });
+        screen.update(Event::ModelPickerOpened);
+        screen.update(Event::ModelPickerQueryChanged("gpt".to_owned()));
+        let v = screen.view(false);
+        let row = &v.model_picker.groups[0].models[0];
+        assert!(!row.can_pick);
+        assert_eq!(
+            row.disabled_reason.as_deref(),
+            Some("A thread keeps its agent once it has started")
+        );
+        screen.update(Event::ModelPicked {
+            driver: "codex".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        });
+        assert_eq!(screen.view(false).driver_id, "claude");
+    }
+
+    #[test]
+    fn the_rail_holds_every_agent_with_the_ones_not_set_up_last() {
+        let mut screen = ComposerScreen::new(ChatPrefs::default());
+        screen.set_online(true);
+        screen.update(Event::LoadSetup);
+        let ids = [
+            "claude", "codex", "cursor", "copilot", "opencode", "goose", "pi", "gemini", "amp",
+            "qwen", "kiro", "local",
+        ];
+        let capabilities: Vec<DriverCapabilities> = ids
+            .iter()
+            .map(|id| {
+                let mut c = other_caps(id, &crate::agents::capitalized(id), "m0");
+                c.models = (0..30)
+                    .map(|n| ModelOption {
+                        id: format!("m{n}"),
+                        name: format!("Model {n}"),
+                        is_default: n == 0,
+                        context_window: None,
+                    })
+                    .collect();
+                c
+            })
+            .collect();
+        screen.update(Event::SetupLoaded {
+            capabilities,
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        // Every other agent is installed except codex, goose and amp.
+        screen.update(Event::AgentsLoaded(
+            ids.iter()
+                .map(|id| {
+                    let installed = !matches!(*id, "codex" | "goose" | "amp");
+                    crate::agents::tests::status(id, installed, LoginStatus::Authenticated)
+                })
+                .collect(),
+        ));
+        screen.update(Event::ModelPickerOpened);
+        let v = screen.view(false);
+        let rail: Vec<&str> = v
+            .model_picker
+            .agents
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(rail.len(), 12);
+        assert_eq!(&rail[9..], ["codex", "goose", "amp"]);
+        assert!(v.model_picker.agents[..9].iter().all(|a| a.set_up));
+        assert_eq!(
+            v.model_picker.not_set_up_label.as_deref(),
+            Some("3 more, not set up")
+        );
+        assert_eq!(v.model_picker.count_label, "30 models");
+
+        // Browsing another agent shows its models and changes nothing.
+        screen.update(Event::ModelPickerAgentBrowsed("qwen".to_owned()));
+        let v = screen.view(false);
+        assert!(
+            v.model_picker
+                .agents
+                .iter()
+                .any(|a| a.id == "qwen" && a.browsing)
+        );
+        assert_eq!(v.model_picker.groups[0].models[0].driver, "qwen");
+        assert_eq!(v.driver_id, "claude");
+    }
+
+    #[test]
+    fn recent_models_come_first() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        screen.update(Event::ModelSelected("sonnet".to_owned()));
+        screen.update(Event::ModelSelected("opus".to_owned()));
+        screen.update(Event::ModelPickerOpened);
+        let v = screen.view(false);
+        let groups: Vec<(&str, Vec<&str>)> = v
+            .model_picker
+            .groups
+            .iter()
+            .map(|g| {
+                (
+                    g.label.as_str(),
+                    g.models.iter().map(|m| m.id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(groups, [("Recent", vec!["opus", "sonnet"])]);
+        assert!(v.model_picker.groups[0].models[0].selected);
+    }
+
+    #[test]
+    fn the_effort_slider_has_a_stop_per_effort_and_steps_with_the_arrows() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let effort = |screen: &ComposerScreen| screen.view(false).model_picker.effort;
+        let slider = effort(&screen).expect("claude takes an effort");
+        let labels: Vec<&str> = slider.stops.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["Low", "Medium", "High"]);
+        assert_eq!(slider.selected, Some(1));
+        assert_eq!(slider.label, "Medium");
+
+        // A click on the track picks a stop by its id.
+        screen.update(Event::EffortSelected("low".to_owned()));
+        assert_eq!(effort(&screen).and_then(|s| s.selected), Some(0));
+        // The arrows step it and stop at the ends.
+        let effects = screen.update(Event::EffortStepped(1));
+        assert!(matches!(effects.as_slice(), [Effect::SaveChatPrefs { .. }]));
+        assert_eq!(effort(&screen).and_then(|s| s.selected), Some(1));
+        screen.update(Event::EffortStepped(5));
+        assert_eq!(screen.view(false).model_chip.effort_level, 3);
+        assert_eq!(
+            screen.update(Event::EffortStepped(1)),
+            [],
+            "already at the end"
+        );
+        screen.update(Event::EffortStepped(-1));
+        assert_eq!(effort(&screen).map(|s| s.label), Some("Medium".to_owned()));
+
+        // Codex takes two efforts; a driver with none hides the slider.
+        screen.update(Event::DriverSelected("codex".to_owned()));
+        assert_eq!(effort(&screen).map(|s| s.stops.len()), Some(2));
+        let mut cursor = other_caps("cursor", "Cursor", "auto");
+        cursor.efforts.clear();
+        cursor.default_effort.clear();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps(), cursor],
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        screen.update(Event::AgentsLoaded(vec![crate::agents::tests::status(
+            "cursor",
+            true,
+            LoginStatus::Authenticated,
+        )]));
+        screen.update(Event::DriverSelected("cursor".to_owned()));
+        assert_eq!(screen.view(false).driver_id, "cursor");
+        assert_eq!(effort(&screen), None);
+        assert_eq!(screen.update(Event::EffortStepped(1)), []);
+    }
+
+    #[test]
+    fn use_this_for_new_threads_survives_a_relaunch() -> anyhow::Result<()> {
+        let mut screen = three_drivers(ChatPrefs::default());
+        screen.update(Event::ModelPicked {
+            driver: "codex".to_owned(),
+            model: "gpt-6-luna".to_owned(),
+        });
+        screen.update(Event::EffortSelected("high".to_owned()));
+        assert!(!screen.view(false).model_picker.use_for_new_threads);
+        let effects = screen.update(Event::UseForNewThreadsChanged(true));
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("saved: {effects:?}");
+        };
+        assert!(screen.view(false).model_picker.use_for_new_threads);
+
+        // Later choices are remembered per driver, but a new thread starts on the default.
+        screen.update(Event::DriverSelected("claude".to_owned()));
+        let Some(Effect::SaveChatPrefs { prefs: later }) = screen
+            .update(Event::ModelSelected("sonnet".to_owned()))
+            .pop()
+        else {
+            panic!("saved");
+        };
+        assert!(!screen.view(false).model_picker.use_for_new_threads);
+        assert_eq!(later.new_thread_default, prefs.new_thread_default);
+
+        // The app writes the file, quits, and starts again from it.
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        crate::chat_prefs::save(&dir, &later)?;
+        let mut relaunched = three_drivers(crate::chat_prefs::load(&dir).for_new_session());
+        relaunched.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+            plan_id: None,
+        });
+        let v = relaunched.view(false);
+        assert_eq!(v.driver_id, "codex");
+        assert_eq!(v.model_chip.label, "gpt-6-luna");
+        assert_eq!(v.model_picker.effort.and_then(|e| e.selected), Some(1));
+        assert!(v.model_picker.use_for_new_threads);
+
+        // Unticking it goes back to the last choices.
+        let effects = relaunched.update(Event::UseForNewThreadsChanged(false));
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("saved: {effects:?}");
+        };
+        assert_eq!(prefs.new_thread_default, None);
+        Ok(())
     }
 }

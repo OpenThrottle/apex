@@ -18,13 +18,14 @@ use ot_client::domain::{
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
-    ChainId, Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject,
-    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, Loop, LoopId,
+    NewPlan, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink,
+    PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers,
+    Repository, RepositoryId, RepositoryPatch, RuleSpec, RunId, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit,
+    UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -1252,6 +1253,13 @@ pub trait AppClient: Send + Sync + 'static {
         browser: bool,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Do one thing to many chats (`chat.bulk`): the answer names those left unchanged.
+    fn chat_bulk(
+        &self,
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    ) -> impl Future<Output = Fallible<ChatBulkResult>> + Send;
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
     fn chat_fork(&self, chat_id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
@@ -1308,6 +1316,7 @@ pub trait AppClient: Send + Sync + 'static {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+        rule: Option<RuleSpec>,
     ) -> impl Future<Output = Fallible<()>> + Send;
     /// Revoke one of the thread's "always allow" rules (`chat.rules.revoke`).
     fn chat_rules_revoke(
@@ -3441,6 +3450,17 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_mark_read(self, id).await.map_err(failure)
     }
 
+    async fn chat_bulk(
+        &self,
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    ) -> Fallible<ChatBulkResult> {
+        OtApiClient::chat_bulk(self, ids, action, group_id)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_mark_unread(&self, id: ChatId) -> Fallible<Chat> {
         OtApiClient::chat_mark_unread(self, id)
             .await
@@ -3521,10 +3541,13 @@ impl AppClient for ot_client::Client {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+        rule: Option<RuleSpec>,
     ) -> Fallible<()> {
-        OtApiClient::chat_permission_respond(self, chat_id, turn_id, request_id, decision, message)
-            .await
-            .map_err(failure)
+        OtApiClient::chat_permission_respond(
+            self, chat_id, turn_id, request_id, decision, message, rule,
+        )
+        .await
+        .map_err(failure)
     }
 
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {

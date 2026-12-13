@@ -1,8 +1,9 @@
-//! The new thread page: a heading, the composer with its setup strip (Works in, Worktree, Agent,
-//! Access) under the bar, then "Start from an issue" and "Pick a thread back up". app-core decides
+//! The new thread page: a heading, the composer with its setup strip (Works in, Worktree) under
+//! the bar, then "Start from an issue" and "Pick a thread back up". app-core decides
 //! the labels, the values, which cards show and the rows (`ot_app_core::NewThreadView`); this
 //! only draws them. Each strip cell is the composer's own picker, so a send uses what the cells
-//! show; the bar leaves those pickers out on this page.
+//! show. The agent, access and browser cells app-core also lists are left out: the composer's
+//! control row holds those everywhere.
 
 use dioxus::prelude::*;
 use ot_app_core::{
@@ -10,7 +11,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Icon, send};
-use crate::composer::{AccessSelect, AgentPicker, BrowserToggle, Composer};
+use crate::composer::Composer;
 use crate::target_picker::Targets;
 use crate::worktree_picker::{WorktreePicker, WorktreePrompts};
 
@@ -118,8 +119,8 @@ fn StagedIssue(staged: StagedIssueView) -> Element {
     }
 }
 
-/// The five cells under the composer's bar. Each shows its label over the composer's own picker,
-/// whose button reads the cell's value; the order is the focus order.
+/// The where-it-runs cells under the composer's bar. Each shows its label over the composer's
+/// own picker, whose button reads the cell's value; the order is the focus order.
 #[component]
 pub(crate) fn SetupStrip(
     composer: ComposerView,
@@ -128,7 +129,7 @@ pub(crate) fn SetupStrip(
 ) -> Element {
     rsx! {
         div { class: "setup-strip", role: "group", aria_label: "Where and how the agent works",
-            for cell in cells.iter().cloned() {
+            for cell in cells.iter().filter(|cell| matches!(cell.cell, SetupCell::WorksIn | SetupCell::Worktree)).cloned() {
                 div {
                     key: "{cell.label}",
                     class: if cell.warn { "setup-cell warn" } else { "setup-cell" },
@@ -148,15 +149,9 @@ pub(crate) fn SetupStrip(
                             SetupCell::Worktree => rsx! {
                                 span { class: "setup-static", "{cell.value}" }
                             },
-                            SetupCell::Agent => rsx! {
-                                AgentPicker { composer: composer.clone(), disabled: off, summary: Some(cell.value.clone()) }
-                            },
-                            SetupCell::Access => rsx! {
-                                AccessSelect { composer: composer.clone(), disabled: off }
-                            },
-                            SetupCell::Browser => rsx! {
-                                BrowserToggle { composer: composer.clone(), disabled: disabled }
-                            },
+                            // The composer's control row holds these: the model chip, the
+                            // access shield and the browser switch.
+                            SetupCell::Agent | SetupCell::Access | SetupCell::Browser => rsx! {},
                         }
                     }
                 }

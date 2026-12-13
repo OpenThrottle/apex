@@ -1,25 +1,29 @@
-//! One conversation (ADR-24): the thread of turns, the run-phase strip with Stop, the queue
-//! strip and the composer. Which buttons work, what they say and why one is disabled all come
+//! One conversation (ADR-24): the thread of turns, the status strip with Stop and the
+//! composer, with the queued messages at its top. Which buttons work, what they say and why one is disabled all come
 //! from the `ChatView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ActivityDetailView, ActivityGroupView, ActivityKind, ActivityStepView, AppSurfaceView,
-    ArchivedBarView, ChatPhase, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
-    PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOutcome, QuestionReply,
-    QuestionView, QueuedTurnView, SessionDividerView, Tone, TurnItemView, TurnView,
+    ActionRunNoteView, PromptSegment, TurnAttachmentView, composer_editor::mention_text,
 };
-use ot_app_core::{PromptSegment, TurnAttachmentView, composer_editor::mention_text};
+use ot_app_core::{
+    ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
+    AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
+    PermissionOutcome, QuestionOutcome, SessionDividerView, StatusStripView, StripState,
+    ThreadPane, Tone, TurnItemView, TurnView,
+};
 
-use crate::changes::{ChangesPanel, Review};
+use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
+use crate::request_card::{DockedAsks, PermissionCard};
 use crate::rewind::{MessageFooter, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
+use crate::terminal::ICON_TERMINAL;
 use crate::worktree_picker::{RepositoryChips, RepositoryPickerDialog, WorktreePrompts};
 
 const ICON_STOP: &str = "M7 7h10v10H7z";
@@ -27,10 +31,9 @@ const ICON_RETRY: &str = "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5";
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_CHECK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM8 12l3 3 5-6";
 const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
+const ICON_COPY: &str = "M9 9h11v11H9zM5 15H4V4h11v1";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_FULLSCREEN: &str = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
-const ICON_ASK: &str =
-    "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
 /// A delegated agent: a person with a smaller one beside them.
 const ICON_AGENT: &str = "M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M17 11a3 3 0 1 0 0-6M22 21v-1a5 5 0 0 0-4-4.9";
 
@@ -61,9 +64,13 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             document::eval(&format!("window.open({url}, '_blank', 'noopener');"));
         }
     }));
-    // On a wide window the open changes review narrows the conversation to a column beside the
-    // file list and the diff; app-core sends the review only then.
-    let reviewing = view.changes.review.is_some();
+    // The header's switch: the chat, the changes on their own, or the changes beside the chat
+    // (app-core sends the review only while the changes show, and a split only on a wide window).
+    let pane = if view.changes.review.is_some() {
+        view.changes.pane
+    } else {
+        ThreadPane::Chat
+    };
     // A thread not started is the new thread page, not an empty conversation.
     if let Some(page) = view.new_thread.clone() {
         return rsx! {
@@ -73,7 +80,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
         };
     }
     // Only the thread draws the turns, and a long one's take milliseconds to copy: everything else
-    // gets the view with just the newest, which is all the phase strip reads.
+    // gets the view with just the newest.
     let mut view = view;
     let turns = std::mem::take(&mut view.turns);
     view.turns = turns.last().cloned().into_iter().collect();
@@ -82,25 +89,30 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
         ..view.clone()
     };
     rsx! {
-        div { class: if reviewing { "chat reviewing" } else { "chat" },
+        div { class: if pane == ThreadPane::Chat { "chat" } else { "chat reviewing" },
             if view.strip_visible {
                 ThreadStrip { view: view.clone() }
             }
             RepositoryPickerDialog { view: view.thread_repositories.clone() }
-            if reviewing {
-                div { class: "review",
-                    section { class: "review-convo", aria_label: "Conversation",
-                        Thread { view: thread }
-                        ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
+            match pane {
+                ThreadPane::Split => rsx! {
+                    div { class: "review",
+                        section { class: "review-convo", aria_label: "Conversation",
+                            Thread { view: thread }
+                            ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
+                        }
+                        ChangesScreen { view: view.changes.clone() }
                     }
-                    Review { view: view.changes.clone() }
-                }
-            } else {
-                Thread { view: thread }
-                if view.changes.visible {
-                    ChangesPanel { view: view.changes.clone() }
-                }
-                ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::Thread }
+                },
+                ThreadPane::Changes => rsx! {
+                    div { class: "review",
+                        ChangesScreen { view: view.changes.clone() }
+                    }
+                },
+                ThreadPane::Chat => rsx! {
+                    Thread { view: thread }
+                    ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::Thread }
+                },
             }
             if let Some(rewind) = &view.rewind {
                 RewindDialog { view: rewind.clone() }
@@ -109,27 +121,38 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     }
 }
 
-/// What sits under the thread: the offline note, the run phase and queue strips, the worktree
-/// prompts and the composer (one compact row beside the review).
+/// What sits under the thread: the offline note, the status strip, the worktree prompts and
+/// the composer with the queue at its top (one compact row beside the review).
 #[component]
-fn ThreadFoot(view: ChatView, online: bool, key_: String, style: ComposerStyle) -> Element {
+pub(crate) fn ThreadFoot(
+    view: ChatView,
+    online: bool,
+    key_: String,
+    style: ComposerStyle,
+) -> Element {
     rsx! {
         if !online {
             div { class: "chat-offline", "You are offline. Threads are read-only until the daemon is back." }
         }
-        // Stop is on the toolbar here; the plan dock draws its own in this strip.
-        if view.phase != ChatPhase::Idle {
-            PhaseStrip { view: view.clone(), stop: false }
-        }
-        if !view.queued.is_empty() {
-            QueueStrip { view: view.clone() }
+        // The thread's one status, always drawn: its height never changes.
+        StatusStrip { strip: view.status_strip.clone() }
+        if let Some(turn) = view.turns.last().filter(|t| t.is_running) {
+            DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
         }
         WorktreePrompts { prompts: view.worktree_prompts.clone() }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.archived {
             ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         } else {
-            Composer { key: "{key_}", composer: view.composer.clone(), online, focus: view.focus_composer, style }
+            Composer {
+                key: "{key_}",
+                composer: view.composer.clone(),
+                online,
+                focus: view.focus_composer,
+                style,
+                queued: view.queued.clone(),
+                queue_note: view.queue_note.clone(),
+            }
         }
     }
 }
@@ -292,18 +315,38 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                         }
                     }
                 }
+                for run in view.action_runs.iter().filter(|r| r.after_turn_id.is_none()) {
+                    ActionRunNote { run: run.clone() }
+                }
                 for turn in view.turns.iter().skip(held) {
                     Fragment { key: "{turn.id}",
                         if let Some(divider) = &turn.divider {
                             SessionDivider { divider: divider.clone() }
                         }
                         Turn { turn: turn.clone() }
+                        for run in view.action_runs.iter().filter(|r| r.after_turn_id.as_deref() == Some(turn.id.as_str())) {
+                            ActionRunNote { run: run.clone() }
+                        }
                     }
                 }
                 if let Some(divider) = &view.trailing_divider {
                     SessionDivider { divider: divider.clone() }
                 }
             }
+        }
+    }
+}
+
+/// A project action run from the composer's `/` menu: one quiet line in the transcript, its output
+/// in the terminal panel.
+#[component]
+fn ActionRunNote(run: ActionRunNoteView) -> Element {
+    rsx! {
+        div { class: "action-run-note", role: "note",
+            Icon { d: crate::terminal::ICON_TERMINAL }
+            span { class: "action-run-label", "{run.label}" }
+            code { class: "action-run-command", "{run.command}" }
+            span { class: "action-run-time", "{run.time_label}" }
         }
     }
 }
@@ -394,7 +437,12 @@ fn Turn(turn: TurnView) -> Element {
     if turn.is_rewind_marker {
         return rsx! { RewindMarker { turn } };
     }
-    let show_status = turn.is_running || matches!(turn.tone, Tone::Danger | Tone::Warning);
+    // A running turn's status is the strip above the composer's; the footer marks only a bad end.
+    let show_status = !turn.is_running && matches!(turn.tone, Tone::Danger | Tone::Warning);
+    let line_has_cost = turn
+        .items
+        .iter()
+        .any(|item| matches!(item, TurnItemView::Activity { group } if group.cost_label.is_some()));
     let id = turn.id.clone();
     // The surface of this turn shown full screen, if one is: its asks are drawn over it.
     let fullscreen_call = turn.items.iter().find_map(|item| match item {
@@ -451,12 +499,13 @@ fn Turn(turn: TurnView) -> Element {
                     }
                 }
             }
-            if show_status || turn.usage.is_some() || turn.billed_account.is_some() {
+            if show_status || (turn.usage.is_some() && !line_has_cost) || turn.billed_account.is_some() {
                 div { class: "turn-footer",
                     if show_status {
                         Pill { label: turn.status_label.clone(), tone: turn.tone }
                     }
-                    if let Some(usage) = &turn.usage {
+                    // The cost moved to the activity line when there is one.
+                    if let Some(usage) = turn.usage.as_ref().filter(|_| !line_has_cost) {
                         span { class: "caption", "{usage.label}" }
                     }
                     if let Some(account) = &turn.billed_account {
@@ -620,49 +669,8 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                 }
             },
         },
-        TurnItemView::PermissionPrompt {
-            request_id,
-            tool,
-            summary,
-            input,
-            in_flight,
-            can_respond,
-            card,
-            ..
-        } => rsx! {
-            PermissionCard {
-                tool,
-                summary,
-                input,
-                card,
-                in_flight,
-                can_respond,
-                deny_reason: true,
-                on_answer: move |(choice, message)| send(Intent::AnswerPermission {
-                    turn_id: turn_id.clone(),
-                    request_id: request_id.clone(),
-                    choice,
-                    message,
-                }),
-            }
-        },
-        TurnItemView::QuestionPrompt {
-            request_id,
-            questions,
-            in_flight,
-            can_respond,
-            card,
-        } => rsx! {
-            QuestionCard {
-                key: "{request_id}",
-                turn_id,
-                request_id: request_id.clone(),
-                questions,
-                card,
-                in_flight,
-                can_respond,
-            }
-        },
+        // A pending prompt docks above the composer (`DockedAsks`), never in the transcript.
+        TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. } => rsx! {},
         TurnItemView::Child {
             chat_id,
             title,
@@ -744,7 +752,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                         in_flight: false,
                         can_respond,
                         deny_reason: false,
-                        on_answer: move |(choice, _)| send(Intent::AnswerAppAsk {
+                        on_answer: move |(choice, _, _)| send(Intent::AnswerAppAsk {
                             call_id: call_id.clone(),
                             ask_id,
                             choice,
@@ -820,42 +828,71 @@ fn ResolvedCard(
     }
 }
 
-/// A run of thinking and tool calls, folded. Closed it is one quiet line (verb, elapsed, counts,
-/// and the failure note at the right) and draws no step rows; open it lists a row per step, and
-/// a clicked row shows its detail under it, one at a time (app-core closes the others).
+/// A turn's activity line (board 5): every thought and tool call of the turn, folded. Folded it
+/// is one quiet line (step count, time, counts) with a failure badge, a "needs you" note or the
+/// cost at its right, and draws no step rows. Its height never changes while the turn runs, so
+/// the text below it stays put. Open, it lists a row per step under the filter row, and a
+/// clicked row shows its output under it, one at a time (app-core closes the others).
 #[component]
 fn ActivityGroup(group: ActivityGroupView) -> Element {
     let group_id = group.id.clone();
-    let counts = group
-        .counts
-        .iter()
-        .map(|c| c.label.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let failures_id = group.id.clone();
+    let state = match group.state {
+        ActivityState::Done => "done",
+        ActivityState::Failed => "failed",
+        ActivityState::Running => "running",
+        ActivityState::Waiting => "waiting",
+    };
     rsx! {
-        div { class: "act-group", "data-open": "{group.open}",
-            button {
-                r#type: "button",
-                class: "act-head",
-                aria_expanded: "{group.open}",
-                title: "{group.summary}",
-                onclick: move |_| send(Intent::ToggleActivityGroup { group_id: group_id.clone() }),
-                if group.running {
-                    Dot { tone: Tone::Active, active: true }
+        div { class: "act-group", "data-open": "{group.open}", "data-state": state,
+            div { class: "act-line",
+                button {
+                    r#type: "button",
+                    class: "act-head",
+                    aria_expanded: "{group.open}",
+                    aria_label: "{group.summary}",
+                    title: "{group.summary}",
+                    onclick: move |_| send(Intent::ToggleActivityGroup { group_id: group_id.clone() }),
+                    span { class: "act-meta act-counts", "{group.line}" }
                 }
-                span { class: "act-verb", "{group.verb}" }
-                if let Some(elapsed) = &group.elapsed_label {
-                    span { class: "act-meta", "\u{b7} {elapsed}" }
-                }
-                if !counts.is_empty() {
-                    span { class: "act-meta act-counts", "\u{b7} {counts}" }
-                }
-                span { class: "spacer" }
                 if let Some(failure) = &group.failure {
-                    span { class: "act-failure", "{failure.note}" }
+                    button {
+                        r#type: "button",
+                        class: "act-failure {tone_class(group.tone)}",
+                        title: "{failure.note}: show the failed steps",
+                        onclick: move |_| send(Intent::ShowActivityFailures { group_id: failures_id.clone() }),
+                        Icon { d: ICON_WARN }
+                        "{failure.badge}"
+                    }
+                }
+                if let Some(waiting) = &group.waiting_label {
+                    span { class: "act-waiting", Icon { d: ICON_CLOCK } "{waiting}" }
+                }
+                if let Some(cost) = &group.cost_label {
+                    span { class: "act-meta act-cost", "{cost}" }
                 }
             }
             if group.open {
+                if !group.filters.is_empty() {
+                    div { class: "act-filters", role: "toolbar", aria_label: "Show steps",
+                        for f in group.filters.iter() {
+                            {
+                                let (id, filter) = (group.id.clone(), f.filter);
+                                rsx! {
+                                    button {
+                                        key: "{f.label}",
+                                        r#type: "button",
+                                        class: "act-filter",
+                                        aria_pressed: "{f.selected}",
+                                        onclick: move |_| send(Intent::SetActivityFilter { group_id: id.clone(), filter }),
+                                        "{f.label}"
+                                        span { class: "act-filter-count", "{f.count}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 div { class: "act-steps",
                     for step in group.steps.iter() {
                         ActivityStep { key: "{step.id}", group_id: group.id.clone(), step: step.clone() }
@@ -866,13 +903,14 @@ fn ActivityGroup(group: ActivityGroupView) -> Element {
     }
 }
 
-/// One step row of an open group, and its detail when the user opened it.
+/// One step row of an open line, and its output when the user opened it: capped in height, with
+/// the exit code, Copy command and Open in Terminal for a command.
 #[component]
 fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
     let step_id = step.id.clone();
-    let mono = step.kind != ActivityKind::Thought;
+    let thought = step.kind == ActivityKind::Thought;
     rsx! {
-        div { class: "act-step",
+        div { class: "act-step", "data-kind": if thought { "thought" } else { "tool" },
             button {
                 r#type: "button",
                 class: "act-row",
@@ -882,7 +920,7 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                     step_id: step_id.clone(),
                 }),
                 span { class: "act-kind", "{step.kind_label}" }
-                span { class: if mono { "act-target mono" } else { "act-target" }, "{step.target}" }
+                span { class: if thought { "act-target act-thought" } else { "act-target mono" }, "{step.target}" }
                 if let Some(note) = &step.result_note {
                     span { class: "act-note {tone_class(step.tone)}", "{note}" }
                 }
@@ -894,422 +932,49 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                 div { class: "act-detail",
                     match &step.detail {
                         ActivityDetailView::Thought { text } => rsx! {
-                            pre { class: "code", "{text}" }
+                            pre { class: "code act-output", "{text}" }
                         },
                         ActivityDetailView::Tool { call } => rsx! {
                             // A command's input is the target the row already shows; an edit's
                             // input is the diff excerpt.
                             if call.output.is_none() || matches!(step.kind, ActivityKind::Edit | ActivityKind::Other) {
-                                pre { class: "code", "{call.input}" }
+                                pre { class: "code act-output", "{call.input}" }
                             }
                             if let Some(output) = &call.output {
-                                pre { class: if call.is_error { "code error" } else { "code" }, "{output}" }
+                                pre { class: if call.is_error { "code act-output error" } else { "code act-output" }, "{output}" }
                             }
                         },
                     }
-                }
-            }
-        }
-    }
-}
-
-/// One question's state on its card: the picked labels and the user's own words.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Picked {
-    labels: Vec<String>,
-    other: String,
-}
-
-impl Picked {
-    /// The answer to send: the picked labels joined with ", ", then the user's own words.
-    fn answer(&self) -> String {
-        let other = self.other.trim();
-        let mut parts: Vec<&str> = self.labels.iter().map(String::as_str).collect();
-        if !other.is_empty() {
-            parts.push(other);
-        }
-        parts.join(", ")
-    }
-}
-
-/// The replies for `questions`, or `None` while one has no answer yet.
-fn replies(questions: &[QuestionView], picked: &[Picked]) -> Option<Vec<QuestionReply>> {
-    questions
-        .iter()
-        .zip(picked)
-        .map(|(question, picked)| {
-            let answer = picked.answer();
-            (!answer.is_empty()).then(|| QuestionReply {
-                question: question.question.clone(),
-                answer,
-            })
-        })
-        .collect()
-}
-
-/// A clarifying question the agent is waiting on, under any access mode. Options are chips (one
-/// pick, or several for a multi-select question), with a field for the user's own words. Like the
-/// permission card it is focusable: Enter answers once every question has an answer, and Esc
-/// skips the question (the agent is told no answer came). It shares the permission card's class,
-/// so Esc never stops the turn from here.
-#[component]
-fn QuestionCard(
-    turn_id: String,
-    request_id: String,
-    questions: Vec<QuestionView>,
-    card: QuestionCardView,
-    in_flight: bool,
-    can_respond: bool,
-) -> Element {
-    let count = questions.len();
-    let mut picked = use_signal(move || vec![Picked::default(); count]);
-    let ready = replies(&questions, &picked()).is_some();
-    let submit = {
-        let (turn_id, request_id) = (turn_id.clone(), request_id.clone());
-        move |answers: Option<Vec<QuestionReply>>| {
-            send(Intent::AnswerQuestion {
-                turn_id: turn_id.clone(),
-                request_id: request_id.clone(),
-                answers,
-            });
-        }
-    };
-    let answer_now = {
-        let (submit, questions) = (submit.clone(), questions.clone());
-        move || {
-            if let Some(answers) = replies(&questions, &picked()) {
-                submit(Some(answers));
-            }
-        }
-    };
-    let (answer_key, answer_btn) = (answer_now.clone(), answer_now);
-    let (skip_key, skip_btn) = (submit.clone(), submit);
-    let numbered = questions
-        .iter()
-        .any(|q| q.options.iter().any(|o| o.key_hint.is_some()));
-    rsx! {
-        div {
-            class: "perm-card question-card",
-            role: "group",
-            aria_label: "Question from the agent",
-            tabindex: "0",
-            onmounted: move |_| {
-                document::eval(
-                    "const el = document.activeElement;
-                     if (!el || !el.closest || !el.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) {
-                       const cards = document.querySelectorAll('.perm-card');
-                       if (cards.length) cards[cards.length - 1].focus({ preventScroll: true });
-                     }",
-                );
-            },
-            onkeydown: move |event| {
-                if !can_respond {
-                    return;
-                }
-                match event.key() {
-                    Key::Enter => {
-                        event.prevent_default();
-                        answer_key();
-                    }
-                    Key::Escape => {
-                        event.prevent_default();
-                        skip_key(None);
-                    }
-                    _ => {}
-                }
-            },
-            div { class: "perm-title",
-                Icon { d: ICON_ASK }
-                span { "{card.title}" }
-                span { class: "spacer" }
-                if !card.waiting_label.is_empty() {
-                    span { class: "caption perm-waiting", role: "timer", "{card.waiting_label}" }
-                }
-            }
-            for (index, question) in questions.iter().enumerate() {
-                div { key: "{index}", class: "question",
-                    if let Some(header) = &question.header {
-                        Pill { label: header.clone(), tone: Tone::Active }
-                    }
-                    div { class: "question-text", "{question.question}" }
-                    if !question.options.is_empty() {
-                        div {
-                            class: "chips",
-                            role: if question.multi_select { "group" } else { "radiogroup" },
-                            for (choice, option) in question.options.iter().enumerate() {
+                    if step.output_note.is_some() || step.command.is_some() {
+                        div { class: "act-detail-bar",
+                            if let Some(note) = &step.output_note {
+                                span { class: "act-meta", "{note}" }
+                            }
+                            span { class: "spacer" }
+                            if let Some(command) = step.command.clone() {
                                 {
-                                    let label = option.label.clone();
-                                    let multi = question.multi_select;
-                                    let on = picked()[index].labels.contains(&label);
+                                    let typed = command.clone();
                                     rsx! {
                                         button {
-                                            key: "{choice}",
-                                            class: if on { "chip selected" } else { "chip" },
-                                            role: if multi { "checkbox" } else { "radio" },
-                                            aria_checked: "{on}",
-                                            title: option.description.clone().unwrap_or_default(),
-                                            "data-key": option.key_hint.clone().unwrap_or_default(),
-                                            disabled: !can_respond,
-                                            onkeydown: move |event| {
-                                                if event.key() == Key::Enter {
-                                                    event.stop_propagation();
-                                                }
-                                            },
-                                            onclick: move |_| {
-                                                let mut all = picked.write();
-                                                let entry = &mut all[index];
-                                                if multi {
-                                                    if let Some(at) = entry.labels.iter().position(|l| *l == label) {
-                                                        entry.labels.remove(at);
-                                                    } else {
-                                                        entry.labels.push(label.clone());
-                                                    }
-                                                } else {
-                                                    entry.labels = vec![label.clone()];
-                                                    entry.other.clear();
-                                                }
-                                            },
-                                            if let Some(key) = &option.key_hint {
-                                                kbd { class: "key-hint", "{key}" }
-                                            }
-                                            "{option.label}"
+                                            r#type: "button",
+                                            class: "btn act-action",
+                                            onclick: move |_| crate::common::copy(&command, "Command"),
+                                            Icon { d: ICON_COPY }
+                                            "Copy command"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "btn act-action",
+                                            title: "Open a terminal in this thread's folder with the command typed, not run",
+                                            onclick: move |_| send(Intent::OpenCommandInTerminal { command: typed.clone() }),
+                                            Icon { d: ICON_TERMINAL }
+                                            "Open in Terminal"
                                         }
                                     }
                                 }
                             }
                         }
-                        for option in question.options.iter().filter(|o| o.description.is_some()) {
-                            if picked()[index].labels.contains(&option.label) {
-                                div { class: "caption perm-note",
-                                    "{option.label}: {option.description.clone().unwrap_or_default()}"
-                                }
-                            }
-                        }
                     }
-                    {
-                        let multi = question.multi_select;
-                        rsx! {
-                            input {
-                                class: "field question-other",
-                                r#type: "text",
-                                placeholder: if question.options.is_empty() { "Your answer" } else { "Or answer in your own words" },
-                                aria_label: "Answer to: {question.question}",
-                                disabled: !can_respond,
-                                value: "{picked()[index].other}",
-                                oninput: move |event| {
-                                    let mut all = picked.write();
-                                    let entry = &mut all[index];
-                                    entry.other = event.value();
-                                    // One pick: your own words replace it.
-                                    if !multi && !entry.other.trim().is_empty() {
-                                        entry.labels.clear();
-                                    }
-                                },
-                            }
-                        }
-                    }
-                }
-            }
-            div { class: "perm-actions",
-                if numbered {
-                    span { class: "caption perm-keys", "{card.key_hint}" }
-                }
-                if in_flight {
-                    span { class: "caption perm-sending", "Sending\u{2026}" }
-                }
-                button {
-                    class: "btn",
-                    disabled: !can_respond,
-                    title: "Continue without an answer",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            event.stop_propagation();
-                        }
-                    },
-                    onclick: move |_| skip_btn(None),
-                    "Skip"
-                }
-                button {
-                    class: "btn primary",
-                    disabled: !can_respond || !ready,
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            event.stop_propagation();
-                        }
-                    },
-                    onclick: move |_| answer_btn(),
-                    "Answer"
-                }
-            }
-        }
-    }
-}
-
-/// A tool call the agent is waiting on: a warning-tinted card saying what it wants to do, the
-/// command or path in a code block, one line on why it waits and for how long, and Allow once and
-/// Deny with their number keys (`card` says them: the page's key listener presses the button whose
-/// `data-key` matches, while no text field has the keyboard). The card is focusable: Enter allows
-/// and Esc denies while focus is inside it. Esc is also excluded from the shell's global stop key
-/// (`KEY_LISTENER`), so it never stops the turn from here. Enter on a button or the disclosure
-/// inside keeps its own meaning (the keydown stops there). Focus moves to a new card unless the
-/// user is typing.
-///
-/// With `deny_reason`, an optional one-line reason sits above the buttons and goes to the agent
-/// with a deny (blank sends none). Enter in it denies; Esc in it does nothing, so typing a reason
-/// never denies or stops the turn by accident.
-#[component]
-fn PermissionCard(
-    tool: String,
-    summary: String,
-    input: String,
-    card: PermissionCardView,
-    in_flight: bool,
-    can_respond: bool,
-    deny_reason: bool,
-    on_answer: EventHandler<(PermissionChoice, Option<String>)>,
-) -> Element {
-    let mut expanded = use_signal(|| false);
-    let mut message = use_signal(String::new);
-    // Copy: each handler below takes its own. Only a deny carries the reason.
-    let answer = move |choice: PermissionChoice| {
-        let text = match choice {
-            PermissionChoice::Deny => {
-                Some(message.peek().trim().to_owned()).filter(|t| !t.is_empty())
-            }
-            PermissionChoice::Allow | PermissionChoice::AlwaysAllow => None,
-        };
-        on_answer.call((choice, text));
-    };
-    let deny_field = answer;
-    let (allow, deny, allow_btn, always_btn, deny_btn) = (answer, answer, answer, answer, answer);
-    rsx! {
-        div {
-            class: "perm-card",
-            role: "group",
-            aria_label: "Permission request for {tool}",
-            tabindex: "0",
-            onmounted: move |_| {
-                // Take focus for the keys, but never from a field the user is typing in.
-                document::eval(
-                    "const el = document.activeElement;
-                     if (!el || !el.closest || !el.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) {
-                       const cards = document.querySelectorAll('.perm-card');
-                       if (cards.length) cards[cards.length - 1].focus({ preventScroll: true });
-                     }",
-                );
-            },
-            onkeydown: move |event| {
-                if !can_respond {
-                    return;
-                }
-                match event.key() {
-                    Key::Enter => {
-                        event.prevent_default();
-                        allow(PermissionChoice::Allow);
-                    }
-                    Key::Escape => {
-                        event.prevent_default();
-                        deny(PermissionChoice::Deny);
-                    }
-                    _ => {}
-                }
-            },
-            div { class: "perm-title",
-                Icon { d: ICON_WARN }
-                span { "{card.title}" }
-                span { class: "spacer" }
-                if !card.waiting_label.is_empty() {
-                    span { class: "caption perm-waiting", role: "timer", "{card.waiting_label}" }
-                }
-            }
-            if !summary.is_empty() {
-                pre { class: "perm-summary mono", "{summary}" }
-            }
-            if !card.why.is_empty() {
-                div { class: "caption perm-note", "{card.why}" }
-            }
-            button {
-                class: "link perm-toggle",
-                aria_expanded: "{expanded()}",
-                onkeydown: move |event| {
-                    if event.key() == Key::Enter {
-                        event.stop_propagation();
-                    }
-                },
-                onclick: move |_| expanded.set(!expanded()),
-                if expanded() { "Hide full input" } else { "Show full input" }
-            }
-            if expanded() {
-                pre { class: "code", "{input}" }
-            }
-            if deny_reason {
-                input {
-                    class: "field perm-reason",
-                    r#type: "text",
-                    placeholder: "Reason, if you deny (optional)",
-                    aria_label: "Reason for denying {tool}, optional",
-                    disabled: !can_respond,
-                    value: "{message}",
-                    oninput: move |event| message.set(event.value()),
-                    onkeydown: move |event| {
-                        match event.key() {
-                            Key::Enter => {
-                                event.prevent_default();
-                                event.stop_propagation();
-                                if can_respond {
-                                    deny_field(PermissionChoice::Deny);
-                                }
-                            }
-                            Key::Escape => event.stop_propagation(),
-                            _ => {}
-                        }
-                    },
-                }
-            }
-            div { class: "perm-actions",
-                button {
-                    class: "btn primary",
-                    disabled: !can_respond,
-                    "data-key": "{card.allow_key}",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            event.stop_propagation();
-                        }
-                    },
-                    onclick: move |_| allow_btn(PermissionChoice::Allow),
-                    "{card.allow_label}"
-                    kbd { class: "key-hint", "{card.allow_key}" }
-                }
-                if !card.always_label.is_empty() {
-                    button {
-                        class: "btn",
-                        disabled: !can_respond,
-                        "data-key": "{card.always_key}",
-                        onkeydown: move |event| {
-                            if event.key() == Key::Enter {
-                                event.stop_propagation();
-                            }
-                        },
-                        onclick: move |_| always_btn(PermissionChoice::AlwaysAllow),
-                        "{card.always_label}"
-                        kbd { class: "key-hint", "{card.always_key}" }
-                    }
-                }
-                button {
-                    class: "btn",
-                    disabled: !can_respond,
-                    "data-key": "{card.deny_key}",
-                    onkeydown: move |event| {
-                        if event.key() == Key::Enter {
-                            event.stop_propagation();
-                        }
-                    },
-                    onclick: move |_| deny_btn(PermissionChoice::Deny),
-                    "{card.deny_label}"
-                    kbd { class: "key-hint", "{card.deny_key}" }
-                }
-                if in_flight {
-                    span { class: "caption perm-sending", "Sending\u{2026}" }
                 }
             }
         }
@@ -1405,151 +1070,45 @@ fn Code(title: &'static str, text: String, error: bool) -> Element {
     }
 }
 
-/// The group in flight, if the newest turn has one: its live line replaces the phase text.
-fn live_group(view: &ChatView) -> Option<&ActivityGroupView> {
-    view.turns
-        .last()?
-        .items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            TurnItemView::Activity { group } if group.live.is_some() => Some(group),
-            _ => None,
-        })
-}
-
+/// The thread's one live status (board 2), above the composer: a dot, the state, what the agent
+/// is doing now, the elapsed time, and Stop with its Esc hint. It keeps one height in every state,
+/// idle too, so nothing below it moves. The polite live region holds only app-core's
+/// `announcement`, which changes with the state alone, so a screen reader hears each change once
+/// and not every step or second.
 #[component]
-pub(crate) fn PhaseStrip(view: ChatView, #[props(default = true)] stop: bool) -> Element {
-    let live = live_group(&view).cloned();
+pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
+    let state = match strip.state {
+        StripState::Connecting => "connecting",
+        StripState::Working => "working",
+        StripState::Waiting => "waiting",
+        StripState::Stopping => "stopping",
+        StripState::Idle => "idle",
+    };
     rsx! {
-        div { class: "phase",
-            if let Some(group) = live
-                && let Some(live) = group.live.clone()
-            {
-                {
-                    let id = group.id.clone();
-                    rsx! {
-                        div { class: "act-live", role: "status",
-                            Dot { tone: Tone::Active, active: true }
-                            span { class: "act-verb", "{live.verb}" }
-                            span { class: "act-target mono", "{live.target}" }
-                            span { class: "act-meta", "step {live.step_number} \u{b7} {live.elapsed_label}" }
-                            button {
-                                r#type: "button",
-                                class: "act-show",
-                                aria_expanded: "{group.open}",
-                                onclick: move |_| send(Intent::ToggleActivityGroup { group_id: id.clone() }),
-                                if group.open { "Hide steps" } else { "Show steps" }
-                            }
-                        }
-                    }
+        div { class: "status-strip", "data-state": state,
+            span { class: "visually-hidden", role: "status", aria_live: "polite", "{strip.announcement}" }
+            div { class: "status-strip-text", aria_hidden: "true",
+                Dot { tone: strip.tone, active: strip.active }
+                span { class: "status-strip-state {tone_class(strip.tone)}", "{strip.label}" }
+                if let Some(doing) = &strip.doing {
+                    span { class: "status-strip-doing", title: "{doing}", "{doing}" }
                 }
-            } else if view.phase != ChatPhase::Idle {
-                Dot { tone: Tone::Active, active: true }
-                span { class: "muted", "{view.phase_label}" }
             }
             span { class: "spacer" }
-            if stop {
+            if let Some(elapsed) = &strip.elapsed_label {
+                span { class: "status-strip-time", title: "Time this turn has run", "{elapsed}" }
+            }
+            if strip.stop_visible {
                 button {
-                    class: "btn",
-                    disabled: !view.can_stop,
-                    title: view.stop_disabled_reason.clone().unwrap_or_else(|| "Stop the running turn (Esc)".to_owned()),
+                    r#type: "button",
+                    class: "status-strip-stop",
+                    disabled: !strip.can_stop,
+                    title: "{strip.stop_title}",
+                    aria_keyshortcuts: "Escape",
                     onclick: move |_| send(Intent::StopChat),
                     Icon { d: ICON_STOP, filled: true }
                     "Stop"
-                }
-            }
-        }
-    }
-}
-
-/// The messages queued behind the running turn, above the composer: "Queued", how many and when
-/// they go, then a row each with Edit, Remove and Send now. app-core words it all.
-#[component]
-fn QueueStrip(view: ChatView) -> Element {
-    rsx! {
-        section { class: "queue", aria_label: "Queued messages",
-            if let Some(header) = &view.queue_header {
-                div { class: "queue-head",
-                    span { class: "queue-title", "{header.title}" }
-                    span { class: "caption queue-summary", "{header.count} \u{b7} {header.summary}" }
-                }
-            }
-            for turn in view.queued.iter() {
-                QueuedRow { key: "{turn.id}", turn: turn.clone() }
-            }
-            if let Some(note) = &view.queue_note {
-                div { class: "caption", "{note}" }
-            }
-        }
-    }
-}
-
-#[component]
-fn QueuedRow(turn: QueuedTurnView) -> Element {
-    let mut editing = use_signal(|| false);
-    let mut draft = use_signal(String::new);
-    let (id, prompt) = (turn.id.clone(), turn.prompt.clone());
-    let mut save = {
-        let (id, prompt) = (id.clone(), prompt.clone());
-        move || {
-            editing.set(false);
-            let new = draft.peek().trim().to_owned();
-            if !new.is_empty() && new != prompt {
-                send(Intent::EditQueuedTurn {
-                    turn_id: id.clone(),
-                    prompt: new,
-                });
-            }
-        }
-    };
-    let mut save_on_click = save.clone();
-    rsx! {
-        div { class: "queued-turn",
-            span { class: "queued-number", "{turn.number}" }
-            if editing() {
-                input {
-                    class: "field",
-                    aria_label: "Queued message",
-                    value: "{draft}",
-                    onmounted: move |event| async move {
-                        let _ = event.set_focus(true).await;
-                    },
-                    oninput: move |event| draft.set(event.value()),
-                    onkeydown: move |event| match event.key() {
-                        Key::Enter => save(),
-                        Key::Escape => editing.set(false),
-                        _ => {}
-                    },
-                }
-                button { class: "link", onclick: move |_| save_on_click(), "Save" }
-                button { class: "link", onclick: move |_| editing.set(false), "Cancel" }
-            } else {
-                span { class: "queued-text", title: "{turn.prompt}", "{turn.prompt}" }
-                button {
-                    class: "queued-btn",
-                    disabled: !turn.can_edit,
-                    onclick: move |_| {
-                        draft.set(prompt.clone());
-                        editing.set(true);
-                    },
-                    "{turn.edit_label}"
-                }
-                button {
-                    class: "queued-btn",
-                    disabled: !turn.can_remove,
-                    onclick: {
-                        let id = id.clone();
-                        move |_| send(Intent::RemoveQueuedTurn { turn_id: id.clone() })
-                    },
-                    "{turn.remove_label}"
-                }
-                button {
-                    class: "queued-btn",
-                    title: turn.disabled_reason.clone().unwrap_or_else(|| turn.send_now_hint.clone()),
-                    disabled: !turn.can_send_now,
-                    onclick: move |_| send(Intent::SendQueuedTurnNow { turn_id: id.clone() }),
-                    "{turn.send_now_label}"
+                    kbd { class: "status-strip-key", "{strip.stop_key}" }
                 }
             }
         }

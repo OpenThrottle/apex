@@ -9,16 +9,17 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, Attachment,
-    AttachmentId, AvatarMime, Chat, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
-    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus, ContextItem, ContextItemId,
-    ContextItemPatch, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES,
-    McpField, McpScope, NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule,
-    NewTaskReviewComment, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId,
-    PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
-    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    AttachmentId, AvatarMime, Chat, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
+    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery,
+    JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope,
+    NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule, NewTaskReviewComment, Note,
+    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
+    PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RuleSpec, RunId, RunStatus,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
     SearchSource, SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId,
     TaskReviewRound, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport,
@@ -4071,6 +4072,37 @@ impl AppClient for MemoryDaemon {
         self.chat_set_unread_now(id, false)
     }
 
+    async fn chat_bulk(
+        &self,
+        ids: Vec<ChatId>,
+        action: ChatBulkAction,
+        group_id: Option<ChatGroupId>,
+    ) -> Fallible<ChatBulkResult> {
+        self.reach()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut result = ChatBulkResult::default();
+        for id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            let outcome = match action {
+                ChatBulkAction::Archive => self.chat_archive_now(id),
+                ChatBulkAction::Settle => self.chat_settle_now(id),
+                ChatBulkAction::SetGroup => self.chat_set_group_now(id, group_id),
+                ChatBulkAction::MarkRead => self.chat_set_unread_now(id, false),
+                ChatBulkAction::Delete => self.chat_delete_now(id),
+            };
+            match outcome {
+                Ok(chat) => result.changed.push(chat),
+                Err(failure) => result.failed.push(ChatBulkFailure {
+                    id,
+                    message: failure.to_string(),
+                }),
+            }
+        }
+        Ok(result)
+    }
+
     async fn chat_mark_unread(&self, id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_set_unread_now(id, true)
@@ -4151,10 +4183,11 @@ impl AppClient for MemoryDaemon {
         _request_id: String,
         decision: PermissionChoice,
         _message: Option<String>,
+        rule: Option<RuleSpec>,
     ) -> Fallible<()> {
         // The demo agent never waits on an answer; only "always allow" has an effect to keep.
         self.reach()?;
-        self.chat_permission_respond_now(chat_id, decision)
+        self.chat_permission_respond_now(chat_id, decision, rule)
     }
 
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {

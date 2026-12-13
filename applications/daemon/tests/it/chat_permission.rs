@@ -201,6 +201,7 @@ async fn run(
             request_id.clone(),
             choice,
             message.map(str::to_owned),
+            None,
         )
         .await?;
     let resolved = next_of_kind(&mut sub, "permissionResolved").await?;
@@ -334,6 +335,7 @@ async fn a_real_claude_asks_before_a_bash_write_and_runs_it_once_allowed() -> an
                     turn_id,
                     request_id.clone(),
                     PermissionChoice::Allow,
+                    None,
                     None,
                 )
                 .await?;

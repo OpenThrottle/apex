@@ -1,13 +1,16 @@
-//! The composer's `/` menu (plan b8f7f54e): which `/word` the caret is in, what picking an entry
-//! writes, and the entries a query offers: the chat's session commands
-//! ([`crate::session_commands`]) and the skills its agent can run (`skills.available`), ranked by
-//! slug and description with `ot-commander`.
+//! The composer's `/` menu (plan b8f7f54e, board 4 B of plan 01a26c40): which `/word` the caret
+//! is in, what picking an entry writes, and the entries a query offers: the chat's session
+//! commands ([`crate::session_commands`]), the skills its agent can run (`skills.available`) and
+//! the project actions of the thread's repository ([`crate::actions`]), ranked by slug and
+//! description with `ot-commander`, each kind under its own heading.
 //!
-//! A port of v1's `slash-commands.ts`: a `/` command opens only at the start of a line, and its
-//! query runs from the `/` to the caret with no whitespace in it. A skill is sent as the literal
-//! text `/slug args`; the agent CLI runs it.
+//! A `/` opens the menu at any word start (the start of the draft or after whitespace), and its
+//! query runs from the `/` to the caret with no whitespace and no further `/` in it, so a path
+//! (`src/main.rs`, `/usr/bin`) or a URL (`https://…`) opens nothing. A skill is sent as the
+//! literal text `/slug args`; the agent CLI runs it. An action runs when picked.
 
 use ot_client::SkillEntry;
+use ot_client::domain::ProjectActionId;
 
 use crate::commander::HighlightRange;
 use crate::session_commands::SessionCommand;
@@ -18,7 +21,7 @@ pub const SLASH_LIMIT: usize = 50;
 /// The `/word` the caret is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlashToken {
-    /// The UTF-16 offset of the `/` (always a line start).
+    /// The UTF-16 offset of the `/` (always a word start).
     pub anchor: u32,
     /// What follows the `/` up to the caret.
     pub query: String,
@@ -26,37 +29,61 @@ pub struct SlashToken {
     pub caret: u32,
 }
 
-/// The `/` command the caret (UTF-16) is in, if any (v1's `detectActiveSlashCommand`): the `/` is
-/// the first character of the caret's line, the caret is after it, and nothing between them is
-/// whitespace. `hi /x` is no command; `hi\n/x` is one on its second line.
+/// The `/` command the caret (UTF-16) is in, if any: the `/` starts a word (it is the draft's first
+/// character or follows whitespace), the caret is after it, and nothing between them is whitespace
+/// or another `/`. `hi /x` is one, as is `hi\n/x`; `src/x`, `/usr/bin` and `https://x` are none.
 #[must_use]
 pub fn detect(draft: &str, caret: u32) -> Option<SlashToken> {
     let caret_byte = byte_offset(draft, caret);
     let before = &draft[..caret_byte];
-    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-    let query = before[line_start..].strip_prefix('/')?;
-    if query.contains(char::is_whitespace) {
+    let word_start = before.rfind(char::is_whitespace).map_or(0, |at| {
+        at + before[at..].chars().next().map_or(1, char::len_utf8)
+    });
+    let query = before[word_start..].strip_prefix('/')?;
+    if query.contains('/') {
         return None;
     }
     Some(SlashToken {
-        anchor: utf16_len(&draft[..line_start]),
+        anchor: utf16_len(&draft[..word_start]),
         query: query.to_owned(),
         caret: utf16_len(before),
     })
 }
 
+/// `draft` with the token's `/query` taken out, and the caret (UTF-16) where it was: what picking
+/// an action leaves, the rest of the message kept. One space next to it goes too, so no double
+/// space is left.
+#[must_use]
+pub fn remove(draft: &str, token: &SlashToken) -> (String, u32) {
+    let mut start = byte_offset(draft, token.anchor);
+    let mut end = byte_offset(draft, token.caret).max(start);
+    if draft[end..].starts_with(' ') {
+        end += 1;
+    } else if draft[..start].ends_with(' ') {
+        start -= 1;
+    }
+    let mut out = String::with_capacity(draft.len());
+    out.push_str(&draft[..start]);
+    let caret = utf16_len(&out);
+    out.push_str(&draft[end..]);
+    (out, caret)
+}
+
 /// `draft` with the token's `/query` replaced by `/<slug> `, and the caret (UTF-16) just after the
-/// space (v1's `insertSlashCommand`). Text after the caret stays.
+/// space (v1's `insertSlashCommand`). Text after the caret stays; a space already there is used
+/// instead of a second one.
 #[must_use]
 pub fn insert(draft: &str, token: &SlashToken, slug: &str) -> (String, u32) {
     let start = byte_offset(draft, token.anchor);
     let end = byte_offset(draft, token.caret).max(start);
+    let rest = &draft[end..];
+    let rest = rest.strip_prefix(' ').unwrap_or(rest);
     let inserted = format!("/{slug} ");
     let mut out = String::with_capacity(draft.len() + inserted.len());
     out.push_str(&draft[..start]);
     out.push_str(&inserted);
     let caret = utf16_len(&out);
-    out.push_str(&draft[end..]);
+    out.push_str(rest);
     (out, caret)
 }
 
@@ -68,14 +95,40 @@ pub fn whole_draft_word(draft: &str) -> Option<&str> {
     (!word.contains(char::is_whitespace)).then_some(word)
 }
 
+/// What kind of entry it is; the menu ranks commands and skills together, under one heading, and
+/// the actions after them under their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SlashSection {
+    /// The chat's session commands: only while the draft is nothing but the `/word`.
+    Commands,
+    Skills,
+    /// The project actions of the thread's repository.
+    Actions,
+}
+
+impl SlashSection {
+    /// The group it is ranked and headed in.
+    #[must_use]
+    pub const fn group(self) -> Self {
+        match self {
+            Self::Commands | Self::Skills => Self::Skills,
+            Self::Actions => Self::Actions,
+        }
+    }
+}
+
 /// One entry the `/` menu can offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlashEntry {
-    /// What follows the `/`: `clear`, `review`, `plugin:skill`.
+    /// What follows the `/`: `clear`, `review`, `plugin:skill`, `git-status`.
     pub slug: String,
     pub description: String,
-    /// A session command runs when picked; `None` is a skill, inserted as `/slug `.
+    /// A session command runs when picked.
     pub command: Option<SessionCommand>,
+    /// A project action runs when picked. With no command and no action it is a skill, inserted
+    /// as `/slug `.
+    pub action: Option<ProjectActionId>,
+    pub section: SlashSection,
     /// Half-open `char` ranges of `slug` the query matched.
     pub highlights: Vec<HighlightRange>,
 }
@@ -87,6 +140,8 @@ impl SlashEntry {
             slug: command.slash_name().to_owned(),
             description: command.description().to_owned(),
             command: Some(command),
+            action: None,
+            section: SlashSection::Commands,
             highlights: Vec::new(),
         }
     }
@@ -97,30 +152,64 @@ impl SlashEntry {
             slug: skill.slug.clone(),
             description: skill.description.clone().unwrap_or_default(),
             command: None,
+            action: None,
+            section: SlashSection::Skills,
+            highlights: Vec::new(),
+        }
+    }
+
+    /// A project action: its name as a slug (`Git status` is `git-status`), and what it runs.
+    #[must_use]
+    pub fn action(id: ProjectActionId, name: &str, command: &str) -> Self {
+        Self {
+            slug: action_slug(name),
+            description: format!("Run “{command}” in the terminal"),
+            command: None,
+            action: Some(id),
+            section: SlashSection::Actions,
             highlights: Vec::new(),
         }
     }
 }
 
-/// The entries `query` offers among `candidates` (session commands first, then skills by slug),
-/// best first and at most [`SLASH_LIMIT`]. An empty query offers every one in order. Otherwise a
-/// slug that starts with the query comes first, then other slug matches (fuzzy), then entries
-/// whose description holds the query, each by `ot-commander`'s score. A skill with a session command's slug is
-/// left out: the command wins.
+/// An action's name as a `/` word: lower case, every run of other characters one `-`.
+#[must_use]
+pub fn action_slug(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            slug.extend(c.to_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "action".to_owned()
+    } else {
+        slug.to_owned()
+    }
+}
+
+/// The entries `query` offers among `candidates`, section by section (commands, skills, actions),
+/// best first and at most [`SLASH_LIMIT`] per section. An empty query offers every one in order.
+/// Otherwise a slug that starts with the query comes first, then other slug matches (fuzzy), then
+/// entries whose description holds the query, each by `ot-commander`'s score. A skill with a
+/// session command's slug is left out: the command wins.
 #[must_use]
 pub fn rank(query: &str, candidates: Vec<SlashEntry>) -> Vec<SlashEntry> {
     let mut seen = std::collections::HashSet::new();
     let candidates = candidates
         .into_iter()
-        .filter(|entry| seen.insert(entry.slug.to_lowercase()));
+        .filter(|entry| seen.insert((entry.section.group(), entry.slug.to_lowercase())));
     let query = query.trim();
-    if query.is_empty() {
-        return candidates.take(SLASH_LIMIT).collect();
-    }
     let lower = query.to_lowercase();
-    let mut scored: Vec<(u8, u32, usize, SlashEntry)> = candidates
+    let mut scored: Vec<(SlashSection, u8, u32, usize, SlashEntry)> = candidates
         .enumerate()
         .filter_map(|(order, mut entry)| {
+            if query.is_empty() {
+                return Some((entry.section.group(), 0, 0, order, entry));
+            }
             let (tier, score) =
                 if let Some((score, spans)) = ot_commander::score(query, &entry.slug) {
                     entry.highlights = spans.into_iter().map(HighlightRange::from).collect();
@@ -136,14 +225,24 @@ pub fn rank(query: &str, candidates: Vec<SlashEntry>) -> Vec<SlashEntry> {
                     let (score, _) = ot_commander::score(query, &entry.description)?;
                     (2, score)
                 };
-            Some((tier, score, order, entry))
+            Some((entry.section.group(), tier, score, order, entry))
         })
         .collect();
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(b.2.cmp(&a.2))
+            .then(a.3.cmp(&b.3))
+    });
+    let mut per_section = std::collections::HashMap::<SlashSection, usize>::new();
     scored
         .into_iter()
-        .take(SLASH_LIMIT)
-        .map(|(_, _, _, entry)| entry)
+        .filter(|(section, ..)| {
+            let count = per_section.entry(*section).or_default();
+            *count += 1;
+            *count <= SLASH_LIMIT
+        })
+        .map(|(.., entry)| entry)
         .collect()
 }
 
@@ -151,8 +250,13 @@ pub fn rank(query: &str, candidates: Vec<SlashEntry>) -> Vec<SlashEntry> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlashCommandView {
     /// The session command it runs, or `None` for a skill (picking it writes `/slug ` into the
-    /// draft, sent as text).
+    /// draft, sent as text) and an action.
     pub command: Option<SessionCommand>,
+    /// The project action it runs, for an action.
+    pub action_id: Option<String>,
+    /// The heading to draw above it, on the first entry of each section: "Skills", "Actions ·
+    /// owner/repo".
+    pub heading: Option<String>,
     /// `/clear`, `/review`.
     pub name: String,
     /// One line; may be empty for a skill with no description.
@@ -164,10 +268,13 @@ pub struct SlashCommandView {
 }
 
 impl SlashCommandView {
+    /// The entry's view; `heading` is the section's, given only to a section's first entry.
     #[must_use]
-    pub fn of(entry: &SlashEntry, selected: bool) -> Self {
+    pub fn of(entry: &SlashEntry, selected: bool, heading: Option<String>) -> Self {
         Self {
             command: entry.command,
+            action_id: entry.action.map(|id| id.to_string()),
+            heading,
             name: format!("/{}", entry.slug),
             description: entry.description.clone(),
             highlights: entry
@@ -223,17 +330,49 @@ mod tests {
     }
 
     #[test]
-    fn a_command_opens_only_at_a_line_start_and_ends_at_whitespace() {
+    fn a_command_opens_at_any_word_start_and_ends_at_whitespace() {
         assert_eq!(detect("/gra", 4), token(0, "gra", 4));
         assert_eq!(detect("/", 1), token(0, "", 1));
         assert_eq!(detect("/gra", 2), token(0, "g", 2));
         assert_eq!(detect("/gra", 0), None, "the caret is before the slash");
         assert_eq!(detect("foo\n/gr", 7), token(4, "gr", 7));
-        assert_eq!(detect("hi /x", 5), None);
-        assert_eq!(detect(" /x", 3), None, "an indented slash is no command");
+        assert_eq!(detect("", 0), None);
         assert_eq!(detect("/review now", 11), None, "arguments are being typed");
         assert_eq!(detect("/review now", 4), token(0, "rev", 4));
-        assert_eq!(detect("", 0), None);
+    }
+
+    #[test]
+    fn a_command_opens_mid_draft_after_other_text() {
+        assert_eq!(detect("hi /x", 5), token(3, "x", 5));
+        assert_eq!(detect(" /x", 3), token(1, "x", 3));
+        assert_eq!(detect("run it\tthen /", 13), token(12, "", 13));
+        let draft = "The gate is green. Now /gith and then push";
+        assert_eq!(detect(draft, 28), token(23, "gith", 28));
+        assert_eq!(detect(draft, 33), None, "the caret has left the word");
+    }
+
+    #[test]
+    fn a_slash_inside_a_path_or_url_opens_nothing() {
+        for draft in [
+            "see src/main.rs",
+            "src/",
+            "./run.sh",
+            "~/notes",
+            "open /usr/bin",
+            "/usr/",
+            "https://example.com/a",
+            "https:/",
+            "file:///tmp",
+            "a//b",
+            "//",
+        ] {
+            let caret = utf16_len(draft);
+            assert_eq!(detect(draft, caret), None, "{draft:?}");
+        }
+        // Still a command once a path ends and a new word starts.
+        assert_eq!(detect("src/a.rs /re", 12), token(9, "re", 12));
+        // The caret in the first segment of a path still counts: the path is not typed yet.
+        assert_eq!(detect("/usr/bin", 4), token(0, "usr", 4));
     }
 
     #[test]
@@ -264,6 +403,71 @@ mod tests {
             insert(draft, &found, "plugin:review"),
             ("/plugin:review xyz".to_owned(), 15)
         );
+    }
+
+    #[test]
+    fn inserting_mid_draft_keeps_the_text_around_it() {
+        let draft = "Now /gith and then push";
+        let found = detect(draft, 9).unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            insert(draft, &found, "github-squash"),
+            ("Now /github-squash and then push".to_owned(), 19)
+        );
+        let draft = "first line\nthen /co";
+        let found = detect(draft, 19).unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            insert(draft, &found, "commit"),
+            ("first line\nthen /commit ".to_owned(), 24)
+        );
+    }
+
+    #[test]
+    fn removing_takes_the_word_and_one_space_out() {
+        let draft = "run /git-st then fix";
+        let found = detect(draft, 11).unwrap_or_else(|| unreachable!());
+        assert_eq!(remove(draft, &found), ("run then fix".to_owned(), 4));
+        let draft = "fix it /git";
+        let found = detect(draft, 11).unwrap_or_else(|| unreachable!());
+        assert_eq!(remove(draft, &found), ("fix it".to_owned(), 6));
+        let found = detect("/git", 4).unwrap_or_else(|| unreachable!());
+        assert_eq!(remove("/git", &found), (String::new(), 0));
+    }
+
+    #[test]
+    fn an_action_slug_is_its_name_in_lower_case_words() {
+        assert_eq!(action_slug("Git status"), "git-status");
+        assert_eq!(action_slug("  Run  the gate! "), "run-the-gate");
+        assert_eq!(action_slug("ci:check"), "ci-check");
+        assert_eq!(action_slug("!!"), "action");
+    }
+
+    #[test]
+    fn actions_rank_in_their_own_section_after_the_skills() {
+        let id = ProjectActionId::new_v7();
+        let candidates = vec![
+            SlashEntry::action(id, "Git status", "git status --short"),
+            skill("github-squash", "Squash the branch"),
+            skill("git-status", "A skill with the action's slug"),
+        ];
+        let ranked = rank("git", candidates.clone());
+        let order: Vec<_> = ranked
+            .iter()
+            .map(|e| (e.section, e.slug.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (SlashSection::Skills, "github-squash"),
+                (SlashSection::Skills, "git-status"),
+                (SlashSection::Actions, "git-status"),
+            ]
+        );
+        assert_eq!(ranked[2].action, Some(id));
+        assert_eq!(
+            ranked[2].description,
+            "Run “git status --short” in the terminal"
+        );
+        assert_eq!(rank("", candidates)[2].section, SlashSection::Actions);
     }
 
     #[test]
@@ -308,8 +512,10 @@ mod tests {
     fn a_view_names_the_entry_with_its_slash_and_shifts_the_highlights() {
         let mut entry = skill("review", "");
         entry.highlights = vec![HighlightRange { start: 0, end: 3 }];
-        let view = SlashCommandView::of(&entry, true);
+        let view = SlashCommandView::of(&entry, true, Some("Skills".to_owned()));
         assert_eq!(view.name, "/review");
+        assert_eq!(view.heading.as_deref(), Some("Skills"));
+        assert_eq!(view.action_id, None);
         assert_eq!(view.command, None);
         assert_eq!(view.description, "");
         assert_eq!(view.highlights, [HighlightRange { start: 1, end: 4 }]);

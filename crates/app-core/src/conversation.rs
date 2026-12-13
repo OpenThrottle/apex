@@ -18,8 +18,8 @@ use ot_client::domain::{
     AgentAccountRecord, AgentSession, AttachmentId, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent,
     ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
     ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer,
-    PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, TurnStatus,
-    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
+    PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, RuleSpec,
+    TurnStatus, Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -30,14 +30,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::activity::{
-    ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityGroupView, ActivityKind,
-    ActivityLiveView, ActivityStepView,
+    ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter, ActivityFilterView,
+    ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState, ActivityStepView,
+    FILTER_MIN_STEPS,
 };
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
 pub use self::request_card::{
-    ALLOW_KEY, ALWAYS_ALLOW_KEY, DENY_KEY, PermissionCardView, QuestionCardView, app_ask_card,
-    option_key, permission_card, question_card, waiting_label,
+    ALLOW_KEY, ALWAYS_ALLOW_KEY, AnswerRowView, CardDiffLine, DENY_KEY, PermissionCardView,
+    QuestionCardView, RuleScopeView, app_ask_card, option_key, permission_card, question_card,
+    waiting_label,
 };
+pub use self::status_strip::{StatusStripView, StripState};
 use crate::catalog::Catalog;
 use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
@@ -48,7 +51,8 @@ use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesVie
 mod activity;
 mod apps;
 mod request_card;
-use self::activity::{OpenState, StepBody, StepSource};
+mod status_strip;
+use self::activity::{OpenState, StepBody, StepSource, TurnActivity};
 use crate::attachments::TurnAttachmentView;
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip, when_label};
 use crate::composer::ComposerView;
@@ -197,12 +201,14 @@ pub enum Event {
     },
     StopTapped,
     /// Allow or deny a pending permission prompt on a running turn. A blank `message` is none, and
-    /// is ignored for an allow.
+    /// is ignored for an allow. `scope` is the index of the "always allow" scope picked on the card
+    /// (`PermissionCardView::scopes`); none, or one out of range, is the default rule.
     PermissionAnswerTapped {
         turn_id: ChatTurnId,
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+        scope: Option<usize>,
     },
     /// Revoke the thread's "always allow" rule `rule_id`.
     RevokeRuleTapped {
@@ -362,6 +368,16 @@ pub enum Event {
     },
     /// Open every activity group of the thread, or close them all when every one is open.
     ToggleAllActivityGroups,
+    /// Pick which steps an open activity line lists.
+    SetActivityFilter {
+        group_id: String,
+        filter: ActivityFilter,
+    },
+    /// The failure badge on a folded activity line: open it on the Failed filter with its first
+    /// failed step open.
+    ShowActivityFailures {
+        group_id: String,
+    },
     /// Open or close a resolved question's or permission request's full card.
     ToggleResolvedCard {
         card_id: String,
@@ -665,15 +681,20 @@ pub struct QueuedTurnView {
     /// Its place in the queue, from 1: the order the messages are sent in.
     pub number: u32,
     pub prompt: String,
+    /// When it goes, beside the message: "Sends after this turn", or "Paused" while nothing runs.
+    pub sends_label: String,
     pub can_edit: bool,
     pub can_remove: bool,
     pub can_send_now: bool,
     pub disabled_reason: Option<String>,
-    /// "Edit", "Remove" and "Send now": the row's buttons. Send now stops the running turn, which
-    /// `send_now_hint` says (a tooltip).
+    /// "Edit", "Remove" and "Send now": the row's buttons (their accessible names). Each has a
+    /// tooltip: `edit_hint`, `remove_hint`, and `send_now_hint`, which says it stops the running
+    /// turn.
     pub edit_label: String,
     pub remove_label: String,
     pub send_now_label: String,
+    pub edit_hint: String,
+    pub remove_hint: String,
     pub send_now_hint: String,
 }
 
@@ -732,6 +753,9 @@ pub struct ChatView {
     pub loading_earlier: bool,
     pub can_stop: bool,
     pub stop_disabled_reason: Option<String>,
+    /// The thread's one live status: the strip above the composer, drawn in every state at the
+    /// same height. The transcript repeats none of it.
+    pub status_strip: StatusStripView,
     pub stale: bool,
     pub empty_message: Option<String>,
     pub banner: Option<String>,
@@ -751,6 +775,9 @@ pub struct ChatView {
     pub focus_composer: u64,
     /// A new agent session began after the last turn and has none yet: draw this line below it.
     pub trailing_divider: Option<SessionDividerView>,
+    /// The project actions run from the composer while the thread was open, oldest first: draw
+    /// each below the turn it names.
+    pub action_runs: Vec<ActionRunNoteView>,
     /// The chat menu's session entries: clear, compact and restart.
     pub session_actions: Vec<SessionActionView>,
     /// A link a sandboxed surface asked to open (plan 01a2344c): open it in the browser each time
@@ -1321,6 +1348,27 @@ impl TurnState {
     }
 
     /// Whether `request_id` is an open question rather than a tool prompt.
+    /// The "always allow" scopes the permission request `request_id` offers, narrowest first.
+    fn rule_scopes(&self, request_id: &str) -> Vec<RuleSpec> {
+        self.items
+            .iter()
+            .find_map(|item| match item {
+                Item::Permission {
+                    request_id: id,
+                    tool,
+                    input,
+                    blocked_path,
+                    ..
+                } if id == request_id => Some(RuleSpec::scopes_for_request(
+                    tool,
+                    input,
+                    blocked_path.as_deref(),
+                )),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
     fn is_question(&self, request_id: &str) -> bool {
         self.items
             .iter()
@@ -1408,7 +1456,36 @@ pub struct ConversationScreen {
     /// thread streams.
     open_groups: HashSet<String>,
     open_steps: HashSet<(String, String)>,
+    /// The filter picked on an open activity line, by group id (All when none).
+    activity_filters: HashMap<String, ActivityFilter>,
     open_cards: HashSet<String>,
+    /// The project actions run from the composer's `/` menu while the thread was open, oldest
+    /// first: lines in the transcript.
+    action_runs: Vec<ActionRunNote>,
+}
+
+/// A project action run from the composer, for the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActionRunNote {
+    /// The newest turn shown when it ran: the line goes below it.
+    after_turn: Option<String>,
+    name: String,
+    command: String,
+    at_ms: i64,
+}
+
+/// A project action run from the composer's `/` menu, as one line of the transcript: "Ran
+/// git-status", its command, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRunNoteView {
+    /// Draw it below this turn; `None` is above the first.
+    pub after_turn_id: Option<String>,
+    /// "Ran Git status".
+    pub label: String,
+    /// The command's first line.
+    pub command: String,
+    /// "11:40 AM".
+    pub time_label: String,
 }
 
 /// Put `session` in its place by `seq`, replacing an older copy.
@@ -1474,9 +1551,28 @@ impl ConversationScreen {
             approved: HashSet::new(),
             dismissed: HashSet::new(),
             open_groups: HashSet::new(),
+            activity_filters: HashMap::new(),
             open_steps: HashSet::new(),
             open_cards: HashSet::new(),
+            action_runs: Vec::new(),
         }
+    }
+
+    /// A project action ran from the composer (`name`, its command's first line): note it in the
+    /// transcript, below the newest turn.
+    pub fn record_action_run(&mut self, name: String, command: String) {
+        let after_turn = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| !t.is_waiting())
+            .map(|t| t.turn.id.to_string());
+        self.action_runs.push(ActionRunNote {
+            after_turn,
+            name,
+            command,
+            at_ms: self.clock.now_ms(),
+        });
     }
 
     /// Show `snapshot`, from the offline cache, until the first load replaces it.
@@ -1892,6 +1988,16 @@ impl ConversationScreen {
         self.changes.take_comment()
     }
 
+    /// What the thread shows under its header (the app remembers it per thread).
+    pub(crate) const fn changes_pane(&self) -> chat_changes::ThreadPane {
+        self.changes.pane()
+    }
+
+    /// Show what the thread showed when it was left.
+    pub(crate) const fn restore_changes_pane(&mut self, pane: chat_changes::ThreadPane) {
+        self.changes.restore_pane(pane);
+    }
+
     /// Whether an answer addressed to `chat_id` is for this conversation's chat.
     fn is_mine(&self, chat_id: Option<ChatId>) -> bool {
         chat_id.is_none_or(|id| Some(id) == self.chat_id)
@@ -1955,6 +2061,36 @@ impl ConversationScreen {
                 if !self.open_steps.remove(&key) {
                     self.open_steps.retain(|(group, _)| *group != key.0);
                     self.open_steps.insert(key);
+                }
+                Vec::new()
+            }
+            Event::SetActivityFilter { group_id, filter } => {
+                if filter == ActivityFilter::All {
+                    self.activity_filters.remove(&group_id);
+                } else {
+                    self.activity_filters.insert(group_id, filter);
+                }
+                Vec::new()
+            }
+            Event::ShowActivityFailures { group_id } => {
+                self.open_groups.insert(group_id.clone());
+                self.activity_filters
+                    .insert(group_id.clone(), ActivityFilter::Failed);
+                let first_failed = self
+                    .turns
+                    .iter()
+                    .flat_map(|state| self.turn_view(state).items)
+                    .find_map(|item| match item {
+                        TurnItemView::Activity { group } if group.id == group_id => group
+                            .steps
+                            .into_iter()
+                            .find(|s| s.tone == Tone::Danger)
+                            .map(|s| s.id),
+                        _ => None,
+                    });
+                if let Some(step_id) = first_failed {
+                    self.open_steps.retain(|(group, _)| *group != group_id);
+                    self.open_steps.insert((group_id, step_id));
                 }
                 Vec::new()
             }
@@ -2227,6 +2363,7 @@ impl ConversationScreen {
                     request_id,
                     choice,
                     message: None,
+                    rule: None,
                 }]
             }
             Event::StreamFailed {
@@ -2263,9 +2400,19 @@ impl ConversationScreen {
                 request_id,
                 choice,
                 message,
+                scope,
             } => {
                 let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
                     return Vec::new();
+                };
+                // The picked scope, formed from the request as the card offered it.
+                let rule = match (choice, scope) {
+                    (PermissionChoice::AlwaysAllow, Some(index)) => self
+                        .turns
+                        .iter()
+                        .find(|t| t.turn.id == turn_id)
+                        .and_then(|t| t.rule_scopes(&request_id).into_iter().nth(index)),
+                    _ => None,
                 };
                 // Only a running turn's prompt can be answered, and only once.
                 let Some(in_flight) = self
@@ -2290,6 +2437,7 @@ impl ConversationScreen {
                     request_id,
                     choice,
                     message,
+                    rule,
                 }]
             }
             Event::RevokeRuleTapped { rule_id } => match self.chat_id.filter(|_| self.online) {
@@ -2652,6 +2800,8 @@ impl ConversationScreen {
             .is_some_and(|s| !s.activity.in_flight.is_empty())
             || self.children.iter().any(|c| c.state.is_active())
             || self.turns.iter().any(TurnState::has_live_activity)
+            // The status strip's elapsed time moves while any turn is open, writing too.
+            || self.open_turn().is_some()
             || self.turns.iter().any(TurnState::has_pending_request);
         if running && self.online && !self.ticking {
             self.ticking = true;
@@ -2788,32 +2938,52 @@ impl ConversationScreen {
         }));
     }
 
-    /// Fold the pending run of thoughts and tool calls into an activity group at the end of
-    /// `items`. `last` is whether no item of the turn follows the run: it is then still running
-    /// when the turn is open and no reply text is streaming.
-    fn flush_run(
+    /// Fold a turn's steps into its one activity line, at `slot` in `items` (where the first step
+    /// happened), so text that comes later sits below it and does not move as steps arrive.
+    fn insert_activity(
         &self,
         state: &TurnState,
-        run: &mut Vec<StepSource>,
+        run: Vec<StepSource>,
+        slot: usize,
         items: &mut Vec<TurnItemView>,
-        last: bool,
+        cost_label: Option<String>,
     ) {
-        if run.is_empty() {
-            return;
-        }
-        let running = last && state.is_open() && state.partial.as_deref().is_none_or(str::is_empty);
+        let streaming = state.partial.as_deref().is_some_and(|p| !p.is_empty());
+        let newest = state
+            .items
+            .iter()
+            .rev()
+            .find(|item| !matches!(item, Item::Finished { .. }));
+        let live = !streaming
+            && match newest {
+                Some(Item::Thinking { .. }) => true,
+                Some(Item::Tool { name, result, .. }) => {
+                    !is_visual_tool(name) || result.as_ref().is_some_and(|r| r.is_error)
+                }
+                _ => false,
+            };
+        let waiting = state.items.iter().find_map(|item| match item {
+            Item::Permission {
+                resolution: None, ..
+            } => Some("Needs approval"),
+            Item::Question { answer: None, .. } => Some("Needs your answer"),
+            _ => None,
+        });
+        let turn = TurnActivity {
+            turn_id: &state.turn.id.to_string(),
+            running: state.is_open(),
+            live,
+            waiting,
+            cost_label,
+            now_ms: self.clock.now_ms(),
+        };
         let open = OpenState {
             groups: &self.open_groups,
             steps: &self.open_steps,
+            filters: &self.activity_filters,
         };
-        if let Some(group) = activity::group(
-            &state.turn.id.to_string(),
-            std::mem::take(run),
-            running,
-            self.clock.now_ms(),
-            &open,
-        ) {
-            items.push(TurnItemView::Activity { group });
+        if let Some(group) = activity::group(&turn, run, &open) {
+            items.insert(slot.min(items.len()), TurnItemView::Activity { group });
         }
     }
 
@@ -2842,17 +3012,12 @@ impl ConversationScreen {
         let base = self.working_directory();
         let base = base.as_deref();
         let mut items: Vec<TurnItemView> = Vec::new();
-        // The thoughts and tool calls since the last item that is neither: folded into one
-        // activity group when something else comes, or the turn's items end.
+        // Every thought and tool call of the turn, folded into one activity line at `slot`: where
+        // the first of them happened.
         let mut run: Vec<StepSource> = Vec::new();
+        let mut slot: Option<usize> = None;
         let now = self.clock.now_ms();
         for (index, item) in state.items.iter().enumerate() {
-            if !matches!(
-                item,
-                Item::Thinking { .. } | Item::Tool { .. } | Item::Finished { .. }
-            ) {
-                self.flush_run(state, &mut run, &mut items, false);
-            }
             let next_at = state
                 .items
                 .get(index + 1)
@@ -2861,6 +3026,7 @@ impl ConversationScreen {
             match item {
                 Item::Text { doc, .. } => items.push(TurnItemView::Text { doc: doc.clone() }),
                 Item::Thinking { event_id, text } => {
+                    slot.get_or_insert(items.len());
                     run.push(StepSource {
                         event_id: *event_id,
                         at_ms: state.times.get(event_id).copied().unwrap_or(now),
@@ -2887,7 +3053,6 @@ impl ConversationScreen {
                         {
                             visual.html.clone_from(html);
                         }
-                        self.flush_run(state, &mut run, &mut items, false);
                         items.push(TurnItemView::Visual {
                             id: call_id.clone(),
                             label: visual
@@ -2920,6 +3085,7 @@ impl ConversationScreen {
                         pending: result.is_none(),
                     };
                     let at_ms = state.times.get(event_id).copied().unwrap_or(now);
+                    slot.get_or_insert(items.len());
                     run.push(StepSource {
                         event_id: *event_id,
                         at_ms,
@@ -2931,7 +3097,6 @@ impl ConversationScreen {
                     });
                     // The call's MCP App, right below it.
                     if let Some((app, outbox)) = self.apps.view(call_id) {
-                        self.flush_run(state, &mut run, &mut items, false);
                         let label = mcp_tool_parts(name).map_or_else(
                             || format!("App: {name}"),
                             |(server, tool)| format!("App: {tool} ({server})"),
@@ -2981,8 +3146,24 @@ impl ConversationScreen {
                             let summary =
                                 clip(summary.lines().next().unwrap_or_default(), SUMMARY_MAX);
                             let id = format!("permission-{event_id}");
+                            // "Always allow" answers `Allowed` and saves a rule: the thread's rule
+                            // that covers this request says which scope was picked.
+                            let rule = (outcome == PermissionOutcome::Allowed)
+                                .then_some(self.session.as_ref())
+                                .flatten()
+                                .and_then(|s| {
+                                    s.allowed.iter().find(|r| {
+                                        r.spec.matches(tool, input, blocked_path.as_deref())
+                                    })
+                                })
+                                .map(ot_client::domain::ChatRule::subject);
                             TurnItemView::PermissionResolved {
-                                line: format!("{} {tool}: {summary}", outcome.label()),
+                                line: resolved_line(
+                                    outcome,
+                                    &summary,
+                                    message.as_deref(),
+                                    rule.as_deref(),
+                                ),
                                 open: self.open_cards.contains(&id),
                                 id,
                                 tool: tool.clone(),
@@ -3101,9 +3282,11 @@ impl ConversationScreen {
                 }),
             }
         }
-        self.flush_run(state, &mut run, &mut items, true);
         let finished = state.finished();
         let cost = finished.and_then(|(_, cost, _)| cost).or(turn.cost_usd);
+        if let Some(slot) = slot {
+            self.insert_activity(state, run, slot, &mut items, cost.map(drawer::cost));
+        }
         let agent_turns = finished.and_then(|(_, _, turns)| turns);
         let usage = (cost.is_some() || agent_turns.is_some()).then(|| {
             let cost_label = cost.map(drawer::cost);
@@ -3289,6 +3472,12 @@ impl ConversationScreen {
                 id: t.turn.id.to_string(),
                 number: u32::try_from(index + 1).unwrap_or(u32::MAX),
                 prompt: t.turn.prompt.clone(),
+                sends_label: if self.has_open_turn() {
+                    "Sends after this turn"
+                } else {
+                    "Paused"
+                }
+                .to_owned(),
                 can_edit: self.online,
                 can_remove: self.online,
                 can_send_now: self.online,
@@ -3296,6 +3485,8 @@ impl ConversationScreen {
                 edit_label: "Edit".to_owned(),
                 remove_label: "Remove".to_owned(),
                 send_now_label: "Send now".to_owned(),
+                edit_hint: "Edit this message".to_owned(),
+                remove_hint: "Remove it from the queue".to_owned(),
                 send_now_hint: "Stop the running turn and send this next".to_owned(),
             })
             .collect();
@@ -3333,6 +3524,26 @@ impl ConversationScreen {
             }
         });
         let linked_issues = self.linked_issue_chips();
+        let thread_status = self.thread_status();
+        let stop_disabled_reason =
+            (!self.online && self.open_turn().is_some()).then(|| OFFLINE_REASON.to_owned());
+        let status_strip = status_strip::build(&status_strip::StripInput {
+            phase,
+            phase_label: &phase_label,
+            status: thread_status,
+            group: thread.last().and_then(|turn| {
+                turn.items.iter().rev().find_map(|item| match item {
+                    TurnItemView::Activity { group } => Some(group),
+                    _ => None,
+                })
+            }),
+            started_ms: self
+                .open_turn()
+                .map(|open| open.turn.started_at.unwrap_or(open.turn.created_at).0),
+            now_ms: self.clock.now_ms(),
+            can_stop,
+            stop_disabled_reason: stop_disabled_reason.as_deref(),
+        });
         ChatView {
             archived,
             chat_id: self.chat_id.map(|id| id.to_string()),
@@ -3348,8 +3559,8 @@ impl ConversationScreen {
             can_load_earlier: self.earlier.is_some() && self.online && !self.loading_earlier,
             loading_earlier: self.loading_earlier,
             can_stop,
-            stop_disabled_reason: (!self.online && self.open_turn().is_some())
-                .then(|| OFFLINE_REASON.to_owned()),
+            stop_disabled_reason,
+            status_strip,
             stale: !self.online && self.chat_id.is_some(),
             empty_message,
             banner: self.error.clone(),
@@ -3367,6 +3578,16 @@ impl ConversationScreen {
             focus_composer: 0,
             open_link: self.apps.link(),
             trailing_divider,
+            action_runs: self
+                .action_runs
+                .iter()
+                .map(|run| ActionRunNoteView {
+                    after_turn_id: run.after_turn.clone(),
+                    label: format!("Ran {}", run.name),
+                    command: run.command.clone(),
+                    time_label: when_label(self.clock.now_ms(), run.at_ms, self.utc_offset_secs),
+                })
+                .collect(),
             session_actions: self.session_actions(),
             linked_issues_hint: linked_issues_hint(&linked_issues),
             linked_issues,
@@ -3374,9 +3595,7 @@ impl ConversationScreen {
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
             thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
             worktree_prompts: self.worktree_prompts(),
-            status: self
-                .thread_status()
-                .map(|status| status.view(self.clock.now_ms())),
+            status: thread_status.map(|status| status.view(self.clock.now_ms())),
             toolbar: RouteToolbarView::default(),
             strip_visible: false,
             new_thread: None,
@@ -3686,6 +3905,26 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
     };
     let text = named.or_else(any).unwrap_or_default();
     clip(text.lines().next().unwrap_or_default(), SUMMARY_MAX)
+}
+
+/// A settled permission card in one line, as the transcript keeps it: "Allowed once: cargo
+/// test", "Always allowed cargo test * in this thread", or "Denied" with the user's reason.
+fn resolved_line(
+    outcome: PermissionOutcome,
+    summary: &str,
+    message: Option<&str>,
+    rule: Option<&str>,
+) -> String {
+    match (outcome, rule, message) {
+        (PermissionOutcome::Allowed, Some(rule), _) => {
+            format!("Always allowed {rule} in this thread")
+        }
+        (PermissionOutcome::Allowed, None, _) => format!("Allowed once: {summary}"),
+        (PermissionOutcome::Denied, _, Some(message)) => {
+            format!("Denied: \u{201c}{}\u{201d}", clip(message, SUMMARY_MAX))
+        }
+        _ => format!("{}: {summary}", outcome.label()),
+    }
 }
 
 /// A resolved question in one line: what was asked and what was answered.
@@ -4949,7 +5188,9 @@ pub(crate) mod tests {
         let TurnItemView::Activity { group } = &items[0] else {
             panic!("expected an activity group, got {:?}", items[0]);
         };
-        assert_eq!(group.steps.len(), 3);
+        // One line for the turn: the permission denial does not split it.
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(group.steps.len(), 4);
         assert_eq!(group.steps[0].kind, ActivityKind::Thought);
         assert_eq!(group.steps[0].target, "hmm");
         let ActivityDetailView::Tool { call } = &group.steps[1].detail else {
@@ -4962,11 +5203,8 @@ pub(crate) mod tests {
         };
         assert!(!call.pending && second.pending);
         assert!(matches!(&items[1], TurnItemView::PermissionDenied { tool, .. } if tool == "Bash"));
-        let TurnItemView::Activity { group } = &items[2] else {
-            panic!("expected a second group");
-        };
-        assert_eq!(group.steps[0].kind, ActivityKind::Command);
-        assert_eq!(group.steps[0].target, "cargo test");
+        assert_eq!(group.steps[3].kind, ActivityKind::Command);
+        assert_eq!(group.steps[3].target, "cargo test");
         assert_eq!(v.phase, ChatPhase::RunningTool);
         assert_eq!(v.phase_label, "Running Bash…");
 
@@ -5296,6 +5534,7 @@ pub(crate) mod tests {
             request_id: "r1".to_owned(),
             choice,
             message: message.map(str::to_owned),
+            scope: None,
         };
         // An unknown request is ignored.
         assert_eq!(
@@ -5304,6 +5543,7 @@ pub(crate) mod tests {
                 request_id: "nope".to_owned(),
                 choice: PermissionChoice::Allow,
                 message: None,
+                scope: None,
             }),
             []
         );
@@ -5315,6 +5555,7 @@ pub(crate) mod tests {
                 request_id: "r1".to_owned(),
                 choice: PermissionChoice::Deny,
                 message: Some("not now".to_owned()),
+                rule: None,
             }]
         );
         let v = view(&screen);
@@ -5372,6 +5613,7 @@ pub(crate) mod tests {
             request_id: "r1".to_owned(),
             choice: PermissionChoice::Allow,
             message: Some("ignored".to_owned()),
+            scope: None,
         };
         // About to run, not running.
         assert!(!prompt_of(&view(&screen).turns[0].items[0]).3);
@@ -5495,6 +5737,7 @@ pub(crate) mod tests {
                 request_id: "q1".to_owned(),
                 choice: PermissionChoice::Allow,
                 message: None,
+                scope: None,
             }),
             []
         );
@@ -6145,6 +6388,7 @@ pub(crate) mod tests {
                 request_id: "r1".to_owned(),
                 choice: PermissionChoice::Allow,
                 message: None,
+                rule: None,
             }]
         );
         assert!(screen.update(tap).is_empty());
@@ -6224,6 +6468,8 @@ pub(crate) mod tests {
         assert_eq!(header.summary, "sent in order when this turn ends");
         let row = &v.queued[1];
         assert_eq!(row.number, 2);
+        assert_eq!(row.sends_label, "Sends after this turn");
+        assert!(!row.edit_hint.is_empty() && !row.remove_hint.is_empty());
         assert_eq!(
             (
                 row.edit_label.as_str(),
@@ -6249,6 +6495,7 @@ pub(crate) mod tests {
         started(&mut screen);
         let header = view(&screen).queue_header.expect("heading");
         assert_eq!(header.summary, "paused");
+        assert_eq!(view(&screen).queued[0].sends_label, "Paused");
         let mut empty = online(&chat);
         open(&mut empty, page(Vec::new(), None, 0));
         assert!(view(&empty).queue_header.is_none());
@@ -6266,7 +6513,7 @@ pub(crate) mod tests {
         let TurnItemView::PermissionPrompt { card, .. } = &v.turns[0].items[0] else {
             panic!("prompt");
         };
-        assert_eq!(card.title, "Wants to run a command");
+        assert_eq!(card.title, "Run this command?");
         assert_eq!(card.why, "Runs a thing");
         assert_eq!(card.waiting_label, "Waiting 2 minutes");
         assert_eq!(
@@ -6322,6 +6569,7 @@ pub(crate) mod tests {
             request_id: "r1".to_owned(),
             choice: PermissionChoice::AlwaysAllow,
             message: Some("ignored".to_owned()),
+            scope: None,
         };
         assert_eq!(
             screen.update(tap.clone()),
@@ -6331,9 +6579,48 @@ pub(crate) mod tests {
                 request_id: "r1".to_owned(),
                 choice: PermissionChoice::AlwaysAllow,
                 message: None,
+                rule: None,
             }]
         );
         assert!(screen.update(tap).is_empty());
+    }
+
+    #[test]
+    fn a_picked_scope_is_the_rule_the_answer_carries() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![requested(
+            1,
+            &t,
+            "r1",
+            "Bash",
+            json!({"command": "pnpm run social:x-post --dry"}),
+        )];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 1));
+        let tap = |scope| Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AlwaysAllow,
+            message: None,
+            scope,
+        };
+        let effects = screen.update(tap(Some(1)));
+        let [
+            Effect::RespondPermission {
+                rule: Some(rule), ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("an answer with a rule: {effects:?}");
+        };
+        assert_eq!(
+            (rule.kind, rule.value.as_str()),
+            (
+                ot_client::domain::RuleKind::Prefix,
+                "pnpm run social:x-post"
+            )
+        );
     }
 
     #[test]
@@ -6351,7 +6638,7 @@ pub(crate) mod tests {
             panic!("a resolved request: {:?}", v.turns[0].items);
         };
         assert_eq!(*outcome, PermissionOutcome::AllowedByRule);
-        assert!(line.starts_with("Allowed by rule Bash"), "{line}");
+        assert!(line.starts_with("Allowed by rule: cargo test"), "{line}");
     }
 
     #[test]
@@ -7036,41 +7323,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn thoughts_and_tool_calls_fold_into_groups_split_by_other_items() {
+    fn a_turn_folds_every_step_into_one_line_where_the_first_happened() {
         let (mut screen, _) = working_turn();
         let items = opened_view(&mut screen).turns[0].items.clone();
-        assert_eq!(items.len(), 5, "{items:?}");
-        let first = activity(&items[0]);
-        assert_eq!(first.verb, "Explored");
+        // The text and the permission record keep their places; every step is on the one line.
+        assert_eq!(items.len(), 3, "{items:?}");
+        let line = activity(&items[0]);
+        assert!(matches!(items[1], TurnItemView::Text { .. }));
+        assert!(matches!(items[2], TurnItemView::PermissionResolved { .. }));
+        assert_eq!(line.verb, "Working");
+        assert_eq!(line.step_count, 6);
+        assert_eq!(line.steps.len(), 6);
         assert_eq!(
-            first
-                .counts
+            line.counts
                 .iter()
                 .map(|c| (c.kind, c.count))
                 .collect::<Vec<_>>(),
-            [(ActivityKind::Thought, 1), (ActivityKind::Read, 1)]
+            [
+                (ActivityKind::Thought, 1),
+                (ActivityKind::Read, 1),
+                (ActivityKind::Search, 1),
+                (ActivityKind::Edit, 1),
+                (ActivityKind::Command, 2),
+            ]
         );
-        assert!(matches!(items[1], TurnItemView::Text { .. }));
-        let second = activity(&items[2]);
-        assert_eq!(second.verb, "Worked");
-        assert_eq!(second.steps.len(), 3);
-        assert!(matches!(items[3], TurnItemView::PermissionResolved { .. }));
-        let third = activity(&items[4]);
-        assert_eq!(third.steps.len(), 1);
-        assert_eq!(third.steps[0].kind, ActivityKind::Search);
-        // Only the trailing group of the open turn is running.
-        assert!(!first.running && !second.running && third.running);
-        assert_eq!(third.live.as_ref().map(|l| l.step_number), Some(1));
-        assert!(first.live.is_none());
-        // Closed by default.
-        assert!(first.open && second.open && third.open);
+        assert!(line.running);
+        assert_eq!(line.state, ActivityState::Running);
+        assert!(line.line.starts_with("6 steps so far"), "{}", line.line);
+        // The grep in flight is the status strip's live line.
+        assert_eq!(line.live.as_ref().map(|l| l.step_number), Some(6));
+        assert_eq!(line.steps[5].kind, ActivityKind::Search);
+    }
+
+    #[test]
+    fn a_finished_turn_shows_exactly_one_line() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let events = vec![
+            tool_call(1, &t, "r", "Read", json!({"file_path": "a.rs"})),
+            tool_result(2, &t, "r", "x"),
+            text(3, &t, "First."),
+            tool_call(4, &t, "b", "Bash", json!({"command": "cargo test"})),
+            failing_result(5, &t, "b", "boom"),
+            text(6, &t, "Second."),
+            tool_call(
+                7,
+                &t,
+                "e",
+                "Edit",
+                json!({"file_path": "a.rs", "new_string": "q"}),
+            ),
+            tool_result(8, &t, "e", "ok"),
+            text(9, &t, "Done."),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 9));
+        started(&mut screen);
+        let items = view(&screen).turns[0].items.clone();
+        let lines: Vec<_> = items
+            .iter()
+            .filter(|i| matches!(i, TurnItemView::Activity { .. }))
+            .collect();
+        assert_eq!(lines.len(), 1, "{items:?}");
+        let line = activity(&items[0]);
+        assert!(!line.running && line.live.is_none());
+        assert_eq!(line.state, ActivityState::Failed);
+        assert_eq!(line.step_count, 3);
+        // The failure is on the folded line.
+        assert_eq!(
+            line.failure.as_ref().map(|f| f.badge.as_str()),
+            Some("1 failed")
+        );
+        assert_eq!(line.tone, Tone::Danger);
     }
 
     #[test]
     fn a_failed_step_shows_on_the_closed_summary_with_the_later_fix() {
         let (mut screen, _) = working_turn();
         let items = view(&screen).turns[0].items.clone();
-        let group = activity(&items[2]);
+        let group = activity(&items[0]);
         assert!(!group.open);
         assert!(group.steps.is_empty(), "a closed group sends no steps");
         let failure = group.failure.as_ref().expect("failure");
@@ -7081,75 +7412,103 @@ pub(crate) mod tests {
             group.summary
         );
         let items = opened_view(&mut screen).turns[0].items.clone();
-        let group = activity(&items[2]);
-        assert_eq!(group.steps[0].result_note.as_deref(), Some("1 failed"));
-        assert_eq!(group.steps[1].result_note.as_deref(), Some("+1 -1"));
-        assert_eq!(group.steps[2].result_note.as_deref(), Some("passed"));
+        let group = activity(&items[0]);
+        assert_eq!(group.steps[2].result_note.as_deref(), Some("1 failed"));
+        assert_eq!(group.steps[3].result_note.as_deref(), Some("+1 -1"));
+        assert_eq!(group.steps[4].result_note.as_deref(), Some("passed"));
     }
 
     #[test]
-    fn toggle_intents_open_one_group_one_step_and_all_groups() {
+    fn a_turn_waiting_on_a_permission_says_so_on_its_line() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![
+            tool_call(1, &t, "r", "Read", json!({"file_path": "a.rs"})),
+            tool_result(2, &t, "r", "x"),
+            requested(3, &t, "p1", "Write", json!({"file_path": "z"})),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 3));
+        started(&mut screen);
+        let items = view(&screen).turns[0].items.clone();
+        let line = activity(&items[0]);
+        assert_eq!(line.state, ActivityState::Waiting);
+        assert_eq!(line.waiting_label.as_deref(), Some("Needs approval"));
+        assert!(line.live.is_none());
+    }
+
+    #[test]
+    fn toggle_intents_open_the_line_one_step_and_pick_a_filter() {
         let (mut screen, _) = working_turn();
-        let ids: Vec<String> = view(&screen).turns[0]
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                TurnItemView::Activity { group } => Some(group.id.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ids.len(), 3);
-        let open_of = |screen: &ConversationScreen| -> Vec<bool> {
-            view(screen).turns[0]
-                .items
-                .iter()
-                .filter_map(|i| match i {
-                    TurnItemView::Activity { group } => Some(group.open),
-                    _ => None,
-                })
-                .collect()
-        };
+        let line_of =
+            |screen: &ConversationScreen| activity(&view(screen).turns[0].items[0]).clone();
+        let id = line_of(&screen).id;
+        assert!(!line_of(&screen).open);
         screen.update(Event::ToggleActivityGroup {
-            group_id: ids[1].clone(),
+            group_id: id.clone(),
         });
-        assert_eq!(open_of(&screen), [false, true, false]);
+        let line = line_of(&screen);
+        assert!(line.open);
+        // Six steps: the filter row shows, with Failed since a step failed.
+        let labels: Vec<_> = line.filters.iter().map(|f| f.label.clone()).collect();
+        assert_eq!(labels, ["All", "Edits", "Commands", "Failed"]);
         screen.update(Event::ToggleActivityStep {
-            group_id: ids[1].clone(),
+            group_id: id.clone(),
             step_id: "e".to_owned(),
         });
-        let items = view(&screen).turns[0].items.clone();
-        let steps: Vec<bool> = activity(&items[2]).steps.iter().map(|s| s.open).collect();
-        assert_eq!(steps, [false, true, false]);
-        // Opening another step of the group closes the first.
-        let first = activity(&items[2]).steps[0].id.clone();
+        let open: Vec<bool> = line_of(&screen).steps.iter().map(|s| s.open).collect();
+        assert_eq!(open, [false, false, false, true, false, false]);
+        // Opening another step closes the first.
         screen.update(Event::ToggleActivityStep {
-            group_id: ids[1].clone(),
-            step_id: first,
+            group_id: id.clone(),
+            step_id: "r".to_owned(),
         });
-        let items = view(&screen).turns[0].items.clone();
-        let steps: Vec<bool> = activity(&items[2]).steps.iter().map(|s| s.open).collect();
-        assert_eq!(steps, [true, false, false]);
-        // Some are closed: all opens. Then every one is open: all closes.
+        let open: Vec<bool> = line_of(&screen).steps.iter().map(|s| s.open).collect();
+        assert_eq!(open, [false, true, false, false, false, false]);
+        screen.update(Event::SetActivityFilter {
+            group_id: id.clone(),
+            filter: ActivityFilter::Commands,
+        });
+        let ids: Vec<_> = line_of(&screen)
+            .steps
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(ids, ["b1", "b2"]);
+        screen.update(Event::SetActivityFilter {
+            group_id: id.clone(),
+            filter: ActivityFilter::All,
+        });
+        assert_eq!(line_of(&screen).steps.len(), 6);
         screen.update(Event::ToggleAllActivityGroups);
-        assert_eq!(open_of(&screen), [true, true, true]);
+        assert!(!line_of(&screen).open);
         screen.update(Event::ToggleAllActivityGroups);
-        assert_eq!(open_of(&screen), [false, false, false]);
-        screen.update(Event::ToggleActivityGroup {
-            group_id: ids[1].clone(),
+        assert!(line_of(&screen).open);
+    }
+
+    #[test]
+    fn the_failure_badge_opens_the_line_on_its_first_failed_step() {
+        let (mut screen, _) = working_turn();
+        let id = activity(&view(&screen).turns[0].items[0]).id.clone();
+        screen.update(Event::ShowActivityFailures {
+            group_id: id.clone(),
         });
-        screen.update(Event::ToggleActivityGroup {
-            group_id: ids[1].clone(),
-        });
-        assert_eq!(open_of(&screen), [false, false, false]);
+        let line = activity(&view(&screen).turns[0].items[0]).clone();
+        assert!(line.open);
+        assert!(
+            line.filters
+                .iter()
+                .any(|f| f.selected && f.filter == ActivityFilter::Failed)
+        );
+        assert_eq!(line.steps.len(), 1);
+        assert_eq!(line.steps[0].id, "b1");
+        assert!(line.steps[0].open);
     }
 
     #[test]
     fn a_running_group_keeps_its_id_and_the_users_toggles_while_it_streams() {
         let (mut screen, t) = working_turn();
-        let id = {
-            let items = view(&screen).turns[0].items.clone();
-            activity(&items[4]).id.clone()
-        };
+        let id = activity(&view(&screen).turns[0].items[0]).id.clone();
         screen.update(Event::ToggleActivityGroup {
             group_id: id.clone(),
         });
@@ -7166,15 +7525,15 @@ pub(crate) mod tests {
             },
         );
         let items = view(&screen).turns[0].items.clone();
-        let group = activity(&items[4]);
+        let group = activity(&items[0]);
         assert_eq!(group.id, id);
         assert!(group.open && group.running);
-        assert_eq!(group.steps.len(), 2);
-        assert_eq!(group.steps[0].result_note.as_deref(), Some("2 hits"));
+        assert_eq!(group.steps.len(), 7);
+        assert_eq!(group.steps[5].result_note.as_deref(), Some("2 hits"));
         let live = group.live.as_ref().expect("live");
-        assert_eq!((live.step_number, live.step_count), (2, 2));
+        assert_eq!((live.step_number, live.step_count), (7, 7));
         assert!(live.line.starts_with("Reading b.rs"), "{}", live.line);
-        // The reply text ends the group: it stays open, and stops running.
+        // Reply text below the line: the line stays where it is, open, and nothing is in flight.
         stream(
             &mut screen,
             ChatStreamEvent::Event {
@@ -7182,8 +7541,10 @@ pub(crate) mod tests {
             },
         );
         let items = view(&screen).turns[0].items.clone();
-        let group = activity(&items[4]);
-        assert!(group.open && !group.running && group.live.is_none());
+        let group = activity(&items[0]);
+        assert_eq!(group.id, id);
+        assert!(group.open && group.running && group.live.is_none());
+        assert!(matches!(items.last(), Some(TurnItemView::Text { .. })));
     }
 
     #[test]
@@ -7223,7 +7584,7 @@ pub(crate) mod tests {
         else {
             panic!("expected a resolved permission");
         };
-        assert!(perm.starts_with("Allowed Bash: cargo test"), "{perm}");
+        assert!(perm.starts_with("Allowed once: cargo test"), "{perm}");
         screen.update(Event::ToggleResolvedCard {
             card_id: id.clone(),
         });

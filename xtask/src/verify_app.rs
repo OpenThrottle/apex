@@ -32,6 +32,10 @@ struct Scenario {
     /// Opens the seeded task on its Changes tab (`OT_APP_OPEN_PLAN`, `OT_APP_OPEN_TASK`,
     /// `OT_APP_TASK_TAB=changes`) before the script starts.
     open_task: bool,
+    /// Opens the seeded plan (`OT_APP_OPEN_PLAN`) before the script starts.
+    open_plan: bool,
+    /// The window's size (`OT_APP_WINDOW_SIZE`, `980x700`); `None` is the default size.
+    window: Option<&'static str>,
     script: &'static str,
 }
 
@@ -40,12 +44,57 @@ const SCENARIOS: &[Scenario] = &[
         name: "changes-tab",
         about: "the seeded task's Changes tab, and its first file's diff",
         open_task: true,
+        open_plan: false,
+        window: None,
         script: "sleep:1500,shot:changes-tab",
+    },
+    Scenario {
+        name: "model-picker",
+        about: "the composer's model picker, opened from the model chip on the Threads tab",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,modelpicker,sleep:800,shot:model-picker",
+    },
+    Scenario {
+        name: "threads-list",
+        about: "the Threads list: its icon toolbar and status-only rows",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,shot:threads-list",
+    },
+    Scenario {
+        name: "threads-bulk",
+        about: "the Threads list with three rows picked: the bulk bar in the tab strip's place",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,shot:before,pick:1,pickrange:3,sleep:500,shot:bulk-bar",
+    },
+    Scenario {
+        name: "plan-chat",
+        about: "the plan's docked strip and composer, a send from it, and the Chat tab",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        script: "sleep:1500,shot:docked,docksend:Split the last task in two,sleep:3000,\
+                 shot:sent-from-dock,plantab:chat,sleep:1000,shot:chat-tab",
+    },
+    Scenario {
+        name: "plan-tabs-narrow",
+        about: "the plan page 520 px wide: icon tabs, only the selected one labelled",
+        open_task: false,
+        open_plan: true,
+        window: Some("520x760"),
+        script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
     },
     Scenario {
         name: "review-round-trip",
         about: "comment on a diff line, send it, wait for the scripted fix turn, approve",
         open_task: true,
+        open_plan: false,
+        window: None,
         script: "sleep:1500,shot:diff,comment:scripted.txt:1:Please say more here.,\
                  shot:comment,sendreview,reviewwait:requested,shot:requested,\
                  reviewwait:addressed,reviewwait:awaiting,shot:fixed,approve,shot:approved",
@@ -236,6 +285,12 @@ fn drive(
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    if let Some(size) = scenario.window {
+        launch.env("OT_APP_WINDOW_SIZE", size);
+    }
+    if scenario.open_plan {
+        launch.env("OT_APP_OPEN_PLAN", plan);
+    }
     if scenario.open_task {
         launch
             .env("OT_APP_OPEN_PLAN", plan)
