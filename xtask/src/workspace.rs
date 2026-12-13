@@ -63,10 +63,135 @@ pub(crate) fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
+/// Body shared by the hooks that sync skill links: quiet, never fails the git command.
+const SYNC_BODY: &str = r#"root=$(git rev-parse --show-toplevel) || exit 0
+cd "$root" || exit 0
+[ -f skills/ot-skill-sync/scripts/sync.sh ] || exit 0
+if ! bash skills/ot-skill-sync/scripts/sync.sh >/dev/null 2>&1; then
+  echo "skill sync failed: run bash skills/ot-skill-sync/scripts/sync.sh" >&2
+fi
+exit 0
+"#;
+
+/// The hooks written by `install-hooks` besides the committed `commit-msg` and `pre-push`.
+fn sync_hooks() -> [(&'static str, String); 2] {
+    let head = "#!/bin/sh\n# Installed by `cargo xtask install-hooks`. Fixes stale skill links";
+    [
+        (
+            "post-merge",
+            format!("{head} after a pull or merge.\n{SYNC_BODY}"),
+        ),
+        (
+            "post-checkout",
+            format!(
+                "{head} after a branch checkout (third argument 1), not a file checkout.\n\
+                 [ \"${{3:-0}}\" = 1 ] || exit 0\n{SYNC_BODY}"
+            ),
+        ),
+    ]
+}
+
 pub(crate) fn install_hooks(root: &Path) -> anyhow::Result<()> {
     run(Command::new("git")
         .current_dir(root)
         .args(["config", "core.hooksPath", ".githooks"]))?;
+    write_sync_hooks(&root.join(".githooks"))?;
     println!("git hooks now run from .githooks/");
     Ok(())
+}
+
+fn write_sync_hooks(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    for (name, body) in sync_hooks() {
+        let path = dir.join(name);
+        std::fs::write(&path, body).with_context(|| format!("could not write {path:?}"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temp repo whose sync script removes dangling links (or fails when `fail` is set).
+    fn repo(fail: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        run(Command::new("git").current_dir(p).args(["init", "-q"])).unwrap();
+        let scripts = p.join("skills/ot-skill-sync/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let body = if fail {
+            "exit 1\n"
+        } else {
+            "for l in .agents/skills/*; do [ -e \"$l\" ] || rm -f \"$l\"; done\n"
+        };
+        std::fs::write(scripts.join("sync.sh"), body).unwrap();
+        std::fs::create_dir_all(p.join(".agents/skills")).unwrap();
+        std::os::unix::fs::symlink("nowhere", p.join(".agents/skills/dangling")).unwrap();
+        write_sync_hooks(&p.join(".githooks")).unwrap();
+        dir
+    }
+
+    fn run_hook(dir: &Path, name: &str, args: &[&str]) -> std::process::Output {
+        Command::new("sh")
+            .current_dir(dir)
+            .arg(dir.join(".githooks").join(name))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn dangling(dir: &Path) -> bool {
+        dir.join(".agents/skills/dangling")
+            .symlink_metadata()
+            .is_ok()
+    }
+
+    #[test]
+    fn install_writes_both_hooks_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        write_sync_hooks(dir.path()).unwrap();
+        for name in ["post-merge", "post-checkout"] {
+            let mode = std::fs::metadata(dir.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o111, 0o111, "{name} is executable");
+        }
+    }
+
+    #[test]
+    fn post_merge_removes_a_dangling_link() {
+        let dir = repo(false);
+        assert!(run_hook(dir.path(), "post-merge", &["0"]).status.success());
+        assert!(!dangling(dir.path()));
+    }
+
+    #[test]
+    fn post_checkout_syncs_on_a_branch_checkout_only() {
+        let dir = repo(false);
+        assert!(
+            run_hook(dir.path(), "post-checkout", &["a", "b", "0"])
+                .status
+                .success()
+        );
+        assert!(dangling(dir.path()), "a file checkout does not sync");
+        assert!(
+            run_hook(dir.path(), "post-checkout", &["a", "b", "1"])
+                .status
+                .success()
+        );
+        assert!(!dangling(dir.path()));
+    }
+
+    #[test]
+    fn a_failing_sync_does_not_fail_the_hook() {
+        let dir = repo(true);
+        let out = run_hook(dir.path(), "post-merge", &["0"]);
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("skill sync failed"));
+    }
 }
