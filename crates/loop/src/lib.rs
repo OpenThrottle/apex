@@ -24,6 +24,7 @@ mod output;
 mod pr_body;
 mod pr_watch;
 mod prompt;
+mod race;
 mod reaper;
 mod routing;
 mod runner;
@@ -70,6 +71,7 @@ pub use pr_watch::{
     WatchReport,
 };
 pub use prompt::{CONTEXT_BUDGET, CONTEXT_SECTION_MAX, PromptInput, build_prompt};
+pub use race::{RaceCandidate, RaceConfig, Tiebreak};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use scripted::{FIX_LINE, SCRIPTED_FILE, ScriptedDriver};

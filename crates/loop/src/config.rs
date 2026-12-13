@@ -17,6 +17,8 @@ use std::time::Duration;
 
 use ot_agents::PermissionMode;
 use ot_store::domain::ChatAccess;
+
+use crate::race::{RaceConfig, RaceSection};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -70,6 +72,8 @@ pub struct RunConfig {
     /// lists (never by a plan): the last task skips its per-task validation when a final list
     /// follows.
     pub skip_validation_before_final: bool,
+    /// Race the plan's tasks on several drivers and keep the best result (OT plan 01a24a2c).
+    pub race: Option<RaceConfig>,
 }
 
 impl Default for RunConfig {
@@ -84,6 +88,7 @@ impl Default for RunConfig {
             model: None,
             review_each_task: false,
             skip_validation_before_final: false,
+            race: None,
         }
     }
 }
@@ -118,6 +123,8 @@ struct Section {
     model: Option<String>,
     #[serde(default)]
     review_each_task: Option<bool>,
+    #[serde(default)]
+    race: Option<RaceSection>,
 }
 
 /// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
@@ -211,6 +218,11 @@ impl RunConfig {
             .model
             .map(|model| model.trim().to_owned())
             .filter(|model| !model.is_empty());
+        config.race = section
+            .race
+            .map(RaceConfig::from_section)
+            .transpose()
+            .map_err(RunConfigError)?;
         Ok(config)
     }
 }
@@ -236,6 +248,18 @@ mod tests {
             PermissionMode::Default,
             "a cap never raises it"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_race_block_is_read_and_a_bad_one_fails_the_config() -> Result<(), RunConfigError> {
+        let config = RunConfig::from_plan(Some(&json!({"run": {"race": {
+            "candidates": [{"driver": "claude"}, {"driver": "codex", "model": "x"}],
+            "maxCostUsd": 4
+        }}})))?;
+        assert_eq!(config.race.map(|r| r.candidates.len()), Some(2));
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"race": {"candidates": []}}}))).is_err());
+        assert!(RunConfig::from_plan(None)?.race.is_none());
         Ok(())
     }
 
