@@ -1658,7 +1658,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 /* Collapsed: the strip (chip, message count, the last reply's start, Open chat) over the compact composer. */
 .dock:not(.expanded) { padding: 0 var(--ot-space-md); }
 .dock:not(.expanded) .dock-note { padding: 0 0 var(--ot-space-xs); }
-.dock-strip { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; padding-top: var(--ot-space-sm); font-size: var(--ot-font-size-caption); }
+.dock-strip { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; padding: var(--ot-space-sm) 0 var(--ot-space-xs); font-size: var(--ot-font-size-caption); }
 .dock-strip .dock-chip { flex: none; }
 .dock-count { flex: none; color: var(--ot-color-text-muted); font-variant-numeric: tabular-nums; }
 .dock-reply { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ot-color-text-muted); }
