@@ -266,7 +266,7 @@ fn ReviewActions(bar: TaskReviewBarView) -> Element {
             button {
                 class: if bar.show_approve { "btn" } else { "btn primary" },
                 disabled: !bar.can_send,
-                title: bar.send_disabled_reason.clone().unwrap_or_default(),
+                "data-tip": bar.send_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| changes(TaskChangesInput::Send),
                 "{bar.send_label}"
             }
@@ -275,7 +275,7 @@ fn ReviewActions(bar: TaskReviewBarView) -> Element {
             button {
                 class: "btn primary",
                 disabled: !bar.can_approve,
-                title: bar.approve_disabled_reason.clone().unwrap_or_default(),
+                "data-tip": bar.approve_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| changes(TaskChangesInput::Approve),
                 "Approve"
             }
@@ -361,7 +361,7 @@ fn Notice(notice: PanelNoticeView) -> Element {
                         button {
                             class: "btn",
                             disabled: !action.enabled(),
-                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| send(intent.clone()),
                             "{action.label}"
                         }

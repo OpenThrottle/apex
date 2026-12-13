@@ -249,7 +249,7 @@ fn SkillRow(row: SkillRowView) -> Element {
             tabindex: "0",
             role: if found { "link" },
             "data-key": "{key}",
-            title: "{row.state_label}",
+            "data-tip": "{row.state_label}",
             onclick: {
                 let key = open_key.clone();
                 move |_| {
@@ -320,7 +320,7 @@ pub(crate) fn SkillsRail(view: RepositorySkillsView) -> Element {
                     r#type: "button",
                     class: "btn",
                     disabled: !view.settings_action.enabled(),
-                    title: view.settings_action.disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": view.settings_action.disabled_reason.clone().unwrap_or_default(),
                     onclick: {
                         let intent = view.settings_action.intent.clone();
                         move |_| send(intent.clone())

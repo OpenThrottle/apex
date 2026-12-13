@@ -78,7 +78,7 @@ pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
                             r#type: "button",
                             class: "pg-dashed",
                             disabled: !view.suggestions.can_suggest,
-                            title: view.suggestions.suggest_disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": view.suggestions.suggest_disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| actions(&suggest_repo, ActionsInput::Suggest),
                             "{view.suggestions.trigger_label}"
                         }
@@ -123,7 +123,7 @@ fn SuggestionsPanel(repository_id: String, view: ActionSuggestionsView) -> Eleme
                                         class: "btn",
                                         aria_label: "{row.add_label}",
                                         disabled: !view.can_add,
-                                        title: "{add_tip}",
+                                        "data-tip": "{add_tip}",
                                         onclick: move |_| actions(&repo, ActionsInput::AddSuggestion { name: name.clone() }),
                                         "{view.add_label}"
                                     }
@@ -173,7 +173,7 @@ fn ActionRow(
             button {
                 class: "row-open",
                 disabled: !row.can_edit,
-                title: "{row.edit_help}",
+                "data-tip": "{row.edit_help}",
                 onclick: move |_| actions(&edit_repo, ActionsInput::Edit { action_id: edit_id.clone() }),
                 span { class: "row-title",
                     "{row.name}"
@@ -187,7 +187,7 @@ fn ActionRow(
                 button {
                     class: "icon-btn",
                     aria_label: "{row.move_up_label}",
-                    title: "{labels.move_up_help}",
+                    "data-tip": "{labels.move_up_help}",
                     disabled: !row.can_move_up,
                     onclick: move |_| actions(&up_repo, ActionsInput::MoveUp { action_id: up_id.clone() }),
                     Icon { d: ICON_UP }
@@ -195,7 +195,7 @@ fn ActionRow(
                 button {
                     class: "icon-btn",
                     aria_label: "{row.move_down_label}",
-                    title: "{labels.move_down_help}",
+                    "data-tip": "{labels.move_down_help}",
                     disabled: !row.can_move_down,
                     onclick: move |_| actions(&down_repo, ActionsInput::MoveDown { action_id: down_id.clone() }),
                     Icon { d: ICON_DOWN }
@@ -203,7 +203,7 @@ fn ActionRow(
                 button {
                     class: "icon-btn",
                     aria_label: "{row.delete_label}",
-                    title: "{labels.delete_help}",
+                    "data-tip": "{labels.delete_help}",
                     disabled: !row.can_delete,
                     onclick: move |_| actions(&delete_repo, ActionsInput::Delete { action_id: delete_id.clone() }),
                     Icon { d: ICON_DELETE }
@@ -287,7 +287,7 @@ fn ActionForm(
                 button {
                     class: "btn primary",
                     disabled: !form.can_save || working,
-                    title: form.save_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": form.save_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| actions(&save_repo, ActionsInput::Save),
                     "{labels.save}"
                 }

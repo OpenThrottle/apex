@@ -243,7 +243,7 @@ to taskId).
 const SCHEDULING_INSTRUCTIONS: &str = "\
 - Scheduling: create_scheduled_job needs an idempotencyKey (reuse it when retrying). What you \
 create stays disabled and \"pending\" until the user approves it in the OpenThrottle app; you \
-cannot approve, enable or run it before. You may change, delete or run now only schedules you \
+cannot approve, enable or run it before, so tell the user to approve it there. You may change, delete or run now only schedules you \
 created (createdVia \"mcp\"), and a change needs approval again.";
 
 /// The server behind `ot-mcp --browser`: the browser tools and nothing else (no OT tools, no

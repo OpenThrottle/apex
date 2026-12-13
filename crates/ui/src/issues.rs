@@ -20,6 +20,7 @@ use ot_app_core::{
 use crate::chat_list::{ChoiceButton, ICON_MORE};
 use crate::common::{Banner, Disclosure, Dot, Icon, KeyHints, Modal, Wide, copy, send, tone};
 use crate::inspector::DetailLayout;
+use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::markdown::Markdown;
 use crate::picker::{PickerShell, ViewRow};
 use crate::popover_list::UnderlineTabs;
@@ -41,17 +42,77 @@ fn input(input: IssuesInput) {
 pub fn IssuesScreen(view: IssuesView) -> Element {
     let wide: Wide = use_context();
     let keys = view.new_issue.is_none();
+    let sheet = use_signal(|| false);
+    // A filter picker opened from the View sheet is drawn under the head, not by the (hidden)
+    // filter button, so exactly one copy of it exists.
+    let mut from_sheet = use_signal(|| false);
+    let has_picker = view.picker.is_some();
+    use_effect(use_reactive!(|has_picker| {
+        if !has_picker {
+            from_sheet.set(false);
+        }
+    }));
+    let settings = issue_settings(&view);
+    let (group_choices, sort_choices) = (view.group_choices.clone(), view.sort_choices.clone());
+    let (reset_group, reset_sort) = (view.group_choices.clone(), view.sort_choices.clone());
+    let filters = view.filters.clone();
+    let filter_count = view.filters.len();
+    let can_clear = view.can_clear_filters;
+    let can_refresh = view.can_refresh;
+    let sheet_picker = view
+        .picker
+        .clone()
+        .filter(|p| from_sheet() && filter_kinds().contains(&p.kind));
     rsx! {
         div { class: "issues", "data-issues-keys": if keys { "" } else { None },
             ListKeys {}
             if let Some(detail) = &view.detail {
                 DetailScreen { detail: detail.clone(), picker: view.picker.clone() }
             } else {
-                TopBar { view: view.clone() }
+                TopBar { view: view.clone(), sheet }
+                if let Some(picker) = sheet_picker.clone() {
+                    div { class: "ltb-picker-anchor", IssuePicker { picker, inline: false, end: true } }
+                }
+                ViewSheet {
+                    open: sheet,
+                    settings,
+                    onpick: move |(setting, choice): (usize, usize)| {
+                        if setting == 0 {
+                            if let Some(c) = group_choices.get(choice) {
+                                input(IssuesInput::SetGroupBy { group: c.group });
+                            }
+                        } else if let Some(c) = sort_choices.get(choice) {
+                            input(IssuesInput::SetSort { sort: c.sort });
+                        }
+                    },
+                    onact: move |index: usize| {
+                        if let Some(filter) = index.checked_sub(2).and_then(|i| filters.get(i)) {
+                            if filter_picker(filter.kind).is_some() {
+                                from_sheet.set(true);
+                            }
+                            input(filter.input.clone());
+                        } else if can_clear && index == 2 + filter_count {
+                            input(IssuesInput::ClearFilters);
+                        } else if can_refresh {
+                            input(IssuesInput::Refresh);
+                        }
+                    },
+                    onreset: move |()| {
+                        if can_clear {
+                            input(IssuesInput::ClearFilters);
+                        }
+                        if let Some(c) = reset_group.first() {
+                            input(IssuesInput::SetGroupBy { group: c.group });
+                        }
+                        if let Some(c) = reset_sort.first() {
+                            input(IssuesInput::SetSort { sort: c.sort });
+                        }
+                    },
+                }
                 Notices { view: view.clone() }
                 div { class: if wide.0() { "issues-body wide" } else { "issues-body" },
                     div { class: "issues-main",
-                        TabRow { view: view.clone() }
+                        TabRow { view: view.clone(), suppress_picker: from_sheet() }
                         ListPane { view: view.clone() }
                         KeyStrip { view: view.clone() }
                     }
@@ -83,7 +144,7 @@ const handler = (event) => {
   }
   if (closest('input, textarea, select, [contenteditable]:not([contenteditable=false]), .xterm')) return;
   if (event.key === 'Enter' && closest('button, a, [role=tab]')) return;
-  if (document.querySelector('.modal-overlay, .cmd-panel, .issue-picker, .menu, .drawer.sheet')) return;
+  if (document.querySelector('.modal-overlay, .cmd-panel, .issue-picker, .menu, .drawer.sheet, .view-sheet')) return;
   const detail = !!document.querySelector('[data-issue-detail]');
   const list = { j: 'next', k: 'previous', Enter: 'open', s: 'status', a: 'assignees', l: 'labels', p: 'priority', t: 'thread', c: 'new' };
   const open = { j: 'step-next', k: 'step-previous', Escape: 'close', r: 'comment', t: 'issue-thread', a: 'issue-assignees', l: 'issue-labels', p: 'issue-priority' };
@@ -217,38 +278,89 @@ pub(crate) fn FilterBox(
 pub(crate) const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
 const ICON_REFRESH: &str = "M20 12a8 8 0 11-2.5-5.8M20 4v5h-5";
 
+/// The View sheet's rows: Group, Sort, each enabled filter, then Clear filters (when any is set)
+/// and Refresh. `IssuesScreen`'s handlers rely on this order. The first group and sort choices
+/// are the defaults.
+fn issue_settings(view: &IssuesView) -> Vec<ViewSetting> {
+    let mut settings = vec![
+        ViewSetting::choices(
+            "Group",
+            view.group_choices
+                .iter()
+                .map(|c| (c.label.clone(), c.selected))
+                .collect(),
+            view.group_choices.first().is_some_and(|c| !c.selected),
+        ),
+        ViewSetting::choices(
+            "Sort",
+            view.sort_choices
+                .iter()
+                .map(|c| (c.label.clone(), c.selected))
+                .collect(),
+            view.sort_choices.first().is_some_and(|c| !c.selected),
+        ),
+    ];
+    for filter in &view.filters {
+        let picks = filter_picker(filter.kind).is_some();
+        let off = if picks { "Any" } else { "Off" };
+        let value = filter.value.clone().unwrap_or_else(|| off.to_owned());
+        settings.push(ViewSetting::action(
+            &filter.label,
+            value,
+            filter.active,
+            picks,
+        ));
+    }
+    if view.can_clear_filters {
+        settings.push(ViewSetting::command(&view.clear_filters_label));
+    }
+    if view.can_refresh {
+        settings.push(ViewSetting::command(&view.refresh_label));
+    }
+    settings
+}
+
 /// The header row: the repository, the filter box, then how fresh the rows are, Refresh, Group,
-/// Sort and New issue.
+/// Sort and New issue. Narrow, the Group, Sort, Refresh and the filters go behind the View button.
 #[component]
-fn TopBar(view: IssuesView) -> Element {
+fn TopBar(view: IssuesView, sheet: Signal<bool>) -> Element {
     let groups = view.group_choices.clone();
     let sorts = view.sort_choices.clone();
+    let changed = changed_count(&issue_settings(&view));
     rsx! {
-        div { class: "issues-head",
-            if view.can_pick_repository {
-                ScopePicker {
-                    label: view.repository_label.clone(),
-                    groups: view.repository_groups.clone(),
-                    selected_label: view.repository_name.clone(),
-                    enabled: view.can_pick_repository,
-                    onchange: |repository_id: Option<String>| {
-                        if let Some(repository_id) = repository_id {
-                            input(IssuesInput::SelectRepository { repository_id });
-                        }
-                    },
+        ListToolbar {
+            class: "issues-head",
+            issues: true,
+            changed,
+            open: sheet,
+            lead: rsx! {
+                if view.can_pick_repository {
+                    ScopePicker {
+                        label: view.repository_label.clone(),
+                        groups: view.repository_groups.clone(),
+                        selected_label: view.repository_name.clone(),
+                        enabled: view.can_pick_repository,
+                        onchange: |repository_id: Option<String>| {
+                            if let Some(repository_id) = repository_id {
+                                input(IssuesInput::SelectRepository { repository_id });
+                            }
+                        },
+                    }
+                } else {
+                    span { class: "h2", "{view.repository_name}" }
                 }
-            } else {
-                span { class: "h2", "{view.repository_name}" }
-            }
-            FilterBox {
-                id: FILTER_ID,
-                label: "Filter issues",
-                value: view.query.clone(),
-                placeholder: view.query_placeholder.clone(),
-                focus: view.filter_focus,
-                oncommit: |text: String| input(IssuesInput::QueryCommitted { text }),
-            }
-            div { class: "plans-toolbar-actions",
+            },
+            search: rsx! {
+                FilterBox {
+                    id: FILTER_ID,
+                    label: "Filter issues",
+                    value: view.query.clone(),
+                    placeholder: view.query_placeholder.clone(),
+                    focus: view.filter_focus,
+                    oncommit: |text: String| input(IssuesInput::QueryCommitted { text }),
+                }
+            },
+            wide: rsx! {
                 if let Some(synced) = &view.synced_label {
                     span { class: "issues-synced", role: "status", "{synced}" }
                 }
@@ -256,7 +368,7 @@ fn TopBar(view: IssuesView) -> Element {
                     r#type: "button",
                     class: "btn toolbar-btn icon",
                     aria_label: "{view.refresh_label}",
-                    title: "{view.refresh_label}",
+                    "data-tip": "{view.refresh_label}",
                     disabled: !view.can_refresh,
                     onclick: |_| input(IssuesInput::Refresh),
                     Icon { d: ICON_REFRESH }
@@ -279,17 +391,19 @@ fn TopBar(view: IssuesView) -> Element {
                         }
                     },
                 }
+            },
+            primary: rsx! {
                 button {
                     r#type: "button",
                     class: "btn primary toolbar-btn",
                     aria_keyshortcuts: "C",
                     disabled: !view.can_create,
-                    title: if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
+                    "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
                     onclick: |_| input(IssuesInput::StartNewIssue),
                     "{view.new_issue_label}"
                     kbd { class: "issues-kbd", aria_hidden: "true", "C" }
                 }
-            }
+            },
         }
     }
 }
@@ -297,7 +411,7 @@ fn TopBar(view: IssuesView) -> Element {
 /// The tab row: Open, Assigned to me, Closed and All with their dots and counts, then the dashed
 /// filter buttons.
 #[component]
-fn TabRow(view: IssuesView) -> Element {
+fn TabRow(view: IssuesView, suppress_picker: bool) -> Element {
     let tab_inputs: Vec<IssueTab> = IssueTab::ALL.to_vec();
     rsx! {
         div { class: "plans-tabs issues-tabs",
@@ -315,7 +429,7 @@ fn TabRow(view: IssuesView) -> Element {
                     FilterButton {
                         key: "{filter.label}",
                         filter: filter.clone(),
-                        picker: view.picker.clone(),
+                        picker: if suppress_picker { None } else { view.picker.clone() },
                     }
                 }
                 if view.can_clear_filters {
@@ -329,6 +443,15 @@ fn TabRow(view: IssuesView) -> Element {
             }
         }
     }
+}
+
+/// The pickers the filter buttons open.
+const fn filter_kinds() -> [IssuePickerKind; 3] {
+    [
+        IssuePickerKind::FilterAssignee,
+        IssuePickerKind::FilterLabels,
+        IssuePickerKind::FilterPriority,
+    ]
 }
 
 /// The picker a filter button opens.
@@ -355,7 +478,7 @@ fn FilterButton(filter: IssueFilterButtonView, picker: Option<IssueChoicePickerV
                 r#type: "button",
                 class: if filter.active { "issues-filter-btn active" } else { "issues-filter-btn" },
                 disabled: filter.disabled_reason.is_some(),
-                title: filter.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": filter.disabled_reason.clone().unwrap_or_default(),
                 aria_haspopup: if filter_picker(filter.kind).is_some() { "dialog" } else { "false" },
                 aria_expanded: "{open.is_some()}",
                 aria_pressed: if filter_picker(filter.kind).is_none() { "{filter.active}" } else { "" },
@@ -571,7 +694,7 @@ fn IssueRow(row: IssueRowView) -> Element {
             r#type: "button",
             class: "{class}",
             aria_current: if row.selected { "true" } else { "false" },
-            title: "{row.state_label}",
+            "data-tip": "{row.state_label}",
             onclick: move |_| {
                 input(IssuesInput::FocusRow { key: key.clone() });
                 input(IssuesInput::OpenIssue { key: key.clone() });
@@ -894,7 +1017,7 @@ fn PullRequestLink(pr: IssuePullRequestView) -> Element {
         button {
             r#type: "button",
             class: "issue-pr link-row",
-            title: "{pr.url}",
+            "data-tip": "{pr.url}",
             onclick: move |_| send(open.clone()),
             span { class: "issue-act-text", "{pr.label}" }
             span { class: "issue-act-when {tone(pr.tone)}", "{pr.state_label}" }
@@ -966,7 +1089,7 @@ fn Work(detail: IssueDetailView) -> Element {
                             key: "{plan.plan_id}",
                             r#type: "button",
                             class: "props-row props-pick",
-                            title: "{tip}",
+                            "data-tip": "{tip}",
                             onclick: move |_| send(open.clone()),
                             Dot { tone: plan.tone, active: false }
                             span { class: "props-label", "Plan" }
@@ -987,7 +1110,7 @@ fn Work(detail: IssueDetailView) -> Element {
                                 key: "{thread.chat_id}",
                                 r#type: "button",
                                 class: "props-row props-pick",
-                                title: "{thread.title}",
+                                "data-tip": "{thread.title}",
                                 onclick: move |_| send(open.clone()),
                                 Dot { tone: thread.tone, active: false }
                                 span { class: "props-label issue-work-title", "{thread.title}" }
@@ -1008,7 +1131,7 @@ fn Work(detail: IssueDetailView) -> Element {
                                 key: "{pr.url}",
                                 r#type: "button",
                                 class: "props-row props-pick",
-                                title: "{pr.url}",
+                                "data-tip": "{pr.url}",
                                 onclick: move |_| send(open.clone()),
                                 span { class: "props-label issue-work-title", "{pr.label}" }
                                 span { class: "props-value toned {tone(pr.tone)}", "{pr.state_label}" }
@@ -1021,7 +1144,7 @@ fn Work(detail: IssueDetailView) -> Element {
                 button {
                     r#type: "button",
                     class: "issue-branch",
-                    title: if branch.suggested { "A name made from the key and title" } else { "" },
+                    "data-tip": if branch.suggested { "A name made from the key and title" } else { "" },
                     onclick: {
                         let copy_action = branch.copy.clone();
                         move |_| copy(&copy_action.text, &copy_action.toast_label)
@@ -1036,7 +1159,7 @@ fn Work(detail: IssueDetailView) -> Element {
                     r#type: "button",
                     class: "btn",
                     disabled: !link_enabled,
-                    title: "{link_tip}",
+                    "data-tip": "{link_tip}",
                     aria_haspopup: "menu",
                     aria_expanded: link_open(),
                     onclick: move |_| link_open.set(!link_open()),
@@ -1072,7 +1195,7 @@ fn Work(detail: IssueDetailView) -> Element {
                             r#type: "button",
                             role: "menuitem",
                             disabled: !detail.can_link_new_chat,
-                            title: "{new_chat_tip}",
+                            "data-tip": "{new_chat_tip}",
                             onclick: move |_| {
                                 link_open.set(false);
                                 input(IssuesInput::LinkToNewChat);
@@ -1086,7 +1209,7 @@ fn Work(detail: IssueDetailView) -> Element {
                 r#type: "button",
                 class: "btn",
                 disabled: !detail.can_create_plan,
-                title: "{create_plan_tip}",
+                "data-tip": "{create_plan_tip}",
                 aria_busy: "{detail.creating_plan}",
                 onclick: |_| input(IssuesInput::CreatePlan),
                 "{detail.create_plan_label}"
@@ -1136,7 +1259,7 @@ pub(crate) fn StatusMenu(menu: IssueStatusMenuView) -> Element {
                 aria_expanded: "{open()}",
                 aria_keyshortcuts: "{menu.key}",
                 disabled: !menu.can_open,
-                title: menu.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": menu.disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| open.toggle(),
                 StateIcon { icon: menu.icon, tone: menu.tone }
                 "{menu.label}"
@@ -1175,7 +1298,7 @@ fn StatusRow(row: IssueStatusRowView, onchosen: EventHandler<()>) -> Element {
             class: if row.current { "status-row current" } else { "status-row" },
             aria_current: if row.current { "true" },
             disabled: !row.current && !row.can_choose,
-            title: row.disabled_reason.clone().unwrap_or_default(),
+            "data-tip": row.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| {
                 onchosen.call(());
                 if let Some(choice) = choice.clone() {
@@ -1248,7 +1371,7 @@ fn IssueDock(dock: IssueDockView, key_label: String) -> Element {
                     class: "btn primary issue-send",
                     aria_label: "{dock.send_label}",
                     disabled: !dock.can_send,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::SubmitDock),
                     if dock.sending {
                         span { class: "spinner", "…" }
@@ -1354,7 +1477,7 @@ fn ItemMenu(
                 r#type: "button",
                 class: "icon-btn",
                 aria_label: "More actions",
-                title: "More actions",
+                "data-tip": "More actions",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 onclick: move |_| open.toggle(),
@@ -1416,7 +1539,7 @@ fn ActionItem(
                 aria_haspopup: "menu",
                 aria_expanded: "{expanded}",
                 disabled: !action.enabled,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 onclick: move |_| expanded.toggle(),
                 span { class: "menu-label", "{action.label}" }
                 span { class: "menu-shortcut chevron", aria_hidden: "true", Disclosure { open: expanded() } }
@@ -1452,7 +1575,7 @@ fn ActionItem(
             class: if action.destructive { "danger" } else { "" },
             role: "menuitem",
             disabled: !action.enabled,
-            title: "{tip}",
+            "data-tip": "{tip}",
             onclick: move |_| {
                 open.set(false);
                 let comment_id = comment_id.clone();
@@ -1548,7 +1671,7 @@ fn Editor(edit: IssueEditView) -> Element {
                     r#type: "button",
                     class: "btn primary",
                     disabled: !edit.can_save,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::SaveEdit),
                     "{edit.save_label}"
                 }
@@ -1585,7 +1708,7 @@ fn DeleteDialog(delete: IssueDeleteView) -> Element {
                     r#type: "button",
                     class: "btn danger",
                     disabled: !delete.can_confirm,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::ConfirmDelete),
                     "{delete.confirm_label}"
                 }
@@ -1623,7 +1746,7 @@ fn DuplicateDialog(prompt: DuplicatePromptView) -> Element {
                     r#type: "button",
                     class: "btn primary",
                     disabled: !prompt.can_submit,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: |_| input(IssuesInput::SubmitDuplicate),
                     "{prompt.submit_label}"
                 }
@@ -1704,7 +1827,7 @@ fn AssignYourself(yourself: AssignYourselfView) -> Element {
             r#type: "button",
             class: "link",
             disabled: !yourself.enabled,
-            title: "{tip}",
+            "data-tip": "{tip}",
             onclick: |_| input(IssuesInput::AssignYourself),
             "{yourself.label}"
         }
@@ -1735,7 +1858,7 @@ fn PickerButton(
                 r#type: "button",
                 class: "issue-control",
                 disabled: !control.enabled,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open.is_some()}",
                 aria_label: "{control.label}",

@@ -90,6 +90,26 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
     },
     Scenario {
+        name: "list-toolbar-phone",
+        about: "Plans, Threads and Issues 390 px wide: search, View button and primary action on one row, and the View sheet",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x800"),
+        script: "tab:plans,sleep:1500,shot:plans-phone,viewsheet,sleep:600,shot:plans-sheet,\
+                 viewrow:2,sleep:600,shot:plans-sort-choices,\
+                 tab:chats,sleep:1500,shot:threads-phone,viewsheet,sleep:600,shot:threads-sheet,\
+                 tab:issues,sleep:1500,shot:issues-phone",
+    },
+    Scenario {
+        name: "list-toolbar-narrow",
+        about: "Plans and Threads about 600 px wide: the collapsed toolbar in a narrow window",
+        open_task: false,
+        open_plan: false,
+        window: Some("600x800"),
+        script: "tab:plans,sleep:1500,shot:plans-narrow,viewsheet,sleep:600,shot:plans-narrow-sheet,\
+                 tab:chats,sleep:1500,shot:threads-narrow",
+    },
+    Scenario {
         name: "race-panel",
         about: "the plan's Output tab: the seeded race's candidates, scores and winner, and the per-driver win rate and cost",
         open_task: false,

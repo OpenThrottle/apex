@@ -68,7 +68,7 @@ pub fn RunScreen(view: RunView) -> Element {
                                     key: "{choice.label}",
                                     class: "btn",
                                     disabled: !choice.enabled(),
-                                    title: choice.disabled_reason.clone().unwrap_or_default(),
+                                    "data-tip": choice.disabled_reason.clone().unwrap_or_default(),
                                     onclick: move |_| send(intent.clone()),
                                     "{choice.label}"
                                 }
@@ -111,7 +111,7 @@ fn RecoverDialog(recover: RecoverView) -> Element {
                     r#type: "button",
                     class: "btn primary",
                     disabled: !recover.can_confirm,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: move |_| send(Intent::ConfirmMarkRunRecovered),
                     "{recover.confirm_label}"
                 }
@@ -219,7 +219,7 @@ fn Output(view: RunView, wide: bool) -> Element {
                         class: if view.task_only { "seg selected" } else { "seg" },
                         aria_pressed: "{view.task_only}",
                         disabled: !view.can_scope_task,
-                        title: if view.can_scope_task { "" } else { "Select a task in the list" },
+                        "data-tip": if view.can_scope_task { "" } else { "Select a task in the list" },
                         onclick: move |_| send(Intent::SetRunTaskOnly { task_only: true }),
                         "{view.task_scope_label}"
                     }
@@ -438,7 +438,7 @@ fn Notice(notice: BlockNoticeView) -> Element {
                         button {
                             class: "btn",
                             disabled: !action.enabled(),
-                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| send(intent.clone()),
                             "{action.label}"
                         }

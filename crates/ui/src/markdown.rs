@@ -163,7 +163,7 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                 rsx! {
                     a {
                         href: url.clone(),
-                        title: title.clone().unwrap_or_else(|| url.clone()),
+                        "data-tip": title.clone().unwrap_or_else(|| url.clone()),
                         target: "_blank",
                         rel: "noopener noreferrer",
                         {inlines(content, refs)}
@@ -186,7 +186,7 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                     button {
                         class,
                         r#type: "button",
-                        title: "{label}",
+                        "data-tip": "{label}",
                         aria_label: "{text}: {label}",
                         onclick: move |_| send(Intent::OpenReference { id: id.clone() }),
                         "{text}"

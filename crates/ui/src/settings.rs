@@ -926,7 +926,7 @@ fn BrowserSection(view: BrowserSettingsView) -> Element {
                         button {
                             class: "btn danger",
                             disabled: !view.can_clear,
-                            title: "{clear_tip}",
+                            "data-tip": "{clear_tip}",
                             onclick: |_| browser(BrowserInput::RequestClear),
                             "{view.clear_label}"
                         }
@@ -1123,7 +1123,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                     button {
                                         class: "btn",
                                         disabled: !row.can_revoke || row.busy,
-                                        title: "{tip}",
+                                        "data-tip": "{tip}",
                                         aria_label: "Revoke approval of the {row.label}",
                                         onclick: move |_| worktrees(WorktreeInput::RevokeCommand { kind: revoke_kind.clone() }),
                                         "Revoke"
@@ -1132,7 +1132,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                     button {
                                         class: "btn primary",
                                         disabled: !row.can_approve || row.busy,
-                                        title: "{tip}",
+                                        "data-tip": "{tip}",
                                         aria_label: "Approve the {row.label}",
                                         onclick: move |_| worktrees(WorktreeInput::ApproveCommand { kind: approve_kind.clone() }),
                                         "Approve"
@@ -1248,7 +1248,7 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
                     button {
                         class: "btn",
                         disabled: !row.can_remove,
-                        title: row.remove_disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": row.remove_disabled_reason.clone().unwrap_or_default(),
                         onclick: move |_| {
                             scheduled(ScheduledWorktreeInput::Remove {
                                 checkout_id: remove_id.clone(),
@@ -1388,7 +1388,7 @@ fn AgentRow(agent: AgentRowView) -> Element {
                         button {
                             class: "link",
                             r#type: "button",
-                            title: "{install.url}",
+                            "data-tip": "{install.url}",
                             onclick: {
                                 let url = install.url.clone();
                                 move |_| open_url(&url)
@@ -1710,7 +1710,7 @@ fn ShellRow(
                         placeholder: "{row.placeholder}",
                         spellcheck: false,
                         autocomplete: "off",
-                        title: "{tooltip}",
+                        "data-tip": "{tooltip}",
                         aria_labelledby: "{title_id}",
                         aria_describedby: "{described}",
                         aria_invalid: row.error.is_some(),

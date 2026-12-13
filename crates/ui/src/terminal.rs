@@ -609,7 +609,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                 button {
                     class: "icon-btn",
                     aria_label: "{panel.new_terminal_label}",
-                    title: "{new_terminal_title}",
+                    "data-tip": "{new_terminal_title}",
                     disabled: !panel.can_new_terminal,
                     onclick: move |_| send(Intent::NewTerminal),
                     Icon { d: ICON_PLUS }
@@ -618,7 +618,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                     class: if panel.search.is_some() { "icon-btn pressed" } else { "icon-btn" },
                     aria_label: "Find",
                     aria_pressed: "{panel.search.is_some()}",
-                    title: "Find ({find_shortcut})",
+                    "data-tip": "Find ({find_shortcut})",
                     disabled: !panel.can_find,
                     onclick: move |_| send(Intent::OpenTerminalSearch),
                     Icon { d: ICON_FIND }
@@ -629,7 +629,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                 button {
                     class: "icon-btn",
                     aria_label: "Hide terminal",
-                    title: "Hide terminal (Cmd+J)",
+                    "data-tip": "Hide terminal (Cmd+J)",
                     onclick: move |_| send(Intent::ToggleTerminalPanel),
                     Icon { d: ICON_HIDE }
                 }
@@ -667,7 +667,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                         span { "{panel.empty_text}" }
                         button {
                             class: "btn primary",
-                            title: "{new_terminal_title}",
+                            "data-tip": "{new_terminal_title}",
                             disabled: !panel.can_new_terminal,
                             onclick: move |_| send(Intent::NewTerminal),
                             "{panel.new_terminal_label}"
@@ -781,14 +781,14 @@ fn SearchBar(search: TerminalSearchView) -> Element {
                 class: if case_on { "btn term-find-case pressed" } else { "btn term-find-case" },
                 aria_pressed: "{case_on}",
                 aria_label: "{search.case_label}",
-                title: "{search.case_label}",
+                "data-tip": "{search.case_label}",
                 onclick: move |_| send(Intent::SetTerminalSearchCaseSensitive { case_sensitive: !case_on }),
                 "Aa"
             }
             button {
                 class: "icon-btn",
                 aria_label: "{search.next_label}",
-                title: "{search.next_label}",
+                "data-tip": "{search.next_label}",
                 disabled: !search.can_step,
                 onclick: move |_| send(Intent::StepTerminalSearch { direction: StepDirection::Next }),
                 Icon { d: ICON_UP }
@@ -796,7 +796,7 @@ fn SearchBar(search: TerminalSearchView) -> Element {
             button {
                 class: "icon-btn",
                 aria_label: "{search.previous_label}",
-                title: "{search.previous_label}",
+                "data-tip": "{search.previous_label}",
                 disabled: !search.can_step,
                 onclick: move |_| send(Intent::StepTerminalSearch { direction: StepDirection::Previous }),
                 Icon { d: ICON_HIDE }
@@ -804,7 +804,7 @@ fn SearchBar(search: TerminalSearchView) -> Element {
             button {
                 class: "icon-btn term-find-close",
                 aria_label: "{search.close_label}",
-                title: "{search.close_label}",
+                "data-tip": "{search.close_label}",
                 onclick: move |_| send(Intent::CloseTerminalSearch),
                 Icon { d: ICON_CLOSE }
             }
@@ -832,7 +832,7 @@ fn Tab(tab: TerminalTabView) -> Element {
         div { class: "{class}", role: "tab", aria_selected: "{tab.focused}",
             button {
                 class: "term-tab-main",
-                title: "{detail}",
+                "data-tip": "{detail}",
                 onclick: move |_| send(Intent::FocusTerminal { terminal_id: focus_id.clone() }),
                 Dot { tone: tab.tone, active: tab.busy }
                 span { class: "term-tab-title", "{tab.title}" }
@@ -843,7 +843,7 @@ fn Tab(tab: TerminalTabView) -> Element {
             button {
                 class: "term-tab-close",
                 aria_label: "Close {tab.title}",
-                title: "Close",
+                "data-tip": "Close",
                 disabled: !tab.can_dismiss,
                 onclick: move |_| send(Intent::DismissTerminal { terminal_id: dismiss_id.clone() }),
                 Icon { d: ICON_CLOSE }
@@ -867,7 +867,7 @@ fn Controls(terminal: TerminalView) -> Element {
                 button {
                     class: "btn",
                     disabled: !terminal.can_stop,
-                    title: terminal.stop_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": terminal.stop_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| send(Intent::StopTerminal { terminal_id: stop_id.clone() }),
                     if terminal.stopping { "Stopping…" } else { "Stop" }
                 }
@@ -875,7 +875,7 @@ fn Controls(terminal: TerminalView) -> Element {
             button {
                 class: "btn",
                 disabled: !terminal.can_restart,
-                title: terminal.restart_disabled_reason.clone().unwrap_or_default(),
+                "data-tip": terminal.restart_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| send(Intent::RestartTerminal { terminal_id: restart_id.clone() }),
                 "Restart"
             }
@@ -895,7 +895,7 @@ fn Ended(terminal: TerminalView, exit: String) -> Element {
                 button {
                     class: "btn",
                     disabled: !terminal.can_restart,
-                    title: terminal.restart_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": terminal.restart_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| send(Intent::RestartTerminal { terminal_id: restart_id.clone() }),
                     "Restart"
                 }

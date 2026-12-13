@@ -46,7 +46,7 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                         button {
                             class: "icon-btn",
                             aria_label: "Open in Chats",
-                            title: "Open in Chats",
+                            "data-tip": "Open in Chats",
                             onclick: move |_| send(Intent::OpenDockChat),
                             Icon { d: ICON_OPEN }
                         }
@@ -54,7 +54,7 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                     button {
                         class: "icon-btn",
                         aria_label: "Collapse chat",
-                        title: "Collapse chat (Esc)",
+                        "data-tip": "Collapse chat (Esc)",
                         onclick: move |_| send(Intent::SetChatDockExpanded { expanded: false }),
                         Icon { d: ICON_COLLAPSE }
                     }
@@ -146,7 +146,7 @@ fn Chip(dock: DockView) -> Element {
                 button {
                     class: "dock-chip-clear",
                     aria_label: "Chat without {dock.subject_label} as context",
-                    title: "Chat without this context",
+                    "data-tip": "Chat without this context",
                     onclick: move |_| send(Intent::ClearDockSubject),
                     Icon { d: ICON_CLOSE }
                 }

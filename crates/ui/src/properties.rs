@@ -45,7 +45,7 @@ fn PropertyRow(row: PropertyRowView) -> Element {
                 r#type: "button",
                 aria_haspopup: "dialog",
                 disabled: !picker.can_open,
-                title: picker.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": picker.disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| send(intent.clone()),
                 span { class: "props-label", "{row.label}" }
                 span { class: "{class}", "{value}" }

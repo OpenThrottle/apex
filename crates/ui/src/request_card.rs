@@ -387,7 +387,7 @@ pub(crate) fn PermissionCard(
                                                     class: if on { "scope-row active" } else { "scope-row" },
                                                     role: "option",
                                                     aria_selected: "{on}",
-                                                    title: "Always allow {scope.subject} in this thread",
+                                                    "data-tip": "Always allow {scope.subject} in this thread",
                                                     onclick: move |_| {
                                                         active.set(Spot::Scope(scope_index));
                                                         run(Act::Scope(scope_index));
@@ -730,7 +730,7 @@ fn QuestionCard(
                 button {
                     class: "btn",
                     disabled: !can_respond,
-                    title: "Continue without an answer (Esc)",
+                    "data-tip": "Continue without an answer (Esc)",
                     onkeydown: move |event| {
                         if event.key() == Key::Enter {
                             event.stop_propagation();

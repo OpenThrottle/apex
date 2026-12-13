@@ -21,12 +21,12 @@ use ot_app_core::{
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{
-    Banner, Disclosure, Dot, Empty, Icon, Modal, Wide, control_tooltip, send, tone,
-};
+use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Modal, Wide, control_tip, send, tone};
+use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::needs_you::NeedsYouPanel;
 use crate::popover_list::UnderlineTabs;
-use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView};
+use crate::tooltip::Tooltip;
+use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView, Tip};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
@@ -93,6 +93,11 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
     let wide = wide.0();
     let mut ny_collapsed = use_signal(|| false);
     let mut ny_sheet = use_signal(|| false);
+    let sheet = use_signal(|| false);
+    let settings = chat_settings(&view);
+    let changed = changed_count(&settings);
+    let (group_options, sort_options) = (view.grouping_options.clone(), view.sort_options.clone());
+    let reset_sort = view.sort_options.clone();
     let needs_you = view.needs_you.clone();
     let sheet_label = needs_you
         .as_ref()
@@ -122,12 +127,57 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                         send(Intent::ChatShortcut { key });
                     }
                 },
-                div { class: "plans-toolbar chat-toolbar",
-                    TitleFilter {
-                        initial_title: view.title_filter.clone(),
-                        initial_search: view.filter.clone(),
-                    }
-                    div { class: "plans-toolbar-actions",
+                ListToolbar {
+                    class: "plans-toolbar chat-toolbar",
+                    changed,
+                    open: sheet,
+                    search: rsx! {
+                        TitleFilter {
+                            initial_title: view.title_filter.clone(),
+                            initial_search: view.filter.clone(),
+                        }
+                    },
+                    wide: rsx! {
+                            IconChoiceButton {
+                                label: "Group",
+                                icon: ICON_GROUP,
+                                active: view.grouping_active,
+                                options: view
+                                    .grouping_options
+                                    .iter()
+                                    .map(|o| (o.label.clone(), o.selected))
+                                    .collect::<Vec<_>>(),
+                                onpick: {
+                                    let options = view.grouping_options.clone();
+                                    move |index: usize| {
+                                        if let Some(option) = options.get(index) {
+                                            send(Intent::SetChatGrouping {
+                                                grouping: option.grouping,
+                                            });
+                                        }
+                                    }
+                                },
+                            }
+                            IconChoiceButton {
+                                label: "Sort",
+                                icon: ICON_SORT,
+                                active: view.sort_active,
+                                options: view
+                                    .sort_options
+                                    .iter()
+                                    .map(|o| (o.label.clone(), o.selected))
+                                    .collect::<Vec<_>>(),
+                                onpick: {
+                                    let options = view.sort_options.clone();
+                                    move |index: usize| {
+                                        if let Some(option) = options.get(index) {
+                                            send(Intent::SetChatSort { sort: option.sort });
+                                        }
+                                    }
+                                },
+                            }
+                    },
+                    primary: rsx! {
                         // The open column hides itself from its header, so the button shows only
                         // while it is folded or on a narrow window, where it opens the sheet.
                         if let Some(panel) = view.needs_you.as_ref().filter(|_| !wide || ny_collapsed()) {
@@ -135,7 +185,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 class: "btn toolbar-btn",
                                 aria_haspopup: if wide { "false" } else { "dialog" },
                                 aria_expanded: if wide { !ny_collapsed() } else { ny_sheet() },
-                                title: if wide && !ny_collapsed() { "Hide the Needs you panel" } else { "Show the Needs you panel" },
+                                "data-tip": if wide && !ny_collapsed() { "Hide the Needs you panel" } else { "Show the Needs you panel" },
                                 onclick: move |_| {
                                     if wide {
                                         ny_collapsed.toggle();
@@ -146,83 +196,49 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 "{panel.badge_label}"
                             }
                         }
-                        IconChoiceButton {
-                            label: "Group",
-                            icon: ICON_GROUP,
-                            active: view.grouping_active,
-                            options: view
-                                .grouping_options
-                                .iter()
-                                .map(|o| (o.label.clone(), o.selected))
-                                .collect::<Vec<_>>(),
-                            onpick: {
-                                let options = view.grouping_options.clone();
-                                move |index: usize| {
-                                    if let Some(option) = options.get(index) {
-                                        send(Intent::SetChatGrouping {
-                                            grouping: option.grouping,
-                                        });
-                                    }
-                                }
-                            },
-                        }
-                        IconChoiceButton {
-                            label: "Sort",
-                            icon: ICON_SORT,
-                            active: view.sort_active,
-                            options: view
-                                .sort_options
-                                .iter()
-                                .map(|o| (o.label.clone(), o.selected))
-                                .collect::<Vec<_>>(),
-                            onpick: {
-                                let options = view.sort_options.clone();
-                                move |index: usize| {
-                                    if let Some(option) = options.get(index) {
-                                        send(Intent::SetChatSort { sort: option.sort });
-                                    }
-                                }
-                            },
-                        }
                         if your_groups && !archived {
-                            button {
-                                class: "btn toolbar-btn icon",
-                                disabled: !can_write,
-                                aria_label: Control::NewGroup.label(),
-                                title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewGroup)),
-                                onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
-                                Icon { d: ICON_NEW_GROUP }
+                            Tooltip { tip: write_reason.clone().map_or_else(|| control_tip(Control::NewGroup), Tip::new),
+                                button {
+                                    class: "btn toolbar-btn icon",
+                                    disabled: !can_write,
+                                    aria_label: Control::NewGroup.label(),
+                                    onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
+                                    Icon { d: ICON_NEW_GROUP }
+                                }
                             }
                         }
                         // In a narrow window the label goes and the pencil stays (board 1b).
-                        button {
-                            class: "btn primary toolbar-btn chat-new",
-                            disabled: !can_write,
-                            aria_label: Control::NewThread.label(),
-                            title: write_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewThread)),
-                            onclick: move |_| open_chat(None),
-                            Icon { d: ICON_NEW }
-                            span { class: "chat-new-label", "New thread" }
+                        Tooltip { tip: write_reason.clone().map_or_else(|| control_tip(Control::NewThread), Tip::new),
+                            button {
+                                class: "btn primary toolbar-btn chat-new",
+                                disabled: !can_write,
+                                aria_label: Control::NewThread.label(),
+                                onclick: move |_| open_chat(None),
+                                Icon { d: ICON_NEW }
+                                span { class: "chat-new-label", "New thread" }
+                            }
+                        }
+                    },
+                    below: rsx! {
+                    // The bulk bar lies over the tab strip, which keeps its height underneath, so
+                    // picking a row never moves the list.
+                    div { class: if picking { "plans-tabs chat-tabs picking" } else { "plans-tabs chat-tabs" },
+                        div { class: "chat-tabs-strip", inert: picking,
+                            UnderlineTabs {
+                                label: "Thread status",
+                                tabs,
+                                onpick: move |index: usize| {
+                                    if let Some(tab) = tab_order.get(index) {
+                                        send(Intent::SetChatTab { tab: *tab });
+                                    }
+                                },
+                            }
+                        }
+                        if let Some(bulk) = view.bulk.clone() {
+                            BulkBar { bulk }
                         }
                     }
-                }
-                // The bulk bar lies over the tab strip, which keeps its height underneath, so
-                // picking a row never moves the list.
-                div { class: if picking { "plans-tabs chat-tabs picking" } else { "plans-tabs chat-tabs" },
-                    div { class: "chat-tabs-strip", inert: picking,
-                        UnderlineTabs {
-                            label: "Thread status",
-                            tabs,
-                            onpick: move |index: usize| {
-                                if let Some(tab) = tab_order.get(index) {
-                                    send(Intent::SetChatTab { tab: *tab });
-                                }
-                            },
-                        }
-                    }
-                    if let Some(bulk) = view.bulk.clone() {
-                        BulkBar { bulk }
-                    }
+                    },
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
                     div { class: "caption chat-list-note", "{reason}" }
@@ -321,6 +337,26 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     }
                 }
             }
+            ViewSheet {
+                open: sheet,
+                settings,
+                onpick: move |(setting, choice): (usize, usize)| {
+                    if setting == 0 {
+                        if let Some(option) = group_options.get(choice) {
+                            send(Intent::SetChatGrouping { grouping: option.grouping });
+                        }
+                    } else if let Some(option) = sort_options.get(choice) {
+                        send(Intent::SetChatSort { sort: option.sort });
+                    }
+                },
+                onact: move |_| {},
+                onreset: move |()| {
+                    send(Intent::SetChatGrouping { grouping: ChatGrouping::default() });
+                    if let Some(first) = reset_sort.first() {
+                        send(Intent::SetChatSort { sort: first.sort });
+                    }
+                },
+            }
             if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
             }
@@ -400,7 +436,7 @@ fn BulkBar(bulk: ChatBulkView) -> Element {
                             aria_haspopup: "menu",
                             aria_expanded: "{moving()}",
                             aria_label: "Move to group",
-                            title: tip("Move to group"),
+                            "data-tip": tip("Move to group"),
                             onclick: move |_| moving.toggle(),
                             Icon { d: ICON_MOVE }
                             span { class: "chat-bulk-label", "Move to group…" }
@@ -442,7 +478,7 @@ fn BulkBar(bulk: ChatBulkView) -> Element {
             button {
                 class: "icon-btn chat-bulk-close",
                 aria_label: "Clear the selection",
-                title: "Clear the selection (Esc)",
+                "data-tip": "Clear the selection (Esc)",
                 onclick: move |_| send(Intent::ClearChatPicks),
                 Icon { d: ICON_CLOSE }
             }
@@ -464,12 +500,35 @@ fn BulkButton(
             class: if danger { "btn toolbar-btn chat-bulk-btn danger" } else { "btn toolbar-btn chat-bulk-btn" },
             disabled: !enabled,
             aria_label: label,
-            title: "{tip}",
+            "data-tip": "{tip}",
             onclick: move |_| send(Intent::BulkChats { action }),
             Icon { d: icon }
             span { class: "chat-bulk-label", "{label}" }
         }
     }
+}
+
+/// The View sheet's rows: Group, then Sort (the handlers in `ChatListScreen` rely on the order).
+/// The first sort option is the default one.
+fn chat_settings(view: &ChatListView) -> Vec<ViewSetting> {
+    vec![
+        ViewSetting::choices(
+            "Group",
+            view.grouping_options
+                .iter()
+                .map(|o| (o.label.clone(), o.selected))
+                .collect(),
+            view.grouping_active,
+        ),
+        ViewSetting::choices(
+            "Sort",
+            view.sort_options
+                .iter()
+                .map(|o| (o.label.clone(), o.selected))
+                .collect(),
+            view.sort_active,
+        ),
+    ]
 }
 
 /// A toolbar button that opens a menu of single choices (Group, Sort): its label, the chosen
@@ -528,8 +587,8 @@ pub(crate) fn ChoiceButton(
 }
 
 /// A toolbar icon that opens a menu of single choices (the threads list's Group and Sort): the
-/// icon alone, its name and current choice as the tooltip and accessible name, and a dot when the
-/// choice is not the default (`active`). Closes on a pick, a click outside and Escape.
+/// icon alone, its name and current choice as the tooltip and accessible name, and the icon in the active
+/// tone when the choice is not the default (`active`), with no dot or border. Closes on a pick, a click outside and Escape.
 #[component]
 fn IconChoiceButton(
     label: &'static str,
@@ -561,12 +620,10 @@ fn IconChoiceButton(
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 aria_label: "{name}",
-                title: "{name}",
+                "data-tip": "{label}",
+                "data-tip-detail": "{current}",
                 onclick: move |_| open.toggle(),
                 Icon { d: icon }
-                if active {
-                    span { class: "chat-tool-dot", aria_hidden: "true" }
-                }
             }
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
@@ -656,7 +713,7 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
             r#type: "button",
             class: "chat-filter-mode",
             aria_label: if messages() { "Search in: Messages" } else { "Search in: Titles" },
-            title: if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles" },
+            "data-tip": if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles" },
             onclick: move |_| {
                 let text = draft.peek().clone();
                 let was = messages();
@@ -821,7 +878,7 @@ fn SettledSection(
                 button {
                     class: "chat-group-toggle",
                     aria_expanded: "{!section.collapsed}",
-                    title: if section.collapsed { "Show settled threads" } else { "Hide settled threads" },
+                    "data-tip": if section.collapsed { "Show settled threads" } else { "Hide settled threads" },
                     onclick: move |_| send(Intent::ToggleSettledChats),
                     Icon { d: ICON_CHEVRON, class: "chevron" }
                     h3 { class: "chat-section", "{section.title}" }
@@ -939,7 +996,7 @@ fn GroupSection(
                     button {
                         class: "chat-group-toggle",
                         aria_expanded: "{!section.collapsed}",
-                        title: if section.collapsed { "Show threads" } else { "Hide threads" },
+                        "data-tip": if section.collapsed { "Show threads" } else { "Hide threads" },
                         onclick: {
                             let group_id = group_id.clone();
                             move |_| send(Intent::ToggleChatGroup { group_id: group_id.clone() })
@@ -951,7 +1008,7 @@ fn GroupSection(
                     button {
                         class: "icon-btn chat-group-action",
                         aria_label: "Rename group",
-                        title: "Rename group",
+                        "data-tip": "Rename group",
                         disabled: !can_write,
                         onclick: {
                             let group_id = group_id.clone();
@@ -962,7 +1019,7 @@ fn GroupSection(
                     button {
                         class: "icon-btn chat-group-action",
                         aria_label: "Delete group",
-                        title: "Delete group (its threads stay, ungrouped)",
+                        "data-tip": "Delete group (its threads stay, ungrouped)",
                         disabled: !can_write,
                         onclick: {
                             let group_id = group_id.clone();
@@ -1117,7 +1174,7 @@ fn ChatRow(
                     role: "checkbox",
                     aria_checked: "{row.picked}",
                     aria_label: "Select “{row.title}”",
-                    title: "Select (shift-click for a range)",
+                    "data-tip": "Select (shift-click for a range)",
                     onclick: {
                         let id = id.clone();
                         move |event: MouseEvent| {
@@ -1136,7 +1193,7 @@ fn ChatRow(
                     button {
                         class: "icon-btn chat-row-more",
                         aria_label: "Thread actions",
-                        title: "Thread actions",
+                        "data-tip": "Thread actions",
                         onclick: {
                             let id = id.clone();
                             move |event: MouseEvent| {
@@ -1205,7 +1262,7 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                 if row.scheduled {
                     span {
                         class: "sched-mark",
-                        title: row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
+                        "data-tip": row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
                         Icon { d: crate::scheduled::ICON_CLOCK }
                         match &row.schedule_name {
                             Some(name) => format!("Scheduled · {name}"),

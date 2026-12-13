@@ -228,7 +228,7 @@ fn LoopsSidebar(view: LoopsView, onnew: EventHandler<()>) -> Element {
                                 r#type: "button",
                                 class: if stat.selected { "loops-stat selected" } else { "loops-stat" },
                                 aria_pressed: "{stat.selected}",
-                                title: if stat.selected { "Show every stack" } else { "Show only these" },
+                                "data-tip": if stat.selected { "Show every stack" } else { "Show only these" },
                                 onclick: {
                                     let state = (!stat.selected).then_some(stat.state);
                                     move |_| loops(LoopsInput::SetFilterState { state })
@@ -315,7 +315,7 @@ fn SlotsMeter(view: LoopsView) -> Element {
             button {
                 r#type: "button",
                 class: "link loops-meter-change",
-                title: "How many plans may run at once",
+                "data-tip": "How many plans may run at once",
                 onclick: move |_| send(Intent::OpenSettingsPage { page: SettingsPage::General }),
                 "Change"
             }
@@ -716,7 +716,7 @@ fn StackButton(
             r#type: "button",
             class,
             disabled: !action.enabled,
-            title: action.reason.clone().unwrap_or_default(),
+            "data-tip": action.reason.clone().unwrap_or_default(),
             onclick: move |_| {
                 loops(LoopsInput::StackAction {
                     stack_id: stack_id.clone(),
@@ -941,7 +941,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                     button {
                         r#type: "button",
                         class: "stack-card-title",
-                        title: "Open {title}",
+                        "data-tip": "Open {title}",
                         onclick: {
                             let plan_id = plan_id.clone();
                             move |_| send(Intent::OpenPlan { plan_id: plan_id.clone() })
@@ -960,7 +960,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                                 r#type: "button",
                                 class: "icon-btn",
                                 aria_label: "Remove {title} from the stack",
-                                title: "Remove (Delete)",
+                                "data-tip": "Remove (Delete)",
                                 onclick: {
                                     let plan_id = plan_id.clone();
                                     move |_| to_chain(&chain, ChainInput::Remove { plan_id: plan_id.clone() })
@@ -974,7 +974,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                             r#type: "button",
                             class: "icon-btn stack-add",
                             aria_label: "Stack a plan on {title}",
-                            title: "Stack a plan on this one (+)",
+                            "data-tip": "Stack a plan on this one (+)",
                             onclick: {
                                 let (stack_id, plan_id) = (stack_id.clone(), plan_id.clone());
                                 move |_| loops(LoopsInput::OpenAddSlot {
@@ -1036,7 +1036,7 @@ fn CopyMenu(actions: Vec<CopyActionView>, label: String) -> Element {
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 aria_label: "{label}",
-                title: "More",
+                "data-tip": "More",
                 onclick: move |_| open.toggle(),
                 Icon { d: ICON_MORE }
             }
@@ -1096,7 +1096,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
                 class: "btn toolbar-btn",
                 aria_label: "{resume.label} {title}",
                 disabled: !resume.enabled,
-                title: resume.reason.clone().unwrap_or_default(),
+                "data-tip": resume.reason.clone().unwrap_or_default(),
                 onclick: move |_| loops(LoopsInput::ResumeLoop { loop_id: loop_id.clone() }),
                 "{resume.label}"
             }
@@ -1384,7 +1384,7 @@ pub(crate) fn LoopRow(
                         aria_haspopup: "menu",
                         aria_expanded: "{menu_open()}",
                         aria_label: "More for the loop of {row.title}",
-                        title: "More",
+                        "data-tip": "More",
                         onclick: move |_| menu_open.toggle(),
                         Icon { d: ICON_MORE }
                     }
@@ -1402,7 +1402,7 @@ pub(crate) fn LoopRow(
                                 button {
                                     role: "menuitem",
                                     disabled: !row.delegate.enabled,
-                                    title: row.delegate.reason.clone().unwrap_or_default(),
+                                    "data-tip": row.delegate.reason.clone().unwrap_or_default(),
                                     onclick: {
                                         let (parent, title) = (loop_id.clone(), row.title.clone());
                                         move |_| {
@@ -1415,7 +1415,7 @@ pub(crate) fn LoopRow(
                                 button {
                                     role: "menuitem",
                                     disabled: !row.delegate.enabled,
-                                    title: row.delegate.reason.clone().unwrap_or_default(),
+                                    "data-tip": row.delegate.reason.clone().unwrap_or_default(),
                                     onclick: {
                                         let (parent, title) = (loop_id.clone(), row.title.clone());
                                         move |_| {
@@ -1430,7 +1430,7 @@ pub(crate) fn LoopRow(
                                 button {
                                     role: "menuitemcheckbox",
                                     aria_checked: "{row.auto_start_children}",
-                                    title: "Off: the loops and chains it delegates wait, paused, for you to start them",
+                                    "data-tip": "Off: the loops and chains it delegates wait, paused, for you to start them",
                                     onclick: {
                                         let (loop_id, on) = (loop_id.clone(), !row.auto_start_children);
                                         move |_| {
@@ -1449,7 +1449,7 @@ pub(crate) fn LoopRow(
                                 button {
                                     role: "menuitem",
                                     class: "danger",
-                                    title: "Its attempts stay; its children are unlinked",
+                                    "data-tip": "Its attempts stay; its children are unlinked",
                                     onclick: {
                                         let loop_id = loop_id.clone();
                                         move |_| {
@@ -1586,7 +1586,7 @@ fn Action(
         button {
             class,
             disabled: !action.enabled,
-            title: action.reason.clone().unwrap_or_default(),
+            "data-tip": action.reason.clone().unwrap_or_default(),
             onclick: move |_| onpress.call(()),
             "{action.label}"
         }
@@ -1699,7 +1699,7 @@ fn Settings(settings: ChainSettingsView, chain_id: String, working: bool) -> Ele
                                 value: "{driver.id}",
                                 selected: driver.selected,
                                 disabled: !driver.can_select,
-                                title: driver.disabled_reason.clone().unwrap_or_default(),
+                                "data-tip": driver.disabled_reason.clone().unwrap_or_default(),
                                 "{driver.label}"
                             }
                         }

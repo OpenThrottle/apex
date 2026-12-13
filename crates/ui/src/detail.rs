@@ -154,7 +154,7 @@ fn PlanHeader(view: PlanDetailView) -> Element {
                             span {
                                 key: "{at}",
                                 class: if segment.filled { "segment filled {crate::common::tone(segment.tone)}" } else { "segment" },
-                                title: "{segment.label}",
+                                "data-tip": "{segment.label}",
                             }
                         }
                     }
@@ -409,7 +409,7 @@ fn Inspector(view: PlanDetailView) -> Element {
                                         key: "{issue.url}",
                                         r#type: "button",
                                         class: "field-link",
-                                        title: "{issue.url}",
+                                        "data-tip": "{issue.url}",
                                         onclick: move |_| send(intent.clone()),
                                         "{issue.label}"
                                     }
@@ -622,7 +622,7 @@ fn ContextRow(row: PlanContextRowView, enabled: bool, reason: Option<String>) ->
                 class: "link",
                 aria_label: "{row.action_label} {row.title}",
                 disabled: !enabled,
-                title: reason.unwrap_or_default(),
+                "data-tip": reason.unwrap_or_default(),
                 onclick: move |_| send(row.intent.clone()),
                 "{row.action_label}"
             }
@@ -652,7 +652,7 @@ fn RunConfig(config: RunConfigView) -> Element {
                                 value: "{driver.id}",
                                 selected: driver.selected,
                                 disabled: !driver.can_select,
-                                title: driver.disabled_reason.clone().unwrap_or_default(),
+                                "data-tip": driver.disabled_reason.clone().unwrap_or_default(),
                                 "{driver.label}"
                             }
                         }

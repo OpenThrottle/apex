@@ -109,7 +109,7 @@ fn PopoverRow(row: PopoverRowView, on_select: EventHandler<String>) -> Element {
             tabindex: "-1",
             aria_selected: "{row.selected}",
             disabled,
-            title: row.disabled_reason.clone().unwrap_or_default(),
+            "data-tip": row.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| on_select.call(id.clone()),
             span { class: "popover-check", aria_hidden: "true", "\u{2713}" }
             span { class: "popover-title",
@@ -166,7 +166,7 @@ pub(crate) fn UnderlineTabs(
                     role: "tab",
                     aria_selected: "{tab.selected}",
                     aria_label: tab.accessible_label(),
-                    title: if iconic { tab.accessible_label() } else { String::new() },
+                    "data-tip": if iconic { tab.accessible_label() } else { String::new() },
                     tabindex: if tab.selected { "0" } else { "-1" },
                     onclick: move |_| onpick.call(index),
                     if let Some(d) = icons.get(index).copied() {

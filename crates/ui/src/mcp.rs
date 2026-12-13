@@ -210,7 +210,7 @@ fn PresetRow(preset: McpPresetView) -> Element {
                     r#type: "button",
                     class: "btn",
                     disabled: !preset.can_add,
-                    title: preset.add_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": preset.add_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| mcp(McpInput::OpenConnect { preset_key: key.clone() }),
                     "Add"
                 }
@@ -775,7 +775,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                     r#type: "button",
                     class: "btn primary",
                     disabled: !view.can_sign_in,
-                    title: view.sign_in_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": view.sign_in_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| mcp(McpInput::SignIn { instance_id: sign_in_id.clone() }),
                     "{view.sign_in_label}"
                 }

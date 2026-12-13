@@ -80,7 +80,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                     r#type: "button",
                     class: "link",
                     disabled: !view.can_rescan,
-                    title: "{rescan_tip}",
+                    "data-tip": "{rescan_tip}",
                     onclick: move |_| folders(FolderInput::Rescan),
                     "Rescan"
                 }
@@ -119,7 +119,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                 button {
                     class: "btn toolbar-btn",
                     disabled: !view.can_add || (!view.uses_panel && !has_path),
-                    title: "{add_tip}",
+                    "data-tip": "{add_tip}",
                     onclick: {
                         let path = path.clone();
                         let uses_panel = view.uses_panel;
@@ -136,7 +136,7 @@ pub fn ProjectFolders(view: ProjectFoldersView) -> Element {
                 button {
                     class: "btn toolbar-btn",
                     disabled: !view.can_import || (!view.uses_panel && !has_path),
-                    title: "{add_tip}",
+                    "data-tip": "{add_tip}",
                     onclick: {
                         let path = path.clone();
                         let uses_panel = view.uses_panel;
@@ -224,7 +224,7 @@ fn FolderRow(row: FolderRowView) -> Element {
         div { class: "{class}",
             span {
                 class: if row.missing { "mono pg-rail-path pg-muted" } else { "mono pg-rail-path" },
-                title: "{row.path}",
+                "data-tip": "{row.path}",
                 "{row.path}"
             }
             div { class: "pg-rail-foot",
@@ -239,7 +239,7 @@ fn FolderRow(row: FolderRowView) -> Element {
                     r#type: "button",
                     class: "link",
                     disabled: !row.can_remove,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     aria_label: "Remove folder {row.path}",
                     onclick: move |_| folders(FolderInput::RemoveFolder { folder_id: id.clone() }),
                     "Remove"

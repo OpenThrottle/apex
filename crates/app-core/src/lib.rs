@@ -185,6 +185,7 @@ pub mod textgen_settings;
 pub mod thread_chrome;
 pub mod thread_repositories;
 pub mod toasts;
+pub mod tooltip;
 pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
@@ -519,6 +520,7 @@ pub use thread_repositories::{
 pub use toasts::{
     Platform, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastTone, ToastView,
 };
+pub use tooltip::{Tip, TipClock};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
     UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,

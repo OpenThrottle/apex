@@ -85,6 +85,8 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .tab-jump-key { font-size: var(--ot-font-size-caption); }
 /* A tab only the narrow bottom bar shows (Search, which the sidebar's search field replaces). */
 .tab-narrow-only { display: none; }
+.tab-more, .more-sheet, .more-backdrop { display: none; }
+@keyframes more-in { from { transform: translateY(100%); } }
 /* A section of tabs under a quiet heading. */
 .tab-section { display: flex; flex-direction: column; gap: var(--ot-space-xxs); margin-bottom: var(--ot-space-md); }
 .tab-heading { padding: 0 var(--ot-space-md) var(--ot-space-xs); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
@@ -437,8 +439,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-toolbar .toolbar-btn { display: inline-flex; align-items: center; gap: var(--ot-space-xs); }
 .chat-toolbar .toolbar-btn.icon { position: relative; padding: var(--ot-space-xs); }
 .chat-toolbar .toolbar-btn .icon { width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); }
-.chat-tool.active { color: var(--ot-color-tone-active); border-color: color-mix(in srgb, var(--ot-color-tone-active) 50%, transparent); }
-.chat-tool-dot { position: absolute; top: var(--ot-space-xxs); right: var(--ot-space-xxs); width: calc(6px * var(--ot-text-scale)); height: calc(6px * var(--ot-text-scale)); border-radius: 50%; background: var(--ot-color-tone-active); }
+.chat-tool.active { color: var(--ot-color-tone-active); }
 .chat-tool-menu { min-width: calc(180px * var(--ot-text-scale)); }
 .menu-heading { padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .chat-filter-mode { flex: none; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text-muted); font: inherit; font-size: var(--ot-font-size-caption); padding: 0 var(--ot-space-xs); cursor: pointer; }
@@ -448,8 +449,8 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
   .chat-toolbar .toolbar-btn.chat-new { padding: var(--ot-space-xs); }
 }
 .chat-list:focus { outline: none; }
-.menu button { display: flex; justify-content: space-between; gap: var(--ot-space-lg); }
-.menu-label { flex: 1; }
+.menu button { display: flex; justify-content: space-between; gap: var(--ot-space-lg); white-space: nowrap; }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-check { flex: none; width: 1em; text-align: center; color: var(--ot-color-tone-active); }
 /* Shortcut hints sit in one fixed-width column at the right edge, so P/U/R/F/A/D and the submenu
    chevron line up whatever the letter's width. */
@@ -491,7 +492,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 
 .menu-backdrop { position: fixed; inset: 0; z-index: 10; }
 .menu, .popover { position: absolute; z-index: 11; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); box-shadow: 0 6px 24px color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); }
-.menu { top: calc(100% - 4px); right: var(--ot-space-sm); min-width: calc(140px * var(--ot-text-scale)); padding: var(--ot-space-xs); display: flex; flex-direction: column; }
+.menu { top: calc(100% - 4px); right: var(--ot-space-sm); width: max-content; min-width: calc(140px * var(--ot-text-scale)); max-width: min(calc(360px * var(--ot-text-scale)), calc(100vw - 2 * var(--ot-space-md))); padding: var(--ot-space-xs); display: flex; flex-direction: column; }
 .menu.up { top: auto; bottom: calc(100% - 4px); }
 .menu button { border: 0; background: none; text-align: left; padding: var(--ot-space-xs) var(--ot-space-md); border-radius: var(--ot-radius-sm); }
 .menu button:hover:not(:disabled) { background: var(--ot-color-border); }
@@ -624,7 +625,11 @@ details > summary::-webkit-details-marker { display: none; }
 .scope-default { margin: 0 0 0 auto; color: var(--ot-color-text-muted); }
 .perm-foot { display: flex; align-items: center; gap: var(--ot-space-sm); align-self: stretch; margin: 0; color: var(--ot-color-text-muted); }
 /* The pending cards dock above the composer, behind a "Needs you" strip. */
-.asks-dock { display: flex; flex-direction: column; gap: var(--ot-space-sm); max-height: 55vh; overflow-y: auto; padding: 0 var(--ot-space-md) var(--ot-space-sm); }
+.asks-dock { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--ot-space-sm); width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; max-height: 55vh; overflow-y: auto; padding: 0 var(--ot-space-md) var(--ot-space-sm); }
+/* The dock follows the composer's width exceptions: no cap where the composer drops its own. */
+.new-thread-page .asks-dock, .review-convo > .asks-dock { max-width: none; }
+/* The strip's text lines up with the status strip's (its padding is larger than the composer's). */
+.asks-dock > .asks-strip { padding-left: calc(var(--ot-space-lg) - var(--ot-space-md)); padding-right: calc(var(--ot-space-lg) - var(--ot-space-md)); }
 .asks-strip { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xxs) 0; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .asks-strip-label { padding: 0 var(--ot-space-xs); border-radius: var(--ot-radius-sm); background: color-mix(in srgb, var(--ot-color-tone-warning) calc(var(--ot-opacity-selection) * 100%), transparent); color: var(--ot-color-tone-warning); font-weight: 600; }
 .asks-strip-button { width: 100%; padding: var(--ot-space-xs) var(--ot-space-md); border: 0; background: none; font: inherit; font-size: var(--ot-font-size-caption); text-align: left; cursor: pointer; }
@@ -719,9 +724,9 @@ details > summary::-webkit-details-marker { display: none; }
 .composer-box { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-md); background: var(--ot-color-input-background); }
 .composer-box:focus-within { border-color: var(--ot-color-input-border-focus); }
 .composer-box .composer-field.live { border: 0; border-radius: 0; background: transparent; }
-.composer-box .composer-input:not(.live) { border: 0; background: transparent; padding: var(--ot-space-xs) 0; }
-.composer-box .composer-input.live, .composer-box .composer-mirror { padding: var(--ot-space-xs) 0; }
-.composer-input { width: 100%; resize: none; border-radius: var(--ot-radius-md); padding: var(--ot-space-sm) var(--ot-space-md); line-height: var(--ot-line-height-body); }
+.composer-box .composer-input:not(.live) { --composer-pad: var(--ot-space-xs); border: 0; background: transparent; padding: var(--ot-space-xs) 0; }
+.composer-box .composer-input.live, .composer-box .composer-mirror { --composer-pad: var(--ot-space-xs); padding: var(--ot-space-xs) 0; }
+.composer-input { --composer-pad: var(--ot-space-sm); box-sizing: border-box; max-height: calc(5 * var(--ot-line-height-body) * 1em + 2 * var(--composer-pad) + 2px); width: 100%; resize: none; border-radius: var(--ot-radius-md); padding: var(--ot-space-sm) var(--ot-space-md); line-height: var(--ot-line-height-body); }
 .composer-input:disabled { opacity: var(--ot-opacity-disabled); }
 .drawer-copy { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs); }
 /* The new thread page (new_thread.rs): a heading, the composer with its setup strip under the bar, and
@@ -826,8 +831,9 @@ details > summary::-webkit-details-marker { display: none; }
 .turn-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--ot-space-xs); }
 .turn-image .attachment-thumb { width: 6rem; height: 6rem; }
 .turn-image-missing { display: inline-block; padding: var(--ot-space-xs) var(--ot-space-sm); border: 1px dashed var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
-/* The composer's control row: plus, model chip, access shield, browser, then dictate and send.
-   Every control has a fixed box and the row never wraps, so a value change moves nothing. */
+/* The composer's control row: plus, access shield, browser, then the model chip, then dictate and
+   send. The fixed-size icons come first and the one variable-width control, the chip, last, so a
+   value change never moves another control; the row never wraps and the chip truncates first. */
 .composer-bar { --bar-control: calc(28px * var(--ot-text-scale)); display: flex; align-items: center; flex-wrap: nowrap; gap: var(--ot-space-xs); height: var(--bar-control); min-width: 0; }
 .bar-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: var(--bar-control); height: var(--bar-control); padding: 0; border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text-muted); }
 .bar-icon .icon { width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); }
@@ -835,7 +841,8 @@ details > summary::-webkit-details-marker { display: none; }
 .bar-icon:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
 .bar-icon.on { color: var(--ot-color-tone-active); }
 .bar-icon.risky, .bar-icon.risky:hover:not(:disabled) { color: var(--ot-color-tone-warning); }
-.model-chip { flex: none; display: inline-flex; align-items: center; gap: var(--ot-space-sm); box-sizing: border-box; width: calc(132px * var(--ot-text-scale)); height: var(--bar-control); padding: 0 var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font: inherit; font-size: var(--ot-font-size-caption); }
+.model-targets { flex: 0 1 auto; min-width: calc(76px * var(--ot-text-scale)); max-width: calc(220px * var(--ot-text-scale)); }
+.model-chip { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--ot-space-sm); box-sizing: border-box; width: auto; min-width: 0; max-width: 100%; height: var(--bar-control); padding: 0 var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font: inherit; font-size: var(--ot-font-size-caption); }
 .model-chip:hover, .model-chip[aria-expanded="true"] { background: var(--ot-color-surface-raised); }
 .model-chip.elevated { color: var(--ot-color-tone-warning); }
 .model-chip-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 600; }
@@ -2884,10 +2891,23 @@ button.loop-row-title:hover:not(:disabled) { color: var(--ot-color-tone-active);
 
 /* Phone and tablet (plan 01a25238). These rules come last so they win over each screen's wide layout. */
 @media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
-  /* The bottom tab bar spans the width and scrolls sideways once the tabs outgrow it. */
-  .tabs { max-width: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; justify-content: flex-start; }
-  .tabs::-webkit-scrollbar { display: none; }
-  .tab { flex: 1 0 auto; min-width: calc(64px * var(--ot-text-scale)); }
+  /* The bottom tab bar spans the width and never scrolls: four tabs and More, in equal slots. */
+  .tabs { max-width: none; }
+  .tab { flex: 1 1 0; min-width: 0; position: relative; }
+  .tab .tab-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-slot-0 { order: 0; } .bar-slot-1 { order: 1; } .bar-slot-2 { order: 2; } .bar-slot-3 { order: 3; }
+  .tab-more { display: flex; order: 4; }
+  .tab.tab-overflow { display: none; }
+  .tab-chevron { width: 0.7em; height: 0.7em; margin-left: var(--ot-space-xxs); vertical-align: baseline; }
+  .tab-more-dot { position: absolute; top: var(--ot-space-xxs); left: calc(50% + var(--ot-space-sm)); width: var(--ot-layout-dot); height: var(--ot-layout-dot); border-radius: 50%; background: var(--ot-color-tone-warning); }
+  .more-backdrop { position: fixed; inset: 0 0 var(--more-bar-h, 0) 0; z-index: 20; background: color-mix(in srgb, black calc(var(--ot-opacity-scrim) * 100%), transparent); }
+  .more-sheet { position: fixed; z-index: 21; left: 0; right: 0; bottom: var(--more-bar-h, 0); max-height: calc(100dvh - var(--more-bar-h, 0px) - env(safe-area-inset-top) - var(--ot-space-xl)); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: var(--ot-space-xs) var(--ot-space-sm); background: var(--ot-color-surface); border-top: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md) var(--ot-radius-md) 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.2); animation: more-in 160ms ease-out; outline: none; }
+  .more-grip { align-self: center; width: calc(36px * var(--ot-text-scale)); height: var(--ot-space-xs); border-radius: 999px; background: var(--ot-color-border); margin: var(--ot-space-xs) 0; flex: none; }
+  .more-row { display: flex; align-items: center; gap: var(--ot-space-md); width: 100%; min-height: calc(44px * var(--ot-text-scale)); padding: var(--ot-space-sm) var(--ot-space-md); border: 0; border-radius: var(--ot-radius-md); background: none; color: var(--ot-color-text); font: inherit; text-align: left; flex: none; }
+  .more-row.selected { color: var(--ot-color-tone-active); font-weight: 600; }
+  .more-row:hover { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); }
+  .more-row-label { flex: 1; min-width: 0; }
+  .more-row .tab-count { display: inline; }
 }
 /* A phone on its side is short: the bottom tabs keep their icons and give up the visible labels (a
    screen reader still hears them), so the page keeps more of the height. */
@@ -3149,3 +3169,62 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .popover[data-side] { max-height: var(--popover-max-h); overflow-y: auto; }
 .popover.model-popover[data-side] { overflow-y: visible; }
 .composer-popover[data-side] { max-height: min(40vh, 20rem, var(--popover-max-h)); }
+
+/* The shared tooltip (plan: rich tooltip). One fixed layer, placed by script-measured rects. */
+.tip-trigger { display: inline-flex; }
+.tip-trigger > :disabled { pointer-events: none; }
+.tip { position: fixed; z-index: 40; box-sizing: border-box; display: flex; align-items: center; gap: var(--ot-space-md); width: max-content; max-width: min(calc(300px * var(--ot-text-scale)), calc(100vw - 2 * var(--ot-space-sm))); padding: var(--ot-space-xs) var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); box-shadow: 0 4px 16px color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); font-size: var(--ot-font-size-body); line-height: var(--ot-line-height-tight); color: var(--ot-color-text); pointer-events: none; }
+.tip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.tip-title { overflow-wrap: anywhere; }
+.tip-detail { white-space: pre-line; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.tip-keys { flex: none; display: inline-flex; gap: var(--ot-space-xxs); }
+
+/* List toolbar (list_toolbar.rs): Plans, Threads and Issues. Wide, the labelled controls sit on
+   one row. When they no longer fit (the container query on .ltb), the row is the search field, a
+   View button and the screen's primary action, and every other control moves into the View sheet. */
+.ltb { flex: none; container: ltb / inline-size; }
+.ltb-wide { display: contents; }
+.ltb .plans-toolbar-actions .ltb-view { display: none; position: relative; align-items: center; justify-content: center; padding: var(--ot-space-xs); color: var(--ot-color-text-muted); }
+.ltb-view .icon { width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); }
+.ltb-view.active { color: var(--ot-color-tone-active); }
+.ltb-badge { position: absolute; top: calc(-1 * var(--ot-space-xxs)); right: calc(-1 * var(--ot-space-xxs)); min-width: 1.4em; padding: 0 var(--ot-space-xxs); border-radius: 999px; background: var(--ot-color-tone-active); color: var(--ot-color-surface); font-size: var(--ot-font-size-caption); line-height: var(--ot-line-height-tight); text-align: center; font-variant-numeric: tabular-nums; }
+@container ltb (max-width: 640px) {
+  .ltb:not(.ltb-issues) .ltb-wide { display: none; }
+  .ltb:not(.ltb-issues) .plans-toolbar-actions .ltb-view { display: inline-flex; }
+  .ltb:not(.ltb-issues) .plans-toolbar { flex-wrap: nowrap; }
+  .ltb:not(.ltb-issues) .plans-filter { flex: 1 1 0; min-width: 0; max-width: none; }
+  .ltb:not(.ltb-issues) .plans-toolbar-actions { flex: none; flex-wrap: nowrap; margin-left: 0; }
+  .ltb:not(.ltb-issues) .plans-key { display: none; }
+}
+@container ltb (max-width: 760px) {
+  .ltb-issues .ltb-wide, .ltb-issues .issues-synced { display: none; }
+  .ltb-issues .plans-toolbar-actions .ltb-view { display: inline-flex; }
+  .ltb-issues .issues-head { flex-wrap: nowrap; }
+  .ltb-issues .issues-head .ws-scope { flex: 0 1 auto; min-width: 0; max-width: 35%; }
+  .ltb-issues .issues-head .plans-filter { flex: 1 1 0; min-width: 0; max-width: none; }
+  .ltb-issues .issues-head .plans-toolbar-actions { flex: none; flex-wrap: nowrap; margin-left: 0; }
+  .ltb-issues .issues-kbd, .ltb-issues .plans-key { display: none; }
+}
+/* The issues body (the tab row's filters, the list) follows the same width as the head. */
+.issues-body { container: ltb / inline-size; }
+@container ltb (max-width: 760px) {
+  .issues-filters { display: none; }
+  .issues-tabs { flex-wrap: nowrap; }
+  .issues-tabs .utabs { flex: 1 1 0; }
+}
+.ltb-picker-anchor { position: relative; height: 0; display: flex; justify-content: flex-end; padding-right: var(--ot-space-lg); }
+/* The View sheet: the More sheet's look, over its own scrim, on every width. */
+.view-backdrop { position: fixed; inset: 0; z-index: 40; background: color-mix(in srgb, black calc(var(--ot-opacity-scrim) * 100%), transparent); }
+.view-sheet { position: fixed; z-index: 41; left: 0; right: 0; bottom: 0; margin-inline: auto; width: 100%; max-width: calc(480px * var(--ot-text-scale)); max-height: calc(100dvh - env(safe-area-inset-top) - var(--ot-space-xl)); overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: var(--ot-space-xs) var(--ot-space-sm) max(var(--ot-space-sm), env(safe-area-inset-bottom)); background: var(--ot-color-surface); border: 1px solid var(--ot-color-border); border-bottom: 0; border-radius: var(--ot-radius-md) var(--ot-radius-md) 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.2); animation: more-in 160ms ease-out; outline: none; }
+.view-title { padding: var(--ot-space-xs) var(--ot-space-md); font-weight: 600; flex: none; }
+.view-choices { display: flex; flex-direction: column; }
+.view-row { display: flex; align-items: center; gap: var(--ot-space-md); width: 100%; min-height: calc(44px * var(--ot-text-scale)); padding: var(--ot-space-sm) var(--ot-space-md); border: 0; border-radius: var(--ot-radius-md); background: none; color: var(--ot-color-text); font: inherit; text-align: left; flex: none; cursor: pointer; }
+.view-row:hover { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); }
+.view-row.selected { color: var(--ot-color-tone-active); font-weight: 600; }
+.view-row .icon { width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); flex: none; }
+.view-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-value { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ot-color-text-muted); }
+.view-row.changed .view-value { color: var(--ot-color-tone-active); }
+.view-chevron { display: inline-flex; flex: none; color: var(--ot-color-text-muted); }
+.view-back { font-weight: 600; }
+.view-reset { margin-top: var(--ot-space-xs); border-top: 1px solid var(--ot-color-border); border-radius: 0 0 var(--ot-radius-md) var(--ot-radius-md); color: var(--ot-color-tone-active); }

@@ -107,7 +107,7 @@ pub fn DetailLayout(
                                 button {
                                     class: "icon-btn",
                                     aria_label: "Hide details",
-                                    title: "Hide details",
+                                    "data-tip": "Hide details",
                                     onclick: move |_| close(()),
                                     Icon { d: ICON_CLOSE }
                                 }

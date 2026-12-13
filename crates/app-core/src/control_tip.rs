@@ -6,6 +6,8 @@
 //! The shortcut is stored as its key and written for the platform asked for: ⌘ on macOS, `Ctrl+`
 //! elsewhere (the Dioxus UI picks the platform at run time; SwiftUI always asks for macOS).
 
+use crate::tooltip::Tip;
+
 /// An icon-only control that has a tooltip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -51,12 +53,18 @@ impl Control {
         self.shortcut_key().map(|key| shortcut_text(key, mac))
     }
 
-    /// The tooltip: the label, then the shortcut in parentheses when there is one.
-    pub fn tooltip(self, mac: bool) -> String {
-        match self.shortcut(mac) {
-            Some(shortcut) => format!("{} ({shortcut})", self.label()),
-            None => self.label().to_owned(),
+    /// The tooltip: the label, with the shortcut as separate key caps when there is one.
+    pub fn tooltip(self, mac: bool) -> Tip {
+        let tip = Tip::new(self.label());
+        match self.shortcut_key() {
+            Some(key) => tip.shortcut([if mac { "⌘" } else { "Ctrl" }.to_owned(), key.to_string()]),
+            None => tip,
         }
+    }
+
+    /// The tooltip as one plain line, "New thread (⌘N)", for a surface with no key caps (SwiftUI).
+    pub fn tooltip_text(self, mac: bool) -> String {
+        self.tooltip(mac).plain()
     }
 }
 
@@ -74,19 +82,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bound_shortcut_is_named_in_the_platforms_modifier() {
-        assert_eq!(Control::NewThread.tooltip(true), "New thread (⌘N)");
-        assert_eq!(Control::NewThread.tooltip(false), "New thread (Ctrl+N)");
-        assert_eq!(Control::HideSidebar.tooltip(true), "Hide sidebar (⌘B)");
+    fn a_bound_shortcut_is_split_into_key_caps() {
+        let tip = Control::NewThread.tooltip(true);
+        assert_eq!(tip.title, "New thread");
+        assert_eq!(tip.shortcut, ["⌘", "N"]);
+        assert_eq!(Control::NewThread.tooltip(false).shortcut, ["Ctrl", "N"]);
+        assert_eq!(Control::HideSidebar.tooltip(true).shortcut, ["⌘", "B"]);
         assert_eq!(
-            Control::ShowSessionDetails.tooltip(false),
-            "Show session details (Ctrl+I)"
+            Control::ShowSessionDetails.tooltip(false).shortcut,
+            ["Ctrl", "I"]
         );
     }
 
     #[test]
+    fn the_plain_text_names_the_shortcut_in_the_platforms_modifier() {
+        assert_eq!(Control::NewThread.tooltip_text(true), "New thread (⌘N)");
+        assert_eq!(
+            Control::NewThread.tooltip_text(false),
+            "New thread (Ctrl+N)"
+        );
+        assert_eq!(Control::HideSidebar.tooltip_text(true), "Hide sidebar (⌘B)");
+    }
+
+    #[test]
     fn a_control_without_a_shortcut_names_none() {
-        assert_eq!(Control::NewGroup.tooltip(true), "New group");
+        assert_eq!(Control::NewGroup.tooltip(true), Tip::new("New group"));
         assert_eq!(Control::NewGroup.shortcut(false), None);
     }
 }

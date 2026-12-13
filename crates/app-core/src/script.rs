@@ -23,7 +23,8 @@
 //! is Return) and `panel:<px>` sets the terminal panel's height; `query:<text>` searches; `sched`
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
-//! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker.
+//! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
+//! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row.
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -104,6 +105,8 @@ pub enum PageStep {
     /// Done once a turn of the open transcript is drawn inside its visible area: the check for a
     /// conversation that opens blank until it is scrolled.
     TranscriptShown,
+    /// Click the first element matching this selector, as a tap does (`viewsheet`, `viewrow`).
+    Click(String),
 }
 
 /// What a UI does next.
@@ -145,6 +148,10 @@ enum Step {
     OpenCommander,
     /// Open the composer's model picker, as the model chip does.
     ModelPicker,
+    /// Tap a list screen's View button (the narrow toolbar's sheet).
+    ViewSheet,
+    /// Tap the `n`th row (1-based) of the open View sheet.
+    ViewRow(usize),
     /// Tick the box of the threads list's `n`th drawn row (1-based), as a click does; `range`
     /// is a shift-click.
     Pick {
@@ -494,6 +501,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         ),
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
+        "viewsheet" => one(Step::ViewSheet),
+        "viewrow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::ViewRow(n)),
+            _ => Err(format!("`{raw}`: pick a sheet row by its number, from 1")),
+        },
         "pick" | "pickrange" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Pick {
                 n,
@@ -773,6 +785,11 @@ impl Step {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
+            Self::ViewRow(n) => Act::Page(PageStep::Click(format!(
+                ".view-sheet .view-row:nth-child({})",
+                n + 2
+            ))),
             Self::Pick { n, range } => {
                 let rows: Vec<&crate::ChatRowView> = chat_list(view)
                     .map(|list| {

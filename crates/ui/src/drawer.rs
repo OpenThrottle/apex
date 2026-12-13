@@ -29,7 +29,7 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
                     button {
                         class: "icon-btn",
                         aria_label: "Hide session details",
-                        title: "Hide session details",
+                        "data-tip": "Hide session details",
                         onclick: move |_| send(Intent::ToggleChatDrawer),
                         Icon { d: ICON_CLOSE }
                     }
@@ -42,7 +42,7 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
                             button {
                                 key: "{action.label}",
                                 class: "btn",
-                                title: "{action.text}",
+                                "data-tip": "{action.text}",
                                 onclick: move |_| crate::common::copy(&action.text, &action.toast_label),
                                 "{action.label}"
                             }
@@ -130,7 +130,7 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                             button {
                                 key: "{file.path}",
                                 class: "changed-file",
-                                title: "Review {file.path}",
+                                "data-tip": "Review {file.path}",
                                 onclick: move |_| send(intent.clone()),
                                 span { class: "changed-file-path mono", "{file.path}" }
                                 span { class: "diff-add", "+{file.additions}" }
@@ -185,7 +185,7 @@ fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
                 button {
                     key: "{row.chat_id}",
                     class: "drawer-agent",
-                    title: "Open {row.title}",
+                    "data-tip": "Open {row.title}",
                     onclick: move |_| open_chat(Some(row.chat_id.clone())),
                     div { class: "drawer-row",
                         span { class: "drawer-label strong drawer-agent-title", "{row.title}" }
@@ -237,7 +237,7 @@ fn Actions(rows: Vec<ActionRunRowView>) -> Element {
                             button {
                                 class: "btn",
                                 disabled: !row.can_run,
-                                title: row.run_disabled_reason.clone().unwrap_or_default(),
+                                "data-tip": row.run_disabled_reason.clone().unwrap_or_default(),
                                 onclick: move |_| send(Intent::RunAction { action_id: id.clone() }),
                                 if running { "Show" } else { "Run" }
                             }

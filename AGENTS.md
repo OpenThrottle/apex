@@ -163,7 +163,8 @@ holds what only a loop needs: its `setup` runs after the worktree's.
 ### The nightly full gate
 
 The whole `cargo xtask ci` runs on `main` every night as an apex schedule (made in the app: an
-agent cannot create one without the user's approval):
+agent cannot create one without the user's approval; it can propose one with `create_scheduled_job`,
+which `ot-mcp` offers by default, and the user approves it in the app):
 
 - **Name** `Nightly full gate`; **driver** Claude Code; **workspace** a new worktree per run of the
   apex repository, based on `origin/main`; keep 1 worktree.

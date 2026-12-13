@@ -164,7 +164,7 @@ fn SplitAdd(
                 class: "btn primary toolbar-btn",
                 aria_keyshortcuts: "N",
                 disabled: !primary.enabled,
-                title: primary.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": primary.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
                     let action = primary.action;
                     move |_| open_action(action)
@@ -191,7 +191,7 @@ fn SplitAdd(
                             key: "{item.label}",
                             role: "menuitem",
                             disabled: !item.enabled,
-                            title: item.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": item.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| {
                                 open.set(false);
                                 open_action(item.action);
@@ -323,7 +323,7 @@ fn AddToProject(
             aria_haspopup: "menu",
             aria_expanded: "{open()}",
             disabled: !add.enabled,
-            title: add.disabled_reason.clone().unwrap_or_default(),
+            "data-tip": add.disabled_reason.clone().unwrap_or_default(),
             onclick: move |event| {
                 event.stop_propagation();
                 open.toggle();
@@ -617,7 +617,7 @@ fn CheckoutsCard(view: RepositoryDetailView) -> Element {
                                         r#type: "button",
                                         class: "btn toolbar-btn pg-co-action",
                                         disabled: !checkout.can_make_primary,
-                                        title: checkout.make_primary_disabled_reason.clone().unwrap_or_default(),
+                                        "data-tip": checkout.make_primary_disabled_reason.clone().unwrap_or_default(),
                                         onclick: move |_| send(Intent::MakeCheckoutPrimary { checkout_id: checkout_id.clone() }),
                                         "{checkout.make_primary_label}"
                                     }

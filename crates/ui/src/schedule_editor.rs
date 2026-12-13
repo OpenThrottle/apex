@@ -427,7 +427,7 @@ fn Preview(
                                 span {
                                     key: "{fire.at_ms}",
                                     class: "se-fire",
-                                    title: "{fire.relative_label}",
+                                    "data-tip": "{fire.relative_label}",
                                     "{when}"
                                 }
                             }

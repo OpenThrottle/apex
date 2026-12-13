@@ -9,10 +9,11 @@ use ot_app_core::{
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
-use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tooltip, send};
+use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
+use crate::tooltip::{Tooltip, use_tip_host};
 use crate::{
     commander, detail, issues, plans, projects, repositories, run, search, settings, task, usage,
 };
@@ -441,6 +442,7 @@ fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool)
 
 #[component]
 pub fn Shell(view: AppView) -> Element {
+    use_tip_host();
     let on_schedules = matches!(
         view.screen,
         ScreenView::Scheduled { .. }
@@ -699,6 +701,7 @@ pub fn Shell(view: AppView) -> Element {
                 commander::Commander { view }
             }
             crate::toasts::Toasts { toasts: toasts, overflow: toast_overflow, dock_key }
+            crate::tooltip::TipLayer {}
         }
     }
 }
@@ -740,13 +743,14 @@ fn Header(
     };
     rsx! {
         header { class: "header",
-            button {
-                class: "icon-btn sidebar-toggle",
-                aria_label: sidebar.label(),
-                aria_pressed: "{!sidebar_hidden}",
-                title: control_tooltip(sidebar),
-                onclick: move |_| crate::shortcuts::toggle_sidebar(),
-                Icon { d: ICON_SIDEBAR }
+            Tooltip { tip: control_tip(sidebar),
+                button {
+                    class: "icon-btn sidebar-toggle",
+                    aria_label: sidebar.label(),
+                    aria_pressed: "{!sidebar_hidden}",
+                    onclick: move |_| crate::shortcuts::toggle_sidebar(),
+                    Icon { d: ICON_SIDEBAR }
+                }
             }
             if can_go_back {
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
@@ -757,13 +761,14 @@ fn Header(
                 h1 { class: "title", "{title}" }
             }
             if let Some(open) = drawer {
-                button {
-                    class: if open { "icon-btn pressed" } else { "icon-btn" },
-                    aria_label: details.label(),
-                    aria_pressed: "{open}",
-                    title: control_tooltip(details),
-                    onclick: move |_| send(Intent::ToggleChatDrawer),
-                    Icon { d: ICON_DRAWER }
+                Tooltip { tip: control_tip(details),
+                    button {
+                        class: if open { "icon-btn pressed" } else { "icon-btn" },
+                        aria_label: details.label(),
+                        aria_pressed: "{open}",
+                        onclick: move |_| send(Intent::ToggleChatDrawer),
+                        Icon { d: ICON_DRAWER }
+                    }
                 }
             }
             if let Some(open) = inspector {
@@ -771,7 +776,7 @@ fn Header(
                     class: if open { "icon-btn pressed" } else { "icon-btn" },
                     aria_label: if open { "Hide details" } else { "Show details" },
                     aria_pressed: "{open}",
-                    title: if open { "Hide details" } else { "Show details" },
+                    "data-tip": if open { "Hide details" } else { "Show details" },
                     onclick: move |_| send(Intent::ToggleInspector),
                     Icon { d: ICON_DRAWER }
                 }
@@ -781,7 +786,7 @@ fn Header(
                 class: if terminal_open { "icon-btn pressed" } else { "icon-btn" },
                 aria_label: if terminal_open { "Hide terminal" } else { "Show terminal" },
                 aria_pressed: "{terminal_open}",
-                title: if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
+                "data-tip": if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
                 onclick: move |_| send(Intent::ToggleTerminalPanel),
                 Icon { d: crate::terminal::ICON_TERMINAL }
                 if terminal_running > 0 {
@@ -792,7 +797,7 @@ fn Header(
             button {
                 class: "icon-btn",
                 aria_label: "Refresh",
-                title: "Refresh",
+                "data-tip": "Refresh",
                 onclick: move |_| send(Intent::Refresh),
                 "↻"
             }
@@ -801,7 +806,7 @@ fn Header(
             span {
                 class: "conn",
                 role: "status",
-                title: connection.detail.clone().unwrap_or_else(|| connection.label.clone()),
+                "data-tip": connection.detail.clone().unwrap_or_else(|| connection.label.clone()),
                 aria_label: [Some(connection.label.clone()), connection.detail.clone()]
                     .into_iter()
                     .flatten()
@@ -857,7 +862,7 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
                 // one (a stepper beside them) the first folds too.
                 class: if at == 0 { "btn toolbar-btn toolbar-fold-first" } else { "btn toolbar-btn toolbar-fold" },
                 disabled: !action.enabled(),
-                title: action.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
                     let intent = action.intent.clone();
                     move |_| send(intent.clone())
@@ -910,7 +915,7 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 disabled: blocked,
-                title: menu.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": menu.disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| open.toggle(),
                 Dot { tone: menu.tone, active: false }
                 "{menu.label}"
@@ -924,7 +929,7 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
                             key: "{at}",
                             role: "menuitem",
                             disabled: !entry.enabled(),
-                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": entry.disabled_reason.clone().unwrap_or_default(),
                             onclick: {
                                 let intent = entry.intent.clone();
                                 move |_| {
@@ -988,7 +993,7 @@ fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> 
                             class: if *fold && at == 0 { "fold-entry fold-entry-first" } else if *fold { "fold-entry" } else { "" },
                             role: "menuitem",
                             disabled: !entry.enabled(),
-                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": entry.disabled_reason.clone().unwrap_or_default(),
                             onclick: {
                                 let intent = entry.intent.clone();
                                 move |_| {
@@ -1024,7 +1029,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
             button {
                 class: "btn primary toolbar-btn",
                 disabled: !action.enabled(),
-                title: action.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
                     let intent = action.intent.clone();
                     move |_| send(intent.clone())
@@ -1060,7 +1065,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
                             key: "{at}",
                             role: "menuitem",
                             disabled: !entry.enabled(),
-                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": entry.disabled_reason.clone().unwrap_or_default(),
                             onmounted: move |event| async move {
                                 if at == 0 {
                                     let _ = event.set_focus(true).await;
@@ -1134,7 +1139,7 @@ fn TabBar(
             }
             button {
                 class: "tab-jump",
-                title: "Search plans, threads and commands",
+                "data-tip": "Search plans, threads and commands",
                 onclick: move |_| send(Intent::OpenCommander),
                 svg {
                     class: "tab-icon",
@@ -1190,6 +1195,166 @@ fn TabBar(
                     span { "{connection.label}" }
                 }
             }
+            MoreTab { selected, tabs: tabs.clone() }
+        }
+    }
+}
+
+/// Keeps Tab inside the More sheet, closes it on a swipe down from its top, and sizes it to sit
+/// above the bottom bar. Runs once per sheet (`data-trapped`).
+const MORE_SHEET_KEYS: &str = r#"
+const sheet = document.querySelector('.more-sheet');
+if (sheet && !sheet.dataset.trapped) {
+  sheet.dataset.trapped = '1';
+  const bar = document.querySelector('.tabs');
+  const height = bar ? bar.getBoundingClientRect().height : 0;
+  document.documentElement.style.setProperty('--more-bar-h', height + 'px');
+  sheet.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const items = [...sheet.querySelectorAll('button')].filter((el) => !el.disabled);
+    if (!items.length) { event.preventDefault(); return; }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    const inside = sheet.contains(active) && active !== sheet;
+    if (event.shiftKey && (!inside || active === first)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && (!inside || active === last)) { event.preventDefault(); first.focus(); }
+  });
+  let startY = null;
+  sheet.addEventListener('touchstart', (event) => {
+    startY = sheet.scrollTop <= 0 ? event.touches[0].clientY : null;
+  }, { passive: true });
+  sheet.addEventListener('touchend', (event) => {
+    if (startY !== null && event.changedTouches[0].clientY - startY > 60) {
+      document.querySelector('.more-backdrop')?.click();
+    }
+    startY = null;
+  }, { passive: true });
+}
+"#;
+
+/// The compact bottom bar's last slot: More. It opens a sheet with every tab the bar has no slot
+/// for, and while the open tab is one of them it takes that tab's label and icon. A wide window
+/// hides it (and the sheet) in CSS.
+#[component]
+fn MoreTab(selected: Tab, tabs: Vec<TabEntry>) -> Element {
+    let mut open = use_signal(|| false);
+    let in_overflow = Tab::overflow().contains(&selected);
+    let (label, icon) = if in_overflow {
+        (tab_label(selected), tab_icon(selected))
+    } else {
+        ("More", "M5 12h.01M12 12h.01M19 12h.01")
+    };
+    let urgent = tabs
+        .iter()
+        .any(|e| Tab::overflow().contains(&e.tab) && e.alert.is_some());
+    let class = if in_overflow {
+        "tab tab-more selected"
+    } else {
+        "tab tab-more"
+    };
+    let mut close = move || {
+        open.set(false);
+        document::eval("document.querySelector('.tab-more')?.focus();");
+    };
+    rsx! {
+        button {
+            class: "{class}",
+            aria_haspopup: "dialog",
+            aria_expanded: "{open()}",
+            aria_controls: "more-sheet",
+            onclick: move |_| {
+                if open() {
+                    close();
+                } else {
+                    open.set(true);
+                }
+            },
+            svg {
+                class: "tab-icon",
+                view_box: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                stroke_width: "2",
+                stroke_linecap: "round",
+                stroke_linejoin: "round",
+                path { d: "{icon}" }
+            }
+            span { class: "tab-label",
+                "{label}"
+                if in_overflow {
+                    svg {
+                        class: "tab-chevron",
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "3",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M6 15l6-6l6 6" }
+                    }
+                }
+            }
+            if urgent {
+                span { class: "tab-more-dot", role: "img", aria_label: "Needs attention" }
+            }
+        }
+        if open() {
+            div { class: "more-backdrop", onclick: move |_| close() }
+            div {
+                id: "more-sheet",
+                class: "more-sheet",
+                role: "dialog",
+                aria_modal: "true",
+                aria_label: "More tabs",
+                tabindex: "-1",
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        close();
+                    }
+                },
+                onmounted: move |event| async move {
+                    let _ = event.set_focus(true).await;
+                    document::eval(MORE_SHEET_KEYS);
+                },
+                div { class: "more-grip", aria_hidden: "true" }
+                for tab in Tab::overflow() {
+                    {
+                        let tab = *tab;
+                        let entry = tabs.iter().find(|e| e.tab == tab);
+                        let count = entry.and_then(|e| e.count);
+                        let alert = entry.and_then(|e| e.alert.clone());
+                        let row = if tab == selected { "more-row selected" } else { "more-row" };
+                        rsx! {
+                            button {
+                                key: "{tab_label(tab)}",
+                                class: "{row}",
+                                aria_current: if tab == selected { "page" } else { "false" },
+                                onclick: move |_| {
+                                    open.set(false);
+                                    send(Intent::OpenTab { tab });
+                                },
+                                svg {
+                                    class: "tab-icon",
+                                    view_box: "0 0 24 24",
+                                    fill: "none",
+                                    stroke: "currentColor",
+                                    stroke_width: "2",
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    path { d: "{tab_icon(tab)}" }
+                                }
+                                span { class: "more-row-label", "{tab_label(tab)}" }
+                                if let Some(alert) = alert {
+                                    span { class: "tab-count alert", "{alert}" }
+                                } else if let Some(count) = count {
+                                    span { class: "tab-count", "{count}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1211,7 +1376,7 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
     rsx! {
         button {
             class: "live-plan two-line {tone_class}{selected}",
-            title: "{plan.title}: {plan.detail}",
+            "data-tip": "{plan.title}: {plan.detail}",
             aria_current: if plan.selected { "page" } else { "false" },
             onclick: move |_| {
                 if opens_run {
@@ -1254,7 +1419,7 @@ fn LiveThreadButton(thread: LiveThreadView) -> Element {
     rsx! {
         button {
             class: "{class}",
-            title: "{thread.title}: {thread.detail}",
+            "data-tip": "{thread.title}: {thread.detail}",
             aria_current: if thread.selected { "page" } else { "false" },
             onclick: move |_| send(Intent::OpenChat { chat_id: Some(id.clone()) }),
             Dot { tone: thread.tone, active: false }
@@ -1315,10 +1480,16 @@ fn TabButton(
     count: Option<u32>,
     alert: Option<String>,
 ) -> Element {
+    // The compact bottom bar keeps the first slots of `Tab::ORDER` in that order and hides the
+    // rest behind More (their buttons stay for the sidebar).
+    let slot = match Tab::bar().iter().position(|t| *t == tab) {
+        Some(at) => format!(" bar-slot-{at}"),
+        None => " tab-overflow".to_owned(),
+    };
     let class = if tab == selected {
-        "tab selected"
+        format!("tab selected{slot}")
     } else {
-        "tab"
+        format!("tab{slot}")
     };
     rsx! {
         button { class: "{class}", onclick: move |_| send(Intent::OpenTab { tab }),

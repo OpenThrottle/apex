@@ -172,7 +172,7 @@ fn RunsWarning(warning: ScheduleRunsWarningView) -> Element {
                         // Approve is the way forward on the approval banner.
                         class: if action.intent == Intent::ApproveSchedule { "btn primary" } else { "btn" },
                         disabled: !action.enabled(),
-                        title: action.disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                         onclick: {
                             let intent = action.intent.clone();
                             move |_| send(intent.clone())
@@ -318,7 +318,7 @@ fn WorktreeRow(row: ScheduleWorktreeRowView) -> Element {
                         button {
                             r#type: "button",
                             class: "link-btn",
-                            title: "Open the run's thread",
+                            "data-tip": "Open the run's thread",
                             onclick: move |_| open_chat(Some(chat_id.clone())),
                             span { class: "row-status {tone(wt.run_tone)}", "{wt.run_status_label}" }
                             " · {row.run_when_label}"
@@ -355,7 +355,7 @@ fn TabAction(action: ToolbarActionView) -> Element {
         button {
             class: "btn toolbar-btn",
             disabled: !action.enabled(),
-            title: action.disabled_reason.clone().unwrap_or_default(),
+            "data-tip": action.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| send(intent.clone()),
             "{action.label}"
         }
@@ -383,7 +383,7 @@ fn RunRow(run: ScheduleRunRowView) -> Element {
             button {
                 class: "sched-run open",
                 role: "row",
-                title: "Open the run's thread",
+                "data-tip": "Open the run's thread",
                 onclick: move |_| open_chat(Some(chat_id.clone())),
                 {cells}
             }

@@ -20,7 +20,7 @@ pub fn SearchScreen(view: SearchView) -> Element {
                     // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
                     initial_value: "{view.query}",
                     disabled: !view.can_search && view.offline_reason.is_some(),
-                    title: view.offline_reason.clone().unwrap_or_default(),
+                    "data-tip": view.offline_reason.clone().unwrap_or_default(),
                     autofocus: true,
                     oninput: move |e| send(Intent::SetQuery { query: e.value() }),
                     onkeydown: move |e| {

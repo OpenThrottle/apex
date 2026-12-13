@@ -151,6 +151,21 @@ impl Tab {
         Self::Usage,
         Self::Settings,
     ];
+
+    /// How many tabs the compact bottom bar shows before its More tab.
+    pub const BOTTOM_BAR_SLOTS: usize = 4;
+
+    /// The tabs the compact bottom bar shows: the first `BOTTOM_BAR_SLOTS` of [`Self::ORDER`].
+    #[must_use]
+    pub fn bar() -> &'static [Self] {
+        &Self::ORDER[..Self::BOTTOM_BAR_SLOTS]
+    }
+
+    /// The tabs the More sheet lists: the rest of [`Self::ORDER`], in order.
+    #[must_use]
+    pub fn overflow() -> &'static [Self] {
+        &Self::ORDER[Self::BOTTOM_BAR_SLOTS..]
+    }
 }
 
 /// One tab to list in the tab bar.
@@ -7010,6 +7025,19 @@ mod tests {
     use crate::repositories::RepositoryTab;
     use crate::testing::{plan, run, task};
     use crate::toasts::{RetryTarget, Toast, ToastAction, ToastLink};
+
+    #[test]
+    fn bottom_bar_and_overflow_split_the_tab_order() {
+        assert_eq!(
+            Tab::bar(),
+            [Tab::Chats, Tab::Plans, Tab::Loops, Tab::Scheduled]
+        );
+        assert_eq!(Tab::bar().len(), Tab::BOTTOM_BAR_SLOTS);
+        let joined: Vec<Tab> = Tab::bar().iter().chain(Tab::overflow()).copied().collect();
+        assert_eq!(joined, Tab::ORDER);
+        assert_eq!(Tab::overflow().first(), Some(&Tab::Projects));
+        assert_eq!(Tab::overflow().last(), Some(&Tab::Settings));
+    }
 
     fn app() -> App {
         let mut app = App::new(AppConfig::default(), None, 0);

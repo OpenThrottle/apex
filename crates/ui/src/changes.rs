@@ -61,7 +61,7 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                 button {
                     class: if on_changes { "seg selected" } else { "seg" },
                     aria_pressed: "{on_changes}",
-                    title: "{view.summary}",
+                    "data-tip": "{view.summary}",
                     onclick: move |_| {
                         // From a split, Changes takes the whole thread.
                         changes(ChangesInput::SetPane { pane: ThreadPane::Changes });
@@ -75,7 +75,7 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                 button {
                     class: if terminal_open { "seg pressed" } else { "seg" },
                     aria_pressed: "{terminal_open}",
-                    title: if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
+                    "data-tip": if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
                     onclick: move |_| send(Intent::ToggleTerminalPanel),
                     "Terminal"
                     if terminal_running > 0 {
@@ -87,7 +87,7 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                 class: if split { "icon-btn pressed" } else { "icon-btn" },
                 aria_pressed: "{split}",
                 aria_label: "Show changes beside the chat",
-                title: if view.can_split { "Show changes beside the chat" } else { "Widen the window to show changes beside the chat" },
+                "data-tip": if view.can_split { "Show changes beside the chat" } else { "Widen the window to show changes beside the chat" },
                 disabled: !view.can_split,
                 onclick: move |_| changes(ChangesInput::SetPane {
                     pane: if split { ThreadPane::Chat } else { ThreadPane::Split },
@@ -140,7 +140,7 @@ fn CommitBar(view: ChangesView, group: Option<ChangeGroupView>) -> Element {
             button {
                 class: "btn primary",
                 disabled: !view.can_ship_all,
-                title: "{ship_tip}",
+                "data-tip": "{ship_tip}",
                 onclick: move |_| changes(ChangesInput::ShipAll),
                 "{view.ship_all_label}"
             }
@@ -183,7 +183,7 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
         button {
             class: "btn",
             disabled: !group.can_commit,
-            title: "{commit_tip}",
+            "data-tip": "{commit_tip}",
             onclick: {
                 let key = key.clone();
                 move |_| changes(ChangesInput::Commit { key: key.clone() })
@@ -193,7 +193,7 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
         button {
             class: "btn",
             disabled: !group.can_push,
-            title: "{push_tip}",
+            "data-tip": "{push_tip}",
             onclick: {
                 let key = key.clone();
                 move |_| changes(ChangesInput::Push { key: key.clone() })
@@ -209,7 +209,7 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
                 rsx! {
                     button {
                         class: "link",
-                        title: "{pr.url}",
+                        "data-tip": "{pr.url}",
                         onclick: move |_| open_url(&url),
                         "{pr.label}"
                     }
@@ -274,7 +274,7 @@ pub(crate) fn Hunk(
                         if let Some(on) = on {
                             button {
                                 class: "diff-number",
-                                title: "Comment on this line",
+                                "data-tip": "Comment on this line",
                                 aria_label: "Comment on line {number}",
                                 onclick: move |_| on.call(ChangesInput::PickCommentLine { hunk: hunk_at, line: line_at }),
                                 "{number}"
@@ -354,7 +354,7 @@ fn Comment(
             button {
                 class: "btn toolbar-btn",
                 disabled: !comment.can_submit,
-                title: comment.submit_disabled_reason.clone().unwrap_or_default(),
+                "data-tip": comment.submit_disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| on.call(ChangesInput::SubmitComment),
                 "{comment.submit_label}"
             }
@@ -458,7 +458,7 @@ fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
                 }
                 button {
                     class: "icon-btn",
-                    title: "Refresh changes",
+                    "data-tip": "Refresh changes",
                     aria_label: "Refresh changes",
                     onclick: move |_| changes(ChangesInput::Refresh),
                     Icon { d: ICON_REFRESH }
@@ -541,7 +541,7 @@ fn FileRow(file: ReviewFileView, on: Callback<ChangesInput>, marks: bool) -> Ele
                     role: "checkbox",
                     aria_checked: "{file.looked_at}",
                     aria_label: "{file.check_label}: {file.path}",
-                    title: "{file.check_label}",
+                    "data-tip": "{file.check_label}",
                     disabled: !file.can_mark,
                     onclick: move |_| on.call(ChangesInput::ToggleLookedAt { key: check_key.clone(), path: check_path.clone() }),
                     if file.looked_at {
@@ -552,7 +552,7 @@ fn FileRow(file: ReviewFileView, on: Callback<ChangesInput>, marks: bool) -> Ele
             button {
                 class: if file.selected { "review-file selected" } else { "review-file" },
                 aria_current: if file.selected { "true" } else { "false" },
-                title: "{file.path} · {file.kind_label}",
+                "data-tip": "{file.path} · {file.kind_label}",
                 onclick: move |_| on.call(ChangesInput::SelectFile { key: key.clone(), path: path.clone() }),
                 span { class: "mono review-file-name", "{file.name}" }
                 if !file.binary {
@@ -595,7 +595,7 @@ fn Diff(
                     if chat {
                         button {
                             class: if file.looked_at { "btn toolbar-btn review-mark looked" } else { "btn toolbar-btn review-mark" },
-                            title: "{file.mark_label} ({file.mark_shortcut})",
+                            "data-tip": "{file.mark_label} ({file.mark_shortcut})",
                             disabled: !file.can_mark,
                             onclick: move |_| on.call(ChangesInput::ToggleSelectedLookedAt),
                             if file.looked_at {
@@ -606,7 +606,7 @@ fn Diff(
                     }
                     button {
                         class: "icon-btn",
-                        title: if chat { "Previous file (K)" } else { "Previous file" },
+                        "data-tip": if chat { "Previous file (K)" } else { "Previous file" },
                         aria_label: "Previous file",
                         disabled: !file.can_previous,
                         onclick: move |_| on.call(ChangesInput::StepFile { direction: StepDirection::Previous }),
@@ -614,7 +614,7 @@ fn Diff(
                     }
                     button {
                         class: "icon-btn",
-                        title: if chat { "Next file (J)" } else { "Next file" },
+                        "data-tip": if chat { "Next file (J)" } else { "Next file" },
                         aria_label: "Next file",
                         disabled: !file.can_next,
                         onclick: move |_| on.call(ChangesInput::StepFile { direction: StepDirection::Next }),

@@ -35,7 +35,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                         class: "icon-btn",
                         disabled: !panel.can_step,
                         aria_label: "{panel.previous_label}",
-                        title: "{panel.previous_label}",
+                        "data-tip": "{panel.previous_label}",
                         onclick: move |_| send(Intent::NeedsYouStep { direction: StepDirection::Previous }),
                         Icon { d: ICON_UP }
                     }
@@ -44,7 +44,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                         disabled: !panel.can_step,
                         aria_label: "{panel.next_label}",
                         aria_keyshortcuts: "{panel.next_key}",
-                        title: "{panel.next_label} ({panel.next_key})",
+                        "data-tip": "{panel.next_label} ({panel.next_key})",
                         onclick: move |_| send(Intent::NeedsYouStep { direction: StepDirection::Next }),
                         Icon { d: ICON_DOWN }
                     }
@@ -52,7 +52,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 button {
                     class: "icon-btn ny-hide",
                     aria_label: if sheet { "Close" } else { "Hide the panel" },
-                    title: if sheet { "Close" } else { "Hide the panel" },
+                    "data-tip": if sheet { "Close" } else { "Hide the panel" },
                     onclick: move |_| onhide.call(()),
                     if sheet {
                         Icon { d: ICON_CLOSE }
@@ -65,7 +65,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 div { class: "ny-thread",
                     button {
                         class: "link ny-title",
-                        title: "Open this thread",
+                        "data-tip": "Open this thread",
                         onclick: move |_| send(Intent::OpenChat { chat_id: Some(open_title.clone()) }),
                         "{panel.thread_title}"
                     }
@@ -168,7 +168,7 @@ fn QuestionOption(request_id: String, option: NeedsYouOptionView, enabled: bool)
         button {
             class: "ny-option",
             disabled: !enabled,
-            title: option.description.clone().unwrap_or_default(),
+            "data-tip": option.description.clone().unwrap_or_default(),
             "data-key": option.key_hint.clone().unwrap_or_default(),
             onclick: move |_| send(Intent::NeedsYouPick { request_id: request_id.clone(), index }),
             if let Some(key) = &option.key_hint {
@@ -262,7 +262,7 @@ fn Reply(reply: NeedsYouReplyView) -> Element {
                 aria_label: "Reply to the thread",
                 placeholder: "{reply.placeholder}",
                 disabled: !reply.can_send,
-                title: reply.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": reply.disabled_reason.clone().unwrap_or_default(),
                 value: "{text}",
                 oninput: move |event| text.set(event.value()),
                 onkeydown: move |event| {

@@ -210,7 +210,7 @@ fn LinkedIssues(chips: Vec<LinkedIssueChipView>, hint: Option<String>) -> Elemen
                             button {
                                 r#type: "button",
                                 class: "issue-chip-open",
-                                title: "{tip}",
+                                "data-tip": "{tip}",
                                 onclick: move |_| send(Intent::OpenLinkedIssue {
                                     repository_id: open_repo.clone(),
                                     key: open_key.clone(),
@@ -221,7 +221,7 @@ fn LinkedIssues(chips: Vec<LinkedIssueChipView>, hint: Option<String>) -> Elemen
                             button {
                                 r#type: "button",
                                 class: "issue-chip-remove",
-                                title: "{chip.remove_label}",
+                                "data-tip": "{chip.remove_label}",
                                 aria_label: "{chip.remove_label}",
                                 onclick: move |_| send(Intent::UnlinkChatIssue {
                                     repository_id: drop_repo.clone(),
@@ -400,7 +400,7 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
                             key: "{n}",
                             class: "file-pill",
                             role: "img",
-                            title: "{path}",
+                            "data-tip": "{path}",
                             aria_label: "File {path}",
                             FileIcon { kind: icon }
                             span { class: "file-pill-label", aria_hidden: "true", "{label}" }
@@ -579,7 +579,7 @@ fn Surface(
                     id: "{toggle_id}",
                     class: "icon-btn",
                     aria_label: action,
-                    title: action,
+                    "data-tip": action,
                     onclick: move |_| send(intent.clone()),
                     Icon { d: icon }
                 }
@@ -851,7 +851,7 @@ fn ActivityGroup(group: ActivityGroupView) -> Element {
                     class: "act-head",
                     aria_expanded: "{group.open}",
                     aria_label: "{group.summary}",
-                    title: "{group.summary}",
+                    "data-tip": "{group.summary}",
                     onclick: move |_| send(Intent::ToggleActivityGroup { group_id: group_id.clone() }),
                     span { class: "act-meta act-counts", "{group.line}" }
                 }
@@ -859,7 +859,7 @@ fn ActivityGroup(group: ActivityGroupView) -> Element {
                     button {
                         r#type: "button",
                         class: "act-failure {tone_class(group.tone)}",
-                        title: "{failure.note}: show the failed steps",
+                        "data-tip": "{failure.note}: show the failed steps",
                         onclick: move |_| send(Intent::ShowActivityFailures { group_id: failures_id.clone() }),
                         Icon { d: ICON_WARN }
                         "{failure.badge}"
@@ -965,7 +965,7 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "btn act-action",
-                                            title: "Open a terminal in this thread's folder with the command typed, not run",
+                                            "data-tip": "Open a terminal in this thread's folder with the command typed, not run",
                                             onclick: move |_| send(Intent::OpenCommandInTerminal { command: typed.clone() }),
                                             Icon { d: ICON_TERMINAL }
                                             "Open in Terminal"
@@ -1103,7 +1103,7 @@ pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
                     r#type: "button",
                     class: "status-strip-stop",
                     disabled: !strip.can_stop,
-                    title: "{strip.stop_title}",
+                    "data-tip": "{strip.stop_title}",
                     aria_keyshortcuts: "Escape",
                     onclick: move |_| send(Intent::StopChat),
                     Icon { d: ICON_STOP, filled: true }

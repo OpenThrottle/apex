@@ -126,7 +126,7 @@ pub fn ScheduleListScreen(view: ScheduledView) -> Element {
                         class: "btn primary toolbar-btn",
                         aria_keyshortcuts: "N",
                         disabled: !can_create,
-                        title: "{create_tip}",
+                        "data-tip": "{create_tip}",
                         onclick: |_| send(Intent::OpenScheduleEditor { schedule_id: None }),
                         "New schedule"
                         kbd { class: "issues-kbd", aria_hidden: "true", "N" }
@@ -184,7 +184,7 @@ pub fn ScheduleListScreen(view: ScheduledView) -> Element {
                         r#type: "button",
                         class: "link",
                         disabled: !footer_link.enabled(),
-                        title: footer_link.disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": footer_link.disabled_reason.clone().unwrap_or_default(),
                         onclick: {
                             let intent = footer_link.intent.clone();
                             move |_| send(intent.clone())
@@ -254,7 +254,7 @@ fn ListEmpty(state: ScheduledEmptyView) -> Element {
                                 class: "sched-example",
                                 aria_label: "{example.action.label}",
                                 disabled: !example.action.enabled(),
-                                title: example.action.disabled_reason.clone().unwrap_or_default(),
+                                "data-tip": example.action.disabled_reason.clone().unwrap_or_default(),
                                 onclick: {
                                     let intent = example.action.intent.clone();
                                     move |_| send(intent.clone())
@@ -308,7 +308,7 @@ pub(crate) fn EmptyState(
                             r#type: "button",
                             class: if at == 0 { "btn primary" } else { "btn" },
                             disabled: !action.enabled(),
-                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                             onclick: {
                                 let intent = action.intent.clone();
                                 move |_| send(intent.clone())
@@ -449,7 +449,7 @@ fn ScheduleRow(row: ScheduleRowView) -> Element {
                             Some(t) => format!("sched-cell {}", tone(t)),
                             None => "sched-cell none".to_owned(),
                         },
-                        title: "{cell.label}",
+                        "data-tip": "{cell.label}",
                     }
                 }
             }
@@ -461,7 +461,7 @@ fn ScheduleRow(row: ScheduleRowView) -> Element {
                 if row.toggle_locked {
                     span {
                         class: "sched-lock",
-                        title: row.toggle_disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": row.toggle_disabled_reason.clone().unwrap_or_default(),
                         Icon { d: ICON_LOCK }
                     }
                 }
@@ -503,7 +503,7 @@ pub(crate) fn RowMenu(name: String, entries: Vec<ToolbarActionView>) -> Element 
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 aria_label: "Actions for {name}",
-                title: "Actions",
+                "data-tip": "Actions",
                 onclick: move |_| open.toggle(),
                 Icon { d: ICON_MORE }
             }
@@ -516,7 +516,7 @@ pub(crate) fn RowMenu(name: String, entries: Vec<ToolbarActionView>) -> Element 
                             r#type: "button",
                             role: "menuitem",
                             disabled: !entry.enabled(),
-                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": entry.disabled_reason.clone().unwrap_or_default(),
                             onclick: {
                                 let intent = entry.intent.clone();
                                 move |_| {

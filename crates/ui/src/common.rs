@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
-use ot_app_core::{Control, Intent, Tone};
+use ot_app_core::{Control, Intent, Tip, Tone};
 
 /// Sends an intent to the app model.
 pub(crate) fn send(intent: Intent) {
@@ -18,7 +18,7 @@ pub(crate) fn send(intent: Intent) {
 /// The hover text of an icon-only control, from app-core: the action and its shortcut, written
 /// with ⌘ on macOS and `Ctrl+` elsewhere (the shortcuts listen for the same modifier, see
 /// `shortcuts.rs`).
-pub(crate) fn control_tooltip(control: Control) -> String {
+pub(crate) fn control_tip(control: Control) -> Tip {
     control.tooltip(cfg!(target_os = "macos"))
 }
 
@@ -111,7 +111,7 @@ pub fn ActionButton(
             button {
                 class: "{class}",
                 disabled: !enabled,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 onclick: move |_| onclick.call(()),
                 "{label}"
             }
@@ -162,7 +162,7 @@ pub fn ConfirmButton(
             button {
                 class: "btn danger",
                 disabled: !enabled,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 onclick: move |_| asking.set(true),
                 "{label}"
             }
@@ -194,7 +194,7 @@ pub fn Switch(
             aria_checked: "{on}",
             aria_label: "{label}",
             disabled: !enabled,
-            title: "{tip}",
+            "data-tip": "{tip}",
             onclick: move |_| onchange.call(!on),
             span { class: "switch-knob" }
         }

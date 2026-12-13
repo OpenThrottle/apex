@@ -48,22 +48,24 @@ const EXPECTED_TOOLS: &[&str] = &[
     "clone_repository",
     "close_issue",
     "comment_on_issue",
-    "create_repository",
     "create_issue",
     "create_note",
     "create_plan",
     "create_plans",
     "create_project",
+    "create_repository",
+    "create_scheduled_job",
     "create_task",
     "create_tasks",
-    "delete_note",
-    "delete_plan",
-    "delete_plan_output",
-    "delete_task",
     "delegate_chain",
     "delegate_chat",
     "delegate_plan",
     "delegate_task",
+    "delete_note",
+    "delete_plan",
+    "delete_plan_output",
+    "delete_scheduled_job",
+    "delete_task",
     "end_session",
     "get_activity_by_date",
     "get_chat",
@@ -90,18 +92,19 @@ const EXPECTED_TOOLS: &[&str] = &[
     "import_project_workspace",
     "link_plan_issue",
     "list_chats",
+    "list_host_directories",
     "list_issue_assignees",
     "list_issue_labels",
     "list_issue_transitions",
-    "list_host_directories",
     "list_notes",
     "list_plans_by_status",
     "list_project_context",
     "list_project_folders",
     "list_projects",
-    "list_terminals",
     "list_repositories",
+    "list_scheduled_jobs",
     "list_tasks_by_category",
+    "list_terminals",
     "post_plan_message",
     "read_terminal",
     "record_artifact",
@@ -113,10 +116,11 @@ const EXPECTED_TOOLS: &[&str] = &[
     "rescan_project_folders",
     "rewind_chat",
     "rewind_chat_preview",
+    "run_scheduled_job_now",
     "semantic_search",
+    "send_chat_message",
     "set_issue_assignees",
     "set_issue_labels",
-    "send_chat_message",
     "settle_plan_run",
     "show_visual",
     "transition_issue",
@@ -124,6 +128,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "update_note",
     "update_plan",
     "update_project",
+    "update_scheduled_job",
     "update_task",
     "wait_for_chat",
 ];
@@ -2481,9 +2486,14 @@ async fn every_tool() -> anyhow::Result<()> {
 
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
+    // The scheduling tools are exercised in `scheduling.rs`, against their own guardrails.
     assert_eq!(
         called,
-        EXPECTED_TOOLS.iter().copied().collect::<BTreeSet<_>>(),
+        EXPECTED_TOOLS
+            .iter()
+            .copied()
+            .filter(|name| !name.contains("_scheduled_job"))
+            .collect::<BTreeSet<_>>(),
         "every tool was exercised"
     );
     running.cancel().await?;

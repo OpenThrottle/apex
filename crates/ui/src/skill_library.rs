@@ -373,7 +373,7 @@ fn SkillRow(row: SkillLibraryRowView) -> Element {
                 if let Some(flag) = &row.flag {
                     span {
                         class: "skill-note {tone(flag.tone)}",
-                        title: row.attention_reason.clone(),
+                        "data-tip": row.attention_reason.clone(),
                         "{flag.label}"
                     }
                 }
@@ -383,7 +383,7 @@ fn SkillRow(row: SkillLibraryRowView) -> Element {
                 class: "skl-agents",
                 role: "img",
                 aria_label: "{row.agents_label}",
-                title: "{row.agents_label}",
+                "data-tip": "{row.agents_label}",
                 for agent in row.agents.iter() {
                     AgentSquare { key: "{agent.key}", agent: agent.clone() }
                 }
@@ -418,7 +418,7 @@ fn StateDot(shown: bool, label: String) -> Element {
             class: if shown { "skill-dot on" } else { "skill-dot off" },
             role: "img",
             aria_label: "{label}",
-            title: "{label}",
+            "data-tip": "{label}",
         }
     }
 }
@@ -902,7 +902,7 @@ fn CopyRow(row: SkillRepositoryRowView) -> Element {
                 r#type: "button",
                 class: "link",
                 disabled: disabled.is_some(),
-                title: disabled,
+                "data-tip": disabled,
                 onclick: move |_| input(asked.clone()),
                 "{label}"
             }
@@ -1128,7 +1128,7 @@ fn PageInspector(
                                     r#type: "button",
                                     aria_pressed: "{hidden == hide}",
                                     disabled: !view.can_hide,
-                                    title: view.hide_disabled_reason.clone().unwrap_or_default(),
+                                    "data-tip": view.hide_disabled_reason.clone().unwrap_or_default(),
                                     onclick: move |_| {
                                         if hidden != hide {
                                             input(SkillLibraryInput::SetHidden {
@@ -1168,7 +1168,7 @@ fn PageInspector(
                             r#type: "button",
                             class: "link",
                             disabled: copy.compare_disabled_reason.is_some(),
-                            title: copy.compare_disabled_reason.clone(),
+                            "data-tip": copy.compare_disabled_reason.clone(),
                             onclick: {
                                 let path = copy.path.clone();
                                 move |_| {

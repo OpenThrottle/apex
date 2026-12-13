@@ -10702,7 +10702,7 @@ pub fn control_label(control: Control) -> String {
 /// The control's tooltip with its shortcut when bound ("New thread (⌘N)"); `mac` picks ⌘ over Ctrl+.
 #[uniffi::export]
 pub fn control_tooltip(control: Control, mac: bool) -> String {
-    control.tooltip(mac)
+    control.tooltip_text(mac)
 }
 
 /// The text size the user picked with Cmd+ / Cmd− / Cmd 0: see `ot_app_core::TextScale`.

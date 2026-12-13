@@ -18,7 +18,7 @@ pub fn Stepper(stepper: ToolbarStepperView) -> Element {
             button {
                 class: "stepper-btn",
                 aria_label: "{prev.label}",
-                title: prev.disabled_reason.clone().unwrap_or_else(|| prev.label.clone()),
+                "data-tip": prev.disabled_reason.clone().unwrap_or_else(|| prev.label.clone()),
                 disabled: !prev.enabled(),
                 onclick: {
                     let intent = prev.intent.clone();
@@ -30,7 +30,7 @@ pub fn Stepper(stepper: ToolbarStepperView) -> Element {
             button {
                 class: "stepper-btn",
                 aria_label: "{next.label}",
-                title: next.disabled_reason.clone().unwrap_or_else(|| next.label.clone()),
+                "data-tip": next.disabled_reason.clone().unwrap_or_else(|| next.label.clone()),
                 disabled: !next.enabled(),
                 onclick: {
                     let intent = next.intent.clone();
