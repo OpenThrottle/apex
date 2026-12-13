@@ -30,7 +30,12 @@
 //! that number in the new file (the old one for a removed line) and saves a draft there (the text
 //! cannot hold a comma); `sendreview` sends the drafts; `reviewwait:<awaiting|requested|addressed>`
 //! waits until the task's review is at the gate, has changes requested, or has the agent's
-//! answer; `approve` lets the task through the gate. `shot:<name>` does nothing in the app: it
+//! answer; `approve` lets the task through the gate.
+//!
+//! The connection banner (plan 1859ca43): `connwait:<starting|offline|online>` waits for the
+//! connection to be in that state; `conn:<tryagain|copydiagnostics>` presses that banner button
+//! once the banner offers it, with the intent the button sends (Copy Diagnostics as
+//! `Intent::CopyText`). `shot:<name>` does nothing in the app: it
 //! notes `shot <name>` ([`Script::take_notes`]) and waits for the file `<name>.done` in
 //! `OT_APP_SHOT_DIR` (the temp dir without it), so the caller can capture the window there.
 
@@ -41,6 +46,7 @@ use crate::app::{AppView, Intent, ScreenView, Tab};
 use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
 use crate::common::IN_REVIEW;
+use crate::connection::{ConnectionAction, ConnectionStatus};
 use crate::conversation::ChatView;
 use crate::plan_layout::PlanTab;
 use crate::stepper::StepDirection;
@@ -175,6 +181,10 @@ enum Step {
     SendReview,
     ReviewWait(ReviewState),
     Approve,
+    /// Wait for the connection to be in this state.
+    ConnWait(ConnectionStatus),
+    /// Press this banner button, once the banner offers it.
+    Conn(ConnectionAction),
     /// Wait for this marker file; `name` is what the caller captures.
     Shot {
         name: String,
@@ -557,6 +567,21 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                     "`{raw}`: wait for `awaiting`, `requested` or `addressed`"
                 ));
             }
+        })),
+        "connwait" => one(Step::ConnWait(match arg {
+            "starting" => ConnectionStatus::Starting,
+            "offline" => ConnectionStatus::Offline,
+            "online" => ConnectionStatus::Online,
+            _ => {
+                return Err(format!(
+                    "`{raw}`: wait for `starting`, `offline` or `online`"
+                ));
+            }
+        })),
+        "conn" => one(Step::Conn(match arg {
+            "tryagain" => ConnectionAction::TryAgain,
+            "copydiagnostics" => ConnectionAction::CopyDiagnostics,
+            _ => return Err(format!("`{raw}`: press `tryagain` or `copydiagnostics`")),
         })),
         "shot" => {
             let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
@@ -1062,6 +1087,36 @@ impl Step {
                 ),
                 _ => not_yet("the task is not at the review gate"),
             },
+            Self::ConnWait(wanted) => {
+                if view.connection.status == *wanted {
+                    Act::Done
+                } else {
+                    Act::Poll(format!(
+                        "the connection to be {wanted:?} (it is {:?})",
+                        view.connection.status
+                    ))
+                }
+            }
+            Self::Conn(action) => {
+                let offered = view
+                    .connection
+                    .banner
+                    .as_ref()
+                    .is_some_and(|b| b.actions.iter().any(|a| a.action == *action));
+                if !offered {
+                    return Act::Poll(format!("the connection banner to offer {action:?}"));
+                }
+                let intent = match action {
+                    ConnectionAction::CopyDiagnostics => Intent::CopyText {
+                        text: view.connection.diagnostics.clone(),
+                        label: "Diagnostics".to_owned(),
+                    },
+                    ConnectionAction::TryAgain | ConnectionAction::OpenLoginItems => {
+                        Intent::RetryConnection
+                    }
+                };
+                Act::Send(vec![intent], None)
+            }
             Self::Shot { marker, .. } => {
                 if marker.exists() {
                     Act::Done
@@ -1392,9 +1447,35 @@ mod tests {
             "reviewwait",
             "shot",
             "shot:../x",
+            "connwait:later",
+            "conn:openloginitems",
         ] {
             let err = Script::parse(bad).err().unwrap_or_default();
             assert!(err.contains(bad), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn banner_steps_wait_for_the_banner_to_offer_them() {
+        let script = Script::parse("connwait:offline,conn:tryagain,conn:copydiagnostics")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::ConnWait(ConnectionStatus::Offline),
+                &Step::Conn(ConnectionAction::TryAgain),
+                &Step::Conn(ConnectionAction::CopyDiagnostics),
+            ]
+        );
+        // Before the first connect there is no banner, so nothing to press yet.
+        let mut script = Script::parse("conn:copydiagnostics").unwrap_or_else(|e| panic!("{e}"));
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        assert!(view.connection.banner.is_none());
+        let start = Instant::now();
+        assert!(matches!(script.next(Some(&view), start), Next::Wait { .. }));
+        match script.next(Some(&view), start + STEP_TIMEOUT) {
+            Next::Failed(why) => assert!(why.contains("CopyDiagnostics"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
         }
     }
 

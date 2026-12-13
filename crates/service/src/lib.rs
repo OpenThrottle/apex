@@ -769,6 +769,8 @@ impl Service {
         }
         let path = Arc::clone(&self.path);
         let drivers = self.drivers.clone();
+        // Taken here, before the ask is spawned, and let go by its first `reresolve`.
+        path.hold_until_asked();
         path.set_retrying(true);
         tokio::spawn(async move {
             if path.pending() {

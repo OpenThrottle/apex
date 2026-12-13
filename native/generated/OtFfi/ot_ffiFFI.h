@@ -803,6 +803,11 @@ RustBuffer uniffi_ot_ffi_fn_func_composer_paste(RustBuffer text, uint32_t select
 RustBuffer uniffi_ot_ffi_fn_func_composer_paste_action(RustBuffer text, uint32_t selection_start, uint32_t selection_end, RustBuffer pasted, RustBuffer chats, int8_t can_link_issues, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONNECTION_STATUS_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONNECTION_STATUS_LABEL
+RustBuffer uniffi_ot_ffi_fn_func_connection_status_label(RustBuffer status, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_LABEL
 RustBuffer uniffi_ot_ffi_fn_func_control_label(RustBuffer control, RustCallStatus *_Nonnull out_status
@@ -817,6 +822,11 @@ RustBuffer uniffi_ot_ffi_fn_func_control_tooltip(RustBuffer control, int8_t mac,
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_DAEMON_LIFECYCLE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_DAEMON_LIFECYCLE_NAME
+RustBuffer uniffi_ot_ffi_fn_func_daemon_lifecycle_name(RustBuffer lifecycle, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_DEMO_ISSUE_TRACKER_INTENTS
@@ -1361,6 +1371,12 @@ uint16_t uniffi_ot_ffi_checksum_func_composer_paste_action(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONNECTION_STATUS_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONNECTION_STATUS_LABEL
+uint16_t uniffi_ot_ffi_checksum_func_connection_status_label(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_LABEL
 uint16_t uniffi_ot_ffi_checksum_func_control_label(void
@@ -1376,6 +1392,12 @@ uint16_t uniffi_ot_ffi_checksum_func_control_tooltip(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_ot_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_DAEMON_LIFECYCLE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_DAEMON_LIFECYCLE_NAME
+uint16_t uniffi_ot_ffi_checksum_func_daemon_lifecycle_name(void
     
 );
 #endif

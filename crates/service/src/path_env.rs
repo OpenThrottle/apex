@@ -716,10 +716,6 @@ impl PathState {
             shadowed: Vec::new(),
             pending: false,
         });
-        if resolution.pending {
-            // Until the shell has answered: released by the first `reresolve`.
-            ot_agents::search_path::hold();
-        }
         Self {
             dir: dir.to_owned(),
             home: home(),
@@ -727,6 +723,15 @@ impl PathState {
             resolution: std::sync::Mutex::new(resolution),
             extra: std::sync::Mutex::new(load_extra(dir)),
             retrying: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Hold the agents' search path back ([`ot_agents::search_path::hold`]) while the shell has
+    /// yet to be asked; the first [`reresolve`](Self::reresolve) lets go of it. Only the code
+    /// that spawns that ask takes the hold, so building a `PathState` has no process-wide effect.
+    pub(crate) fn hold_until_asked(&self) {
+        if self.pending() {
+            ot_agents::search_path::hold();
         }
     }
 
@@ -1064,6 +1069,7 @@ mod tests {
         // The PATH is held back until the shell has been asked, then adopted.
         let state = PathState::load(dir.path(), Some(start));
         assert!(state.pending() && state.wants_retry());
+        state.hold_until_asked();
         let held = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -1077,6 +1083,27 @@ mod tests {
         assert!(!adopted.pending && !state.pending() && !state.wants_retry());
         held.block_on(ot_agents::search_path::settled());
         assert!(adopted.path.starts_with("/my/tools:/fresh/bin"));
+    }
+
+    #[test]
+    fn loading_a_pending_resolution_does_not_hold_the_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(dir.path(), "zsh", "sleep 5");
+        std::fs::write(dir.path().join(LAST_GOOD_FILE), "/remembered/bin").expect("last good");
+        let start = quick(Some(&shell), dir.path(), None, QUICK);
+        assert!(start.pending);
+        // No retry is spawned: nothing would let a hold go before `HOLD_LIMIT`.
+        let state = PathState::load(dir.path(), Some(start));
+        assert!(state.pending());
+        let waited = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(async {
+                tokio::time::timeout(Duration::from_millis(50), ot_agents::search_path::settled())
+                    .await
+            });
+        assert!(waited.is_ok(), "settled at once without a retry");
     }
 
     #[test]

@@ -26,10 +26,11 @@ enum DaemonHealth: Equatable {
 
     var label: String {
         switch self {
-        case .connected: "Daemon running"
-        case .connecting: "Connecting to daemon…"
-        case .starting: "Starting OpenThrottle…"
-        case .offline: "Daemon offline"
+        // The connection's own words, as the window's status line says them.
+        case .connected: connectionStatusLabel(status: .online)
+        case .connecting: connectionStatusLabel(status: .connecting)
+        case .starting: connectionStatusLabel(status: .starting)
+        case .offline: connectionStatusLabel(status: .offline)
         case .needsApproval: "Approve OpenThrottle in Login Items"
         case .notInstalled: "Daemon not installed"
         }
@@ -133,9 +134,13 @@ final class DaemonService: ObservableObject {
         return status
     }
 
+    private static func name(_ lifecycle: DaemonLifecycle?) -> String {
+        lifecycle.map { daemonLifecycleName(lifecycle: $0) } ?? "idle"
+    }
+
     private func set(_ next: DaemonLifecycle?) {
         guard lifecycle != next else { return }
-        daemonLog.notice("lifecycle: \(self.lifecycle?.name ?? "idle", privacy: .public) -> \(next?.name ?? "idle", privacy: .public)")
+        daemonLog.notice("lifecycle: \(Self.name(self.lifecycle), privacy: .public) -> \(Self.name(next), privacy: .public)")
         lifecycle = next
     }
 
@@ -424,11 +429,11 @@ final class DaemonService: ObservableObject {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    /// For the banner's Copy Diagnostics: the login item and what the app is doing about it.
+    /// For the banner's Copy Diagnostics: the login item and the bundle. What the app is doing
+    /// about the daemon is core's "Daemon:" line.
     var diagnostics: String {
         [
             "Login item: \(DaemonRegistration(service.status).name)",
-            "Start: \(lifecycle?.name ?? "idle")",
             "Packaged: \(Self.isPackaged)",
             "Agent: \(Self.plistName)",
         ].joined(separator: "\n")

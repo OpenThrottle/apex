@@ -496,11 +496,13 @@ async fn run(
     let starting_worker = Instant::now();
     let shutdown_requested = service.shutdown_requested();
     let (shutdown_tx, shutdown) = watch::channel(false);
+    // Before the worker: it holds the agents' PATH back until the login shell has answered, so
+    // no job looks an agent up on the PATH about to be replaced.
+    service.spawn_path_retry();
     let worker = service
         .spawn_worker(shutdown.clone())
         .await
         .context("starting the job worker")?;
-    service.spawn_path_retry();
     service.spawn_file_index_sweep(shutdown);
     let worker_ms = millis(starting_worker);
     let binding = Instant::now();

@@ -44,7 +44,7 @@ struct ConnectionBannerView: View {
 
     private func row(_ banner: ConnectionBanner) -> some View {
         // Starting is news, not a problem: no warning colour until there is something to do.
-        let quiet = banner.tone != .warning && banner.tone != .danger
+        let quiet = banner.quiet
         let shape = RoundedRectangle(cornerRadius: Tokens.Radius.sm)
         return OTHStack(spacing: .sm) {
             if banner.busy {
@@ -58,8 +58,8 @@ struct ConnectionBannerView: View {
                 .otFont(.body)
                 .foregroundStyle(quiet ? Tokens.Colors.text : .white)
             OTSpacer(minLength: .sm)
-            ForEach(banner.actions, id: \.self) { action in
-                Button(Self.label(action)) { perform(action) }
+            ForEach(banner.actions, id: \.action) { button in
+                Button(button.label) { perform(button.action) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .tint(quiet ? nil : .white)
@@ -73,14 +73,6 @@ struct ConnectionBannerView: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
-
-    static func label(_ action: ConnectionAction) -> String {
-        switch action {
-        case .tryAgain: "Try Again"
-        case .openLoginItems: "Open Login Items…"
-        case .copyDiagnostics: "Copy Diagnostics"
-        }
-    }
 
     private func perform(_ action: ConnectionAction) {
         switch action {

@@ -8,20 +8,8 @@ import Foundation
 
 /// What the app is doing about the daemon is a `DaemonLifecycle`, the generated type app-core
 /// takes (`AppHandle.daemonLifecycle`), so the banner and the menu bar say the same thing. `nil`
-/// is "nothing to say": not a packaged app, or nothing started yet.
-extension DaemonLifecycle {
-    /// For the log.
-    var name: String {
-        switch self {
-        case .registering: "registering"
-        case .updating: "updating"
-        case .starting: "starting"
-        case .needsApproval: "needsApproval"
-        case let .failed(reason): "failed(\(reason))"
-        case .running: "running"
-        }
-    }
-}
+/// is "nothing to say": not a packaged app, or nothing started yet. Its name for the log is
+/// app-core's (`daemonLifecycleName`).
 
 /// How the start goes on while the daemon does not answer.
 enum DaemonStartPlan {
