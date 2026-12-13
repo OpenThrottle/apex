@@ -267,14 +267,11 @@ fn stage(root: &Path, packaged: &Path, sandbox: &Sandbox, build: u32) -> anyhow:
     sign(&app, BUNDLE_ID, Some(&root.join(ENTITLEMENTS)))
 }
 
+/// Signed the way `package-dioxus` signs, so an update meets the same launch constraint a real one
+/// does: with a team id it starts at once, without one launchd kills the new `otd` first
+/// (`package::Signer::Development` says why).
 fn sign(path: &Path, identifier: &str, entitlements: Option<&Path>) -> anyhow::Result<()> {
-    let mut cmd = Command::new("codesign");
-    cmd.args(["--force", "--sign", "-", "--identifier", identifier]);
-    if let Some(file) = entitlements {
-        cmd.arg("--entitlements").arg(file);
-    }
-    // codesign reports each replaced signature on stderr; only a failure is worth showing.
-    workspace::output(cmd.arg(path)).map(drop)
+    package::Signer::from_env()?.sign(path, Some(identifier), entitlements)
 }
 
 /// A message `otd` logs only without `--resolve-path`, which the repro's agent always passes.

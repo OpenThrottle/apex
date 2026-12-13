@@ -5,7 +5,8 @@
 //! - Desktop, for the host platform: the `.app` and DMG on macOS, the installers on Windows,
 //!   `.deb` and AppImage on Linux. On macOS the bundle is `OpenThrottle.app` and carries `otd`,
 //!   `ot` and `ot-mcp` with `otd`'s login-item plist (ADR-12), signed like `package-macos` (with
-//!   `APPLE_SIGNING_IDENTITY`, else this Mac's `cargo xtask local-signing` identity, else ad hoc)
+//!   `APPLE_SIGNING_IDENTITY`, else an Apple Development identity, else this Mac's
+//!   `cargo xtask local-signing` identity, else ad hoc)
 //!   and wrapped in a DMG; the app registers the login item
 //!   at launch. It defaults to the local daemon (`OT_SOURCE=daemon`), elsewhere to a paired one.
 //! - Mobile, iPhone and iPad: `OpenThrottle.app` for a device, signed and zipped into an IPA when

@@ -112,20 +112,27 @@ pub(crate) enum Signer {
     /// This Mac's self-signed identity (`cargo xtask local-signing`), in the keychain at this path:
     /// privacy grants survive a rebuild. No hardened runtime or timestamp, like an ad-hoc build.
     Local(PathBuf),
+    /// An Apple Development identity in the user's keychains, signed like [`Signer::Local`]. Its
+    /// certificate carries a team id, which is what lets an update start `otd`: see
+    /// [`development_identity`].
+    Development(DevelopmentIdentity),
     /// A Developer ID identity, with the hardened runtime and a timestamp.
     DeveloperId(String),
 }
 
 impl Signer {
-    /// `APPLE_SIGNING_IDENTITY` when set (`-` forces ad hoc), else the local identity when this
-    /// Mac has one, else ad hoc.
+    /// `APPLE_SIGNING_IDENTITY` when set (`-` forces ad hoc), else an Apple Development identity
+    /// when the keychains hold one, else the local identity when this Mac has one, else ad hoc.
     pub(crate) fn from_env() -> anyhow::Result<Self> {
         Ok(match env("APPLE_SIGNING_IDENTITY") {
             Some(identity) if identity.trim() == "-" => Self::AdHoc,
             Some(identity) => Self::DeveloperId(identity),
-            None => match local_signing::keychain()? {
-                Some(keychain) => Self::Local(keychain),
-                None => Self::AdHoc,
+            None => match development_identity() {
+                Some(identity) => Self::Development(identity),
+                None => match local_signing::keychain()? {
+                    Some(keychain) => Self::Local(keychain),
+                    None => Self::AdHoc,
+                },
             },
         })
     }
@@ -140,7 +147,10 @@ impl Signer {
             Self::AdHoc => {
                 "ad hoc (macOS forgets privacy grants on each build; `cargo xtask local-signing` fixes that)"
             }
-            Self::Local(_) => local_signing::IDENTITY,
+            Self::Local(_) => {
+                "OpenThrottle Local Signing (no team id: after each update launchd kills the new otd once, until the app registers it again)"
+            }
+            Self::Development(identity) => &identity.name,
             Self::DeveloperId(identity) => identity,
         }
     }
@@ -161,6 +171,10 @@ impl Signer {
                 cmd.args(["--sign", local_signing::IDENTITY, "--keychain"])
                     .arg(keychain);
             }
+            Self::Development(identity) => {
+                // By hash: a name can match an expired copy of the certificate too.
+                cmd.args(["--sign", &identity.hash]);
+            }
             Self::DeveloperId(identity) => {
                 cmd.args(["--sign", identity, "--options", "runtime", "--timestamp"]);
             }
@@ -173,6 +187,54 @@ impl Signer {
         }
         workspace::run(cmd.arg(path))
     }
+}
+
+/// A code-signing identity as `security find-identity` lists it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DevelopmentIdentity {
+    /// The certificate's SHA-1, which `codesign --sign` takes without ambiguity.
+    hash: String,
+    /// Its common name, for the log.
+    name: String,
+}
+
+/// The first valid Apple Development identity in the user's keychains, if any.
+///
+/// SMAppService puts a launch constraint on the login item's program, recorded with the item when
+/// the app registers it (`launchctl print gui/<uid>/ai.openthrottle.otd` shows it as `LWCR`). With
+/// a team id in the signature the constraint is the team id and signing identifier, which every
+/// build meets. Without one (the local identity, ad hoc) it is `otd`'s cdhash. An update ships
+/// another `otd`, and registering it again reuses the record, old cdhash and all, so the kernel
+/// kills the new `otd` at launch (`CODESIGNING`, "Launch Constraint Violation") until launchd drops
+/// the record and the app registers once more. A free Apple account's Apple Development
+/// certificate has a team id.
+fn development_identity() -> Option<DevelopmentIdentity> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let listing = workspace::output(Command::new("security").args([
+        "find-identity",
+        "-v",
+        "-p",
+        "codesigning",
+    ]))
+    .ok()?;
+    parse_development_identity(&listing)
+}
+
+/// The first `Apple Development:` line of `security find-identity -v` output.
+fn parse_development_identity(listing: &str) -> Option<DevelopmentIdentity> {
+    listing.lines().find_map(|line| {
+        // `  1) <40 hex digits> "Apple Development: Name (ID)"`
+        let (_, rest) = line.trim().split_once(") ")?;
+        let (hash, quoted) = rest.split_once(' ')?;
+        let name = quoted.strip_prefix('"')?.strip_suffix('"')?;
+        let valid_hash = hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit());
+        (valid_hash && name.starts_with("Apple Development: ")).then(|| DevelopmentIdentity {
+            hash: hash.to_owned(),
+            name: name.to_owned(),
+        })
+    })
 }
 
 /// `package-macos`: the frozen SwiftUI app as `OpenThrottle Beta.app`, a window only. The daemon,
@@ -489,6 +551,33 @@ mod tests {
         assert_eq!(resolve_version(Some("v1.2.3".into())), "1.2.3");
         assert_eq!(resolve_version(Some("v1.2.3-rc.1".into())), "1.2.3");
         assert_eq!(resolve_version(Some("main".into())), "0.0.0");
+    }
+
+    #[test]
+    fn the_first_apple_development_identity_is_picked_by_hash() {
+        let listing = r#"  1) 1111111111111111111111111111111111111111 "Developer ID Application: Someone (TEAM1)"
+  2) F05A7F1509AF76885ADB57979B431287FE8ADABC "Apple Development: Someone (JRZ8SEUQKY)"
+  3) 2222222222222222222222222222222222222222 "Apple Development: Someone Else (OTHER)"
+     3 valid identities found
+"#;
+        assert_eq!(
+            parse_development_identity(listing),
+            Some(DevelopmentIdentity {
+                hash: "F05A7F1509AF76885ADB57979B431287FE8ADABC".to_owned(),
+                name: "Apple Development: Someone (JRZ8SEUQKY)".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_development_identity("     0 valid identities found\n"),
+            None
+        );
+        // A self-signed identity has no team id, so it is never picked.
+        assert_eq!(
+            parse_development_identity(
+                r#"  1) 3333333333333333333333333333333333333333 "OpenThrottle Local Signing""#
+            ),
+            None
+        );
     }
 
     #[test]
