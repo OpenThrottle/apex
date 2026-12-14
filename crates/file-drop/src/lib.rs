@@ -176,12 +176,42 @@ pub fn pick(kinds: &[Kind]) -> Pick {
     }
 }
 
-/// "1 other file was not added." for `skipped` files; `None` for none.
+/// Names shown in a skipped-files note before the rest are counted.
+const NAMED: usize = 3;
+
+/// What a drop left out, naming each file: "Not added: shot.png. Drop one file at a time to add
+/// each." A file that could not have been used anyway says so, and then the hint is left off when
+/// none of them could. `skipped` holds each left-out file's name and kind, in drop order; `None`
+/// when it is empty.
 #[must_use]
-pub fn skipped_note(skipped: usize) -> Option<String> {
-    match skipped {
-        0 => None,
-        1 => Some("1 other file was not added.".to_owned()),
-        n => Some(format!("{n} other files were not added.")),
+pub fn skipped_note(skipped: &[(&str, &Kind)]) -> Option<String> {
+    if skipped.is_empty() {
+        return None;
     }
+    let mut names: Vec<String> = skipped
+        .iter()
+        .take(NAMED)
+        .map(|(name, kind)| {
+            if kind.usable() {
+                (*name).to_owned()
+            } else {
+                format!("{name} (can't be used here)")
+            }
+        })
+        .collect();
+    let more = skipped.len().saturating_sub(NAMED);
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let list = match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let hint = if skipped.iter().any(|(_, kind)| kind.usable()) {
+        " Drop one file at a time to add each."
+    } else {
+        ""
+    };
+    Some(format!("Not added: {list}.{hint}"))
 }

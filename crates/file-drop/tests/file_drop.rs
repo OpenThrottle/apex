@@ -214,15 +214,44 @@ fn one_refused_file_says_why_and_several_say_the_general_thing() {
 }
 
 #[test]
-fn the_skipped_note_counts() {
-    assert_eq!(skipped_note(0), None);
+fn the_skipped_note_names_the_files_left_out() {
+    let image = Kind::Image(ImageFormat::Png);
+    let text = Kind::Text {
+        title: "notes".to_owned(),
+        body: "x".to_owned(),
+    };
+    let pdf = Kind::Refused(NOTHING_USABLE);
+    assert_eq!(skipped_note(&[]), None);
     assert_eq!(
-        skipped_note(1).as_deref(),
-        Some("1 other file was not added.")
+        skipped_note(&[("shot.png", &image)]).as_deref(),
+        Some("Not added: shot.png. Drop one file at a time to add each.")
     );
     assert_eq!(
-        skipped_note(3).as_deref(),
-        Some("3 other files were not added.")
+        skipped_note(&[("shot.png", &image), ("notes.md", &text)]).as_deref(),
+        Some("Not added: shot.png and notes.md. Drop one file at a time to add each.")
+    );
+    assert_eq!(
+        skipped_note(&[("a.png", &image), ("notes.pdf", &pdf)]).as_deref(),
+        Some(
+            "Not added: a.png and notes.pdf (can't be used here). Drop one file at a time to add each."
+        )
+    );
+    // Nothing left out could have been added: no hint.
+    assert_eq!(
+        skipped_note(&[("notes.pdf", &pdf)]).as_deref(),
+        Some("Not added: notes.pdf (can't be used here).")
+    );
+    // Past three names, the rest are counted.
+    let five = [
+        ("a.png", &image),
+        ("b.png", &image),
+        ("c.png", &image),
+        ("d.png", &image),
+        ("e.png", &image),
+    ];
+    assert_eq!(
+        skipped_note(&five).as_deref(),
+        Some("Not added: a.png, b.png, c.png and 2 more. Drop one file at a time to add each.")
     );
 }
 
