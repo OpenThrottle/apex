@@ -33,6 +33,18 @@
 //! waits until the task's review is at the gate, has changes requested, or has the agent's
 //! answer; `approve` lets the task through the gate.
 //!
+//! A project's context screen (plan 01a26736), with the intents its controls send: `ctxopen[:<name
+//! prefix>]` opens a project from the Projects list (the first without a prefix) and its Context
+//! tab; `ctxadd:<spec|design|thread>` opens the add sheet of that kind; `ctxupload:<file>` hands an
+//! image file to the sheet the way the file input's `onchange` does after the browser has read the
+//! file (read, scaled by `prepare_design`, `ContextInput::SetImage`), and waits for the sheet to
+//! hold it; `ctxtitle:<text>` sets its title and `ctxsave` saves it; `ctxdrop:<n>` drops the last item of the first group with
+//! two or more before its n-th (what the row's drop handler sends). `ctxattach[:<title prefix>]`
+//! opens a thread's "Add to project context" dialog from the Threads list (the first row without
+//! a prefix), `ctxattachpick:<project name prefix>` picks a project in it and `ctxattachconfirm`
+//! adds the thread. These go around the browser engine's own file picker and drag-and-drop: they
+//! do not prove those work.
+//!
 //! The connection banner (plan 1859ca43): `connwait:<starting|offline|online>` waits for the
 //! connection to be in that state; `conn:<tryagain|copydiagnostics>` presses that banner button
 //! once the banner offers it, with the intent the button sends (Copy Diagnostics as
@@ -50,9 +62,12 @@ use crate::common::IN_REVIEW;
 use crate::connection::{ConnectionAction, ConnectionStatus};
 use crate::conversation::ChatView;
 use crate::plan_layout::PlanTab;
+use crate::project_context::{ContextGroupView, ContextInput, ProjectContextView};
+use crate::projects::ProjectTab;
 use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
+use ot_client::domain::ContextKind;
 
 /// How long a step may wait for its target or its effect before the run fails.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -107,6 +122,9 @@ pub enum PageStep {
     TranscriptShown,
     /// Click the first element matching this selector, as a tap does (`viewsheet`, `viewrow`).
     Click(String),
+    /// Read this image file, scale it as the picture field does and send it to the open context
+    /// sheet (`ContextInput::SetImage`): not JavaScript, so the UI does it.
+    Upload(std::path::PathBuf),
 }
 
 /// What a UI does next.
@@ -158,6 +176,27 @@ enum Step {
         n: usize,
         range: bool,
     },
+    /// Open the project named by this prefix (the first listed when empty) from the Projects list.
+    CtxProject(String),
+    /// Show the Context tab of the project on screen.
+    CtxTab,
+    /// Open the add sheet for a new item of this kind.
+    CtxAdd(ContextKind),
+    /// Send this image file to the open sheet.
+    CtxUpload(std::path::PathBuf),
+    /// The open sheet holds a picture picked and not saved yet.
+    CtxImagePending,
+    /// Type this into the open sheet's title field.
+    CtxTitle(String),
+    /// Save the open sheet.
+    CtxSave,
+    /// Drop the last item of the first group with two or more before its `n`th (1-based).
+    CtxDrop(usize),
+    /// Open the attach dialog for the thread whose title starts with this (the first when empty).
+    CtxAttach(String),
+    /// Pick the project in the attach dialog whose name starts with this (the first when empty).
+    CtxAttachPick(String),
+    CtxAttachConfirm,
     /// The field's text reached the view: the typing really went through.
     Echo(Field, String),
     Earlier,
@@ -223,6 +262,19 @@ enum Check {
     CommentSaved(String),
     DraftsSent,
     NotAtGate,
+    ProjectOpen(String),
+    ContextTabLoaded,
+    SheetOpen(ContextKind),
+    SheetClosed,
+    SheetTitle(String),
+    /// The item is the `n`th (1-based) of some group.
+    ItemAt {
+        item_id: String,
+        n: usize,
+    },
+    AttachOpen,
+    AttachPicked(String),
+    AttachClosed,
 }
 
 /// What a step does on the view it is given.
@@ -513,6 +565,31 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }),
             _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
         },
+        "ctxopen" => Ok(vec![
+            (raw.to_owned(), Step::CtxProject(arg.to_owned())),
+            ("ctxopen (context tab)".to_owned(), Step::CtxTab),
+        ]),
+        "ctxadd" => one(Step::CtxAdd(match arg {
+            "spec" => ContextKind::Spec,
+            "design" => ContextKind::Design,
+            "thread" => ContextKind::Thread,
+            _ => return Err(format!("`{raw}`: add a `spec`, `design` or `thread`")),
+        })),
+        "ctxupload" if !arg.is_empty() => Ok(vec![
+            (raw.to_owned(), Step::CtxUpload(arg.into())),
+            ("ctxupload (held)".to_owned(), Step::CtxImagePending),
+        ]),
+        "ctxtitle" if !arg.is_empty() => one(Step::CtxTitle(arg.to_owned())),
+        "ctxsave" => one(Step::CtxSave),
+        "ctxdrop" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::CtxDrop(n)),
+            _ => Err(format!(
+                "`{raw}`: drop before an item by its number, from 1"
+            )),
+        },
+        "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
+        "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
+        "ctxattachconfirm" => one(Step::CtxAttachConfirm),
         "scroll" => match arg {
             "top" => one(Step::Scroll(Edge::Top)),
             "bottom" => one(Step::Scroll(Edge::Bottom)),
@@ -690,6 +767,49 @@ fn is_id(text: &str) -> bool {
         })
 }
 
+/// The context of the project on screen.
+fn project_context(view: &AppView) -> Option<&ProjectContextView> {
+    match &view.screen {
+        ScreenView::ProjectDetail { view } => view.context.as_ref(),
+        _ => None,
+    }
+}
+
+/// What a row's drop handler sends for `ctxdrop:<n>`: the last item of the first group with two
+/// or more, to go before the group's `n`th. `Err` says what is missing.
+fn drop_intent(groups: &[ContextGroupView], n: usize) -> Result<(ContextInput, String), String> {
+    let Some(group) = groups.iter().find(|group| group.rows.len() >= 2) else {
+        return Err("no group of the context has two items to reorder".to_owned());
+    };
+    let (Some(last), Some(target)) = (group.rows.last(), group.rows.get(n - 1)) else {
+        return Err(format!(
+            "the {} group has {} items, not {n}",
+            group.label,
+            group.rows.len()
+        ));
+    };
+    if !last.can_edit {
+        return Err(format!("`{}` cannot be moved", last.title));
+    }
+    if last.id == target.id {
+        return Err(format!(
+            "the last {} item is already the {n}th",
+            group.label
+        ));
+    }
+    Ok((
+        ContextInput::Move {
+            item_id: last.id.clone(),
+            before: Some(target.id.clone()),
+        },
+        last.id.clone(),
+    ))
+}
+
+fn context_intent(input: ContextInput) -> Intent {
+    Intent::ProjectContext { input }
+}
+
 const NO_CHAT: &str = "no conversation on screen";
 
 impl Step {
@@ -818,6 +938,166 @@ impl Step {
                     )),
                 }
             }
+            Self::CtxProject(prefix) => {
+                let ScreenView::Projects { view: list } = &view.screen else {
+                    return match &view.screen {
+                        ScreenView::ProjectDetail { .. } => Act::Done,
+                        _ => not_yet("the Projects list is not on screen"),
+                    };
+                };
+                match list
+                    .rows
+                    .iter()
+                    .find(|row| row.name.starts_with(prefix.as_str()))
+                {
+                    Some(row) => Act::Send(
+                        vec![Intent::OpenProject {
+                            project_id: row.id.clone(),
+                        }],
+                        Some(Check::ProjectOpen(row.id.clone())),
+                    ),
+                    None => Act::NotYet(format!("no project named `{prefix}…` in the list")),
+                }
+            }
+            Self::CtxTab => match &view.screen {
+                ScreenView::ProjectDetail { view: project } => {
+                    if project.tab == ProjectTab::Context && project.context.is_some() {
+                        Act::Send(Vec::new(), Some(Check::ContextTabLoaded))
+                    } else {
+                        Act::Send(
+                            vec![Intent::ProjectDetail {
+                                input: crate::projects::ProjectDetailInput::SetTab {
+                                    tab: ProjectTab::Context,
+                                },
+                            }],
+                            Some(Check::ContextTabLoaded),
+                        )
+                    }
+                }
+                _ => not_yet("no project on screen"),
+            },
+            Self::CtxAdd(kind) => match project_context(view) {
+                Some(context) if context.can_add => Act::Send(
+                    vec![context_intent(ContextInput::OpenAdd { kind: *kind })],
+                    Some(Check::SheetOpen(*kind)),
+                ),
+                Some(context) => Act::NotYet(
+                    context
+                        .add_disabled_reason
+                        .clone()
+                        .unwrap_or_else(|| "the context cannot take a new item".to_owned()),
+                ),
+                None => not_yet("the project's Context tab is not on screen"),
+            },
+            Self::CtxUpload(path) => match project_context(view).and_then(|c| c.sheet.as_ref()) {
+                Some(sheet) if sheet.takes_image && !sheet.loading && !sheet.saving => {
+                    Act::Page(PageStep::Upload(path.clone()))
+                }
+                Some(_) => not_yet("the open sheet takes no picture"),
+                None => not_yet("no context sheet is open"),
+            },
+            Self::CtxImagePending => {
+                if project_context(view)
+                    .and_then(|c| c.sheet.as_ref())
+                    .is_some_and(|sheet| sheet.image_pending)
+                {
+                    Act::Done
+                } else {
+                    not_yet("the sheet to hold the picture")
+                }
+            }
+            Self::CtxTitle(text) => match project_context(view).and_then(|c| c.sheet.as_ref()) {
+                Some(sheet) if !sheet.loading => Act::Send(
+                    vec![context_intent(ContextInput::SetTitle {
+                        text: text.clone(),
+                    })],
+                    Some(Check::SheetTitle(text.clone())),
+                ),
+                Some(_) => not_yet("the sheet is still loading"),
+                None => not_yet("no context sheet is open"),
+            },
+            Self::CtxSave => match project_context(view).and_then(|c| c.sheet.as_ref()) {
+                Some(sheet) if sheet.can_save => Act::Send(
+                    vec![context_intent(ContextInput::Save)],
+                    Some(Check::SheetClosed),
+                ),
+                Some(sheet) => Act::NotYet(
+                    sheet
+                        .save_disabled_reason
+                        .clone()
+                        .unwrap_or_else(|| "the sheet cannot be saved yet".to_owned()),
+                ),
+                None => not_yet("no context sheet is open"),
+            },
+            Self::CtxDrop(n) => match project_context(view) {
+                Some(context) => match drop_intent(&context.groups, *n) {
+                    Ok((input, item_id)) => Act::Send(
+                        vec![context_intent(input)],
+                        Some(Check::ItemAt { item_id, n: *n }),
+                    ),
+                    Err(why) => Act::NotYet(why),
+                },
+                None => not_yet("the project's Context tab is not on screen"),
+            },
+            Self::CtxAttach(prefix) => {
+                let Some(list) = chat_list(view) else {
+                    return not_yet("the Threads list is not on screen");
+                };
+                let row = list
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .find(|row| row.title.starts_with(prefix.as_str()));
+                match row {
+                    Some(row) => Act::Send(
+                        vec![Intent::ChatRowAction {
+                            chat_id: row.id.clone(),
+                            action: crate::chat_list::RowAction::AddToContext,
+                        }],
+                        Some(Check::AttachOpen),
+                    ),
+                    None => {
+                        Act::NotYet(format!("no thread titled `{prefix}…` in the Threads list"))
+                    }
+                }
+            }
+            Self::CtxAttachPick(prefix) => match &view.context_attach {
+                Some(dialog) => {
+                    match dialog
+                        .projects
+                        .iter()
+                        .find(|p| p.name.starts_with(prefix.as_str()))
+                    {
+                        Some(project) => Act::Send(
+                            vec![Intent::ContextAttach {
+                                input: crate::ContextAttachInput::Pick {
+                                    project_id: project.id.clone(),
+                                },
+                            }],
+                            Some(Check::AttachPicked(project.id.clone())),
+                        ),
+                        None => {
+                            Act::NotYet(format!("the dialog lists no project named `{prefix}…`"))
+                        }
+                    }
+                }
+                None => not_yet("the attach dialog is not open"),
+            },
+            Self::CtxAttachConfirm => match &view.context_attach {
+                Some(dialog) if dialog.can_confirm => Act::Send(
+                    vec![Intent::ContextAttach {
+                        input: crate::ContextAttachInput::Confirm,
+                    }],
+                    Some(Check::AttachClosed),
+                ),
+                Some(dialog) => Act::NotYet(
+                    dialog
+                        .confirm_disabled_reason
+                        .clone()
+                        .unwrap_or_else(|| "the dialog cannot confirm yet".to_owned()),
+                ),
+                None => not_yet("the attach dialog is not open"),
+            },
             Self::Earlier => match open_chat(view) {
                 Some(chat) if chat.can_load_earlier && !chat.loading_earlier => Act::Send(
                     vec![Intent::LoadEarlierTurns],
@@ -1210,6 +1490,33 @@ impl Check {
             Self::DraftsSent => task_changes(view).is_some_and(|c| c.drafts_label.is_none()),
             Self::NotAtGate => task_changes(view)
                 .is_some_and(|c| c.bar.as_ref().is_none_or(|bar| !bar.show_approve)),
+            Self::ProjectOpen(id) => {
+                matches!(&view.screen, ScreenView::ProjectDetail { view } if view.project_id == *id)
+            }
+            Self::ContextTabLoaded => matches!(
+                &view.screen,
+                ScreenView::ProjectDetail { view: project }
+                    if project.tab == ProjectTab::Context
+                        && project.context.as_ref().is_some_and(|c| !c.loading && c.count.is_some())
+            ),
+            Self::SheetOpen(kind) => project_context(view)
+                .and_then(|c| c.sheet.as_ref())
+                .is_some_and(|sheet| sheet.kind == *kind && !sheet.loading),
+            Self::SheetTitle(text) => project_context(view)
+                .and_then(|c| c.sheet.as_ref())
+                .is_some_and(|sheet| sheet.name == *text),
+            Self::SheetClosed => project_context(view).is_some_and(|c| c.sheet.is_none()),
+            Self::ItemAt { item_id, n } => project_context(view).is_some_and(|c| {
+                c.groups
+                    .iter()
+                    .any(|group| group.rows.get(n - 1).is_some_and(|row| row.id == *item_id))
+            }),
+            Self::AttachOpen => view.context_attach.is_some(),
+            Self::AttachPicked(id) => view
+                .context_attach
+                .as_ref()
+                .is_some_and(|d| d.projects.iter().any(|p| p.id == *id && p.selected)),
+            Self::AttachClosed => view.context_attach.is_none(),
         };
         (!met).then(|| format!("waiting to see {self:?}"))
     }
@@ -1544,5 +1851,144 @@ mod tests {
             }
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    fn row(id: &str, can_edit: bool) -> crate::ContextRowView {
+        crate::ContextRowView {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            source_label: "Written here".to_owned(),
+            detail: None,
+            badges: Vec::new(),
+            problem: None,
+            added_by: None,
+            feeds_plans: false,
+            can_edit,
+            disabled_reason: None,
+            can_move_up: true,
+            can_move_down: true,
+            refresh_label: None,
+            can_refresh: false,
+            can_cancel_refresh: false,
+            open: None,
+        }
+    }
+
+    fn group(kind: ContextKind, rows: Vec<crate::ContextRowView>) -> ContextGroupView {
+        ContextGroupView {
+            kind,
+            label: "Specs".to_owned(),
+            count: u32::try_from(rows.len()).unwrap_or_default(),
+            add_label: "Add spec".to_owned(),
+            empty_label: String::new(),
+            rows,
+        }
+    }
+
+    #[test]
+    fn the_context_steps_parse_into_steps() {
+        let script = Script::parse(
+            "ctxopen:Veri,ctxadd:design,ctxupload:/tmp/a.png,ctxtitle:Mock,ctxsave,ctxdrop:2,ctxattach:Fix,\
+             ctxattachpick:Ver,ctxattachconfirm",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::CtxProject("Veri".to_owned()),
+                &Step::CtxTab,
+                &Step::CtxAdd(ContextKind::Design),
+                &Step::CtxUpload("/tmp/a.png".into()),
+                &Step::CtxImagePending,
+                &Step::CtxTitle("Mock".to_owned()),
+                &Step::CtxSave,
+                &Step::CtxDrop(2),
+                &Step::CtxAttach("Fix".to_owned()),
+                &Step::CtxAttachPick("Ver".to_owned()),
+                &Step::CtxAttachConfirm,
+            ]
+        );
+        let script = Script::parse("ctxopen,ctxattach").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(script.steps[0].1, Step::CtxProject(String::new()));
+        assert_eq!(script.steps[2].1, Step::CtxAttach(String::new()));
+    }
+
+    #[test]
+    fn bad_context_steps_are_errors_naming_them() {
+        for bad in [
+            "ctxadd:note",
+            "ctxadd",
+            "ctxdrop:0",
+            "ctxdrop",
+            "ctxupload",
+            "ctxtitle",
+        ] {
+            let err = Script::parse(bad).err().unwrap_or_default();
+            assert!(err.contains(bad), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_drop_moves_the_last_item_before_the_nth_as_the_row_handler_does() {
+        let groups = [
+            group(ContextKind::Spec, vec![row("a", true)]),
+            group(
+                ContextKind::Design,
+                vec![row("b", true), row("c", true), row("d", true)],
+            ),
+        ];
+        assert_eq!(
+            drop_intent(&groups, 1),
+            Ok((
+                ContextInput::Move {
+                    item_id: "d".to_owned(),
+                    before: Some("b".to_owned()),
+                },
+                "d".to_owned()
+            ))
+        );
+        assert!(drop_intent(&groups, 4).is_err_and(|why| why.contains("3 items")));
+        assert!(drop_intent(&groups, 3).is_err_and(|why| why.contains("already")));
+        assert!(drop_intent(&groups[..1], 1).is_err());
+        let locked = [group(
+            ContextKind::Spec,
+            vec![row("a", true), row("b", false)],
+        )];
+        assert!(drop_intent(&locked, 1).is_err_and(|why| why.contains("cannot be moved")));
+    }
+
+    #[test]
+    fn context_steps_wait_for_their_screen_and_fail_naming_it() {
+        let view = crate::App::new(crate::AppConfig::default(), None, 0).view();
+        for (step, wanted) in [
+            ("ctxadd:spec", "Context tab"),
+            ("ctxupload:/tmp/a.png", "no context sheet"),
+            ("ctxsave", "no context sheet"),
+            ("ctxtitle:x", "no context sheet"),
+            ("ctxdrop:1", "Context tab"),
+            ("ctxattach", "Threads list"),
+            ("ctxattachpick", "attach dialog"),
+            ("ctxattachconfirm", "attach dialog"),
+            ("ctxopen", "Projects list"),
+        ] {
+            let mut script = Script::parse(step).unwrap_or_else(|e| panic!("{e}"));
+            let start = Instant::now();
+            assert!(
+                matches!(script.next(Some(&view), start), Next::Wait { .. }),
+                "{step}"
+            );
+            match script.next(Some(&view), start + STEP_TIMEOUT) {
+                Next::Failed(why) => assert!(why.contains(wanted), "{step}: {why}"),
+                other => panic!("{step}: expected a failure, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_upload_is_a_page_step_for_the_ui_to_do() {
+        assert_eq!(
+            PageStep::Upload("/tmp/a.png".into()),
+            PageStep::Upload(std::path::PathBuf::from("/tmp/a.png"))
+        );
     }
 }

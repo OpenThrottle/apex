@@ -68,6 +68,9 @@ pub(crate) fn start(
                         controller.intent(intent);
                     }
                 }
+                Next::Page(PageStep::Upload(path)) => {
+                    script.page_done(upload_design(&path, &controller));
+                }
                 Next::Page(step) => script.page_done(run_page(&step).await),
                 Next::Sleep(_) => {}
                 Next::Wait { until } => {
@@ -114,6 +117,21 @@ async fn pause_for(pause: Duration) {
         let _ = tx.send(());
     });
     let _ = rx.await;
+}
+
+/// `ctxupload`: what the design sheet's file input does once the browser has handed over the file
+/// (`avatar::pick`): read it, scale it with `prepare_design`, send `ContextInput::SetImage`. It
+/// does not go through the input element or the native file picker.
+fn upload_design(path: &std::path::Path, controller: &Controller) -> Result<(), String> {
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    let picture = crate::avatar::prepare_design(&bytes)?;
+    controller.intent(ot_app_core::Intent::ProjectContext {
+        input: ot_app_core::ContextInput::SetImage {
+            bytes: picture.bytes,
+        },
+    });
+    Ok(())
 }
 
 /// Do one page step; `Err` says what the page lacked.
@@ -192,6 +210,8 @@ fn page_code(step: &PageStep) -> String {
                  else {{ el.click(); dioxus.send(''); }}"
             )
         }
+        // Done in Rust by `upload_design`, never sent to the page.
+        PageStep::Upload(_) => "dioxus.send('an upload is not a page step');".to_owned(),
         // What the panel's drag handle sets.
         PageStep::PanelHeight(px) => format!(
             "if (!document.getElementById('term-panel')) dioxus.send('no terminal panel on the page');
