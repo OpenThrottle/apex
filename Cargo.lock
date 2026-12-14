@@ -4377,6 +4377,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "objc2-security"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4590,6 +4600,7 @@ dependencies = [
  "ot-client",
  "ot-commander",
  "ot-design-tokens",
+ "ot-file-drop",
  "ot-markdown",
  "ot-toast",
  "serde",
@@ -4698,6 +4709,19 @@ dependencies = [
  "ot-client",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "ot-file-drop"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-image-io",
+ "ot-domain",
+ "ot-file-drop",
 ]
 
 [[package]]
@@ -5031,9 +5055,9 @@ dependencies = [
  "base64 0.22.1",
  "dioxus",
  "getrandom 0.3.4",
- "image",
  "ot-app-core",
  "ot-design-tokens",
+ "ot-file-drop",
  "qrcode",
  "serde_json",
  "tokio",

@@ -68,7 +68,9 @@ pub struct TurnAttachmentView {
 /// The type an image is: what its bytes say, else the MIME type given; `None` when it is not one
 /// of the four accepted.
 fn image_type(image: &ImageInput) -> Option<AttachmentMime> {
-    AttachmentMime::sniff(&image.bytes).or_else(|| image.mime.trim().parse().ok())
+    ot_file_drop::sniff(&image.bytes)
+        .and_then(ot_file_drop::ImageFormat::attachment_mime)
+        .or_else(|| image.mime.trim().parse().ok())
 }
 
 /// "1.2 MB", "340 KB", "12 bytes".

@@ -1126,25 +1126,3 @@ fn the_attach_dialog_adds_the_thread_to_the_picked_project() {
     let view = none.view(&Catalog::default(), true);
     assert!(!view.can_confirm && view.empty_message.is_some());
 }
-
-#[test]
-fn a_dropped_image_opens_the_design_sheet_and_any_other_file_is_refused() {
-    let f = |n: &str, m: &str| (n.to_owned(), m.to_owned());
-    assert_eq!(
-        context_drop(&[f("a.png", "image/png")]),
-        ContextDrop::Design
-    );
-    assert_eq!(context_drop(&[f("A.JPG", "")]), ContextDrop::Design);
-    assert_eq!(
-        context_drop(&[f("a.pdf", "application/pdf")]),
-        ContextDrop::Refuse(CONTEXT_DROP_ONLY_IMAGES)
-    );
-    assert_eq!(
-        context_drop(&[f("a.png", "text/plain")]),
-        ContextDrop::Refuse(CONTEXT_DROP_ONLY_IMAGES)
-    );
-    assert_eq!(
-        context_drop(&[]),
-        ContextDrop::Refuse(CONTEXT_DROP_ONLY_IMAGES)
-    );
-}

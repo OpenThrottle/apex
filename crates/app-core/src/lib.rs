@@ -371,10 +371,9 @@ pub use popover_list::{
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;
 pub use project_context::{
-    CONTEXT_DROP_ONLY_IMAGES, ContextAttachInput, ContextAttachProjectView, ContextAttachView,
-    ContextBadgeView, ContextChatChoiceView, ContextDeleteConfirmView, ContextDrop,
-    ContextGroupView, ContextInput, ContextRowView, ContextSheetView, ContextSourceChoiceView,
-    ProjectContextView, context_drop,
+    ContextAttachInput, ContextAttachProjectView, ContextAttachView, ContextBadgeView,
+    ContextChatChoiceView, ContextDeleteConfirmView, ContextGroupView, ContextInput,
+    ContextRowView, ContextSheetView, ContextSourceChoiceView, ProjectContextView,
 };
 pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
 pub use project_folders::{
