@@ -33,6 +33,11 @@ type Held = Signal<Option<(ContextKind, String)>>;
 /// model never hands pixels back, and a drop can arrive before the sheet is drawn.
 pub(crate) static PICTURE_PREVIEW: GlobalSignal<Option<String>> = Signal::global(|| None);
 
+/// How many other files the drop that filled the sheet left out ("1 other file was not added.").
+/// The tab sets it before it opens the sheet, so the sheet shows it; the sheet clears it when it
+/// closes or another drag starts.
+static DROP_NOTE: GlobalSignal<Option<String>> = Signal::global(|| None);
+
 /// What a drop on the tab or a sheet came to: the file to use, ready to put in a sheet.
 enum Dropped {
     Design { bytes: Vec<u8>, data_url: String },
@@ -62,8 +67,16 @@ async fn route(files: Vec<FileData>) -> Result<(Dropped, Option<String>), String
     match ot_file_drop::pick(&kinds) {
         ot_file_drop::Pick::Nothing => Err(String::new()),
         ot_file_drop::Pick::Refuse(message) => Err(message.to_owned()),
-        ot_file_drop::Pick::Use { index, skipped } => {
-            let note = ot_file_drop::skipped_note(skipped);
+        ot_file_drop::Pick::Use { index, .. } => {
+            let names: Vec<String> = files.iter().map(FileData::name).collect();
+            let left_out: Vec<(&str, &ot_file_drop::Kind)> = names
+                .iter()
+                .zip(&kinds)
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, (name, kind))| (name.as_str(), kind))
+                .collect();
+            let note = ot_file_drop::skipped_note(&left_out);
             match kinds.swap_remove(index) {
                 ot_file_drop::Kind::Text { title, body } => {
                     Ok((Dropped::Spec { title, body }, note))
@@ -96,14 +109,12 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
     let menu = use_signal(|| None::<String>);
     let zone = use_drop_zone();
     let mut refusal = use_signal(|| None::<String>);
-    let mut note = use_signal(|| None::<String>);
     let sheet_open = view.sheet.is_some();
     let enabled = view.can_add && !sheet_open;
-    // A sheet opening clears what the last drop said.
+    // A sheet opening clears the tab's refusal; a drop's note moves into the sheet (`DROP_NOTE`).
     use_effect(use_reactive!(|sheet_open| {
         if sheet_open {
             refusal.set(None);
-            note.set(None);
         }
     }));
     rsx! {
@@ -115,9 +126,6 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
                 zone.over(&event, enabled && held.peek().is_none());
                 if refusal.peek().is_some() {
                     refusal.set(None);
-                }
-                if note.peek().is_some() {
-                    note.set(None);
                 }
             },
             ondragleave: move |_| zone.leave(),
@@ -133,7 +141,7 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
                     match route(files).await {
                         Ok((dropped, skipped)) => {
                             refusal.set(None);
-                            note.set(skipped);
+                            *DROP_NOTE.write() = skipped;
                             match dropped {
                                 Dropped::Design { bytes, data_url } => {
                                     *PICTURE_PREVIEW.write() = Some(data_url);
@@ -148,10 +156,7 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
                             }
                         }
                         Err(message) if message.is_empty() => {}
-                        Err(message) => {
-                            note.set(None);
-                            refusal.set(Some(message));
-                        }
+                        Err(message) => refusal.set(Some(message)),
                     }
                 });
             },
@@ -163,9 +168,6 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
             }
             if let Some(message) = refusal() {
                 div { class: "ctx-error", role: "alert", "{message}" }
-            }
-            if let Some(message) = note() {
-                div { class: "ctx-note", role: "status", "{message}" }
             }
             if view.loading {
                 span { class: "spinner", "Loading context…" }
@@ -500,6 +502,11 @@ fn Sheet(view: ContextSheetView) -> Element {
         && view.source == ContextSourceKind::Authored
         && matches!(view.kind, ContextKind::Spec | ContextKind::Design);
     let takes_picture = view.takes_image;
+    use_drop(|| {
+        if DROP_NOTE.peek().is_some() {
+            *DROP_NOTE.write() = None;
+        }
+    });
     rsx! {
         Modal {
             title: view.heading.clone(),
@@ -533,6 +540,9 @@ fn Sheet(view: ContextSheetView) -> Element {
                         if refusal.peek().is_some() {
                             refusal.set(None);
                         }
+                        if DROP_NOTE.peek().is_some() {
+                            *DROP_NOTE.write() = None;
+                        }
                     },
                     ondragleave: move |_| zone.leave(),
                     ondrop: move |event: DragEvent| {
@@ -545,13 +555,15 @@ fn Sheet(view: ContextSheetView) -> Element {
                         }
                         spawn(async move {
                             match route(files).await {
-                                Ok((Dropped::Design { bytes, data_url }, _)) if takes_picture => {
+                                Ok((Dropped::Design { bytes, data_url }, note)) if takes_picture => {
                                     refusal.set(None);
+                                    *DROP_NOTE.write() = note;
                                     *PICTURE_PREVIEW.write() = Some(data_url);
                                     context(ContextInput::SetImage { bytes });
                                 }
-                                Ok((Dropped::Spec { body, .. }, _)) if !takes_picture => {
+                                Ok((Dropped::Spec { body, .. }, note)) if !takes_picture => {
                                     refusal.set(None);
+                                    *DROP_NOTE.write() = note;
                                     context(ContextInput::SetBody { text: body });
                                 }
                                 Ok((Dropped::Design { .. }, _)) => refusal.set(Some(
@@ -567,6 +579,9 @@ fn Sheet(view: ContextSheetView) -> Element {
                     },
                     if let Some(message) = refusal() {
                         div { class: "ctx-error", role: "alert", "{message}" }
+                    }
+                    if let Some(message) = DROP_NOTE() {
+                        div { class: "ctx-note", role: "status", "{message}" }
                     }
                     label { class: "form-field",
                         span { class: "field-label", "Title" }
