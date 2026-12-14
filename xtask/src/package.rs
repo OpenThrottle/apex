@@ -339,6 +339,7 @@ pub(crate) fn seal_macos(
             .args(["--verify", "--strict", "--deep", "--verbose=2"])
             .arg(app),
     )?;
+    warn_if_certificate_changed(app);
     make_dmg(app, dmg, volume)?;
     if let Signer::DeveloperId(identity) = signer {
         workspace::run(
@@ -359,6 +360,66 @@ pub(crate) fn seal_macos(
     println!("{}", app.display());
     println!("{}", dmg.display());
     Ok(())
+}
+
+/// The SHA-1 of `app`'s leaf signing certificate, `None` when it is missing, unsigned or ad hoc
+/// (an ad-hoc signature has no certificate).
+fn leaf_certificate(app: &Path) -> Option<String> {
+    if !app.exists() {
+        return None;
+    }
+    let dir = tempfile::tempdir().ok()?;
+    let prefix = dir.path().join("cert");
+    let extracted = Command::new("codesign")
+        .arg(format!("--extract-certificates={}", prefix.display()))
+        .args(["-d"])
+        .arg(app)
+        .output()
+        .ok()?;
+    if !extracted.status.success() {
+        return None;
+    }
+    let listing = workspace::output(
+        Command::new("shasum")
+            .args(["-a", "1"])
+            .arg(dir.path().join("cert0")),
+    )
+    .ok()?;
+    parse_shasum(&listing)
+}
+
+/// The hash in `shasum` output (`<hash>  <path>`).
+fn parse_shasum(listing: &str) -> Option<String> {
+    let hash = listing.split_whitespace().next()?;
+    (hash.len() == 40 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+/// The warning for replacing an installed app signed with `installed` by one signed with `new`
+/// (leaf certificate hashes), or `None` when they are the same.
+fn certificate_change_warning(installed: Option<&str>, new: Option<&str>) -> Option<String> {
+    if installed.is_some() && installed == new {
+        return None;
+    }
+    let reason = match (installed, new) {
+        (None, _) => "the installed app is missing, unsigned or ad hoc",
+        (Some(_), None) => "the new build has no signing certificate",
+        (Some(_), Some(_)) => "the signing certificate differs from the installed app's",
+    };
+    Some(format!(
+        "warning: {reason}. macOS privacy grants such as Screen Recording will stop matching: after \
+         installing, use Reset and ask in OpenThrottle > Settings > Permissions."
+    ))
+}
+
+/// Print the warning for replacing the app in /Applications; never fails the package.
+fn warn_if_certificate_changed(app: &Path) {
+    let Some(name) = app.file_name() else { return };
+    let installed = leaf_certificate(&Path::new("/Applications").join(name));
+    let new = leaf_certificate(app);
+    if let Some(warning) = certificate_change_warning(installed.as_deref(), new.as_deref()) {
+        eprintln!("{warning}");
+    }
 }
 
 fn make_dmg(app: &Path, dmg: &Path, volume: &str) -> anyhow::Result<()> {
@@ -578,6 +639,31 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_certificate_change_warns() {
+        let a = "ba5537d93563957706dc2614cbbc679e0e30c85c";
+        let b = "f05a7f15aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(certificate_change_warning(Some(a), Some(a)), None);
+        let changed = certificate_change_warning(Some(a), Some(b)).unwrap();
+        assert!(changed.contains("differs") && changed.contains("Reset and ask"));
+        assert!(
+            certificate_change_warning(None, Some(b))
+                .unwrap()
+                .contains("missing")
+        );
+        assert!(certificate_change_warning(Some(a), None).is_some());
+    }
+
+    #[test]
+    fn the_hash_is_read_from_shasum_output() {
+        let line = "BA5537D93563957706DC2614CBBC679E0E30C85C  /tmp/cert0\n";
+        assert_eq!(
+            parse_shasum(line).as_deref(),
+            Some("ba5537d93563957706dc2614cbbc679e0e30c85c")
+        );
+        assert_eq!(parse_shasum("shasum: /tmp/cert0: No such file\n"), None);
     }
 
     #[test]

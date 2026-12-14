@@ -35,6 +35,7 @@ ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
 ot-browser = { path = "crates/browser" }
 ot-power = { path = "crates/power" }
+ot-permissions = { path = "crates/permissions" }
 ot-file-index = { path = "crates/file-index" }
 ot-terminal = { path = "crates/terminal" }
 ot-issues = { path = "crates/issues" }

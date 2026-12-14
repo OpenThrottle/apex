@@ -28,6 +28,7 @@ mod model;
 mod page;
 mod pairing;
 mod path;
+mod permissions;
 mod phone;
 mod project;
 mod project_context;
@@ -145,6 +146,7 @@ pub use path::{
     PathInfo, PathSource, PathUpdate, STATIC_PATH, ShadowKind, ShellFailure, ShellShadow,
     WELL_KNOWN_DIRS, check_extra_path, well_known_dirs,
 };
+pub use permissions::{Permission, PermissionState, PermissionStatus};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
@@ -242,6 +244,17 @@ pub trait OtApi {
     /// [`WakeSetting::error`]); off cancels it. Local clients only.
     #[method(name = "wake.set", param_kind = map)]
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting>;
+
+    /// How each macOS privacy permission `otd` needs stands, read in `otd`'s own process (plan
+    /// 01a272da). Never prompts.
+    #[method(name = "permissions.get")]
+    async fn permissions_get(&self) -> RpcResult<Vec<PermissionStatus>>;
+
+    /// Ask for a permission: `otd` resets its entry (a stale one makes the request fail silently),
+    /// asks macOS, which shows its prompt, and reads the status again. Returns the new status,
+    /// usually still not granted until the prompt is answered. Local clients only.
+    #[method(name = "permissions.request", param_kind = map)]
+    async fn permissions_request(&self, permission: Permission) -> RpcResult<PermissionStatus>;
 
     /// Background text generation (plan 01a23a7f): the chosen generator, what it resolves to,
     /// the HTTP providers (whether a key is saved, never the key) and the recent generations.

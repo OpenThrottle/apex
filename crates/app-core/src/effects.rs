@@ -1020,6 +1020,33 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadPermissions => {
+            let event = match client.permissions().await {
+                Ok(statuses) => settings::Event::PermissionsLoaded(statuses),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::PermissionsFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RequestScreenRecording => {
+            let event = match client
+                .request_permission(ot_client::Permission::ScreenRecording)
+                .await
+            {
+                Ok(status) => settings::Event::ScreenRecordingAsked(status),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::ScreenRecordingAskFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
         Effect::LoadSettingsOverrides => {
             match client.repository_overrides().await {
                 Ok(overrides) => {

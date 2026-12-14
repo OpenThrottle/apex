@@ -14,8 +14,8 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{
-    BoxFuture, DriverCheck, Drivers, FakeForge, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig,
-    StartOptions,
+    BoxFuture, DriverCheck, Drivers, FakeForge, ForgeRegistry, PermissionCheck, PlanRunner,
+    PlanRuns, RunnerConfig, StartOptions,
 };
 
 use ot_api::{FeedItem, FeedKind};
@@ -2685,5 +2685,97 @@ async fn an_attempt_resumed_after_a_runner_decided_block_ships_nothing() -> anyh
         ]
     );
     ended.assert_blocked_unshipped("validation failed");
+    Ok(())
+}
+
+/// Counts its asks; grants or not as built.
+#[derive(Debug)]
+struct Screen {
+    granted: bool,
+    asks: Mutex<usize>,
+}
+
+impl PermissionCheck for Screen {
+    fn screen_recording_granted(&self) -> bool {
+        *self.asks.lock().expect("asks") += 1;
+        self.granted
+    }
+}
+
+async fn run_with_permission(
+    fx: &Fixture,
+    plan: PlanId,
+    fake: Arc<Fake>,
+    screen: Arc<Screen>,
+) -> anyhow::Result<ot_store::domain::PlanRun> {
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let _ = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig::new(fx.worktrees()),
+        Drivers::default().with("codex", fake),
+        Arc::new(ForgeRegistry::fake(fx.store.clone(), None)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )))
+    .with_driver_check(Arc::new(Fixed(Ok(()))))
+    .with_permission_check(screen)
+    .handle(lease.job, CancellationToken::new())
+    .await;
+    fx.store.get_run(run.id).await?.context("run gone")
+}
+
+#[tokio::test]
+async fn a_screenshot_task_without_screen_recording_fails_before_a_worktree() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("implementation", None).await?;
+    let task = fx.store.list_tasks(plan).await?.pop().context("no task")?;
+    let patch = TaskPatch {
+        requirements: Some(vec![json!("screenshot")]),
+        ..TaskPatch::default()
+    };
+    fx.store.update_task(task.id, patch).await?;
+    let fake = Fake::new("codex", None);
+    let screen = Arc::new(Screen {
+        granted: false,
+        asks: Mutex::new(0),
+    });
+    let run = run_with_permission(&fx, plan, fake.clone(), screen.clone()).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("Screen & System Audio Recording")
+            && reason.contains("earlier signing certificate")
+            && reason.contains("tccutil reset ScreenCapture ai.openthrottle.apex.dioxus"),
+        "{reason}"
+    );
+    assert!(fake.requests().is_empty(), "no agent turn");
+    assert!(!fx.worktrees().exists(), "no worktree folder was made");
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_ne!(plan.status, ot_store::domain::WorkStatus::Blocked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_without_a_screenshot_task_never_asks_for_screen_recording() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("implementation", None).await?;
+    let screen = Arc::new(Screen {
+        granted: false,
+        asks: Mutex::new(0),
+    });
+    let run = run_with_permission(&fx, plan, Fake::new("codex", None), screen.clone()).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(*screen.asks.lock().expect("asks"), 0);
     Ok(())
 }

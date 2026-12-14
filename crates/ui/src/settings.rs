@@ -10,7 +10,7 @@ use ot_app_core::{
     AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserInput, BrowserSettingsView,
     BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
     FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView,
-    NotificationsView, PaletteSwatchView, PreviewLanguage, ScheduledWorktreeInput,
+    NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
     ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
     TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
     TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
@@ -199,6 +199,9 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
                 sub: true,
             }
         }
+        if let Some(permissions) = view.permissions.clone() {
+            PermissionsSection { view: permissions }
+        }
         SettingsSection { title: "Search".to_owned(),
             ValueRow {
                 id: "general-search-mode",
@@ -287,6 +290,54 @@ fn WakeSection(view: WakeView) -> Element {
                 }
             }
             if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+        }
+    }
+}
+
+/// otd's macOS permissions: Screen Recording's live status, **Reset and ask** when it is not
+/// granted, and **Restart otd** once asking did not fix it. app-core's view decides every word.
+#[component]
+fn PermissionsSection(view: PermissionsView) -> Element {
+    let row = view.screen_recording;
+    let restart = crate::connection_state::daemon_host().map(|host| host.restart);
+    rsx! {
+        SettingsSection { title: "Permissions".to_owned(), padded: true,
+            div { class: "title-row", id: "permission-screen-recording",
+                Pill { label: row.status.clone(), tone: row.tone }
+                span { class: "muted", "{row.label}" }
+            }
+            p { class: "para", "{row.explanation}" }
+            if !row.granted {
+                div { class: "actions",
+                    RowButton {
+                        label: if row.busy { "Working…".to_owned() } else { "Reset and ask".to_owned() },
+                        enabled: row.can_ask,
+                        reason: row.ask_disabled_reason.clone(),
+                        kind: RowButtonKind::Primary,
+                        onclick: move |()| send(Intent::AskForScreenRecording),
+                    }
+                    if row.offer_restart {
+                        if let Some(restart) = restart {
+                            RowButton {
+                                label: "Restart otd".to_owned(),
+                                enabled: true,
+                                reason: None,
+                                kind: RowButtonKind::Plain,
+                                onclick: move |()| restart(),
+                            }
+                        }
+                    }
+                }
+            }
+            if row.offer_restart {
+                Banner {
+                    text: "Still not granted. If you allowed OpenThrottle in the prompt, restart otd so it sees the grant.".to_owned(),
+                    tone: Tone::Warning,
+                }
+            }
+            if let Some(error) = &row.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
         }

@@ -103,6 +103,8 @@ pub struct DaemonHost {
     pub open_login_items: fn(),
     /// Start the daemon again without stopping one on its way up.
     pub try_again: fn(),
+    /// Restart otd: unregister the login item, then register it again.
+    pub restart: fn(),
 }
 
 static HOST: OnceLock<DaemonHost> = OnceLock::new();

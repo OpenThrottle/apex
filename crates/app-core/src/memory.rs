@@ -33,12 +33,12 @@ use ot_client::{
     FileMatch, FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick,
     McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
-    ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindResult, RunSettled,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ShipMessages, SkillEntry,
-    SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
-    cleanup_log_limit, id_resolve_limit, plan_page_limit,
+    Permission, PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm,
+    RewindPreview, RewindResult, RunSettled, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ShipMessages, SkillEntry, SkillUsageSummary, TaskStatusChanged, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeSettingsState, cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use ot_client::{ScreenshotData, TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -147,6 +147,9 @@ struct State {
     /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
     wake: WakeSetting,
     wake_refusal: Option<String>,
+    /// Screen Recording as otd reports it, and what it becomes once asked.
+    screen_recording: PermissionState,
+    screen_recording_after_ask: PermissionState,
     /// Background text generation, as the daemon would report it (no generator runs here).
     textgen: ot_client::TextGenState,
     /// The local models endpoint, as the daemon would report it (no server is asked here).
@@ -453,6 +456,8 @@ impl MemoryDaemon {
                         ..WakeSetting::default()
                     },
                     wake_refusal: None,
+                    screen_recording: PermissionState::NotGranted,
+                    screen_recording_after_ask: PermissionState::Granted,
                     textgen: demo_textgen(),
                     local_models: demo_local_models(),
                     browser: DemoBrowser::default(),
@@ -931,6 +936,13 @@ impl MemoryDaemon {
     /// Make the next "wake" the user turns on come back with this error, as a non-root `otd` does.
     pub fn refuse_wake(&self, reason: Option<String>) {
         self.state().wake_refusal = reason;
+    }
+
+    /// Set Screen Recording as otd reports it, and what asking for it turns it into.
+    pub fn set_screen_recording(&self, now: PermissionState, after_ask: PermissionState) {
+        let mut state = self.state();
+        state.screen_recording = now;
+        state.screen_recording_after_ask = after_ask;
     }
 
     /// The wake setting as the daemon holds it now.
@@ -2900,6 +2912,24 @@ impl AppClient for MemoryDaemon {
                 error: Some(error),
                 ..ot_client::LocalModelsTest::default()
             },
+        })
+    }
+
+    async fn permissions(&self) -> Fallible<Vec<PermissionStatus>> {
+        self.reach()?;
+        Ok(vec![PermissionStatus {
+            permission: Permission::ScreenRecording,
+            state: self.state().screen_recording,
+        }])
+    }
+
+    async fn request_permission(&self, permission: Permission) -> Fallible<PermissionStatus> {
+        self.reach()?;
+        let mut state = self.state();
+        state.screen_recording = state.screen_recording_after_ask;
+        Ok(PermissionStatus {
+            permission,
+            state: state.screen_recording,
         })
     }
 

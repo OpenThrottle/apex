@@ -45,7 +45,9 @@ use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
 
-pub use availability::{BrowserCheck, DriverCheck, RegistryCheck};
+pub use availability::{
+    BrowserCheck, DriverCheck, PermissionCheck, RegistryCheck, screen_recording_refusal,
+};
 pub use browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 pub use commands::{
     FILE_APPROVAL_PLACE, ListSource, ResolveError, ResolvedCommands, ResolvedList,

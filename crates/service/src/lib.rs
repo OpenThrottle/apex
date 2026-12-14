@@ -37,6 +37,7 @@ mod model_fetch;
 mod oauth;
 mod pairing;
 pub mod path_env;
+mod permissions;
 mod phone;
 mod power;
 mod pr_watch;
@@ -243,6 +244,9 @@ pub struct Config {
     /// Waking the Mac for a schedule and holding it awake mid-run; a no-op off macOS. Tests inject
     /// an [`ot_power::FakePower`].
     pub power: Arc<dyn ot_power::Power>,
+    /// otd's macOS privacy permissions (Screen Recording); tests inject an
+    /// [`ot_permissions::FakePermissions`].
+    pub permissions: Arc<dyn ot_permissions::Permissions>,
     /// Finds and starts the browser on the dedicated profile (plan 01a25310). Tests inject fakes, so
     /// none opens a browser.
     pub browser: ot_browser::BrowserHost,
@@ -334,6 +338,7 @@ impl Default for Config {
             mcp_apps: default_mcp_apps(),
             path: None,
             power: ot_power::system(),
+            permissions: ot_permissions::system(),
             browser: ot_browser::BrowserHost::system(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
@@ -895,7 +900,10 @@ impl Service {
                 service: self.clone(),
                 registry: ot_loop::RegistryCheck(self.drivers.clone()),
             }))
-            .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone()))),
+            .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone())))
+            .with_permission_check(Arc::new(permissions::ScreenRecording(Arc::clone(
+                &self.config.permissions,
+            )))),
             chats: ChatRunner::new(
                 self.store.clone(),
                 self.drivers.clone(),

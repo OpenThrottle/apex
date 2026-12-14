@@ -44,6 +44,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the
     // only crate with IOKit FFI.
     ("ot-power", &[]),
+    // macOS privacy permissions otd needs, Screen Recording first (plan 01a272da): a leaf with the
+    // CoreGraphics FFI.
+    ("ot-permissions", &[]),
     // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): a leaf; the caller builds
     // the environment, so it reads no config.
     ("ot-terminal", &[]),
@@ -101,6 +104,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-usage",
             "ot-oauth",
             "ot-power",
+            "ot-permissions",
             "ot-file-index",
             "ot-terminal",
             "ot-browser",

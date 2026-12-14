@@ -454,6 +454,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "usage.summary",
     "wake.get",
     "wake.set",
+    "permissions.get",
+    "permissions.request",
     "browser.approveSites",
     "browser.revokeSites",
     "browser.sites",

@@ -62,24 +62,25 @@ use ot_app_core::{
     NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
     NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
     NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView,
-    PanelNoticeView, PermissionCardView, PermissionOutcome, PhoneAccessView, PickMode,
-    PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView,
-    PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState, PlanStateKind, PlanTab,
-    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
-    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
-    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
-    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
-    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
-    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
-    ProjectsTabView, ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput,
-    PublishView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
-    RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
-    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
-    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
-    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
-    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
+    PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
+    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState,
+    PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView,
+    ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
+    ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView, ProjectEditorView,
+    ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView, ProjectOpenWorkView,
+    ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView, ProjectRefView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
+    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
+    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
+    PropertyRowView, PublishIncompleteView, PublishInput, PublishView, QuestionCardView,
+    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
+    QueuedTurnView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind, ReferenceView,
+    RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,
+    RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView,
+    RepositoriesView, RepositoryAddToProjectView, RepositoryBrowserInput,
+    RepositoryBrowserListView, RepositoryBrowserSiteView, RepositoryBrowserView,
+    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
@@ -1468,6 +1469,7 @@ pub enum Intent {
     SetWakeForSchedules {
         enabled: bool,
     },
+    AskForScreenRecording,
     SetNotificationsEnabled {
         enabled: bool,
     },
@@ -7995,6 +7997,25 @@ pub struct WakeView {
 }
 
 #[uniffi::remote(Record)]
+pub struct PermissionsView {
+    pub screen_recording: PermissionRowView,
+}
+
+#[uniffi::remote(Record)]
+pub struct PermissionRowView {
+    pub label: String,
+    pub status: String,
+    pub tone: Tone,
+    pub granted: bool,
+    pub can_ask: bool,
+    pub ask_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub offer_restart: bool,
+    pub error: Option<String>,
+    pub explanation: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct NotificationsView {
     pub enabled: bool,
     pub every_run: bool,
@@ -8069,6 +8090,7 @@ pub struct SettingsView {
     pub devices_empty_message: String,
     pub pairing: Option<PairingView>,
     pub phone_access: Option<PhoneAccessView>,
+    pub permissions: Option<PermissionsView>,
     pub wake: Option<WakeView>,
     pub notifications: Option<NotificationsView>,
     pub agents: Vec<AgentRowView>,
