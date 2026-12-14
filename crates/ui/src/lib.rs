@@ -22,6 +22,7 @@ mod connection_state;
 mod detail;
 mod dock;
 mod drawer;
+mod drop_zone;
 mod file_icon;
 mod history;
 mod inspector;

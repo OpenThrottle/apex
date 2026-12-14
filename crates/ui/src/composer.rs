@@ -9,7 +9,6 @@
 //! chat links to Rust with the value and selection of that very event (a selection reported
 //! earlier can lag the last keystroke), and keeps the mirror's scroll equal to the textarea's.
 
-use dioxus::html::HasFileData as _;
 use dioxus::prelude::*;
 use ot_app_core::HighlightRange;
 use ot_app_core::composer_editor::{
@@ -22,8 +21,9 @@ use ot_app_core::{
     ModelRowView, QueuedTurnView, SetupCellView, SlashCommandView,
 };
 
-use crate::attachment::{image_url, pasted_images, read_images};
+use crate::attachment::{image_url, pasted_images};
 use crate::common::{Icon, send};
+use crate::drop_zone::{read_images, use_drop_zone};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
@@ -585,7 +585,7 @@ pub fn Composer(
     let compact = style.is_row();
     let attach_visible = composer.attach_visible && !compact;
     let can_attach = attach_visible && composer.can_attach && online;
-    let mut dragging = use_signal(|| false);
+    let zone = use_drop_zone();
     let editable = composer.can_edit && online;
     let can_send = composer.can_send && online;
     if *sendable.peek() != can_send {
@@ -777,26 +777,13 @@ pub fn Composer(
                 QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
             div {
-                class: if dragging() { "composer-box dropping" } else { "composer-box" },
-                ondragover: move |event| {
-                    if can_attach {
-                        event.prevent_default();
-                        if !dragging() {
-                            dragging.set(true);
-                        }
-                    }
-                },
-                ondragleave: move |_| dragging.set(false),
+                class: zone.class("composer-box"),
+                ondragover: move |event| zone.over(&event, can_attach),
+                ondragleave: move |_| zone.leave(),
                 ondrop: move |event| {
-                    dragging.set(false);
-                    if !can_attach {
+                    let Some(files) = zone.dropped(&event, can_attach) else {
                         return;
-                    }
-                    event.prevent_default();
-                    let files = event.files();
-                    if files.is_empty() {
-                        return;
-                    }
+                    };
                     spawn(async move {
                         let images = read_images(files).await;
                         if !images.is_empty() {

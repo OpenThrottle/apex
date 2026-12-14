@@ -49,7 +49,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -79,6 +79,7 @@ browser ← service                  (the dedicated browser profile: find a Chro
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)
+file-drop ← {app-core, ui}          (a dropped file judged by its bytes; `decode` feature only for ui, plan 01a26736)
 toast ← app-core                   (the toast queue both UIs draw, a leaf: plan f0d67eeb)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)

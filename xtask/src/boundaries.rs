@@ -32,6 +32,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-charts", &[]),
     // The toast queue with injected time (plan f0d67eeb): a leaf; app-core builds, both UIs draw.
     ("ot-toast", &[]),
+    // What a dropped file is, judged by its bytes (plan 01a27336): sniffing, classifying, which file of
+    // several. No UI framework; decoding sits behind the `decode` feature that only ot-ui turns on.
+    ("ot-file-drop", &["ot-domain"]),
     // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
     ("ot-commander", &["ot-domain"]),
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
@@ -121,12 +124,16 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-markdown",
             "ot-charts",
             "ot-toast",
+            "ot-file-drop",
             // The sandboxed HTML surface injects the tokens as CSS (plan 01a2344c).
             "ot-design-tokens",
         ],
     ),
     ("ot-design-tokens", &[]),
-    ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
+    (
+        "ot-ui",
+        &["ot-app-core", "ot-design-tokens", "ot-file-drop"],
+    ),
     ("ot-app", &["ot-ui"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     // `ot-mcp --browser` drives the browser over DevTools (plan 01a25310): the `cdp` client of ot-browser.

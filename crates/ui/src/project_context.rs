@@ -3,17 +3,18 @@
 //! thread's menu opens. The model decides every label and what is allowed; a drag is a shortcut
 //! for the row menu's Move up and Move down.
 
-use dioxus::html::HasFileData as _;
+use dioxus::html::FileData;
 use dioxus::prelude::*;
 use ot_app_core::{
-    ContextAttachInput, ContextAttachView, ContextDrop, ContextGroupView, ContextInput,
-    ContextKind, ContextRowView, ContextSheetView, ContextSourceKind, Intent, ProjectContextView,
-    StepDirection, Tone,
+    ContextAttachInput, ContextAttachView, ContextGroupView, ContextInput, ContextKind,
+    ContextRowView, ContextSheetView, ContextSourceKind, Intent, ProjectContextView, StepDirection,
+    Tone,
 };
 
 use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{Banner, Checkbox, Icon, Modal, Pill, Segmented, Switch, send};
+use crate::drop_zone::use_drop_zone;
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 
@@ -28,61 +29,131 @@ fn attach(input: ContextAttachInput) {
 /// The item a drag holds, and its kind: it drops only among its own.
 type Held = Signal<Option<(ContextKind, String)>>;
 
-/// The Context tab: the three groups.
+/// A picture's preview for the sheet: the picture a drop or the file input just filled in. The
+/// model never hands pixels back, and a drop can arrive before the sheet is drawn.
+pub(crate) static PICTURE_PREVIEW: GlobalSignal<Option<String>> = Signal::global(|| None);
+
+/// What a drop on the tab or a sheet came to: the file to use, ready to put in a sheet.
+enum Dropped {
+    Design { bytes: Vec<u8>, data_url: String },
+    Spec { title: String, body: String },
+}
+
+/// Reads the dropped files, judges each by its bytes and picks the first usable one. The error is
+/// the sentence to show; the `Ok` note says how many others were left out.
+async fn route(files: Vec<FileData>) -> Result<(Dropped, Option<String>), String> {
+    const TOO_LARGE: &str = "That file is too large to read.";
+    let mut kinds = Vec::with_capacity(files.len());
+    let mut contents = Vec::with_capacity(files.len());
+    for file in &files {
+        if file.size() > ot_file_drop::decode::MAX_INPUT_BYTES as u64 {
+            kinds.push(ot_file_drop::Kind::Refused(TOO_LARGE));
+            contents.push(Vec::new());
+            continue;
+        }
+        let bytes = file
+            .read_bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .unwrap_or_default();
+        kinds.push(ot_file_drop::classify(&file.name(), &bytes));
+        contents.push(bytes);
+    }
+    match ot_file_drop::pick(&kinds) {
+        ot_file_drop::Pick::Nothing => Err(String::new()),
+        ot_file_drop::Pick::Refuse(message) => Err(message.to_owned()),
+        ot_file_drop::Pick::Use { index, skipped } => {
+            let note = ot_file_drop::skipped_note(skipped);
+            match kinds.swap_remove(index) {
+                ot_file_drop::Kind::Text { title, body } => {
+                    Ok((Dropped::Spec { title, body }, note))
+                }
+                _ => {
+                    let bytes = contents.swap_remove(index);
+                    let picture = crate::runtime()
+                        .spawn_blocking(move || crate::avatar::prepare_design(&bytes))
+                        .await
+                        .map_err(|_| "That image could not be prepared.".to_owned())??;
+                    let data_url = picture.data_url();
+                    Ok((
+                        Dropped::Design {
+                            bytes: picture.bytes,
+                            data_url,
+                        },
+                        note,
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// The Context tab: the three groups. The whole tab takes a dropped file: a picture opens Add
+/// design, a Markdown or text file opens Add spec. While a sheet is open it takes the drop itself.
 #[component]
 pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
     let held: Held = use_signal(|| None);
     let menu = use_signal(|| None::<String>);
-    let mut over = use_signal(|| false);
+    let zone = use_drop_zone();
     let mut refusal = use_signal(|| None::<String>);
-    let can_add = view.can_add;
+    let mut note = use_signal(|| None::<String>);
+    let sheet_open = view.sheet.is_some();
+    let enabled = view.can_add && !sheet_open;
+    // A sheet opening clears what the last drop said.
+    use_effect(use_reactive!(|sheet_open| {
+        if sheet_open {
+            refusal.set(None);
+            note.set(None);
+        }
+    }));
     rsx! {
         section {
-            class: if over() { "ctx dropping" } else { "ctx" },
+            class: zone.class("ctx"),
             aria_label: "Project context",
             // A file from Finder; a drag that began on one of the rows is a move, not this.
             ondragover: move |event: DragEvent| {
-                if can_add && held.peek().is_none() {
-                    event.prevent_default();
-                    if !over() {
-                        over.set(true);
-                    }
+                zone.over(&event, enabled && held.peek().is_none());
+                if refusal.peek().is_some() {
+                    refusal.set(None);
+                }
+                if note.peek().is_some() {
+                    note.set(None);
                 }
             },
-            ondragleave: move |_| over.set(false),
+            ondragleave: move |_| zone.leave(),
             ondrop: move |event: DragEvent| {
-                over.set(false);
-                if !can_add || held.peek().is_some() {
+                if held.peek().is_some() {
+                    zone.leave();
                     return;
                 }
-                event.prevent_default();
-                let files = event.files();
-                let described: Vec<(String, String)> = files
-                    .iter()
-                    .map(|file| (file.name(), file.content_type().unwrap_or_default()))
-                    .collect();
-                match ot_app_core::context_drop(&described) {
-                    ContextDrop::Refuse(message) => refusal.set(Some(message.to_owned())),
-                    ContextDrop::Design => {
-                        refusal.set(None);
-                        let Some(file) = files.into_iter().next() else {
-                            return;
-                        };
-                        spawn(async move {
-                            match avatar::pick(file, avatar::prepare_design).await {
-                                Ok(picture) => {
-                                    context(ContextInput::OpenAdd {
-                                        kind: ContextKind::Design,
-                                    });
-                                    context(ContextInput::SetImage {
-                                        bytes: picture.bytes,
-                                    });
+                let Some(files) = zone.dropped(&event, enabled) else {
+                    return;
+                };
+                spawn(async move {
+                    match route(files).await {
+                        Ok((dropped, skipped)) => {
+                            refusal.set(None);
+                            note.set(skipped);
+                            match dropped {
+                                Dropped::Design { bytes, data_url } => {
+                                    *PICTURE_PREVIEW.write() = Some(data_url);
+                                    context(ContextInput::OpenAdd { kind: ContextKind::Design });
+                                    context(ContextInput::SetImage { bytes });
                                 }
-                                Err(message) => refusal.set(Some(message)),
+                                Dropped::Spec { title, body } => {
+                                    context(ContextInput::OpenAdd { kind: ContextKind::Spec });
+                                    context(ContextInput::SetTitle { text: title });
+                                    context(ContextInput::SetBody { text: body });
+                                }
                             }
-                        });
+                        }
+                        Err(message) if message.is_empty() => {}
+                        Err(message) => {
+                            note.set(None);
+                            refusal.set(Some(message));
+                        }
                     }
-                }
+                });
             },
             p { class: "pg-muted ctx-intro",
                 "What every plan in this project starts from. Specs come first in a plan's prompts, then designs, then threads, each in this order."
@@ -91,7 +162,10 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
             if let Some(message) = refusal() {
-                Banner { text: message, tone: Tone::Danger }
+                div { class: "ctx-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = note() {
+                div { class: "ctx-note", role: "status", "{message}" }
             }
             if view.loading {
                 span { class: "spinner", "Loading context…" }
@@ -191,6 +265,7 @@ fn Group(
                         return;
                     }
                     event.prevent_default();
+                    event.stop_propagation();
                     if let Some((dragged, item_id)) = held.write().take()
                         && dragged == kind
                     {
@@ -419,6 +494,12 @@ fn RowMenu(row: ContextRowView, menu: Signal<Option<String>>) -> Element {
 #[component]
 fn Sheet(view: ContextSheetView) -> Element {
     let sources: Vec<ContextSourceKind> = view.sources.iter().map(|s| s.source).collect();
+    let zone = use_drop_zone();
+    let mut refusal = use_signal(|| None::<String>);
+    let fillable = !view.loading
+        && view.source == ContextSourceKind::Authored
+        && matches!(view.kind, ContextKind::Spec | ContextKind::Design);
+    let takes_picture = view.takes_image;
     rsx! {
         Modal {
             title: view.heading.clone(),
@@ -445,7 +526,48 @@ fn Sheet(view: ContextSheetView) -> Element {
             if view.loading {
                 span { class: "spinner", "Loading…" }
             } else {
-                div { class: "form",
+                div {
+                    class: zone.class("form ctx-sheet-drop"),
+                    ondragover: move |event: DragEvent| {
+                        zone.over(&event, true);
+                        if refusal.peek().is_some() {
+                            refusal.set(None);
+                        }
+                    },
+                    ondragleave: move |_| zone.leave(),
+                    ondrop: move |event: DragEvent| {
+                        let Some(files) = zone.dropped(&event, true) else {
+                            return;
+                        };
+                        if !fillable {
+                            refusal.set(Some("This sheet can't take a dropped file.".to_owned()));
+                            return;
+                        }
+                        spawn(async move {
+                            match route(files).await {
+                                Ok((Dropped::Design { bytes, data_url }, _)) if takes_picture => {
+                                    refusal.set(None);
+                                    *PICTURE_PREVIEW.write() = Some(data_url);
+                                    context(ContextInput::SetImage { bytes });
+                                }
+                                Ok((Dropped::Spec { body, .. }, _)) if !takes_picture => {
+                                    refusal.set(None);
+                                    context(ContextInput::SetBody { text: body });
+                                }
+                                Ok((Dropped::Design { .. }, _)) => refusal.set(Some(
+                                    "This sheet takes a Markdown or text file, not a picture.".to_owned(),
+                                )),
+                                Ok((Dropped::Spec { .. }, _)) => refusal.set(Some(
+                                    "This sheet takes a picture, not a text file.".to_owned(),
+                                )),
+                                Err(message) if message.is_empty() => {}
+                                Err(message) => refusal.set(Some(message)),
+                            }
+                        });
+                    },
+                    if let Some(message) = refusal() {
+                        div { class: "ctx-error", role: "alert", "{message}" }
+                    }
                     label { class: "form-field",
                         span { class: "field-label", "Title" }
                         input {
@@ -538,14 +660,13 @@ fn Body(label: String, text: String) -> Element {
 #[component]
 fn Picture(view: ContextSheetView) -> Element {
     // A picture picked here and not saved yet: the model does not hand pixels back.
-    let mut preview = use_signal(|| None::<String>);
     let mut note = use_signal(|| None::<String>);
     let mut preparing = use_signal(|| false);
     let busy = preparing() || view.saving;
     rsx! {
         div { class: "form-field",
             span { class: "field-label", "Picture" }
-            if view.image_pending && let Some(src) = preview() {
+            if view.image_pending && let Some(src) = PICTURE_PREVIEW() {
                 img { class: "ctx-picture", src: "{src}", alt: "The picture picked" }
             }
             div { class: "colour-row",
@@ -553,7 +674,7 @@ fn Picture(view: ContextSheetView) -> Element {
                     "Choose image…"
                     input {
                         r#type: "file",
-                        accept: "image/png,image/jpeg,image/webp",
+                        accept: "image/png,image/jpeg,image/webp,image/gif,image/tiff,image/bmp,image/heic",
                         disabled: busy,
                         onchange: move |e| {
                             let Some(file) = e.files().into_iter().next() else {
@@ -563,7 +684,7 @@ fn Picture(view: ContextSheetView) -> Element {
                             spawn(async move {
                                 match avatar::pick(file, avatar::prepare_design).await {
                                     Ok(picture) => {
-                                        preview.set(Some(picture.data_url()));
+                                        *PICTURE_PREVIEW.write() = Some(picture.data_url());
                                         note.set(None);
                                         context(ContextInput::SetImage { bytes: picture.bytes });
                                     }
@@ -579,7 +700,7 @@ fn Picture(view: ContextSheetView) -> Element {
                         r#type: "button",
                         class: "btn",
                         onclick: move |_| {
-                            preview.set(None);
+                            *PICTURE_PREVIEW.write() = None;
                             context(ContextInput::RemoveImage);
                         },
                         "Remove picture"

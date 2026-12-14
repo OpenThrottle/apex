@@ -1,0 +1,351 @@
+use std::io::Cursor;
+
+use image::{DynamicImage, ImageFormat as Codec};
+use ot_file_drop::decode::{convert_to_png, decode, prepare_within};
+use ot_file_drop::{
+    ImageFormat, Kind, NOT_TEXT, NOTHING_USABLE, Pick, TEXT_TOO_LONG, classify, pick, skipped_note,
+    sniff,
+};
+
+fn encoded(codec: Codec, width: u32, height: u32) -> Vec<u8> {
+    let image = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8, 255])
+    }));
+    let image = if codec == Codec::Jpeg || codec == Codec::Bmp {
+        DynamicImage::ImageRgb8(image.to_rgb8())
+    } else {
+        image
+    };
+    let mut out = Vec::new();
+    image
+        .write_to(&mut Cursor::new(&mut out), codec)
+        .expect("encode");
+    out
+}
+
+fn dimensions(bytes: &[u8]) -> (u32, u32) {
+    let image = image::load_from_memory(bytes).expect("decode");
+    (image.width(), image.height())
+}
+
+#[test]
+fn sniff_names_every_format_from_its_bytes() {
+    let cases = [
+        (Codec::Png, ImageFormat::Png),
+        (Codec::Jpeg, ImageFormat::Jpeg),
+        (Codec::Gif, ImageFormat::Gif),
+        (Codec::Tiff, ImageFormat::Tiff),
+        (Codec::Bmp, ImageFormat::Bmp),
+    ];
+    for (codec, format) in cases {
+        assert_eq!(sniff(&encoded(codec, 8, 8)), Some(format), "{codec:?}");
+    }
+    assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some(ImageFormat::Webp));
+    assert_eq!(
+        sniff(b"\0\0\0\x18ftypheic\0\0\0\0"),
+        Some(ImageFormat::Heic)
+    );
+    assert_eq!(
+        sniff(b"\0\0\0\x18ftypmif1\0\0\0\0"),
+        Some(ImageFormat::Heic)
+    );
+    assert_eq!(sniff(b"\0\0\0\x18ftypmp42\0\0\0\0"), None);
+    assert_eq!(sniff(b"%PDF-1.7"), None);
+    assert_eq!(sniff(b"BM"), None);
+    assert_eq!(sniff(&[]), None);
+}
+
+#[test]
+fn the_api_takes_four_formats_as_they_are() {
+    use ot_domain::AttachmentMime;
+    assert_eq!(
+        ImageFormat::Png.attachment_mime(),
+        Some(AttachmentMime::Png)
+    );
+    assert_eq!(
+        ImageFormat::Gif.attachment_mime(),
+        Some(AttachmentMime::Gif)
+    );
+    assert_eq!(
+        ImageFormat::Webp.attachment_mime(),
+        Some(AttachmentMime::Webp)
+    );
+    assert_eq!(
+        ImageFormat::Jpeg.attachment_mime(),
+        Some(AttachmentMime::Jpeg)
+    );
+    for format in [ImageFormat::Tiff, ImageFormat::Bmp, ImageFormat::Heic] {
+        assert_eq!(format.attachment_mime(), None);
+    }
+}
+
+#[test]
+fn a_picture_is_an_image_whatever_its_name_says() {
+    assert_eq!(
+        classify("shot.txt", &encoded(Codec::Png, 4, 4)),
+        Kind::Image(ImageFormat::Png)
+    );
+    assert_eq!(
+        classify("", &encoded(Codec::Tiff, 4, 4)),
+        Kind::Image(ImageFormat::Tiff)
+    );
+}
+
+#[test]
+fn heic_is_read_on_apple_platforms_only() {
+    let kind = classify("a.heic", b"\0\0\0\x18ftypheic\0\0\0\0");
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        assert_eq!(kind, Kind::Image(ImageFormat::Heic));
+    } else {
+        assert_eq!(
+            kind,
+            Kind::Refused("HEIC pictures can only be read on macOS and iOS.")
+        );
+    }
+}
+
+#[test]
+fn a_text_file_becomes_a_spec_titled_from_its_name() {
+    let kind = classify("/tmp/notes/My Spec.MD", b"# Hello\n");
+    assert_eq!(
+        kind,
+        Kind::Text {
+            title: "My Spec".to_owned(),
+            body: "# Hello\n".to_owned()
+        }
+    );
+    for name in ["a.markdown", "a.txt", "C:\\x\\a.TXT"] {
+        assert!(matches!(classify(name, b"x"), Kind::Text { .. }), "{name}");
+    }
+    assert!(matches!(
+        classify(".md", b"x"),
+        Kind::Text { title, .. } if title == "Untitled"
+    ));
+}
+
+#[test]
+fn a_text_file_is_never_cut_short() {
+    let limit = ot_domain::CONTEXT_TEXT_MAX_BYTES;
+    assert!(matches!(
+        classify("a.md", "a".repeat(limit).as_bytes()),
+        Kind::Text { .. }
+    ));
+    assert_eq!(
+        classify("a.md", "a".repeat(limit + 1).as_bytes()),
+        Kind::Refused(TEXT_TOO_LONG)
+    );
+}
+
+#[test]
+fn text_that_is_not_utf8_is_refused() {
+    assert_eq!(
+        classify("a.txt", &[0xff, 0xfe, 0x00]),
+        Kind::Refused(NOT_TEXT)
+    );
+}
+
+#[test]
+fn a_byte_order_mark_is_dropped_from_the_body() {
+    assert!(matches!(
+        classify("a.md", b"\xef\xbb\xbfhi"),
+        Kind::Text { body, .. } if body == "hi"
+    ));
+}
+
+#[test]
+fn anything_else_is_refused() {
+    assert_eq!(
+        classify("a.pdf", b"%PDF-1.7"),
+        Kind::Refused(NOTHING_USABLE)
+    );
+    assert_eq!(classify("a", b"plain"), Kind::Refused(NOTHING_USABLE));
+    assert_eq!(classify("a.md.exe", b"x"), Kind::Refused(NOTHING_USABLE));
+}
+
+#[test]
+fn the_refusal_wording_is_fixed() {
+    assert_eq!(
+        NOTHING_USABLE,
+        "That file can't be added here. Drop an image (PNG, JPEG, WebP, GIF, TIFF, BMP or HEIC) or a Markdown or text file."
+    );
+    assert_eq!(TEXT_TOO_LONG, "That file is too long for a spec.");
+    assert_eq!(NOT_TEXT, "That file isn't text.");
+}
+
+#[test]
+fn no_files_do_nothing() {
+    assert_eq!(pick(&[]), Pick::Nothing);
+}
+
+#[test]
+fn the_first_usable_file_wins_and_the_rest_are_counted() {
+    let png = Kind::Image(ImageFormat::Png);
+    let text = Kind::Text {
+        title: "a".to_owned(),
+        body: String::new(),
+    };
+    let no = Kind::Refused(NOTHING_USABLE);
+    assert_eq!(
+        pick(&[no.clone(), text.clone(), png.clone()]),
+        Pick::Use {
+            index: 1,
+            skipped: 2
+        }
+    );
+    assert_eq!(
+        pick(&[png, text]),
+        Pick::Use {
+            index: 0,
+            skipped: 1
+        }
+    );
+}
+
+#[test]
+fn one_refused_file_says_why_and_several_say_the_general_thing() {
+    assert_eq!(
+        pick(&[Kind::Refused(TEXT_TOO_LONG)]),
+        Pick::Refuse(TEXT_TOO_LONG)
+    );
+    assert_eq!(
+        pick(&[Kind::Refused(TEXT_TOO_LONG), Kind::Refused(NOT_TEXT)]),
+        Pick::Refuse(NOTHING_USABLE)
+    );
+}
+
+#[test]
+fn the_skipped_note_counts() {
+    assert_eq!(skipped_note(0), None);
+    assert_eq!(
+        skipped_note(1).as_deref(),
+        Some("1 other file was not added.")
+    );
+    assert_eq!(
+        skipped_note(3).as_deref(),
+        Some("3 other files were not added.")
+    );
+}
+
+#[test]
+fn a_big_picture_is_scaled_to_the_longest_side() {
+    let prepared =
+        prepare_within(&encoded(Codec::Png, 1024, 512), &[256], usize::MAX).expect("prepare");
+    assert_eq!(dimensions(&prepared.bytes), (256, 128));
+}
+
+#[test]
+fn a_picture_shrinks_until_it_fits_the_limit() {
+    let input = encoded(Codec::Png, 400, 200);
+    let large = prepare_within(&input, &[256], usize::MAX).expect("prepare");
+    let limit = large.bytes.len() - 1;
+    let prepared = prepare_within(&input, &[256, 64], limit).expect("prepare");
+    assert_eq!(dimensions(&prepared.bytes), (64, 32));
+    assert!(prepared.bytes.len() <= limit);
+    assert!(prepare_within(&input, &[256], 10).is_err());
+}
+
+#[test]
+fn a_small_picture_is_not_enlarged() {
+    let prepared =
+        prepare_within(&encoded(Codec::Png, 64, 48), &[256], usize::MAX).expect("prepare");
+    assert_eq!(dimensions(&prepared.bytes), (64, 48));
+}
+
+#[test]
+fn transparency_keeps_png() {
+    let mut input = Vec::new();
+    DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        32,
+        32,
+        image::Rgba([10, 20, 30, 100]),
+    ))
+    .write_to(&mut Cursor::new(&mut input), Codec::Png)
+    .expect("encode");
+    let prepared = prepare_within(&input, &[256], usize::MAX).expect("prepare");
+    assert_eq!(prepared.mime, "image/png");
+}
+
+#[test]
+fn something_that_is_not_an_image_is_refused() {
+    assert!(prepare_within(b"not an image at all", &[256], usize::MAX).is_err());
+    assert!(prepare_within(&[], &[256], usize::MAX).is_err());
+}
+
+#[test]
+fn every_format_decodes() {
+    for codec in [Codec::Png, Codec::Jpeg, Codec::Gif, Codec::Tiff, Codec::Bmp] {
+        let image = decode(&encoded(codec, 16, 8)).unwrap_or_else(|e| panic!("{codec:?}: {e}"));
+        assert_eq!((image.width(), image.height()), (16, 8), "{codec:?}");
+    }
+}
+
+#[test]
+fn an_animated_gif_gives_its_first_frame() {
+    use image::codecs::gif::GifEncoder;
+    let mut out = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut out);
+        for shade in [10u8, 200] {
+            let frame = image::Frame::new(image::RgbaImage::from_pixel(
+                6,
+                4,
+                image::Rgba([shade, shade, shade, 255]),
+            ));
+            encoder.encode_frame(frame).expect("frame");
+        }
+    }
+    let first = decode(&out).expect("decode").to_rgba8();
+    assert_eq!(first.get_pixel(0, 0).0[0], 10);
+}
+
+/// A 64 × 64 picture, red left half and blue right half, written by `sips`.
+#[cfg(target_vendor = "apple")]
+const HEIC: &[u8] = include_bytes!("fixtures/two-halves.heic");
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn heic_decodes_through_imageio() {
+    assert_eq!(sniff(HEIC), Some(ImageFormat::Heic));
+    let image = decode(HEIC).expect("decode").to_rgba8();
+    assert_eq!((image.width(), image.height()), (64, 64));
+    let left = image.get_pixel(8, 32).0;
+    let right = image.get_pixel(56, 32).0;
+    assert!(left[0] > 180 && left[2] < 90, "left {left:?}");
+    assert!(right[2] > 180 && right[0] < 90, "right {right:?}");
+    let png = convert_to_png(HEIC).expect("convert");
+    assert_eq!(sniff(&png), Some(ImageFormat::Png));
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_broken_heic_is_an_error_not_a_panic() {
+    assert!(decode(b"\0\0\0\x18ftypheic\0\0\0\0").is_err());
+}
+
+#[cfg(not(target_vendor = "apple"))]
+#[test]
+fn heic_is_refused_off_apple_platforms() {
+    assert_eq!(
+        decode(b"\0\0\0\x18ftypheic\0\0\0\0"),
+        Err("HEIC pictures can only be read on macOS and iOS.".to_owned())
+    );
+}
+
+/// The refusal wording for a platform with no decoder, checked on every platform.
+#[test]
+fn the_heic_refusal_names_macos_and_ios() {
+    assert_eq!(
+        ot_file_drop::HEIC_APPLE_ONLY,
+        "HEIC pictures can only be read on macOS and iOS."
+    );
+}
+
+#[test]
+fn an_image_the_api_cannot_take_converts_to_png() {
+    for codec in [Codec::Tiff, Codec::Bmp] {
+        let png = convert_to_png(&encoded(codec, 10, 6)).expect("convert");
+        assert_eq!(sniff(&png), Some(ImageFormat::Png));
+        assert_eq!(dimensions(&png), (10, 6));
+    }
+    assert!(convert_to_png(b"nope").is_err());
+}

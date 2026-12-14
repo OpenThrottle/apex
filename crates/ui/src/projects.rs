@@ -299,11 +299,11 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                     if let Some(setup) = &view.setup {
                         SetupState { view: view.clone(), setup: setup.clone() }
                         if let Some(context) = &view.context {
-                            ProjectContext { view: context.clone() }
+                            ProjectContext { key: "{view.project_id}", view: context.clone() }
                         }
                     } else if view.tab == ProjectTab::Context {
                         if let Some(context) = &view.context {
-                            ProjectContext { view: context.clone() }
+                            ProjectContext { key: "{view.project_id}", view: context.clone() }
                         }
                     } else if view.tab == ProjectTab::Threads {
                         if let Some(threads) = &view.threads {

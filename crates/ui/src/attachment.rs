@@ -46,23 +46,6 @@ pub(crate) fn image_url(key: &str) -> Option<String> {
     Some(url)
 }
 
-/// Reads picked or dropped files as images for `Intent::AttachChatImages`; app-core checks
-/// their type, size and count. A file that cannot be read is left out.
-pub(crate) async fn read_images(files: Vec<dioxus::html::FileData>) -> Vec<ImageInput> {
-    let mut images = Vec::with_capacity(files.len());
-    for file in files {
-        let Ok(bytes) = file.read_bytes().await else {
-            continue;
-        };
-        images.push(ImageInput {
-            file_name: file.name(),
-            mime: file.content_type().unwrap_or_default(),
-            bytes: bytes.to_vec(),
-        });
-    }
-    images
-}
-
 /// Decodes the page script's pasted images, `[[name, type, base64], …]`.
 pub(crate) fn pasted_images(value: Option<&serde_json::Value>) -> Vec<ImageInput> {
     value

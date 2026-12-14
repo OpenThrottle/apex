@@ -31,6 +31,7 @@ ot-commander = { path = "crates/commander" }
 ot-schedule = { path = "crates/schedule" }
 ot-charts = { path = "crates/charts" }
 ot-toast = { path = "crates/toast" }
+ot-file-drop = { path = "crates/file-drop" }
 ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
 ot-browser = { path = "crates/browser" }
@@ -50,7 +51,7 @@ libsqlite3-sys = "0.40.0"
 nucleo-matcher = "0.3.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dioxus = "0.7.10"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 getrandom = "0.3.4"
 http = "1.5.0"
 # Plain HTTP routes served beside jsonrpsee: otd's loopback OAuth sign-in and ot-mcp's Streamable
@@ -81,6 +82,10 @@ block2 = "0.6.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-app-kit", "block2"] }
+# macOS and iOS: ot-file-drop decodes a HEIC picture with ImageIO (plan 01a27336), drawing it into a
+# bitmap context. The same objc2 generation as above.
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
 libc = "0.2"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # A web page as readable text: the snapshots of URL context items (ot-service).
