@@ -147,7 +147,7 @@ fn Toast(toast: ToastView) -> Element {
                 button {
                     class: "icon-btn toast-close",
                     aria_label: "Dismiss",
-                    title: "Dismiss (Esc)",
+                    "data-tip": "Dismiss (Esc)",
                     onclick: move |_| send(Intent::DismissToast { toast_id: id }),
                     Icon { d: ICON_CLOSE }
                 }

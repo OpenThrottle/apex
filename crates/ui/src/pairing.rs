@@ -55,7 +55,7 @@ pub fn DevicesSection(view: SettingsView) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "btn",
-                                    title: "Disconnect this device and make it pair again",
+                                    "data-tip": "Disconnect this device and make it pair again",
                                     onclick: move |_| send(Intent::RevokeDevice { device_id: id.clone() }),
                                     "Revoke"
                                 }

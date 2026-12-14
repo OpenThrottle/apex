@@ -184,6 +184,14 @@ fn page_code(step: &PageStep) -> String {
              }
              dioxus.send(missing);"
         .to_owned(),
+        PageStep::Click(selector) => {
+            let selector = selector.replace('\\', "\\\\").replace('\'', "\\'");
+            format!(
+                "const el = document.querySelector('{selector}');
+                 if (!el) dioxus.send('nothing on the page matches {selector}');
+                 else {{ el.click(); dioxus.send(''); }}"
+            )
+        }
         // What the panel's drag handle sets.
         PageStep::PanelHeight(px) => format!(
             "if (!document.getElementById('term-panel')) dioxus.send('no terminal panel on the page');

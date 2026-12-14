@@ -378,7 +378,7 @@ pub fn RowButton(
             r#type: "button",
             class: "{kind.class()}",
             disabled: !enabled,
-            title: "{tip}",
+            "data-tip": "{tip}",
             onclick: move |_| onclick.call(()),
             "{label}"
         }
@@ -666,7 +666,7 @@ pub fn ScopePicker(
             span { class: "ws-select compact",
                 select {
                     aria_labelledby: "ws-scope-label",
-                    title: "{selected_label}",
+                    "data-tip": "{selected_label}",
                     disabled: !enabled,
                     onchange: move |event| {
                         let key = event.value();

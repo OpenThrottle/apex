@@ -31,7 +31,8 @@ struct Args {
     /// `otd` listens on when it is started without `--socket`.
     #[arg(long, env = "OTD_SOCKET")]
     socket: Option<PathBuf>,
-    /// Opt-in toolsets to turn on: a comma-separated list, or `all`. Known: `scheduling`.
+    /// Toolsets to turn on or off: a comma-separated list of names or `all`, `-name` to turn one
+    /// off, or `none`. Known: `scheduling` (on by default).
     #[arg(long, env = "OPENTHROTTLE_MCP_TOOLSETS", default_value = "")]
     toolsets: toolsets::Toolsets,
     /// The outside-agent client's token, which otd limits to that client's access tier. `ot mcp

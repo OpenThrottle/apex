@@ -1,5 +1,6 @@
-//! The sidebar's live plans and live threads: the few plans that are running, blocked or out of contact, listed
-//! under Plans. They are loaded on their own (the daemon's `IN_PROGRESS` and `BLOCKED` plans) so
+//! The sidebar's live plans and live threads: the few plans that are running (or out of contact), listed
+//! under Plans. Blocked plans are not listed: they sit parked for days. They are loaded on their
+//! own (the daemon's `IN_PROGRESS` plans) so
 //! they do not depend on the Plans list's filter, and the list is kept fresh by the app: it is
 //! read again after connecting and whenever a loop or a plan's runs change, with reads that overlap
 //! folded into one follow-up. A task moving within a running plan is applied to its row, which
@@ -27,7 +28,7 @@ use crate::plans::PlanSnapshot;
 pub const LIVE_PLANS_SHOWN: usize = 5;
 
 /// The statuses of a plan that can be live: `Stalled` is an in-progress plan whose run went stale.
-pub(crate) const LIVE_STATUSES: [WorkStatus; 2] = [WorkStatus::InProgress, WorkStatus::Blocked];
+pub(crate) const LIVE_STATUSES: [WorkStatus; 1] = [WorkStatus::InProgress];
 
 /// How many live plans one read asks for: more than are shown, so the ones that need attention
 /// are found among them.
@@ -48,14 +49,14 @@ pub(crate) const LIVE_THREADS_PAGE: u32 = 50;
 pub struct LivePlanView {
     pub id: String,
     pub title: String,
-    /// The tone of the dot: active while running, a warning for blocked or out of contact.
+    /// The tone of the dot: active while running, a warning when out of contact.
     pub tone: Tone,
-    /// A few characters: "3/7" while running, "Blocked", "Lost".
+    /// A few characters: "3/7" while running, "Lost".
     pub note: String,
     /// The plan's full state line ("Stalled on task 3"), for a tooltip.
     pub detail: String,
     /// The short status line the link's second line leads with, drawn in the tone: "Lost",
-    /// "Blocked on task 9", "Task 14 of 23".
+    /// "Task 14 of 23".
     pub status: String,
     /// How many of the plan's tasks are resolved (done, skipped, canceled or promoted).
     pub done: u32,
@@ -63,7 +64,7 @@ pub struct LivePlanView {
     pub total: u32,
     /// `done / total`, from 0 to 1; 0 for a plan with no tasks.
     pub progress: f64,
-    /// The plan needs a person (blocked or out of contact): the note is drawn in its tone.
+    /// The plan needs a person (out of contact): the note is drawn in its tone.
     pub needs_you: bool,
     /// Open the plan's run (out of contact: the run is what to look at) rather than the plan.
     pub opens_run: bool,
@@ -193,7 +194,7 @@ impl LivePlans {
             && row.tasks.iter().any(|(_, status)| !status.is_resolved())
     }
 
-    /// The plans to list: those out of contact or blocked first, then the running ones, each
+    /// The plans to list: those out of contact first, then the running ones, each
     /// newest-updated first; at most [`LIVE_PLANS_SHOWN`]. `open` is the plan open on screen.
     #[must_use]
     pub fn view(&self, open: Option<PlanId>) -> Vec<LivePlanView> {
@@ -201,7 +202,7 @@ impl LivePlans {
             .rows
             .iter()
             .map(|row| (row, plan_state(row)))
-            .filter(|(_, state)| state.kind.is_live())
+            .filter(|(_, state)| state.kind.is_live() && state.kind != PlanStateKind::Blocked)
             .collect();
         live.sort_by_key(|(row, state)| {
             (
@@ -220,15 +221,11 @@ impl LivePlans {
                     "Lost".to_owned()
                 } else if state.kind == PlanStateKind::InReview {
                     "Review".to_owned()
-                } else if needs_you {
-                    "Blocked".to_owned()
                 } else {
                     format!("{done}/{total}")
                 };
                 let status = if stalled {
                     "Lost".to_owned()
-                } else if needs_you {
-                    state.note.clone()
                 } else if let Some(n) = state.task_position {
                     format!("Task {n} of {total}")
                 } else if total > 0 && done == total {
@@ -596,15 +593,26 @@ mod tests {
             .collect();
         assert_eq!(
             shown,
-            [
-                ("blocked", "Blocked", true, false),
-                ("lost", "Lost", true, true),
-                ("run", "1/2", false, false),
-            ],
-            "a failed run is over, so it is not live"
+            [("lost", "Lost", true, true), ("run", "1/2", false, false),],
+            "a failed run is over and a blocked plan is parked: neither is listed"
         );
-        assert_eq!(view[2].tone, Tone::Active);
-        assert_eq!(view[1].tone, Tone::Warning);
+        assert_eq!(view[1].tone, Tone::Active);
+        assert_eq!(view[0].tone, Tone::Warning);
+    }
+
+    #[test]
+    fn a_blocked_plan_is_not_listed() {
+        let mut live = online();
+        load(
+            &mut live,
+            vec![
+                snapshot("blocked", W::Blocked, 5, None, &[W::Blocked]),
+                snapshot("run", W::InProgress, 1, None, &[W::InProgress]),
+            ],
+        );
+        let titles: Vec<_> = live.view(None).into_iter().map(|v| v.title).collect();
+        assert_eq!(titles, ["run"]);
+        assert_eq!(LIVE_STATUSES, [WorkStatus::InProgress]);
     }
 
     #[test]
@@ -614,7 +622,7 @@ mod tests {
             &mut live,
             vec![
                 snapshot("a", W::InProgress, 2, None, &[W::InProgress]),
-                snapshot("b", W::Blocked, 1, None, &[W::Blocked]),
+                snapshot("b", W::InProgress, 1, None, &[W::InProgress]),
             ],
         );
         assert!(live.view(None).iter().all(|v| !v.selected));
@@ -624,7 +632,7 @@ mod tests {
             .into_iter()
             .map(|v| (v.title, v.selected))
             .collect();
-        assert_eq!(selected, [("b".to_owned(), false), ("a".to_owned(), true)]);
+        assert_eq!(selected, [("a".to_owned(), false), ("b".to_owned(), true)]);
     }
 
     #[test]
@@ -647,13 +655,6 @@ mod tests {
                     Some(RunStatus::Stale),
                     &[W::Completed, W::InProgress],
                 ),
-                snapshot(
-                    "blocked",
-                    W::Blocked,
-                    4,
-                    None,
-                    &[W::Completed, W::Completed, W::Blocked],
-                ),
                 snapshot("empty", W::InProgress, 1, None, &[]),
             ],
         );
@@ -665,13 +666,6 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (
-                    "blocked".to_owned(),
-                    "Blocked on task 3".to_owned(),
-                    2,
-                    3,
-                    2.0 / 3.0
-                ),
                 ("lost".to_owned(), "Lost".to_owned(), 1, 2, 0.5),
                 ("run".to_owned(), "Task 3 of 4".to_owned(), 2, 4, 0.5),
                 ("empty".to_owned(), "Running".to_owned(), 0, 0, 0.0),

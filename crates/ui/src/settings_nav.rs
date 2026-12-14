@@ -28,7 +28,7 @@ pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
         nav { class: "tabs settings-nav", aria_label: "Settings",
             button {
                 class: "tab settings-back",
-                title: "Back to app (Esc)",
+                "data-tip": "Back to app (Esc)",
                 onclick: move |_| send(Intent::LeaveSettings),
                 svg {
                     class: "tab-icon",
@@ -80,7 +80,7 @@ pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
                                     button {
                                         key: "{index}-{hit.title}",
                                         class: "tab settings-hit",
-                                        title: "{hit.description}",
+                                        "data-tip": "{hit.description}",
                                         onclick: move |_| open(pick.clone()),
                                         span { class: "tab-label", "{hit.title}" }
                                         span { class: "settings-hit-where", "{hit.location}" }
@@ -107,7 +107,7 @@ pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
                                         button {
                                             key: "{entry.label}",
                                             class: if entry.selected { "tab selected" } else { "tab" },
-                                            title: "{entry.description}",
+                                            "data-tip": "{entry.description}",
                                             aria_current: if entry.selected { "page" } else { "false" },
                                             onclick: move |_| send(Intent::OpenSettingsPage { page }),
                                             span { class: "tab-label", "{entry.label}" }

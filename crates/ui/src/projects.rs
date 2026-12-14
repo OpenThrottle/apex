@@ -92,7 +92,7 @@ pub fn ProjectsScreen(view: ProjectsView) -> Element {
                         r#type: "button",
                         class: "btn toolbar-btn",
                         disabled: !view.can_create,
-                        title: if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
+                        "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
                         onclick: |_| {
                             send(Intent::AddRepository {
                                 input: AddRepositoryInput::Open {
@@ -107,7 +107,7 @@ pub fn ProjectsScreen(view: ProjectsView) -> Element {
                         class: "btn primary toolbar-btn",
                         aria_keyshortcuts: "N",
                         disabled: !view.can_create,
-                        title: if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
+                        "data-tip": if view.can_create { String::new() } else { view.create_disabled_reason.clone().unwrap_or_default() },
                         onclick: |_| {
                             send(Intent::OpenProjectEditor {
                                 project_id: None,
@@ -436,7 +436,7 @@ fn SetupState(view: ProjectDetailView, setup: ProjectSetupView) -> Element {
                     r#type: "button",
                     class: "btn toolbar-btn",
                     disabled: !missing.can_delete,
-                    title: missing.delete_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": missing.delete_disabled_reason.clone().unwrap_or_default(),
                     onclick: |_| page_input(ProjectDetailInput::AskDelete),
                     "Delete project"
                 }
@@ -620,7 +620,7 @@ fn ProjectRail(view: ProjectDetailView) -> Element {
                                     r#type: "button",
                                     class: "link pg-rail-unlink",
                                     disabled: !repo.can_unlink,
-                                    title: repo.unlink_disabled_reason.clone().unwrap_or_default(),
+                                    "data-tip": repo.unlink_disabled_reason.clone().unwrap_or_default(),
                                     onclick: move |_| send(Intent::UnlinkRepository { repository_id: unlink_id.clone() }),
                                     "Unlink"
                                 }
@@ -636,7 +636,7 @@ fn ProjectRail(view: ProjectDetailView) -> Element {
                         class: "field picker full",
                         aria_label: "Repository to link",
                         disabled: !view.can_link,
-                        title: view.link_disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": view.link_disabled_reason.clone().unwrap_or_default(),
                         value: chosen.clone().unwrap_or_default(),
                         onchange: move |e| link_choice.set(e.value()),
                         for repo in view.linkable_repositories.iter() {
@@ -648,7 +648,7 @@ fn ProjectRail(view: ProjectDetailView) -> Element {
                     r#type: "button",
                     class: "pg-dashed",
                     disabled: !view.can_link || chosen.is_none(),
-                    title: view.link_disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": view.link_disabled_reason.clone().unwrap_or_default(),
                     onclick: move |_| {
                         if let Some(id) = chosen.clone() {
                             send(Intent::LinkRepository { repository_id: id });
@@ -745,7 +745,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                                         role: "radio",
                                         aria_checked: "{swatch.selected}",
                                         aria_label: "{swatch.color_hex}",
-                                        title: "{swatch.color_hex}",
+                                        "data-tip": "{swatch.color_hex}",
                                         onclick: move |_| {
                                             colour_epoch += 1;
                                             send(Intent::SetProjectColor { hex: hex.clone() });

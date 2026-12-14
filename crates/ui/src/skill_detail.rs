@@ -163,7 +163,7 @@ fn Rail(
                     button {
                         class: "icon-btn",
                         aria_label: "{view.rail_heading}",
-                        title: "{view.rail_heading}",
+                        "data-tip": "{view.rail_heading}",
                         onclick: move |_| onclose.call(()),
                         crate::common::Icon { d: ICON_CLOSE }
                     }

@@ -119,7 +119,7 @@ fn Group(
                     r#type: "button",
                     class: "link",
                     disabled: !can_add,
-                    title: add_disabled_reason.unwrap_or_default(),
+                    "data-tip": add_disabled_reason.unwrap_or_default(),
                     onclick: move |_| context(ContextInput::OpenAdd { kind }),
                     "{group.add_label}"
                 }
@@ -208,7 +208,7 @@ fn Row(
                 r#type: "button",
                 class: "ctx-row-main",
                 disabled: !row.can_edit,
-                title: row.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": row.disabled_reason.clone().unwrap_or_default(),
                 onclick: {
                     let item_id = id.clone();
                     move |_| context(ContextInput::OpenEdit { item_id: item_id.clone() })

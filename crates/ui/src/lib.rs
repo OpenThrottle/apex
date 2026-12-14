@@ -27,6 +27,7 @@ mod history;
 mod inspector;
 mod issue_settings;
 mod issues;
+mod list_toolbar;
 mod loop_validation;
 mod loops;
 mod markdown;
@@ -76,6 +77,7 @@ mod task_rail;
 mod terminal;
 mod text_scale;
 mod toasts;
+mod tooltip;
 mod usage;
 mod worktree_picker;
 

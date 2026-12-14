@@ -87,7 +87,7 @@ pub fn AddMenu(actions: Vec<AddActionView>) -> Element {
                             key: "{item.label}",
                             role: "menuitem",
                             disabled: !item.enabled,
-                            title: item.disabled_reason.clone().unwrap_or_default(),
+                            "data-tip": item.disabled_reason.clone().unwrap_or_default(),
                             onclick: move |_| {
                                 open.set(false);
                                 add(AddRepositoryInput::Open { action: item.action });
@@ -249,7 +249,7 @@ fn FolderBrowser(view: FolderBrowserView) -> Element {
                             button {
                                 class: "row compact",
                                 disabled: !entry.can_open,
-                                title: entry.error.clone().unwrap_or_default(),
+                                "data-tip": entry.error.clone().unwrap_or_default(),
                                 onclick: {
                                     let path = entry.path.clone();
                                     move |_| add(AddRepositoryInput::BrowseTo { path: Some(path.clone()) })
@@ -303,7 +303,7 @@ fn ForgeTabs(
                     span {
                         key: "{forge.id}",
                         class: "seg-tip",
-                        title: forge.reason.clone().unwrap_or_default(),
+                        "data-tip": forge.reason.clone().unwrap_or_default(),
                         button {
                             class: if forge.selected { "seg selected" } else { "seg" },
                             role: "radio",

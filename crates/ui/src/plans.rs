@@ -10,6 +10,7 @@ use ot_app_core::{
 
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{Dot, Empty, Icon, Progress, send, tone};
+use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::popover_list::{SearchPopover, UnderlineTabs};
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
@@ -39,36 +40,89 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
     let grouped = view.grouped;
     let filtered =
         !view.title.trim().is_empty() || view.project_filter.is_some() || view.no_project_filter;
+    let sheet = use_signal(|| false);
+    let show_project =
+        !view.project_choices.is_empty() || view.project_filter.is_some() || view.no_project_filter;
+    let settings = plan_settings(&view, &loops, show_project);
+    let changed = changed_count(&settings);
+    let project_count = view.project_choices.len();
+    let sheet_choices = view.project_choices.clone();
+    let sort_options = view.sort_options.clone();
+    let (pick_choices, pick_sorts) = (sheet_choices.clone(), sort_options.clone());
     rsx! {
+        ViewSheet {
+            open: sheet,
+            settings,
+            onpick: move |(setting, choice): (usize, usize)| {
+                match setting {
+                    0 => send(Intent::SetPlansGrouped { grouped: choice == 0 }),
+                    1 => {
+                        if let Some(option) = pick_sorts.get(choice) {
+                            send(Intent::SetPlanSort { sort: option.sort });
+                        }
+                    }
+                    _ => {
+                        // Project: All projects, each project, then No project.
+                        if choice == 0 {
+                            send(Intent::SetPlanProjectFilter { project_id: None });
+                        } else if let Some(project) = pick_choices.get(choice - 1) {
+                            send(Intent::SetPlanProjectFilter { project_id: Some(project.id.clone()) });
+                        } else if choice == project_count + 1 {
+                            send(Intent::SetPlanNoProjectFilter { no_project: true });
+                        }
+                    }
+                }
+            },
+            onact: move |_| send(Intent::OpenTab { tab: Tab::Loops }),
+            onreset: move |()| {
+                send(Intent::SetPlansGrouped { grouped: true });
+                if let Some(first) = sort_options.first() {
+                    send(Intent::SetPlanSort { sort: first.sort });
+                }
+                send(Intent::SetPlanProjectFilter { project_id: None });
+            },
+        }
         div { class: "plans-layout",
             div { class: "plans-main", "data-pan": "",
-                div { class: "plans-toolbar",
-                    label { class: "plans-filter",
-                        input {
-                            id: "plans-filter",
-                            r#type: "search",
-                            aria_label: "Filter plans",
-                            aria_keyshortcuts: "/",
-                            placeholder: "Filter plans by title",
-                            value: "{text}",
-                            oninput: move |e| {
-                                let value = e.value();
-                                text.set(value.clone());
-                                send(Intent::SetPlanTitleFilter { title: value });
-                            },
-                            onkeydown: move |e| {
-                                if e.key() == Key::Escape {
-                                    document::eval("document.getElementById('plans-filter')?.blur();");
-                                }
-                            },
+                ListToolbar {
+                    class: "plans-toolbar",
+                    changed,
+                    open: sheet,
+                    search: rsx! {
+                        label { class: "plans-filter",
+                            input {
+                                id: "plans-filter",
+                                r#type: "search",
+                                aria_label: "Filter plans",
+                                aria_keyshortcuts: "/",
+                                placeholder: "Filter plans by title",
+                                value: "{text}",
+                                oninput: move |e| {
+                                    let value = e.value();
+                                    text.set(value.clone());
+                                    send(Intent::SetPlanTitleFilter { title: value });
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Escape {
+                                        document::eval("document.getElementById('plans-filter')?.blur();");
+                                    }
+                                },
+                            }
+                            kbd { class: "plans-key", aria_hidden: "true", "/" }
                         }
-                        kbd { class: "plans-key", aria_hidden: "true", "/" }
-                    }
-                    div { class: "plans-toolbar-actions",
+                    },
+                    wide: rsx! {
+                        if show_project {
+                            ProjectFilter {
+                                choices: view.project_choices.clone(),
+                                selected: view.project_filter.clone(),
+                                no_project: view.no_project_filter,
+                            }
+                        }
                         button {
                             class: "btn toolbar-btn",
                             aria_pressed: "{grouped}",
-                            title: if grouped { "Show one flat list" } else { "Group rows by status" },
+                            "data-tip": if grouped { "Show one flat list" } else { "Group rows by status" },
                             onclick: move |_| send(Intent::SetPlansGrouped { grouped: !grouped }),
                             span { class: "plans-key-label", "Group" }
                             if grouped {
@@ -119,7 +173,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
-                            title: "Show the loops and chains",
+                            "data-tip": "Show the loops and chains",
                             onclick: move |_| send(Intent::OpenTab { tab: Tab::Loops }),
                             span { class: "plans-key-label", "Loops" }
                             if loops.loaded {
@@ -127,25 +181,20 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                             }
                         }
                         // No plan-creation intent exists yet, so there is no "New plan" button.
-                    }
-                }
-                div { class: "plans-tabs",
-                    UnderlineTabs {
-                        label: "Plan status",
-                        tabs,
-                        onpick: move |index: usize| {
-                            if let Some(filter) = filters.get(index) {
-                                send(Intent::SetPlanFilter { filter: *filter });
+                    },
+                    below: rsx! {
+                        div { class: "plans-tabs",
+                            UnderlineTabs {
+                                label: "Plan status",
+                                tabs,
+                                onpick: move |index: usize| {
+                                    if let Some(filter) = filters.get(index) {
+                                        send(Intent::SetPlanFilter { filter: *filter });
+                                    }
+                                },
                             }
-                        },
-                    }
-                    if !view.project_choices.is_empty() || view.project_filter.is_some() || view.no_project_filter {
-                        ProjectFilter {
-                            choices: view.project_choices.clone(),
-                            selected: view.project_filter.clone(),
-                            no_project: view.no_project_filter,
                         }
-                    }
+                    },
                 }
                 if view.loading && !view.rows.is_empty() {
                     // A refresh over rows already on screen: a quiet line, not a banner.
@@ -210,6 +259,47 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
 /// The project filter: a button showing the chosen project (its badge, or "All projects") that
 /// opens the searchable project popover. Choosing a project changes only the project filter, so
 /// the status tab stays.
+/// The View sheet's rows: Group, Sort, Project (when there is one to pick) and Loops. The
+/// handlers in `PlansScreen` rely on this order.
+fn plan_settings(view: &PlansView, loops: &LoopsView, show_project: bool) -> Vec<ViewSetting> {
+    let mut settings = vec![
+        ViewSetting::choices(
+            "Group",
+            vec![
+                ("Status".to_owned(), view.grouped),
+                ("None".to_owned(), !view.grouped),
+            ],
+            !view.grouped,
+        ),
+        ViewSetting::choices(
+            "Sort",
+            view.sort_options
+                .iter()
+                .map(|o| (o.label.clone(), o.selected))
+                .collect(),
+            // The first option is the list's default order.
+            view.sort_options.first().is_some_and(|o| !o.selected),
+        ),
+    ];
+    if show_project {
+        let all = view.project_filter.is_none() && !view.no_project_filter;
+        let mut options = vec![("All projects".to_owned(), all)];
+        options.extend(view.project_choices.iter().map(|c| {
+            let selected = view.project_filter.as_ref().is_some_and(|p| p.id == c.id);
+            (c.name.clone(), selected)
+        }));
+        options.push((NO_PROJECT_LABEL.to_owned(), view.no_project_filter));
+        settings.push(ViewSetting::choices("Project", options, !all));
+    }
+    let value = if loops.loaded {
+        format!("{} of {}", loops.slots_used, loops.slots_total)
+    } else {
+        String::new()
+    };
+    settings.push(ViewSetting::action("Loops", value, false, true));
+    settings
+}
+
 #[component]
 fn ProjectFilter(
     choices: Vec<ProjectChoice>,
@@ -340,7 +430,7 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                         aria_haspopup: "menu",
                         aria_expanded: "{menu_open()}",
                         aria_label: "Actions for {row.title}",
-                        title: "Actions",
+                        "data-tip": "Actions",
                         onclick: move |event: MouseEvent| {
                             event.stop_propagation();
                             menu_open.toggle();
@@ -369,7 +459,7 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                                 button {
                                     role: "menuitem",
                                     disabled: !can_start,
-                                    title: if can_start { "" } else { "This plan has nothing left to run" },
+                                    "data-tip": if can_start { "" } else { "This plan has nothing left to run" },
                                     onclick: {
                                         let id = id.clone();
                                         move |event: MouseEvent| {
@@ -411,7 +501,7 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                     button {
                         class: "btn toolbar-btn",
                         disabled: action.disabled_reason.is_some(),
-                        title: action.disabled_reason.clone().unwrap_or_default(),
+                        "data-tip": action.disabled_reason.clone().unwrap_or_default(),
                         aria_label: "{action.label} {row.title}",
                         onclick: {
                             let intent = action.intent(&id);

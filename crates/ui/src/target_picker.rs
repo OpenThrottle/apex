@@ -44,7 +44,7 @@ pub fn Targets(
             button {
                 class: "{class}",
                 disabled,
-                title: "Where the agent works",
+                "data-tip": "Where the agent works",
                 aria_expanded: "{open()}",
                 onclick: move |_| {
                     highlight.set(None);

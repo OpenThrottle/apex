@@ -1,5 +1,5 @@
-//! The opt-in `scheduling` toolset against a real `otd` (plan 9be2c046): off by default, and with
-//! it on, an agent's schedule waits for the user's approval, which the agent's own connection
+//! The `scheduling` toolset against a real `otd` (plan 9be2c046): on by default, off when asked,
+//! and an agent's schedule waits for the user's approval, which the agent's own connection
 //! cannot give.
 
 use std::path::{Path, PathBuf};
@@ -153,38 +153,38 @@ fn at<'a>(value: &'a Value, pointer: &str) -> anyhow::Result<&'a Value> {
         .with_context(|| format!("{pointer} is missing in {value}"))
 }
 
+async fn tool_names(running: &RunningService<RoleClient, ()>) -> anyhow::Result<Vec<String>> {
+    Ok(running
+        .peer()
+        .list_all_tools()
+        .await?
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect())
+}
+
 #[tokio::test]
-async fn the_scheduling_toolset_is_opt_in() -> anyhow::Result<()> {
+async fn the_scheduling_toolset_is_on_by_default_and_can_be_turned_off() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let daemon = Daemon::start(&root).await?;
 
-    let off = connect(&daemon.socket, &root, None).await?;
-    let names: Vec<String> = off
-        .peer()
-        .list_all_tools()
-        .await?
-        .iter()
-        .map(|tool| tool.name.to_string())
-        .collect();
-    assert!(
-        names.iter().all(|name| !TOOLS.contains(&name.as_str())),
-        "no scheduling tool without the toolset: {names:?}"
-    );
-
-    let on = connect(&daemon.socket, &root, Some("scheduling")).await?;
-    let names: Vec<String> = on
-        .peer()
-        .list_all_tools()
-        .await?
-        .iter()
-        .map(|tool| tool.name.to_string())
-        .collect();
+    let default = connect(&daemon.socket, &root, None).await?;
+    let names = tool_names(&default).await?;
     for tool in TOOLS {
         assert!(names.iter().any(|name| name == tool), "{tool} is listed");
     }
     // Nothing in the surface can approve.
     assert!(names.iter().all(|name| !name.contains("approve")));
+
+    for off in ["none", "-scheduling"] {
+        let running = connect(&daemon.socket, &root, Some(off)).await?;
+        let names = tool_names(&running).await?;
+        assert!(
+            names.iter().all(|name| !TOOLS.contains(&name.as_str())),
+            "no scheduling tool with {off:?}: {names:?}"
+        );
+    }
     Ok(())
 }
 

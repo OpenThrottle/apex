@@ -179,7 +179,7 @@ fn UsageHead(view: UsageScreenView, wide: bool, onsheet: EventHandler<()>) -> El
                     r#type: "button",
                     class: "btn toolbar-btn usage-rescan",
                     disabled: !view.can_refresh || view.loading,
-                    title: "{refresh_tip}",
+                    "data-tip": "{refresh_tip}",
                     aria_label: "Rescan",
                     onclick: move |_| send(Intent::RefreshUsage),
                     Icon { d: ICON_REFRESH }
@@ -236,7 +236,7 @@ fn UsageMain(view: UsageScreenView) -> Element {
                             if view.estimated {
                                 button {
                                     class: "usage-estimate",
-                                    title: view.estimate_note.clone().unwrap_or_default(),
+                                    "data-tip": view.estimate_note.clone().unwrap_or_default(),
                                     aria_label: "Estimated from list prices",
                                     aria_expanded: "{show_estimate()}",
                                     onclick: move |_| show_estimate.toggle(),

@@ -150,12 +150,14 @@ with `BlockedByClient` when the host is not on the list, while subframes and all
 that tab says which host was refused. With an empty list no `Fetch` is enabled. A site entry allows the host and its
 subdomains.
 
-## Opt-in toolsets
+## Toolsets
 
-A toolset is off until the launcher asks for it: `--toolsets scheduling` or
-`OPENTHROTTLE_MCP_TOOLSETS=scheduling` (a comma-separated list, or `all`; an unknown name fails the start).
+The core tools are always on. `scheduling` is on by default, since the guardrails below are `otd`'s, not
+this binary's. Turn it off with `--toolsets none` or `OPENTHROTTLE_MCP_TOOLSETS=none` (or `-scheduling`).
+The value is a comma-separated list applied to the defaults, left to right: a name or `all` turns a toolset
+on, `-name` turns it off, `none` turns every one off. An unknown name fails the start.
 
-**`scheduling`** (plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
+**`scheduling`** (on by default; plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
 `delete_scheduled_job`, `run_scheduled_job_now`, each a call on `scheduling.*`. The guardrails are `otd`'s, not
 this binary's: `ot-mcp` connects on the daemon's agent path (`/agent` on the Unix socket), and `otd` then
 

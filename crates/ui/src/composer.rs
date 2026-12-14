@@ -66,6 +66,22 @@ const FIELD_SCRIPT: &str = r"
 const el = document.getElementById('composer-input');
 const mirror = document.getElementById('composer-mirror');
 if (el) {
+  // Size to the content: reset, read scrollHeight, set it; CSS max-height caps it at five lines and
+  // the field scrolls inside past that. The compact row keeps its fixed one-line height.
+  const fit = () => {
+    if (el.closest('.composer.compact')) return;
+    el.style.height = 'auto';
+    const cs = getComputedStyle(el);
+    const border = cs.boxSizing === 'border-box' ? el.offsetHeight - el.clientHeight : -(parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom));
+    el.style.height = (el.scrollHeight + border) + 'px';
+    const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop;
+  };
+  const desc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+  Object.defineProperty(el, 'value', { configurable: true, get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); fit(); } });
+  el.addEventListener('input', fit);
+  let lastWidth = el.clientWidth;
+  new ResizeObserver(() => { if (el.clientWidth !== lastWidth) { lastWidth = el.clientWidth; fit(); } }).observe(el);
+  fit();
   const sync = () => { const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop; };
   el.addEventListener('scroll', sync);
   el.addEventListener('keydown', (event) => {
@@ -575,11 +591,6 @@ pub fn Composer(
     if *sendable.peek() != can_send {
         sendable.set(can_send);
     }
-    let rows = if compact {
-        1
-    } else {
-        text.read().lines().count().clamp(1, 8)
-    };
     let mut submit = move || {
         if can_send {
             send(style.send_intent());
@@ -632,7 +643,7 @@ pub fn Composer(
                 aria_autocomplete: "list",
                 aria_controls: popover_open.then_some("composer-popover"),
                 aria_activedescendant: active_option.clone(),
-                rows: "{rows}",
+                rows: "1",
                 onmounted: move |event| {
                     field.set(Some(event.data()));
                     spawn(async move {
@@ -816,15 +827,16 @@ pub fn Composer(
                 if compact {
                     {field}
                 }
-                ModelChip { composer: composer.clone(), disabled: !editable }
                 AccessShield { composer: composer.clone(), disabled: !editable, where_: !in_strip }
                 BrowserButton { browser: composer.browser.clone(), disabled: !editable }
+                ModelChip { composer: composer.clone(), disabled: !editable }
                 div { class: "composer-actions",
                     DictationButton { dictation: composer.dictation.clone() }
                     button {
                         class: "btn primary send",
                         disabled: !can_send,
-                        title: "{send_title}",
+                        "data-tip": "{composer.send_label}",
+                        "data-tip-detail": "{send_title}",
                         aria_label: "{composer.send_label}",
                         onclick: move |_| submit(),
                         Icon { d: if composer.will_queue { ICON_QUEUE } else { ICON_SEND } }
@@ -917,14 +929,14 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                 }
                 button {
                     class: "queued-btn edit",
-                    title: "Save",
+                    "data-tip": "Save",
                     aria_label: "Save",
                     onclick: move |_| save_on_click(),
                     Icon { d: ICON_SAVE }
                 }
                 button {
                     class: "queued-btn remove",
-                    title: "Cancel",
+                    "data-tip": "Cancel",
                     aria_label: "Cancel",
                     onclick: move |_| editing.set(false),
                     Icon { d: ICON_REMOVE }
@@ -934,7 +946,7 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                 span { class: "caption queued-when", "{turn.sends_label}" }
                 button {
                     class: "queued-btn edit",
-                    title: "{edit_title}",
+                    "data-tip": "{edit_title}",
                     aria_label: "{turn.edit_label}",
                     disabled: !turn.can_edit,
                     onclick: move |_| {
@@ -945,7 +957,7 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                 }
                 button {
                     class: "queued-btn send-now",
-                    title: "{send_title}",
+                    "data-tip": "{send_title}",
                     aria_label: "{turn.send_now_label}",
                     disabled: !turn.can_send_now,
                     onclick: {
@@ -956,7 +968,7 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                 }
                 button {
                     class: "queued-btn remove",
-                    title: "{remove_title}",
+                    "data-tip": "{remove_title}",
                     aria_label: "{turn.remove_label}",
                     disabled: !turn.can_remove,
                     onclick: move |_| send(Intent::RemoveQueuedTurn { turn_id: id.clone() }),
@@ -983,7 +995,8 @@ fn PlusMenu(
             button {
                 class: "bar-icon",
                 aria_label: "Add",
-                title: "Attach, mention a file, use a skill or run an action",
+                "data-tip": "Add",
+                "data-tip-detail": "Attach, mention a file, use a skill or run an action",
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 disabled: !editable,
@@ -1028,7 +1041,7 @@ fn PlusMenu(
                     if attach_visible {
                         button {
                             role: "menuitem",
-                            title: attach_reason.clone().unwrap_or_else(|| "PNG, JPEG, GIF or WebP".to_owned()),
+                            "data-tip": attach_reason.clone().unwrap_or_else(|| "PNG, JPEG, GIF or WebP".to_owned()),
                             disabled: !can_attach,
                             onclick: move |_| {
                                 open.set(false);
@@ -1061,7 +1074,7 @@ fn PlusMenu(
                     }
                     button {
                         role: "menuitem",
-                        title: "Your project actions are listed under the skills",
+                        "data-tip": "Your project actions are listed under the skills",
                         onmousedown: move |event| event.prevent_default(),
                         onclick: move |_| {
                             open.set(false);
@@ -1075,17 +1088,19 @@ fn PlusMenu(
     }
 }
 
-/// The model chip: the model's name and the effort as bars, at a fixed width. It opens the
+/// The model chip: the model's name and the effort as bars, sized to its content between a
+/// min and max width (an ellipsis past the max). It opens the
 /// model picker, whose open state is app-core's.
 #[component]
 fn ModelChip(composer: ComposerView, disabled: bool) -> Element {
     let chip = composer.model_chip.clone();
     let open = composer.model_picker.open;
     rsx! {
-        div { class: "targets",
+        div { class: "targets model-targets",
             button {
                 class: if chip.warn { "model-chip elevated" } else { "model-chip" },
-                title: "{chip.title}",
+                "data-tip": "Model and effort",
+                "data-tip-detail": "{chip.title}",
                 aria_label: "{chip.title}",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open}",
@@ -1133,7 +1148,8 @@ fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element
         div { class: "targets",
             button {
                 class: if shield.risky { "bar-icon risky" } else { "bar-icon" },
-                title: "{shield.title}",
+                "data-tip": "Access",
+                "data-tip-detail": "{shield.title}",
                 aria_label: "{shield.accessible_name}",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open()}",
@@ -1202,7 +1218,7 @@ fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element
                         button {
                             class: "bar-btn access-move",
                             disabled: disabled || shield.move_repository_id.is_none(),
-                            title: "{move_tip}",
+                            "data-tip": "{move_tip}",
                             onclick: {
                                 let repository = shield.move_repository_id.clone();
                                 move |_| {
@@ -1246,7 +1262,8 @@ fn BrowserButton(browser: BrowserToggleView, disabled: bool) -> Element {
     rsx! {
         button {
             class: if on { "bar-icon on" } else { "bar-icon" },
-            title: "{browser.label}: {tip}",
+            "data-tip": "{browser.label}",
+            "data-tip-detail": "{tip}",
             aria_label: "{browser.label}",
             aria_pressed: on,
             disabled: disabled || !browser.can_toggle,
@@ -1282,7 +1299,7 @@ fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
         div {
             class: "{class}",
             role: "listitem",
-            title: "{name} · {status}",
+            "data-tip": "{name} · {status}",
             aria_busy: attachment.state == AttachmentState::Uploading,
             AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
             div { class: "attachment-text",
@@ -1295,7 +1312,7 @@ fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
             button {
                 class: "attachment-remove",
                 aria_label: "Remove {name}",
-                title: "Remove",
+                "data-tip": "Remove",
                 onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
                 Icon { d: ICON_REMOVE }
             }
@@ -1394,7 +1411,7 @@ fn ModelPopover(picker: ModelPickerView) -> Element {
             }
             label {
                 class: if picker.can_use_for_new_threads { "ot-check-row model-default" } else { "ot-check-row model-default disabled" },
-                title: "Start new threads on this agent, model and effort",
+                "data-tip": "Start new threads on this agent, model and effort",
                 input {
                     r#type: "checkbox",
                     checked: picker.use_for_new_threads,
@@ -1423,7 +1440,7 @@ fn RailAgent(agent: ModelPickerAgentView) -> Element {
             class: "{class}",
             aria_pressed: agent.browsing,
             aria_current: if agent.selected { "true" } else { "false" },
-            title: agent.note.clone().unwrap_or_else(|| agent.name.clone()),
+            "data-tip": agent.note.clone().unwrap_or_else(|| agent.name.clone()),
             onclick: move |_| send(Intent::BrowseModelPickerAgent { driver: driver.clone() }),
             span { class: "model-rail-name", "{agent.name}" }
             if agent.selected {
@@ -1443,7 +1460,7 @@ fn ModelRow(model: ModelRowView) -> Element {
             role: "option",
             aria_selected: model.selected,
             disabled: !model.can_pick,
-            title: model.disabled_reason.clone().unwrap_or_default(),
+            "data-tip": model.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| send(Intent::PickChatModel { driver: driver.clone(), model: id.clone() }),
             span { class: "popover-check", "✓" }
             span { class: "popover-title", "{model.label}" }
@@ -1537,7 +1554,7 @@ fn EffortSlider(effort: EffortSliderView) -> Element {
                             key: "{stop.id}",
                             class: "effort-zone",
                             style: "flex-grow: {zone_weight(at, n)}",
-                            title: "{stop.label}",
+                            "data-tip": "{stop.label}",
                             onclick: {
                                 let id = stop.id.clone();
                                 move |_| {
@@ -1576,7 +1593,7 @@ pub(crate) fn Picker(
         select {
             class: "select",
             aria_label: "{title}",
-            title: "{title}",
+            "data-tip": "{title}",
             disabled,
             onchange: move |event| onselect.call(event.value()),
             for choice in choices.iter() {
@@ -1632,7 +1649,8 @@ fn DictationButton(dictation: DictationView) -> Element {
             class: "{class}",
             aria_label: "{label}",
             aria_pressed: listening,
-            title: "{title}",
+            "data-tip": "{label}",
+            "data-tip-detail": "{title}",
             disabled,
             onclick: move |_| send(Intent::ToggleDictation),
             Icon { d: icon }
@@ -1663,7 +1681,8 @@ fn DictationStrip(dictation: DictationView) -> Element {
             button {
                 class: "dictation-discard",
                 aria_label: "Discard dictation",
-                title: "Discard what was dictated",
+                "data-tip": "Discard",
+                "data-tip-detail": "Throw away what was dictated",
                 disabled: !dictation.can_cancel,
                 onclick: move |_| send(Intent::CancelDictation),
                 Icon { d: ICON_DISCARD }

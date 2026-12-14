@@ -42,7 +42,7 @@ pub fn WorktreePicker(
             button {
                 class: "select targets-btn",
                 disabled: !picker.can_edit,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 aria_haspopup: "dialog",
                 aria_expanded: "{open()}",
                 onclick: move |_| open.toggle(),
@@ -142,7 +142,7 @@ pub fn RepositoryChips(view: ThreadRepositoriesView) -> Element {
             button {
                 class: "btn",
                 disabled: !view.can_add,
-                title: "{add_tip}",
+                "data-tip": "{add_tip}",
                 onclick: move |_| thread_repositories(ThreadRepositoriesInput::OpenPicker),
                 "{view.add_label}"
             }
@@ -189,7 +189,7 @@ fn RepositoryChip(chip: ThreadRepositoryChipView) -> Element {
                 button {
                     r#type: "button",
                     class: "issue-chip-remove",
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     aria_label: "Remove {chip.name} from the next turn",
                     disabled: !chip.can_remove || chip.removing,
                     onclick: move |_| thread_repositories(ThreadRepositoriesInput::RemovePending {
@@ -227,7 +227,7 @@ fn RepositoryPicker(picker: ThreadRepositoryPickerView) -> Element {
                 button {
                     class: "btn primary",
                     disabled: !picker.can_confirm,
-                    title: "{confirm_tip}",
+                    "data-tip": "{confirm_tip}",
                     onclick: move |_| thread_repositories(ThreadRepositoriesInput::Confirm),
                     "{picker.confirm_label}"
                 }

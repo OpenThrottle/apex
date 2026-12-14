@@ -36,7 +36,7 @@ pub fn MessageFooter(turn: TurnView) -> Element {
                     class: "msg-action",
                     "data-rewind-turn": "{turn.id}",
                     disabled: !turn.can_rewind,
-                    title: "{tip}",
+                    "data-tip": "{tip}",
                     onclick: move |_| rewind(RewindInput::Start { turn_id: id.clone() }),
                     "{turn.rewind_label}"
                 }
@@ -68,7 +68,7 @@ fn MarkerUndo(turn: TurnView) -> Element {
                 class: "link",
                 "data-rewind-turn": "{turn.id}",
                 disabled: !turn.can_rewind,
-                title: "{tip}",
+                "data-tip": "{tip}",
                 onclick: move |_| rewind(RewindInput::Start { turn_id: id.clone() }),
                 "{turn.rewind_label}"
             }
@@ -145,7 +145,7 @@ pub fn RewindDialog(view: RewindView) -> Element {
                     button {
                         class: "btn primary",
                         disabled: !view.can_confirm || busy,
-                        title: "{confirm_tip}",
+                        "data-tip": "{confirm_tip}",
                         onclick: move |_| rewind(RewindInput::Confirm),
                         "{view.confirm_label}"
                     }
@@ -242,7 +242,7 @@ fn UndoRow(row: RewindUndoRowView) -> Element {
                 span { class: "rewind-undo-text",
                     span {
                         class: if row.mono { "rewind-undo-name mono" } else { "rewind-undo-name" },
-                        title: "{row.path}",
+                        "data-tip": "{row.path}",
                         "{row.name}"
                     }
                     span {

@@ -79,7 +79,7 @@ pub fn TaskRail(
                     button {
                         class: "icon-btn",
                         aria_label: "Hide {title}",
-                        title: "Hide {title}",
+                        "data-tip": "Hide {title}",
                         onclick: move |_| onclose.call(()),
                         Icon { d: ICON_CLOSE }
                     }

@@ -55,7 +55,7 @@ pub(crate) fn NewThreadPage(view: ChatView, page: NewThreadView, online: bool) -
                                                 key: "{row.key}",
                                                 r#type: "button",
                                                 class: "new-thread-row issue",
-                                                title: "{row.title}",
+                                                "data-tip": "{row.title}",
                                                 onclick: move |_| send(Intent::StartThreadFromIssue { key: key.clone() }),
                                                 span { class: "new-thread-mark issue", aria_hidden: "true" }
                                                 span { class: "mono new-thread-key", "{row.display_key}" }
@@ -77,7 +77,7 @@ pub(crate) fn NewThreadPage(view: ChatView, page: NewThreadView, online: bool) -
                                                 key: "{row.chat_id}",
                                                 r#type: "button",
                                                 class: "new-thread-row",
-                                                title: "{row.title}",
+                                                "data-tip": "{row.title}",
                                                 onclick: move |_| crate::chat_list::open_chat(Some(id.clone())),
                                                 span { class: "new-thread-mark", aria_hidden: "true" }
                                                 span { class: "new-thread-text", "{row.title}" }
@@ -108,7 +108,7 @@ fn StagedIssue(staged: StagedIssueView) -> Element {
                 button {
                     r#type: "button",
                     class: "issue-chip-remove",
-                    title: "{staged.remove_label}",
+                    "data-tip": "{staged.remove_label}",
                     aria_label: "{staged.remove_label}",
                     onclick: move |_| send(Intent::ClearThreadIssue),
                     Icon { d: ICON_REMOVE }
@@ -135,7 +135,7 @@ pub(crate) fn SetupStrip(
                     class: if cell.warn { "setup-cell warn" } else { "setup-cell" },
                     role: "group",
                     aria_label: "{cell.label}",
-                    title: cell.disabled_reason.clone().unwrap_or_default(),
+                    "data-tip": cell.disabled_reason.clone().unwrap_or_default(),
                     span { class: "setup-label", "{cell.label}" }
                     {
                         let off = disabled || cell.disabled_reason.is_some();
