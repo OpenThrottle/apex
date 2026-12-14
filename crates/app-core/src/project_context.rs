@@ -22,6 +22,41 @@ use ot_client::domain::{
 };
 use ot_client::{ContextItemSummary, ContextSourceSummary};
 
+/// What the Context tab does with files dropped on it from Finder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextDrop {
+    /// Open the Add design sheet with the first file loaded.
+    Design,
+    /// Refuse the drop; the text says why.
+    Refuse(&'static str),
+}
+
+/// The refusal for a dropped file that is not a picture.
+pub const CONTEXT_DROP_ONLY_IMAGES: &str =
+    "Only images can be dropped here. Drop a PNG, JPEG or WebP picture.";
+
+/// Decides a Finder drop from each file's name and MIME type (either may be empty). Only the
+/// first file counts: a PNG, JPEG or WebP picture opens the sheet with it, and anything else, or
+/// no file at all, is refused.
+#[must_use]
+pub fn context_drop(files: &[(String, String)]) -> ContextDrop {
+    let is_image = |(name, mime): &(String, String)| {
+        let mime = mime.trim().to_ascii_lowercase();
+        if !mime.is_empty() {
+            return matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp");
+        }
+        let name = name.to_ascii_lowercase();
+        [".png", ".jpg", ".jpeg", ".webp"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+    };
+    match files {
+        [] => ContextDrop::Refuse(CONTEXT_DROP_ONLY_IMAGES),
+        [first, ..] if is_image(first) => ContextDrop::Design,
+        _ => ContextDrop::Refuse(CONTEXT_DROP_ONLY_IMAGES),
+    }
+}
+
 pub(crate) use attach::ContextAttach;
 pub use attach::{ContextAttachInput, ContextAttachProjectView, ContextAttachView};
 

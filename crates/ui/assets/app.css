@@ -2484,6 +2484,7 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .ctx-group { max-width: none; overflow: visible; }
 .ctx-group .pg-card-head { justify-content: flex-start; gap: var(--ot-space-sm); }
 .ctx-group .pg-card-head .spacer { flex: 1; }
+.ctx.dropping { outline: 1px dashed var(--ot-color-tone-active); outline-offset: calc(var(--ot-space-xs) * -1); background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), transparent); }
 .ctx-rows.droppable { outline: 1px dashed var(--ot-color-tone-active); outline-offset: -1px; }
 .ctx-empty { display: block; padding: var(--ot-space-md) var(--ot-space-lg); }
 .ctx-row { display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); }

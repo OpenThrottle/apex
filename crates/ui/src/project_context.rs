@@ -3,11 +3,12 @@
 //! thread's menu opens. The model decides every label and what is allowed; a drag is a shortcut
 //! for the row menu's Move up and Move down.
 
+use dioxus::html::HasFileData as _;
 use dioxus::prelude::*;
 use ot_app_core::{
-    ContextAttachInput, ContextAttachView, ContextGroupView, ContextInput, ContextKind,
-    ContextRowView, ContextSheetView, ContextSourceKind, Intent, ProjectContextView, StepDirection,
-    Tone,
+    ContextAttachInput, ContextAttachView, ContextDrop, ContextGroupView, ContextInput,
+    ContextKind, ContextRowView, ContextSheetView, ContextSourceKind, Intent, ProjectContextView,
+    StepDirection, Tone,
 };
 
 use crate::avatar;
@@ -32,13 +33,65 @@ type Held = Signal<Option<(ContextKind, String)>>;
 pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
     let held: Held = use_signal(|| None);
     let menu = use_signal(|| None::<String>);
+    let mut over = use_signal(|| false);
+    let mut refusal = use_signal(|| None::<String>);
+    let can_add = view.can_add;
     rsx! {
-        section { class: "ctx", aria_label: "Project context",
+        section {
+            class: if over() { "ctx dropping" } else { "ctx" },
+            aria_label: "Project context",
+            // A file from Finder; a drag that began on one of the rows is a move, not this.
+            ondragover: move |event: DragEvent| {
+                if can_add && held.peek().is_none() {
+                    event.prevent_default();
+                    if !over() {
+                        over.set(true);
+                    }
+                }
+            },
+            ondragleave: move |_| over.set(false),
+            ondrop: move |event: DragEvent| {
+                over.set(false);
+                if !can_add || held.peek().is_some() {
+                    return;
+                }
+                event.prevent_default();
+                let files = event.files();
+                let described: Vec<(String, String)> = files
+                    .iter()
+                    .map(|file| (file.name(), file.content_type().unwrap_or_default()))
+                    .collect();
+                match ot_app_core::context_drop(&described) {
+                    ContextDrop::Refuse(message) => refusal.set(Some(message.to_owned())),
+                    ContextDrop::Design => {
+                        refusal.set(None);
+                        let Some(file) = files.into_iter().next() else {
+                            return;
+                        };
+                        spawn(async move {
+                            match avatar::pick(file, avatar::prepare_design).await {
+                                Ok(picture) => {
+                                    context(ContextInput::OpenAdd {
+                                        kind: ContextKind::Design,
+                                    });
+                                    context(ContextInput::SetImage {
+                                        bytes: picture.bytes,
+                                    });
+                                }
+                                Err(message) => refusal.set(Some(message)),
+                            }
+                        });
+                    }
+                }
+            },
             p { class: "pg-muted ctx-intro",
                 "What every plan in this project starts from. Specs come first in a plan's prompts, then designs, then threads, each in this order."
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(message) = refusal() {
+                Banner { text: message, tone: Tone::Danger }
             }
             if view.loading {
                 span { class: "spinner", "Loading context…" }
@@ -133,6 +186,10 @@ fn Group(
                     }
                 },
                 ondrop: move |event: DragEvent| {
+                    // Not our own row: a file from Finder, left for the tab to take.
+                    if held.peek().is_none() {
+                        return;
+                    }
                     event.prevent_default();
                     if let Some((dragged, item_id)) = held.write().take()
                         && dragged == kind
@@ -195,6 +252,10 @@ fn Row(
             ondrop: {
                 let id = id.clone();
                 move |event: DragEvent| {
+                    // Not our own row: a file from Finder, left for the tab to take.
+                    if held.peek().is_none() {
+                        return;
+                    }
                     event.prevent_default();
                     event.stop_propagation();
                     if let Some((dragged, item_id)) = held.write().take()
