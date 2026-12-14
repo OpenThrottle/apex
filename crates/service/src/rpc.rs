@@ -47,18 +47,19 @@ use ot_api::{
     McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
     NextTask, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
-    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, RecordedVisual, RepositoryActivity,
+    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
+    SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary,
+    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
+    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
+    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
+    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1084,6 +1085,20 @@ impl OtApiServer for Service {
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting> {
         self.local_only("change the wake setting")?;
         Ok(self.wake_update(update).await?)
+    }
+
+    async fn permissions_get(&self) -> RpcResult<Vec<PermissionStatus>> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(vec![self.screen_recording_status()])
+    }
+
+    async fn permissions_request(&self, permission: Permission) -> RpcResult<PermissionStatus> {
+        self.local_only("ask for a permission")?;
+        match permission {
+            Permission::ScreenRecording => Ok(self.ask_screen_recording().await?),
+        }
     }
 
     async fn textgen_get(&self) -> RpcResult<TextGenState> {

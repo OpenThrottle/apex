@@ -459,8 +459,9 @@ pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
 };
 pub use settings::{
-    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsGroup,
-    SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
+    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PermissionRowView,
+    PermissionsView, PhoneAccessView, SettingsGroup, SettingsGroupEntry, SettingsPage,
+    SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};

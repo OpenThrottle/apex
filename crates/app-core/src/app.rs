@@ -540,6 +540,8 @@ pub enum Intent {
     SetWakeForSchedules {
         enabled: bool,
     },
+    /// On settings › General: **Reset and ask** for otd's Screen Recording permission.
+    AskForScreenRecording,
     /// On settings: turn notifications about scheduled runs on or off (this device only).
     SetNotificationsEnabled {
         enabled: bool,
@@ -4861,6 +4863,9 @@ impl App {
             Intent::SetWakeForSchedules { enabled } => self
                 .settings
                 .update(settings::Event::WakeTapped { enabled }),
+            Intent::AskForScreenRecording => self
+                .settings
+                .update(settings::Event::ScreenRecordingAskTapped),
             Intent::SetNotificationsEnabled { enabled } => {
                 self.change_notifications(settings::Event::NotifyEnabledTapped { enabled })
             }
@@ -8759,8 +8764,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping],
-            "Settings opens on General: the round trip"
+            [Effect::Ping, Effect::LoadPermissions],
+            "Settings opens on General: the round trip and the permissions"
         );
         assert!(
             intent(

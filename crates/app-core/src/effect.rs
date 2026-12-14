@@ -443,6 +443,10 @@ pub enum Effect {
     SetWake {
         enabled: bool,
     },
+    /// Read otd's macOS permissions (`permissions.get`).
+    LoadPermissions,
+    /// Reset otd's Screen Recording entry, ask macOS and read it again (`permissions.request`).
+    RequestScreenRecording,
     /// Read which repositories have settings of their own (`settings.overrides`), for the
     /// scope bar's status line on Worktrees, Source control and Issues.
     LoadSettingsOverrides,

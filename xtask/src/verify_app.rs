@@ -249,18 +249,22 @@ fn check_screen_recording(helper: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     bail!(
-        "Screen Recording is not allowed for {}: a capture would be a blank image. Allow it in \
-         System Settings > Privacy & Security > Screen & System Audio Recording, then start \
-         the command again",
+        "Screen Recording is not allowed for {}: a capture would be a blank image. Switch it on in \
+         System Settings > Privacy & Security > Screen & System Audio Recording (entry: \
+         OpenThrottle), then start the command again. If OpenThrottle is already switched on in \
+         Screen Recording, its entry is from an earlier signing certificate. Use Reset and ask in \
+         OpenThrottle > Settings > Permissions (or run `tccutil reset ScreenCapture \
+         ai.openthrottle.apex.dioxus`)",
         grant_process()
     );
 }
 
 /// The process macOS asks for the grant: the outermost app this command runs under (a terminal,
-/// or `otd` for a loop run), found by walking up the parents.
+/// or `otd` for a loop run), found by walking up the parents. Names its full path and its
+/// code-signing identifier.
 fn grant_process() -> String {
     let mut pid = std::process::id();
-    let mut names = Vec::new();
+    let mut paths = Vec::new();
     for _ in 0..16 {
         let Ok(line) = workspace::output(Command::new("ps").args([
             "-o",
@@ -274,15 +278,28 @@ fn grant_process() -> String {
         let Some((ppid, comm)) = line.split_once(' ') else {
             break;
         };
-        names.push(comm.trim().to_owned());
+        paths.push(comm.trim().to_owned());
         match ppid.trim().parse::<u32>() {
             Ok(parent) if parent > 1 => pid = parent,
             _ => break,
         }
     }
-    match names.last() {
-        Some(outer) => format!("`{outer}` (the outermost process this command runs under)"),
-        None => "the process running this command".to_owned(),
+    let Some(outer) = paths.last() else {
+        return "the process running this command".to_owned();
+    };
+    // `codesign -d` writes its report to stderr.
+    let identifier = Command::new("codesign")
+        .args(["-d", outer])
+        .output()
+        .ok()
+        .and_then(|out| {
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .find_map(|l| l.strip_prefix("Identifier=").map(str::to_owned))
+        });
+    match identifier {
+        Some(id) => format!("`{outer}` (code-signing identifier `{id}`)"),
+        None => format!("`{outer}` (no code-signing identifier found)"),
     }
 }
 

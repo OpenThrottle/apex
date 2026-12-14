@@ -41,14 +41,14 @@ use ot_client::{
     LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
-    Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanContext,
-    PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, RepositoryOverrides, ResolvedItem,
-    RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
-    SettingEntry, ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus,
-    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
-    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
+    RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SettingEntry, ShipMessages, SkillEntry,
+    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
+    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
@@ -612,6 +612,14 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: WakeSettingUpdate,
     ) -> impl Future<Output = Fallible<WakeSetting>> + Send;
+    /// How otd's macOS privacy permissions stand (`permissions.get`).
+    fn permissions(&self) -> impl Future<Output = Fallible<Vec<PermissionStatus>>> + Send;
+    /// Reset otd's entry for a permission, ask macOS and read it again (`permissions.request`).
+    /// Only a local client may.
+    fn request_permission(
+        &self,
+        permission: Permission,
+    ) -> impl Future<Output = Fallible<PermissionStatus>> + Send;
     /// A scope's worktree settings with where each value comes from (OT plan 4ae66d2c).
     fn worktree_settings(
         &self,
@@ -2469,6 +2477,16 @@ impl AppClient for ot_client::Client {
 
     async fn set_wake_setting(&self, update: WakeSettingUpdate) -> Fallible<WakeSetting> {
         OtApiClient::wake_set(self, update).await.map_err(failure)
+    }
+
+    async fn permissions(&self) -> Fallible<Vec<PermissionStatus>> {
+        OtApiClient::permissions_get(self).await.map_err(failure)
+    }
+
+    async fn request_permission(&self, permission: Permission) -> Fallible<PermissionStatus> {
+        OtApiClient::permissions_request(self, permission)
+            .await
+            .map_err(failure)
     }
 
     async fn worktree_settings(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {

@@ -666,6 +666,7 @@ fn main() {
             ot_ui::set_daemon_host(ot_ui::DaemonHost {
                 open_login_items: daemon_agent::open_login_items,
                 try_again: daemon_agent::try_again,
+                restart: daemon_agent::restart,
             });
         }
     }

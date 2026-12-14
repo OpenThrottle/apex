@@ -4876,6 +4876,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-permissions"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ot-power"
 version = "0.0.0"
 dependencies = [
@@ -4937,6 +4944,7 @@ dependencies = [
  "ot-jobs",
  "ot-loop",
  "ot-oauth",
+ "ot-permissions",
  "ot-power",
  "ot-schedule",
  "ot-search",

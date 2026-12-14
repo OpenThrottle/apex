@@ -26,7 +26,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::{AgentStatus, Device, DeviceId, RepositoryId, SearchMode};
-use ot_client::{PairingInvite, PathInfo, PhoneAccess, PhoneAccessUpdate, WakeSetting};
+use ot_client::{
+    PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, WakeSetting,
+};
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
@@ -405,6 +408,18 @@ pub enum Event {
     WakeFailed {
         message: Option<String>,
     },
+    /// The daemon said how its macOS permissions stand.
+    PermissionsLoaded(Vec<PermissionStatus>),
+    PermissionsFailed {
+        message: Option<String>,
+    },
+    /// **Reset and ask** was tapped.
+    ScreenRecordingAskTapped,
+    /// The daemon reset the entry, asked macOS and read the status again.
+    ScreenRecordingAsked(PermissionStatus),
+    ScreenRecordingAskFailed {
+        message: Option<String>,
+    },
     /// The notifications switch was tapped.
     NotifyEnabledTapped {
         enabled: bool,
@@ -536,6 +551,35 @@ pub struct WakeView {
     pub explanation: String,
 }
 
+/// What Screen Recording is for, shown in the Permissions section.
+const SCREEN_RECORDING_EXPLANATION: &str = "A task that checks the running app takes a screenshot of it, and macOS lets only a process with this permission do that. It is granted to OpenThrottle, which runs otd. If OpenThrottle is already switched on in Screen & System Audio Recording but a capture still fails, its entry is from an earlier signing certificate: Reset and ask clears it and shows the macOS prompt again.";
+
+/// The Permissions section (General page): otd's own macOS privacy permissions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionsView {
+    pub screen_recording: PermissionRowView,
+}
+
+/// One permission's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionRowView {
+    pub label: String,
+    /// "Granted", "Not granted", "Checking…" or "Not needed on this platform".
+    pub status: String,
+    pub tone: Tone,
+    pub granted: bool,
+    /// **Reset and ask** is offered and works.
+    pub can_ask: bool,
+    pub ask_disabled_reason: Option<String>,
+    /// The request is in flight.
+    pub busy: bool,
+    /// Asked, and otd still reads it as not granted: **Restart otd** is offered, since a process
+    /// may need to start again to see a grant made after it started.
+    pub offer_restart: bool,
+    pub error: Option<String>,
+    pub explanation: String,
+}
+
 /// What the notification setting does, shown under its switch.
 const NOTIFY_EXPLANATION: &str = "Tells you when a scheduled run fails, is interrupted, or hits a usage limit that was not resumed, and opens the run's chat when you click it. Every run adds the ones that complete; a schedule can also ask for its own successes in its editor. This is a setting of this device only.";
 
@@ -624,6 +668,8 @@ pub struct SettingsView {
     pub phone_access: Option<PhoneAccessView>,
     /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
     pub wake: Option<WakeView>,
+    /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
+    pub permissions: Option<PermissionsView>,
     /// Notifying about scheduled runs on this device. `None` when the app has no notifications.
     pub notifications: Option<NotificationsView>,
     /// The agent CLIs, in the daemon's order: version, login and the billed account.
@@ -738,6 +784,12 @@ pub struct SettingsScreen {
     wake: Option<WakeSetting>,
     wake_busy: bool,
     wake_error: Option<String>,
+    /// Screen Recording as otd reports it; `None` until it has.
+    screen_recording: Option<PermissionState>,
+    permission_busy: bool,
+    permission_error: Option<String>,
+    /// Asked, and the re-check still said not granted.
+    permission_restart: bool,
     /// This device's notification setting; `None` when the app has no notifications.
     notify: Option<NotifyPrefs>,
     /// Notifications are written to the log, not posted to the system.
@@ -801,6 +853,10 @@ impl SettingsScreen {
             phone_notice: None,
             wake: None,
             wake_busy: false,
+            screen_recording: None,
+            permission_busy: false,
+            permission_error: None,
+            permission_restart: false,
             wake_error: None,
             notify: None,
             notify_log_only: false,
@@ -1187,6 +1243,40 @@ impl SettingsScreen {
                 self.wake_error = message;
                 Vec::new()
             }
+            Event::PermissionsLoaded(statuses) => {
+                self.screen_recording = statuses
+                    .iter()
+                    .find(|status| status.permission == Permission::ScreenRecording)
+                    .map(|status| status.state);
+                if self.screen_recording == Some(PermissionState::Granted) {
+                    self.permission_restart = false;
+                }
+                Vec::new()
+            }
+            Event::PermissionsFailed { message } => {
+                self.permission_error = message;
+                Vec::new()
+            }
+            Event::ScreenRecordingAskTapped => {
+                if !self.can_ask_screen_recording() {
+                    return Vec::new();
+                }
+                self.permission_busy = true;
+                self.permission_error = None;
+                self.permission_restart = false;
+                vec![Effect::RequestScreenRecording]
+            }
+            Event::ScreenRecordingAsked(status) => {
+                self.permission_busy = false;
+                self.screen_recording = Some(status.state);
+                self.permission_restart = status.state == PermissionState::NotGranted;
+                Vec::new()
+            }
+            Event::ScreenRecordingAskFailed { message } => {
+                self.permission_busy = false;
+                self.permission_error = message;
+                Vec::new()
+            }
             Event::NotifyEnabledTapped { enabled } => {
                 let Some(prefs) = self.notify.filter(|prefs| prefs.enabled != enabled) else {
                     return Vec::new();
@@ -1338,7 +1428,13 @@ impl SettingsScreen {
             return Vec::new();
         }
         match self.page {
-            SettingsPage::General => vec![Effect::Ping],
+            SettingsPage::General => {
+                let mut effects = vec![Effect::Ping];
+                if self.pairing_unavailable.is_none() {
+                    effects.push(Effect::LoadPermissions);
+                }
+                effects
+            }
             // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
             // The shell is the daemon's; the font, size and theme are held on the device.
@@ -1454,6 +1550,52 @@ impl SettingsScreen {
             && self.pairing_unavailable.is_none()
             && !self.wake_busy
             && self.wake.as_ref().is_some_and(|wake| wake.supported)
+    }
+
+    fn can_ask_screen_recording(&self) -> bool {
+        self.online
+            && self.pairing_unavailable.is_none()
+            && !self.permission_busy
+            && self.screen_recording == Some(PermissionState::NotGranted)
+    }
+
+    fn permissions_view(&self) -> Option<PermissionsView> {
+        // A paired phone may not ask (the daemon refuses), so it is not shown there.
+        if self.pairing_unavailable.is_some() {
+            return None;
+        }
+        let (status, tone) = match self.screen_recording {
+            None => ("Checking…", Tone::Neutral),
+            Some(PermissionState::Granted) => ("Granted", Tone::Success),
+            Some(PermissionState::NotGranted) => ("Not granted", Tone::Danger),
+            Some(PermissionState::NotApplicable) => ("Not needed on this platform", Tone::Neutral),
+        };
+        let ask_disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.screen_recording.is_none() {
+            Some("Waiting for the daemon".to_owned())
+        } else if self.screen_recording == Some(PermissionState::Granted) {
+            Some("Already granted".to_owned())
+        } else if self.screen_recording == Some(PermissionState::NotApplicable) {
+            Some("Not needed on this platform".to_owned())
+        } else {
+            None
+        };
+        Some(PermissionsView {
+            screen_recording: PermissionRowView {
+                label: "Screen Recording".to_owned(),
+                status: status.to_owned(),
+                tone,
+                granted: self.screen_recording == Some(PermissionState::Granted),
+                can_ask: self.can_ask_screen_recording(),
+                ask_disabled_reason,
+                busy: self.permission_busy,
+                offer_restart: self.permission_restart
+                    && self.screen_recording == Some(PermissionState::NotGranted),
+                error: self.permission_error.clone(),
+                explanation: SCREEN_RECORDING_EXPLANATION.to_owned(),
+            },
+        })
     }
 
     fn notifications_view(&self) -> Option<NotificationsView> {
@@ -1631,6 +1773,7 @@ impl SettingsScreen {
                 expires_at_ms: invite.expires_at.0,
             }),
             phone_access: self.phone_view(),
+            permissions: self.permissions_view(),
             wake: self.wake_view(),
             notifications: self.notifications_view(),
             agents: self.agents.as_deref().map_or_else(Vec::new, agents::rows),
@@ -1776,7 +1919,10 @@ mod tests {
         let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         assert_eq!(open(&mut screen, SettingsPage::General), []);
         screen.set_online(true);
-        assert_eq!(open(&mut screen, SettingsPage::General), [Effect::Ping]);
+        assert_eq!(
+            open(&mut screen, SettingsPage::General),
+            [Effect::Ping, Effect::LoadPermissions]
+        );
         assert_eq!(open(&mut screen, SettingsPage::Appearance), []);
         assert_eq!(
             open(&mut screen, SettingsPage::Terminal),
@@ -1937,6 +2083,68 @@ mod tests {
             .and_then(|n| n.delivery_note)
             .expect("noted");
         assert!(note.contains("log"));
+    }
+
+    fn screen_recording(state: PermissionState) -> PermissionStatus {
+        PermissionStatus {
+            permission: Permission::ScreenRecording,
+            state,
+        }
+    }
+
+    #[test]
+    fn screen_recording_offers_reset_and_ask_only_when_not_granted() {
+        let mut screen = online();
+        let before = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(!before.can_ask && before.status == "Checking…");
+        assert_eq!(screen.update(Event::ScreenRecordingAskTapped), []);
+
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::Granted,
+        )]));
+        let granted = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(granted.granted && !granted.can_ask && granted.tone == Tone::Success);
+
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::NotGranted,
+        )]));
+        let denied = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(denied.can_ask && !denied.offer_restart && denied.status == "Not granted");
+    }
+
+    #[test]
+    fn restart_is_offered_only_when_the_recheck_after_asking_is_still_not_granted() {
+        let mut screen = online();
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::NotGranted,
+        )]));
+        assert_eq!(
+            screen.update(Event::ScreenRecordingAskTapped),
+            [Effect::RequestScreenRecording]
+        );
+        let busy = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(busy.busy && !busy.can_ask);
+
+        screen.update(Event::ScreenRecordingAsked(screen_recording(
+            PermissionState::NotGranted,
+        )));
+        let still = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(still.offer_restart && still.can_ask && !still.busy);
+
+        // Asking again clears the offer until the next answer.
+        screen.update(Event::ScreenRecordingAskTapped);
+        assert!(
+            !view(&screen)
+                .permissions
+                .expect("shown")
+                .screen_recording
+                .offer_restart
+        );
+        screen.update(Event::ScreenRecordingAsked(screen_recording(
+            PermissionState::Granted,
+        )));
+        let granted = view(&screen).permissions.expect("shown").screen_recording;
+        assert!(granted.granted && !granted.offer_restart);
     }
 
     #[test]

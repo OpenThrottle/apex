@@ -68,7 +68,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::availability::{AssumeBrowser, BrowserCheck, DriverCheck, RegistryCheck};
+use crate::availability::{
+    AssumeBrowser, AssumeGranted, BrowserCheck, DriverCheck, PermissionCheck, RegistryCheck,
+    screen_recording_refusal,
+};
 use crate::blocked::blocked_reply;
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::caveat_report;
@@ -177,6 +180,8 @@ struct Inner {
     availability: Arc<dyn DriverCheck>,
     /// Whether there is a browser to give a run whose repository asks for one.
     browser: Arc<dyn BrowserCheck>,
+    /// Whether otd holds Screen Recording, asked only for a plan with a screenshot task left.
+    permissions: Arc<dyn PermissionCheck>,
     /// Which account a task session bills, resolved in the background as it begins.
     accounts: AccountResolver,
     forges: Arc<ForgeRegistry>,
@@ -863,6 +868,7 @@ impl PlanRunner {
                 drivers,
                 availability,
                 browser: Arc::new(AssumeBrowser),
+                permissions: Arc::new(AssumeGranted),
                 accounts,
                 forges,
                 stub,
@@ -899,6 +905,18 @@ impl PlanRunner {
     pub fn with_browser_check(mut self, check: Arc<dyn BrowserCheck>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.browser = check;
+        }
+        self
+    }
+}
+
+impl PlanRunner {
+    /// Ask `check` whether otd holds Screen Recording before a run whose remaining tasks need a
+    /// screenshot (the daemon asks `ot-permissions`; the default assumes it does).
+    #[must_use]
+    pub fn with_permission_check(mut self, check: Arc<dyn PermissionCheck>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.permissions = check;
         }
         self
     }
@@ -1011,6 +1029,18 @@ impl Inner {
             return Err(Stop::Fail(
                 "the plan has no tasks to work on: add tasks, then run it again".to_owned(),
             ));
+        }
+        // Before the worktree: a screenshot task cannot finish without Screen Recording, so a run
+        // that lacks it fails now instead of after the work. The plan's status is left alone.
+        if self
+            .store
+            .list_tasks(plan.id)
+            .await?
+            .iter()
+            .any(|task| !task.status.is_resolved() && task.needs_screenshot())
+            && !self.permissions.screen_recording_granted()
+        {
+            return Err(Stop::Fail(screen_recording_refusal()));
         }
         let out = PlanOutput::new(self.store.clone(), plan.id);
         let ws = self
