@@ -15,7 +15,8 @@ use anyhow::{Context, bail};
 use clap::Args as ClapArgs;
 use ot_client::OtApiClient;
 use ot_client::domain::{
-    NewPlan, NewProject, NewRepository, NewTask, PlanId, ProjectId, RunStatus, TaskId,
+    CheckoutId, ContextKind, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository,
+    NewTask, PlanId, ProjectId, RunStatus, TaskId,
 };
 use serde_json::json;
 
@@ -167,6 +168,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         seed_race_output(&client, plan, task).await?;
+        seed_context(&client, &socket, project, added.checkout.id).await?;
         println!(
             "{}",
             json!({
@@ -178,6 +180,71 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         );
         anyhow::Ok(())
     })
+}
+
+/// The project's context (plan 01a26736): two specs the user wrote and one an agent added, so the
+/// "Added by agent" mark and a reorder have something to show, and a thread to attach. The agent's
+/// item goes in over the agent connection (what `ot-mcp` opens), so the daemon records who made it.
+/// Written once: a project that has context items keeps them.
+async fn seed_context(
+    client: &impl OtApiClient,
+    socket: &std::path::Path,
+    project: ProjectId,
+    checkout: CheckoutId,
+) -> anyhow::Result<()> {
+    if !client.project_context_list(project).await?.is_empty() {
+        return Ok(());
+    }
+    let spec = |title: &str, body: &str, feeds_plans: bool| NewContextItem {
+        project_id: project,
+        kind: ContextKind::Spec,
+        title: title.to_owned(),
+        source: NewContextSource::Authored {
+            body: body.to_owned(),
+        },
+        feeds_plans,
+    };
+    client
+        .project_context_create(
+            spec("House style", "Use tabs. Keep functions short.", true),
+            None,
+        )
+        .await
+        .context("adding the user's first spec")?;
+    client
+        .project_context_create(
+            spec("Error handling", "Return a Result with context.", true),
+            None,
+        )
+        .await
+        .context("adding the user's second spec")?;
+    let agent = tokio::time::timeout(
+        Duration::from_secs(10),
+        ot_client::connect_unix_as_agent(socket, None),
+    )
+    .await
+    .context("timed out connecting as an agent")?
+    .context("connecting as an agent")?;
+    // An agent's item never feeds plans, whatever it asks for.
+    agent
+        .project_context_create(
+            spec("Notes from an agent", "Found while reading the repo.", true),
+            None,
+        )
+        .await
+        .context("adding the agent's spec")?;
+    client
+        .chat_create(
+            Some("Fixture thread".to_owned()),
+            None,
+            None,
+            None,
+            None,
+            Some(vec![checkout]),
+        )
+        .await
+        .context("creating the thread to attach")?;
+    Ok(())
 }
 
 /// The `[race]` lines `ot-loop` writes for a raced task, so the Output tab has a race to draw. Written

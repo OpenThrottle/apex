@@ -118,6 +118,20 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,plantab:output,sleep:1500,shot:race-panel",
     },
     Scenario {
+        name: "context",
+        about: "a project's context: the attach dialog, the Added by agent mark, a reorder and a design's image upload (not the native file picker or Finder drag)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,ctxattach:Fixture thread,sleep:500,shot:attach-dialog,\
+                 ctxattachpick:Verification,sleep:300,shot:attach-picked,ctxattachconfirm,\
+                 tab:projects,sleep:1000,ctxopen:Verification,sleep:800,shot:context,\
+                 ctxdrop:1,sleep:500,shot:reordered,\
+                 ctxadd:design,sleep:500,shot:add-design,\
+                 ctxupload:{root}/xtask/fixtures/verify-design.png,sleep:500,shot:uploaded,\
+                 ctxtitle:Mockup,ctxsave,sleep:800,shot:saved",
+    },
+    Scenario {
         name: "review-round-trip",
         about: "comment on a diff line, send it, wait for the scripted fix turn, approve",
         open_task: true,
@@ -212,7 +226,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
 
     // Each run starts from the seed: a scenario may approve the task.
     let sandbox = verify_sandbox::start(&binaries, true)?;
-    let result = drive(&sandbox, &app, &helper, scenario, options, &out);
+    let result = drive(root, &sandbox, &app, &helper, scenario, options, &out);
     sandbox.stop();
     let shots = result?;
     for shot in &shots {
@@ -304,6 +318,7 @@ fn grant_process() -> String {
 }
 
 fn drive(
+    root: &Path,
     sandbox: &Sandbox,
     app: &Path,
     helper: &Path,
@@ -316,7 +331,12 @@ fn drive(
     fs::create_dir_all(&markers)?;
     let log_path = sandbox.dir.join("app.log");
     let log = fs::File::create(&log_path).context("creating the app's log")?;
-    let script = options.script.as_deref().unwrap_or(scenario.script);
+    // `{root}` is this worktree, for a fixture file a scenario hands to the app.
+    let script = options
+        .script
+        .as_deref()
+        .unwrap_or(scenario.script)
+        .replace("{root}", &root.to_string_lossy());
     let Seeded { plan, task, .. } = &sandbox.seeded;
 
     let mut launch = Command::new(app);
@@ -325,7 +345,7 @@ fn drive(
         .env("OTD_SOCKET", &sandbox.socket)
         .env("OT_APP_CACHE_DIR", sandbox.dir.join("app-cache"))
         .env("OT_APP_SHOT_DIR", &markers)
-        .env("OT_APP_SCRIPT", script)
+        .env("OT_APP_SCRIPT", &script)
         .env_remove("OT_APP_WINDOW_SIZE")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
