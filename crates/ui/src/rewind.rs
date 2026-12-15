@@ -85,6 +85,7 @@ pub fn RewindMarker(turn: TurnView) -> Element {
         .iter()
         .map(|segment| match segment {
             ot_app_core::PromptSegment::Text { text } => text.clone(),
+            ot_app_core::PromptSegment::Link { url } => url.clone(),
             ot_app_core::PromptSegment::FileMention { label, .. } => label.clone(),
         })
         .collect();

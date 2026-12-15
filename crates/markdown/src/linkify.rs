@@ -106,6 +106,36 @@ pub(crate) fn split_urls(text: &str) -> Vec<Inline> {
     out
 }
 
+/// One run of text split by [`split_url_runs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlRun<'a> {
+    Text(&'a str),
+    Url(&'a str),
+}
+
+/// Splits `text` into text and bare `http(s)://` URL runs, with the boundaries [`split_urls`]
+/// uses (trailing punctuation and unbalanced closing brackets stay in the text). The runs
+/// concatenate back to `text`; empty text gives no runs.
+pub fn split_url_runs(text: &str) -> Vec<UrlRun<'_>> {
+    split_urls(text)
+        .iter()
+        .scan(0, |at, part| {
+            let len = match part {
+                Inline::Text { text } => text.len(),
+                Inline::Link { url, .. } => url.len(),
+                _ => 0,
+            };
+            let run = &text[*at..*at + len];
+            *at += len;
+            Some(match part {
+                Inline::Link { .. } => UrlRun::Url(run),
+                _ => UrlRun::Text(run),
+            })
+        })
+        .filter(|run| !matches!(run, UrlRun::Text("")))
+        .collect()
+}
+
 /// The length of a canonical UUID: 8-4-4-4-12 hex digits.
 const UUID_LEN: usize = 36;
 

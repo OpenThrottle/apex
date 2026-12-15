@@ -3447,6 +3447,9 @@ pub enum PromptSegment {
     Text {
         text: String,
     },
+    Link {
+        url: String,
+    },
     FileMention {
         path: String,
         label: String,

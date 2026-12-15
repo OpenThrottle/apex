@@ -64725,6 +64725,8 @@ public enum PromptSegment: Equatable, Hashable {
     
     case text(text: String
     )
+    case link(url: String
+    )
     case fileMention(path: String, label: String, icon: FileIconKind
     )
 
@@ -64751,7 +64753,10 @@ public struct FfiConverterTypePromptSegment: FfiConverterRustBuffer {
         case 1: return .text(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .fileMention(path: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), icon: try FfiConverterTypeFileIconKind.read(from: &buf)
+        case 2: return .link(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .fileMention(path: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), icon: try FfiConverterTypeFileIconKind.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -64767,8 +64772,13 @@ public struct FfiConverterTypePromptSegment: FfiConverterRustBuffer {
             FfiConverterString.write(text, into: &buf)
             
         
-        case let .fileMention(path,label,icon):
+        case let .link(url):
             writeInt(&buf, Int32(2))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .fileMention(path,label,icon):
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(path, into: &buf)
             FfiConverterString.write(label, into: &buf)
             FfiConverterTypeFileIconKind.write(icon, into: &buf)
