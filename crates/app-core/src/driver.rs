@@ -45,6 +45,7 @@ use crate::scheduled;
 use crate::search;
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 use crate::toasts::Platform;
+use crate::window_group::{WindowEvent, WindowSeat};
 use crate::window_tabs_file;
 
 /// The longest a new state waits before the UI sees it.
@@ -133,6 +134,15 @@ pub struct Options {
     /// Copies to the clipboard and opens links for `Effect::CopyText` and `Effect::OpenUrl`. With
     /// none the driver logs and drops them.
     pub platform: Option<Arc<dyn Platform>>,
+    /// Start on these tabs (and sidebar) instead of the saved ones: a window New Window opens,
+    /// or one the launcher restored (plan 01a2785b). Alone (no [`Options::window`]), a driver
+    /// given these never writes the tabs file. `None`: alone, the tabs file's; in a window group,
+    /// one tab on Plans.
+    pub start_window: Option<window_tabs_file::SavedWindow>,
+    /// This driver's window among the app's several (plan 01a2785b): the cache, notifications,
+    /// daemon news and the preference files are then settled with the other windows' drivers
+    /// (see [`crate::window_group`]). `None` for an app with one window.
+    pub window: Option<WindowSeat>,
 }
 
 // Not derived: an engine is not `Debug`.
@@ -145,6 +155,8 @@ impl std::fmt::Debug for Options {
             .field("dictation", &self.dictation.is_some())
             .field("notifier", &self.notifier.is_some())
             .field("platform", &self.platform.is_some())
+            .field("start_window", &self.start_window)
+            .field("window", &self.window)
             .finish()
     }
 }
@@ -158,6 +170,8 @@ impl Default for Options {
             dictation: None,
             notifier: None,
             platform: None,
+            start_window: None,
+            window: None,
         }
     }
 }
@@ -179,10 +193,19 @@ pub struct Controller {
     avatars: Arc<AvatarCache>,
     images: Arc<AttachmentImages>,
     terminals: Arc<TerminalBuffers>,
+    /// The active tab as of the last view pushed (see [`Controller::active_tab`]).
+    active_tab: Arc<Mutex<Option<window_tabs_file::SavedTab>>>,
     _alive: Arc<Alive>,
 }
 
 impl Controller {
+    /// The active tab as the tabs file keeps it, as of the last view pushed: what a new window
+    /// opened from this one starts on (New Window, plan 01a2785b). `None` before the first view.
+    #[must_use]
+    pub fn active_tab(&self) -> Option<window_tabs_file::SavedTab> {
+        lock(&self.active_tab).clone()
+    }
+
     /// Send a user intent to the app.
     pub fn intent(&self, intent: Intent) {
         self.send(Event::Intent(intent));
@@ -297,11 +320,13 @@ pub fn spawn_with<K: Connector>(
         options.cache_dir.as_ref().map(|dir| dir.join("avatars")),
     ));
     let images = Arc::new(AttachmentImages::default());
+    let active_tab = Arc::default();
     let controller = Controller {
         events: tx.clone(),
         avatars: Arc::clone(&avatars),
         images: Arc::clone(&images),
         terminals,
+        active_tab: Arc::clone(&active_tab),
         _alive: Arc::new(Alive(Arc::clone(&stop))),
     };
     tokio::spawn(run(
@@ -315,6 +340,7 @@ pub fn spawn_with<K: Connector>(
         open_run,
         avatars,
         images,
+        active_tab,
     ));
     controller
 }
@@ -464,6 +490,13 @@ impl<K: Connector> Shared<K> {
         } else {
             out.send(Event::DictationRecorded(record));
         }
+    }
+
+    /// The dictation engine's id for this window's `session`: the app's sessions count from 1
+    /// in every window, so another window's carry its key in the high bits.
+    fn engine_session(&self, session: u64) -> u64 {
+        let window = self.options.window.as_ref().map_or(0, WindowSeat::window);
+        (window << 32) | (session & u64::from(u32::MAX))
     }
 
     fn perform(self: &Arc<Self>, effect: Effect) {
@@ -628,7 +661,16 @@ impl<K: Connector> Shared<K> {
                 });
             }
             Effect::SaveCommanderPrefs { prefs } => {
-                if let Some(dir) = self.options.cache_dir.clone() {
+                if let Some(seat) = self.options.window.clone() {
+                    let merged = seat.share_commander_prefs(&prefs);
+                    if let Some(dir) = self.options.cache_dir.clone() {
+                        tokio::task::spawn_blocking(move || {
+                            seat.write_commander_prefs(merged, |prefs| {
+                                let _ = commander_prefs::save(&dir, prefs);
+                            });
+                        });
+                    }
+                } else if let Some(dir) = self.options.cache_dir.clone() {
                     // Saves come in bursts (one per plan opened): each write takes the newest
                     // recents, in order, so an older write never lands last.
                     *lock(&self.commander_prefs) = Some(prefs);
@@ -642,19 +684,24 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            // The engine is the app's, shared by its windows: each window's sessions get ids of
+            // their own there, and report back to the window that started them.
             Effect::StartDictation { session } => {
                 if let Some(engine) = &self.options.dictation {
-                    engine.start(session, DictationSink::new(session, self.out.0.clone()));
+                    engine.start(
+                        self.engine_session(session),
+                        DictationSink::new(session, self.out.0.clone()),
+                    );
                 }
             }
             Effect::StopDictation { session } => {
                 if let Some(engine) = &self.options.dictation {
-                    engine.stop(session);
+                    engine.stop(self.engine_session(session));
                 }
             }
             Effect::CancelDictation { session } => {
                 if let Some(engine) = &self.options.dictation {
-                    engine.cancel(session);
+                    engine.cancel(self.engine_session(session));
                 }
             }
             Effect::CheckDictationModel { request } => {
@@ -938,6 +985,12 @@ impl<K: Connector> Shared<K> {
                 body,
                 chat_id,
             } => {
+                // Every window's app sees the run settle: one posts it.
+                if let Some(seat) = &self.options.window
+                    && !seat.claim_notification(&run_id.to_string())
+                {
+                    return;
+                }
                 let notification = Notification {
                     id: run_id.to_string(),
                     title,
@@ -965,6 +1018,33 @@ impl<K: Connector> Shared<K> {
             }
             // Never reaches the driver: `App` takes toasts into its queue.
             Effect::Toast(_) => {}
+            // Only in a window group: the group shows it once, in the front window.
+            Effect::NewsToast(toast) => match &self.options.window {
+                Some(seat) => seat.news(toast),
+                None => self.out.send(Event::Window(WindowEvent::ShowToast(toast))),
+            },
+            Effect::OpenLink(link) => match &self.options.window {
+                Some(seat) => seat.open_link(link),
+                None => self.out.send(Event::Window(WindowEvent::Show(link))),
+            },
+            Effect::OpenWindow(tab) => match &self.options.window {
+                Some(seat) => seat.open_window(tab),
+                None => tracing::info!(target: "ot::platform", "no launcher to open a window"),
+            },
+            Effect::MoveTab { tab, to } => match &self.options.window {
+                Some(seat) => seat.move_tab(tab, to),
+                None => tracing::info!(target: "ot::platform", "no launcher to move a tab to"),
+            },
+            Effect::CloseWindow => {
+                if let Some(seat) = &self.options.window {
+                    seat.close_window();
+                }
+            }
+            Effect::ShowInWindow { window, target } => {
+                if let Some(seat) = &self.options.window {
+                    seat.show_in(window, target);
+                }
+            }
             Effect::CopyText { text } => match &self.options.platform {
                 Some(platform) => platform.copy_text(&text),
                 None => tracing::info!(target: "ot::platform", "no clipboard to copy to"),
@@ -999,7 +1079,17 @@ impl<K: Connector> Shared<K> {
                 }
             }
             Effect::SaveChatPrefs { prefs } => {
-                if let Some(dir) = self.options.cache_dir.clone() {
+                if let Some(seat) = self.options.window.clone() {
+                    // Merged with the other windows' changes, which take this one's in.
+                    let merged = seat.share_chat_prefs(&prefs);
+                    if let Some(dir) = self.options.cache_dir.clone() {
+                        tokio::task::spawn_blocking(move || {
+                            seat.write_chat_prefs(merged, |prefs| {
+                                let _ = chat_prefs::save(&dir, prefs);
+                            });
+                        });
+                    }
+                } else if let Some(dir) = self.options.cache_dir.clone() {
                     tokio::task::spawn_blocking(move || {
                         // Preferences that cannot be written only cost the next launch's defaults.
                         let _ = chat_prefs::save(&dir, &prefs);
@@ -1172,8 +1262,10 @@ async fn run<K: Connector>(
     open_run: Option<PlanId>,
     avatars: Arc<AvatarCache>,
     images: Arc<AttachmentImages>,
+    active_tab: Arc<Mutex<Option<window_tabs_file::SavedTab>>>,
 ) {
     let mut config = config;
+    config.window_group = options.window.is_some();
     config.dictation_available = options.dictation.is_some();
     config.notifications_available = true;
     config.notifications_log_only = options.notifier.is_none();
@@ -1187,9 +1279,30 @@ async fn run<K: Connector>(
         config.issues_prefs = issues_prefs::load(dir);
         config.notify_prefs = notifications::load(dir);
         config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
-        config.window_tabs = window_tabs_file::load(dir);
+        // In a window group the launcher read the file, and hands each window its own.
+        if options.window.is_none() {
+            config.window_tabs = window_tabs_file::load(dir);
+        }
     }
+    // Alone, the driver keeps its tabs in the file unless it started on others. In a window group
+    // the group writes every window's, through the primary's driver.
+    let keeps_tabs = options.start_window.is_none() && options.window.is_none();
+    if let Some(window) = options.start_window.clone() {
+        config.window_tabs = Some(window_tabs_file::SavedWindows {
+            version: window_tabs_file::VERSION,
+            windows: vec![window],
+            last_used: 0,
+        });
+    }
+    // In a window group until the driver stops.
+    let joined = options
+        .window
+        .as_ref()
+        .map(|seat| seat.join(tx.clone(), &config.chat_prefs, &config.commander_prefs));
     let mut app = App::new(config, cached, now_ms());
+    if let Some(seat) = &options.window {
+        seat.publish_tabs(app.saved_window());
+    }
     // The avatar images the cache directory already holds: badges show them at once, stale.
     app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
     let (terminal_input, typed) = mpsc::unbounded_channel();
@@ -1230,6 +1343,7 @@ async fn run<K: Connector>(
     }
     // What the cache held shows at once, stale, while the connection is made.
     sink.render(app.view());
+    *lock(&active_tab) = Some(app.active_saved_tab());
     shared.reconnect();
 
     let mut frame = tokio::time::interval(FRAME);
@@ -1266,6 +1380,12 @@ async fn run<K: Connector>(
                 if let Some((hop, _)) = timed {
                     tracing::debug!(target: "ot_timing", hop, "driver event taken");
                 }
+                if let Some(seat) = &shared.options.window {
+                    seat.taking(&event);
+                }
+                if matches!(event, Event::Window(WindowEvent::SaveWindows)) {
+                    tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
+                }
                 for effect in app.update(event) {
                     if effect == Effect::Persist {
                         persist_pending = true;
@@ -1273,11 +1393,17 @@ async fn run<K: Connector>(
                         shared.perform(effect);
                     }
                 }
-                if let Some(tabs) = app.take_tabs_to_save()
-                    && cache_dir.is_some()
-                {
-                    *lock(&tabs_pending) = Some(tabs);
-                    tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
+                if let Some(tabs) = app.take_tabs_to_save() {
+                    // The other windows look here for the tab that shows a thread.
+                    if let Some(seat) = &shared.options.window
+                        && let Some(window) = tabs.windows.first()
+                    {
+                        seat.publish_tabs(window.clone());
+                    }
+                    if keeps_tabs && cache_dir.is_some() {
+                        *lock(&tabs_pending) = Some(tabs);
+                        tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
+                    }
                 }
                 if let Some((_, hop)) = timed {
                     tracing::debug!(target: "ot_timing", hop, "driver event applied");
@@ -1325,6 +1451,7 @@ async fn run<K: Connector>(
                         sink.render(view.clone());
                         last_pushed = Some(view);
                         echo_due = None;
+                        *lock(&active_tab) = Some(app.active_saved_tab());
                     } else if echoed {
                         echo_due = Some(tokio::time::Instant::now() + ECHO_QUIET);
                     }
@@ -1343,12 +1470,19 @@ async fn run<K: Connector>(
             }
             () = tokio::time::sleep_until(tabs_due.unwrap_or(rendered)), if tabs_due.is_some() => {
                 tabs_due = None;
-                if let Some(dir) = cache_dir.clone() {
+                if let Some(seat) = shared.options.window.clone() {
+                    tokio::task::spawn_blocking(move || seat.save_windows());
+                } else if let Some(dir) = cache_dir.clone() {
                     let (pending, write) = (Arc::clone(&tabs_pending), Arc::clone(&tabs_write));
                     tokio::task::spawn_blocking(move || save_tabs(&dir, &pending, &write));
                 }
             }
             _ = persist.tick(), if persist_pending => {
+                // Only the primary window writes the cache; another keeps its change pending, and
+                // writes it at its next tick once it is the primary.
+                if !is_primary(&shared.options) {
+                    continue;
+                }
                 persist_pending = false;
                 if let Some(dir) = cache_dir.clone() {
                     let data = app.snapshot(now_ms());
@@ -1365,9 +1499,18 @@ async fn run<K: Connector>(
         // Quitting inside the wait still keeps the tabs as they were left.
         save_tabs(dir, &tabs_pending, &tabs_write);
     }
-    if persist_pending && let Some(dir) = cache_dir {
+    if persist_pending
+        && is_primary(&shared.options)
+        && let Some(dir) = cache_dir
+    {
         let _ = cache::save(&dir, &app.snapshot(now_ms()));
     }
+    drop(joined);
+}
+
+/// Whether this driver writes the shared files: alone, or the primary window of a group.
+fn is_primary(options: &Options) -> bool {
+    options.window.as_ref().is_none_or(WindowSeat::is_primary)
 }
 
 /// Write the newest tabs waiting in `pending`, if any. Each write takes the newest under `write`,

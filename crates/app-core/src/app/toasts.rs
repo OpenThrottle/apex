@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use ot_toast::{ToastActionId, ToastDuration, ToastId, ToastQueue};
 
-use super::{App, Route};
+use super::{App, Intent, Route, WindowTabInput};
 use crate::common::Clock;
 use crate::effect::Effect;
 use crate::toasts::{
     COPIED_FOR, COPIED_KEY, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastView,
 };
+use crate::window_group::{WindowEvent, tab_target};
 use ot_client::domain::ChatId;
 
 /// The queue and the clock it runs on.
@@ -110,12 +111,21 @@ impl App {
     /// now wants into `Effect::ToastTimer`s. Runs after every event, so a mutation made anywhere
     /// (an intent, an expiry, a screen's effect) is scheduled.
     pub(super) fn resolve_toasts(&mut self, effects: &mut Vec<Effect>) {
-        if effects.iter().any(|e| matches!(e, Effect::Toast(_))) {
+        let ours = |e: &Effect| {
+            matches!(e, Effect::Toast(_))
+                || (!self.window_group && matches!(e, Effect::NewsToast(_)))
+        };
+        if effects.iter().any(ours) {
             let now = self.toasts.now();
             let mut kept = Vec::with_capacity(effects.len());
             for effect in effects.drain(..) {
                 match effect {
                     Effect::Toast(toast) => {
+                        self.toasts.queue.push(toast.into_spec(), now);
+                    }
+                    // Alone, news is a toast like any other; in a window group the driver hands
+                    // it to the group, which shows it once, in the front window.
+                    Effect::NewsToast(toast) if !self.window_group => {
                         self.toasts.queue.push(toast.into_spec(), now);
                     }
                     other => kept.push(other),
@@ -179,6 +189,10 @@ impl App {
                     .with_body("Only web and mail links open from a notification.")
                     .with_key("link-refused"),
             )],
+            // In a window group the link goes to the window and tab that already show it.
+            ToastAction::Navigate(link) if self.window_group && tab_target(&link).is_some() => {
+                vec![Effect::OpenLink(link)]
+            }
             ToastAction::Navigate(link) => self.intent(link.intent()),
             ToastAction::Retry { intent, target } => {
                 if self.retry_target_open(&target) {
@@ -198,6 +212,50 @@ impl App {
             self.toasts.queue.dismiss(id);
         }
         effects
+    }
+
+    /// What the other windows of the group send (plan 01a2785b).
+    pub(super) fn window_event(&mut self, event: WindowEvent) -> Vec<Effect> {
+        match event {
+            WindowEvent::ShowToast(toast) => vec![Effect::Toast(toast)],
+            WindowEvent::ChatPrefs(prefs) => {
+                self.composer.adopt_prefs(&prefs);
+                Vec::new()
+            }
+            WindowEvent::CommanderPrefs(prefs) => {
+                self.commander.adopt_prefs(prefs);
+                Vec::new()
+            }
+            WindowEvent::Show(link) => self.show_link(link),
+            WindowEvent::OtherWindows(others) => {
+                self.other_windows = others;
+                Vec::new()
+            }
+            // The driver's business: it writes the windows file.
+            WindowEvent::SaveWindows => Vec::new(),
+            WindowEvent::TakeTab { tab, to } => self.take_window_tab(&tab, to),
+            WindowEvent::MoveTabOut { id, to } => self.move_tab_out(id.as_deref(), to),
+            WindowEvent::ShowTarget(target) => match self.go_to_shown(&target) {
+                Some(effects) => effects,
+                // Closed since: open it again, in front.
+                None => self.intent(Intent::WindowTab {
+                    input: WindowTabInput::Open {
+                        target,
+                        background: false,
+                    },
+                }),
+            },
+        }
+    }
+
+    /// Go to what `link` opens: the tab already on it, else open it in the active tab.
+    fn show_link(&mut self, link: ToastLink) -> Vec<Effect> {
+        if let Some(target) = tab_target(&link)
+            && let Some(effects) = self.go_to_shown(&target)
+        {
+            return effects;
+        }
+        self.intent(link.intent())
     }
 
     /// Whether the screen a Retry belongs to is the one on top.

@@ -187,6 +187,7 @@ pub mod thread_repositories;
 pub mod toasts;
 pub mod tooltip;
 pub mod usage;
+pub mod window_group;
 pub mod window_tabs_file;
 pub mod window_title;
 pub mod worktree_settings;

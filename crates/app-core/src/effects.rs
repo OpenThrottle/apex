@@ -2933,6 +2933,12 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SaveIssuesPrefs { .. }
         | Effect::SaveNotifyPrefs { .. }
         | Effect::Notify { .. }
+        | Effect::NewsToast(_)
+        | Effect::OpenLink(_)
+        | Effect::OpenWindow(_)
+        | Effect::MoveTab { .. }
+        | Effect::CloseWindow
+        | Effect::ShowInWindow { .. }
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
         | Effect::ChatFilterDebounce { .. }

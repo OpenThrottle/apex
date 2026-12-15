@@ -342,6 +342,16 @@ pub(crate) fn tab_key_hint(key: &str) -> String {
     }
 }
 
+/// The keys that open something in a new window with `key`: ⇧⌘ on macOS, Ctrl+Shift+ elsewhere
+/// (plan 01a2785b).
+pub(crate) fn window_key_hint(key: &str) -> String {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        format!("\u{21e7}\u{2318}{key}")
+    } else {
+        format!("Ctrl+Shift+{key}")
+    }
+}
+
 /// Whether a terminal widget has the keyboard, so Cmd+W closes its tab rather than the window.
 pub async fn terminal_has_focus() -> bool {
     let mut ask = document::eval(
@@ -382,11 +392,15 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
         let list = serde_json::to_string(&chords).unwrap_or_else(|_| "[]".to_owned());
         document::eval(&format!("window.__otActionChords = new Set({list});"));
     }));
-    use_future(|| async move {
+    let window = crate::app_windows::use_this_window();
+    use_future(move || async move {
         let reserved = serde_json::to_string(ot_app_core::domain::RESERVED_SHORTCUTS)
             .unwrap_or_else(|_| "[]".to_owned());
         let mut listener = document::eval(&KEY_LISTENER.replace("__RESERVED__", &reserved));
         while let Ok(key) = listener.recv::<String>().await {
+            // The key reached this window's page: it is the one in front, so the shortcut acts
+            // on this window's app.
+            crate::app_windows::set_front_window(window);
             match key.as_str() {
                 "sidebar" => toggle_sidebar(),
                 "details" => toggle_session_details(),

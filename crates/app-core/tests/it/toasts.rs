@@ -16,9 +16,10 @@ use ot_app_core::domain::{
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::run_screen;
+use ot_app_core::window_group::WindowEvent;
 use ot_app_core::{
     App, AppConfig, AppView, Clock, Effect, Event, Intent, Platform, RetryTarget, ScreenView,
-    Toast, ToastAction, ToastLink, ToastTone,
+    TabTarget, Toast, ToastAction, ToastLink, ToastTone, WindowTabInput,
 };
 
 /// An app whose clock the test moves.
@@ -1092,4 +1093,114 @@ async fn the_memory_daemon_marks_only_a_failed_run_recovered() -> anyhow::Result
     assert!(!again.changed);
     assert_eq!(again.run.pr_number, Some(42));
     Ok(())
+}
+
+// ----- several windows (plan 01a2785b) -----
+
+impl Harness {
+    /// One window of several: its daemon news and toast links go to the window group.
+    fn grouped() -> Self {
+        let mut h = Self::new();
+        h.app = App::new(
+            AppConfig {
+                clock: Clock::from_fn({
+                    let ms = Arc::clone(&h.ms);
+                    move || ms.load(Ordering::SeqCst)
+                }),
+                window_group: true,
+                ..AppConfig::default()
+            },
+            None,
+            1_000_000,
+        );
+        h
+    }
+}
+
+#[test]
+fn in_a_window_group_a_settled_run_is_news_for_the_group_not_a_toast_here() {
+    let mut h = Harness::grouped();
+    h.online();
+    let plan_id = PlanId::new_v7();
+    let open = plan_run(plan_id, RunStatus::InProgress, None);
+    h.runs_loaded(plan_id, vec![open.clone()]);
+    let mut done = open;
+    done.status = RunStatus::Completed;
+    let effects = h.polled(done);
+    let news: Vec<&Toast> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::NewsToast(toast) => Some(toast),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(news.len(), 1, "{effects:?}");
+    assert!(
+        h.view().toasts.is_empty(),
+        "the group shows it, in the front window"
+    );
+
+    // The group hands it to the front window, which shows it.
+    h.app
+        .update(Event::Window(WindowEvent::ShowToast(news[0].clone())));
+    let toasts = h.view().toasts;
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].title, "Plan run completed");
+
+    // Its link goes through the group too, to the window that shows the run.
+    let open_run = toasts[0]
+        .actions
+        .iter()
+        .find(|a| a.label == "Open run")
+        .expect("Open run");
+    let effects = h.send(Intent::ToastAction {
+        toast_id: toasts[0].id,
+        action_id: open_run.id,
+    });
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::OpenLink(ToastLink::Run { plan_id: id, .. }) if *id == plan_id
+        )),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_toast_for_an_action_in_a_window_stays_in_it() {
+    let mut h = Harness::grouped();
+    h.raise(Toast::error("Could not save", "disk full"));
+    assert_eq!(h.view().toasts.len(), 1);
+}
+
+#[test]
+fn going_to_a_thread_open_in_a_background_tab_selects_that_tab() {
+    let mut h = Harness::grouped();
+    h.online();
+    let chat_id = ChatId::new_v7();
+    h.send(Intent::WindowTab {
+        input: WindowTabInput::Open {
+            target: TabTarget::Thread {
+                chat_id: Some(chat_id.to_string()),
+            },
+            background: true,
+        },
+    });
+    let tabs = h.view().open_tabs.tabs;
+    assert_eq!(tabs.len(), 2);
+    assert!(tabs[0].active, "the thread opened behind");
+
+    h.app
+        .update(Event::Window(WindowEvent::Show(ToastLink::Chat(chat_id))));
+    let tabs = h.view().open_tabs.tabs;
+    assert_eq!(tabs.len(), 2, "no new tab");
+    assert!(tabs[1].active, "the thread's tab is selected");
+
+    // A plan open nowhere opens in the active tab.
+    let plan_id = PlanId::new_v7();
+    h.app
+        .update(Event::Window(WindowEvent::Show(ToastLink::Plan(plan_id))));
+    let view = h.view();
+    assert_eq!(view.open_tabs.tabs.len(), 2);
+    assert!(matches!(view.screen, ScreenView::PlanDetail { .. }));
 }

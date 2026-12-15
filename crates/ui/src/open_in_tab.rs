@@ -8,13 +8,15 @@
 //!
 //! - ⌘-click (Ctrl-click off macOS) and middle-click open it in a tab behind the current one, and
 //!   the element's own click never runs.
-//! - Right-click opens the shared row menu ([`RowMenuHost`]) at the pointer: Open and Open in New
-//!   Tab. A row that draws its own menu says `data-tab-menu="own"` and puts [`OpenItems`] at the
-//!   top of it.
+//! - ⇧⌘-click (Ctrl+Shift-click off macOS) opens it in a new window, in an app with several
+//!   (a launcher's [`crate::AppWindow`]); this window stays as it was.
+//! - Right-click opens the shared row menu ([`RowMenuHost`]) at the pointer: Open, Open in New
+//!   Tab and, with several windows, Open in New Window. A row that draws its own menu says
+//!   `data-tab-menu="own"` and puts [`OpenItems`] at the top of it.
 //! - The context-menu key, or ⇧F10, on a focused element inside such a row opens the same menu,
 //!   under the focused element.
 //!
-//! [`ContextMenu`] is the menu itself, kept small so the windows plan can add Open in New Window.
+//! [`ContextMenu`] is the menu itself.
 
 use dioxus::prelude::*;
 use ot_app_core::issues::IssuesInput;
@@ -25,22 +27,23 @@ use ot_app_core::{Intent, Tab, TabTarget, WindowTabInput};
 use crate::common::send;
 
 /// The window's listener for the gestures above. It sends `[kind, target, x, y]`: `tab` to open
-/// `target` in a background tab, `menu` to open the row menu at (`x`, `y`).
+/// `target` in a background tab, `window` to open it in a new window, `menu` to open the row menu
+/// at (`x`, `y`).
 const TAB_LISTENER: &str = r#"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 // A menu drawn inside a row is not the row.
 const row = (el) => (el && el.closest && !el.closest('.menu, .menu-backdrop')
   ? el.closest('[data-tab]:not([data-tab=""])') : null);
 const newTab = (event) => mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
-const open = (event, el) => {
+const open = (event, el, kind = 'tab') => {
   event.preventDefault();
   event.stopImmediatePropagation();
-  dioxus.send(['tab', el.dataset.tab, 0, 0]);
+  dioxus.send([kind, el.dataset.tab, 0, 0]);
 };
 window.addEventListener('click', (event) => {
-  if (event.button !== 0 || !newTab(event) || event.shiftKey || event.altKey) return;
+  if (event.button !== 0 || !newTab(event) || event.altKey) return;
   const el = row(event.target);
-  if (el) open(event, el);
+  if (el) open(event, el, event.shiftKey ? 'window' : 'tab');
 }, true);
 // The middle button: no autoscroll on press, and the click opens a tab.
 window.addEventListener('mousedown', (event) => {
@@ -257,6 +260,11 @@ fn open_in_new_tab(target: TabTarget) {
     });
 }
 
+/// Opens `target` in a new window (alone, a background tab).
+fn open_in_new_window(target: TabTarget) {
+    send(Intent::OpenInNewWindow { target });
+}
+
 /// The shared row menu, open at a point.
 #[derive(Clone, PartialEq)]
 struct OpenMenu {
@@ -278,6 +286,7 @@ pub(crate) fn RowMenuHost() -> Element {
             };
             match kind.as_str() {
                 "tab" => open_in_new_tab(target),
+                "window" => open_in_new_window(target),
                 "menu" => menu.set(Some(OpenMenu { target, x, y })),
                 _ => {}
             }
@@ -370,11 +379,15 @@ pub(crate) fn ContextMenu(
     }
 }
 
-/// The menu's Open and Open in New Tab items for `target`. `on_done` closes the menu.
+/// The menu's Open, Open in New Tab and, in an app with several windows, Open in New Window items
+/// for `target`. `on_done` closes the menu.
 #[component]
 pub(crate) fn OpenItems(target: TabTarget, on_done: EventHandler<()>) -> Element {
     let here = open_here(&target);
     let new_tab = crate::shortcuts::tab_key_hint("Click");
+    let new_window = crate::shortcuts::window_key_hint("Click");
+    let windows = try_use_context::<crate::AppWindow>().is_some();
+    let window_target = target.clone();
     rsx! {
         button {
             role: "menuitem",
@@ -395,6 +408,17 @@ pub(crate) fn OpenItems(target: TabTarget, on_done: EventHandler<()>) -> Element
             },
             span { class: "menu-label", "Open in New Tab" }
             span { class: "menu-shortcut", "{new_tab}" }
+        }
+        if windows {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    open_in_new_window(window_target.clone());
+                },
+                span { class: "menu-label", "Open in New Window" }
+                span { class: "menu-shortcut", "{new_window}" }
+            }
         }
     }
 }

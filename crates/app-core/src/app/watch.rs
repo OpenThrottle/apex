@@ -217,7 +217,7 @@ impl App {
             .filter(|pr| now.get(&pr.url) == Some(&true) && before.get(&pr.url) == Some(&false))
             .map(|pr| {
                 let link = (!on_screen).then_some(ToastLink::Chat(chat.id));
-                Effect::Toast(merged_toast(
+                Effect::NewsToast(merged_toast(
                     &pr.url,
                     format!("pr-merged-{}", chat.id),
                     link,
@@ -251,7 +251,7 @@ impl App {
                 true,
             )
             .with_link("Open chat", ToastLink::Chat(chat.id));
-        vec![Effect::Toast(toast)]
+        vec![Effect::NewsToast(toast)]
     }
 
     /// Runs as the daemon reports them: track the open ones, and toast one that was open and has
@@ -296,7 +296,7 @@ impl App {
             plan_id: run.plan_id,
             run_id: Some(run.id),
         });
-        vec![Effect::Toast(merged_toast(
+        vec![Effect::NewsToast(merged_toast(
             url,
             format!("pr-merged-{}", run.id),
             link,
@@ -384,7 +384,7 @@ impl App {
                 return Vec::new();
             }
         };
-        vec![Effect::Toast(
+        vec![Effect::NewsToast(
             toast.with_key(key).with_link("Open run", link),
         )]
     }

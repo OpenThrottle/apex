@@ -8,16 +8,103 @@
 //! which lists every tab with a filter, the ones that need the user first. The page measures how
 //! many tabs fit ([`FIT_LISTENER`]); the active tab is always among those drawn.
 //!
+//! With several windows (plan 01a2785b) a tab dragged out of the window and dropped where no
+//! window's strip takes it opens in a new window at the drop point ([`DRAG_OUT_LISTENER`]); one
+//! dropped on another window's strip moves there, at the drop position. Either way it keeps its
+//! back and forward, and a window whose last tab leaves closes. A tab's right-click menu has Move
+//! Tab to New Window, as the Window menu does.
+//!
 //! The keys (⌘T, ⌘W, ⌘1…⌘9, ⌃Tab, ⇧⌘T) live in [`crate::shortcuts`]. A narrow window draws no
 //! strip (`app.css`): the page header shows [`NarrowTabsButton`] instead (board 06).
 
+use std::sync::Mutex;
+
 use dioxus::prelude::*;
+use ot_app_core::Event;
+use ot_app_core::window_group::{TabDestination, WindowEvent};
 use ot_app_core::{
     Intent, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, Tab, WindowTabInput,
 };
 
+use crate::app_windows::{AppWindow, send_to_window, use_this_window};
 use crate::common::send;
+use crate::open_in_tab::ContextMenu;
 use crate::shell::tab_icon;
+
+/// The tab being dragged, in whichever window: the windows share the process, so a strip in
+/// another window can take it.
+static TAB_DRAG: Mutex<Option<TabDrag>> = Mutex::new(None);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TabDrag {
+    window: AppWindow,
+    id: String,
+}
+
+fn tab_drag() -> Option<TabDrag> {
+    TAB_DRAG.lock().ok()?.clone()
+}
+
+fn set_tab_drag(drag: Option<TabDrag>) {
+    if let Ok(mut slot) = TAB_DRAG.lock() {
+        *slot = drag;
+    }
+}
+
+/// Take the drag (a strip took the tab), when it is still on.
+fn take_tab_drag() -> Option<TabDrag> {
+    TAB_DRAG.lock().ok()?.take()
+}
+
+/// Tells Rust where a tab dragged from this window ended up: `[id, x, y]`, the point on the
+/// desktop in points, when it was dropped outside the window where nothing took it. It also
+/// marks the drag as a move with data of its own, so the other windows' webviews take it in.
+const DRAG_OUT_LISTENER: &str = r"
+const tabOf = (el) => (el && el.closest) ? el.closest('.wtab[id^=wtab-]') : null;
+document.addEventListener('dragstart', (event) => {
+  const tab = tabOf(event.target);
+  if (!tab || !event.dataTransfer) return;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('application/x-openthrottle-tab', tab.id.slice(5));
+}, true);
+document.addEventListener('dragend', (event) => {
+  const tab = tabOf(event.target);
+  if (!tab) return;
+  const taken = event.dataTransfer && event.dataTransfer.dropEffect !== 'none';
+  const outside = event.clientX < 0 || event.clientY < 0
+    || event.clientX > window.innerWidth || event.clientY > window.innerHeight;
+  if (taken || !outside) return;
+  dioxus.send([tab.id.slice(5), Math.round(event.screenX), Math.round(event.screenY)]);
+}, true);
+await new Promise(() => {});
+";
+
+/// How far left of and above the drop point a window made from a dragged tab goes, in points, so
+/// its strip's first tab sits under the pointer.
+const DROP_OFFSET: (i32, i32) = (120, 18);
+
+/// Move `window`'s tab `id` to a new window: at `at` (a drop point), else cascaded.
+fn move_to_new_window(window: AppWindow, id: String, at: Option<(i32, i32)>) {
+    let to = TabDestination::NewWindow { at };
+    let id = Some(id);
+    send_to_window(window, Event::Window(WindowEvent::MoveTabOut { id, to }));
+}
+
+/// A tab dragged from `drag`'s window was dropped on this one's strip at `to`: reorder it, or
+/// move it here from another window.
+fn drop_tab(this: AppWindow, drag: TabDrag, to: usize) {
+    let to = u32::try_from(to).unwrap_or(u32::MAX);
+    if drag.window == this {
+        window_tab(WindowTabInput::Move { id: drag.id, to });
+    } else {
+        let to = TabDestination::Window { window: this.0, to };
+        let id = Some(drag.id);
+        send_to_window(
+            drag.window,
+            Event::Window(WindowEvent::MoveTabOut { id, to }),
+        );
+    }
+}
 
 /// A plan (or one of its tasks or runs): a page with a folded corner.
 const ICON_PLAN: &str = "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4";
@@ -134,7 +221,24 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
     });
     let mut drag = use_signal(|| None::<String>);
     let mut over = use_signal(|| None::<usize>);
+    let mut menu = use_signal(|| None::<(String, f64, f64)>);
+    let this = use_this_window();
+    let windows = try_use_context::<AppWindow>().is_some();
+    use_future(move || async move {
+        if !windows {
+            return;
+        }
+        let mut listener = document::eval(DRAG_OUT_LISTENER);
+        while let Ok((id, x, y)) = listener.recv::<(String, i32, i32)>().await {
+            // Dropped where no strip took it: a strip in another window would have.
+            if take_tab_drag().is_some_and(|d| d.window == this && d.id == id) {
+                let at = (x - DROP_OFFSET.0, y - DROP_OFFSET.1);
+                move_to_new_window(this, id, Some(at));
+            }
+        }
+    });
     let tabs = view.tabs;
+    let count = tabs.len();
     let drawn = shown(&tabs, fit());
     let hidden: Vec<&OpenTabView> = tabs
         .iter()
@@ -146,8 +250,24 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
     let overflowing = !hidden.is_empty();
     let lone = tabs.len() <= 1;
     let ids: Vec<String> = drawn.iter().map(|at| tabs[*at].id.clone()).collect();
+    let menu_open = menu();
     rsx! {
-        div { class: "wtabs",
+        div {
+            class: "wtabs",
+            // Past the last tab: the end of the strip.
+            ondragover: move |event| {
+                if drag.read().is_some() || tab_drag().is_some() {
+                    event.prevent_default();
+                }
+            },
+            ondrop: move |event| {
+                event.prevent_default();
+                drag.set(None);
+                over.set(None);
+                if let Some(dragged) = take_tab_drag() {
+                    drop_tab(this, dragged, count);
+                }
+            },
             div {
                 class: "wtab-list",
                 role: "tablist",
@@ -230,29 +350,52 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                                         }
                                     }
                                 },
+                                oncontextmenu: {
+                                    let id = id.clone();
+                                    move |event: MouseEvent| {
+                                        event.prevent_default();
+                                        let at = event.client_coordinates();
+                                        menu.set(Some((id.clone(), at.x, at.y)));
+                                    }
+                                },
                                 ondragstart: {
                                     let id = id.clone();
-                                    move |_| drag.set(Some(id.clone()))
+                                    move |_| {
+                                        drag.set(Some(id.clone()));
+                                        set_tab_drag(Some(TabDrag { window: this, id: id.clone() }));
+                                    }
                                 },
                                 ondragend: move |_| {
                                     drag.set(None);
                                     over.set(None);
+                                    // The drag-out listener takes it first when it left the window.
+                                    spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                                        if tab_drag().is_some_and(|d| d.window == this) {
+                                            set_tab_drag(None);
+                                        }
+                                    });
                                 },
                                 ondragover: move |event| {
-                                    if drag.read().is_some() {
+                                    if drag.read().is_some() || tab_drag().is_some() {
                                         event.prevent_default();
+                                        event.stop_propagation();
                                         if *over.peek() != Some(at) {
                                             over.set(Some(at));
                                         }
                                     }
                                 },
+                                ondragleave: move |_| {
+                                    if *over.peek() == Some(at) {
+                                        over.set(None);
+                                    }
+                                },
                                 ondrop: move |event| {
                                     event.prevent_default();
-                                    if let Some(id) = drag.take() {
-                                        window_tab(WindowTabInput::Move {
-                                            id,
-                                            to: u32::try_from(at).unwrap_or(u32::MAX),
-                                        });
+                                    event.stop_propagation();
+                                    drag.set(None);
+                                    if let Some(dragged) = take_tab_drag() {
+                                        drop_tab(this, dragged, at);
                                     }
                                     over.set(None);
                                 },
@@ -298,12 +441,55 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                     needs_you: hidden_needs_you,
                 }
             }
+            if let Some((id, x, y)) = menu_open {
+                ContextMenu {
+                    key: "{x},{y}",
+                    x,
+                    y,
+                    on_close: move |()| menu.set(None),
+                    TabMenuItems {
+                        id,
+                        windows,
+                        closable: !lone,
+                        on_done: move |()| menu.set(None),
+                    }
+                }
+            }
             // What the page measures to know how many tabs fit (`FIT_LISTENER`).
             div { class: "wtab-probes", aria_hidden: "true",
                 div { class: "wtab-probe-min" }
                 div { class: "wtab-new wtab-probe-new" }
                 div { class: "wtab-more wtab-probe-more", "99" }
             }
+        }
+    }
+}
+
+/// A tab's right-click menu: Move Tab to New Window (with several windows) and Close Tab.
+#[component]
+fn TabMenuItems(id: String, windows: bool, closable: bool, on_done: EventHandler<()>) -> Element {
+    let close_id = id.clone();
+    let this = use_this_window();
+    rsx! {
+        if windows {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    move_to_new_window(this, id.clone(), None);
+                },
+                span { class: "menu-label", "Move Tab to New Window" }
+            }
+        }
+        button {
+            role: "menuitem",
+            disabled: !closable,
+            onclick: move |_| {
+                on_done.call(());
+                close(&close_id);
+            },
+            span { class: "menu-label", "Close Tab" }
+            span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"W\")}" }
         }
     }
 }

@@ -7,12 +7,12 @@ use std::str::FromStr;
 use ot_client::domain::ChatId;
 
 use super::window_tabs::{WindowTab, WindowTabs};
-use super::{App, Route};
+use super::{App, History, HistoryEntry, Route};
 use crate::effect::Effect;
 use crate::loops::StackKey;
 use crate::settings::SettingsPage;
 use crate::window_tabs_file::{
-    SavedRoute, SavedTab, SavedThread, SavedWindow, SavedWindows, VERSION,
+    SavedHistory, SavedRoute, SavedStep, SavedTab, SavedThread, SavedWindow, SavedWindows, VERSION,
 };
 
 /// `route` as saved; `None` for a screen that is never gone back to (the editors).
@@ -163,12 +163,54 @@ fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
         } else {
             Vec::new()
         },
+        history: None,
     }
 }
 
-fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
+/// History steps as moved between windows. An editor's stack is never in the history.
+fn save_steps(list: &[HistoryEntry]) -> Vec<SavedStep> {
+    list.iter()
+        .map(|entry| SavedStep {
+            stack: save_stack(&entry.stack),
+            scroll: entry.scroll,
+        })
+        .collect()
+}
+
+/// Steps moved in from another window, each up to the first route that no longer parses.
+fn load_steps(saved: &[SavedStep]) -> Vec<HistoryEntry> {
+    saved
+        .iter()
+        .map(|step| HistoryEntry {
+            stack: load_stack(&step.stack),
+            scroll: step.scroll,
+        })
+        .collect()
+}
+
+/// `tab` as it moves to another window: as saved, with its back and forward.
+pub(super) fn moving_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
+    SavedTab {
+        history: Some(SavedHistory {
+            back: save_steps(&tab.history.back),
+            forward: save_steps(&tab.history.forward),
+        }),
+        ..save_tab(tab, thread)
+    }
+}
+
+/// A tab from `saved`: brought back at launch, opened on in a new window, or moved in from
+/// another window with its history.
+pub(super) fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
     let mut tab = WindowTab::on(id, load_stack(&saved.stack));
     tab.restored = true;
+    if let Some(history) = &saved.history {
+        tab.history = History {
+            back: load_steps(&history.back),
+            forward: load_steps(&history.forward),
+            ..History::default()
+        };
+    }
     if on_threads(&tab.stack) {
         tab.thread = saved
             .thread
@@ -193,8 +235,37 @@ impl App {
         tabs.insert(active, save_tab(&self.tab, self.thread_on_show()));
         SavedWindows {
             version: VERSION,
-            windows: vec![SavedWindow { tabs, active }],
+            windows: vec![SavedWindow {
+                tabs,
+                active,
+                sidebar_hidden: self.sidebar_hidden,
+                ..SavedWindow::default()
+            }],
+            last_used: 0,
         }
+    }
+
+    /// The window's tabs as the file keeps them, for the other windows of a group to find the
+    /// tab that shows a thread (plan 01a2785b).
+    pub fn saved_window(&self) -> SavedWindow {
+        self.saved_tabs()
+            .windows
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
+
+    /// The active tab as the file keeps it: what a new window opened from this one starts on.
+    pub fn active_saved_tab(&self) -> SavedTab {
+        save_tab(&self.tab, self.thread_on_show())
+    }
+
+    /// `target` as one saved tab, with the stack it would get in a new tab: what a new window
+    /// opened on it starts with (Open in New Window), and what another window's tabs are
+    /// compared with.
+    pub(super) fn saved_tab_of(&self, target: &super::TabTarget) -> Option<SavedTab> {
+        let place = self.place_of(target)?;
+        Some(save_tab(&WindowTab::on(0, place.stack), place.thread))
     }
 
     /// The tabs changed since they were last handed out to be saved: keep the change for
@@ -213,12 +284,14 @@ impl App {
         self.tabs_to_save.take()
     }
 
-    /// Bring back the first window's tabs from the last launch, before anything is loaded: the
-    /// active tab's screen is built from the cache, and loads once the daemon answers.
+    /// Bring back a window's tabs and sidebar from the last launch (the one used last, when the
+    /// file holds several), before anything is loaded: the active tab's screen is built from the
+    /// cache, and loads once the daemon answers.
     pub(super) fn restore_tabs(&mut self, saved: SavedWindows) {
-        let Some(window) = saved.windows.into_iter().next() else {
+        let Some(window) = saved.last_used().cloned() else {
             return;
         };
+        self.sidebar_hidden = window.sidebar_hidden;
         let mut tabs: Vec<WindowTab> = (1..)
             .zip(&window.tabs)
             .map(|(id, saved)| load_tab(id, saved))
@@ -343,7 +416,9 @@ mod tests {
                     ..SavedTab::default()
                 }],
                 active: 0,
+                ..SavedWindow::default()
             }],
+            last_used: 0,
         }
     }
 
@@ -492,8 +567,23 @@ mod tests {
         let empty = SavedWindows {
             version: VERSION,
             windows: Vec::new(),
+            last_used: 0,
         };
         let app = launch(Some(empty));
         assert_eq!(stacks(&app), (vec![vec![Route::Plans]], 0));
+    }
+
+    #[test]
+    fn the_sidebar_is_saved_with_the_tabs_and_comes_back_hidden() {
+        let mut app = launch(None);
+        intent(&mut app, Intent::ToggleSidebar);
+        let saved = app
+            .take_tabs_to_save()
+            .expect("hiding the sidebar is a change to save");
+        assert!(saved.windows[0].sidebar_hidden);
+        let again = launch(Some(saved));
+        assert!(again.view().sidebar_hidden);
+        let shown = launch(Some(one_tab(vec![SavedRoute::Plans])));
+        assert!(!shown.view().sidebar_hidden);
     }
 }

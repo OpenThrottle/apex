@@ -972,6 +972,12 @@ impl ComposerScreen {
         screen
     }
 
+    /// Another window saved its composer preferences (plan 01a2785b): take them, keeping this
+    /// window's layout. The next new thread starts on them; what is on screen stays as it is.
+    pub(crate) fn adopt_prefs(&mut self, shared: &ChatPrefs) {
+        self.prefs = self.prefs.adopt(shared);
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {

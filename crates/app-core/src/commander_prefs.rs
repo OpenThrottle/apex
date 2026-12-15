@@ -128,6 +128,42 @@ impl CommanderPrefs {
     }
 }
 
+/// Merge a window's recents three ways (plan 01a2785b): what `mine` recorded since `base` (what
+/// that window last agreed on with the others) first, then `theirs` (the newest any window
+/// saved), each list at its cap.
+#[must_use]
+pub fn merge(
+    base: &CommanderPrefs,
+    mine: &CommanderPrefs,
+    theirs: &CommanderPrefs,
+) -> CommanderPrefs {
+    use crate::window_group::merge_recent;
+    CommanderPrefs {
+        version: VERSION,
+        entities: merge_recent(
+            &base.entities,
+            &mine.entities,
+            &theirs.entities,
+            |e| (e.kind, e.id.clone()),
+            MAX_ENTITIES,
+        ),
+        commands: merge_recent(
+            &base.commands,
+            &mine.commands,
+            &theirs.commands,
+            String::clone,
+            MAX_COMMANDS,
+        ),
+        projects: merge_recent(
+            &base.projects,
+            &mine.projects,
+            &theirs.projects,
+            String::clone,
+            MAX_PROJECTS,
+        ),
+    }
+}
+
 /// Read the recents in `dir`. A missing, unreadable or older-version file is no recents.
 #[must_use]
 pub fn load(dir: &Path) -> CommanderPrefs {

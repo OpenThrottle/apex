@@ -13,9 +13,17 @@
 //! 01a2785b); Close Window moves to Shift+Cmd+W.
 //!
 //! The Window menu also carries the tab items: New Tab (Cmd+T), Reopen Closed Tab (Shift+Cmd+T),
-//! Show Next / Previous Tab (Ctrl+Tab / Ctrl+Shift+Tab). Those four have accelerators on macOS
+//! Show Next / Previous Tab (Ctrl+Tab / Ctrl+Shift+Tab) and Move Tab to New Window (no key: the
+//! menu is its keyboard route). Those four have accelerators on macOS
 //! only, like Open Commander…: off macOS Ctrl+T and Ctrl+Tab belong to a focused terminal's
 //! shell, and the page's key handler (`ot_ui`'s shortcuts module) catches them everywhere else.
+//!
+//! File › New Window (Shift+Cmd+N) opens another window (`windows`, plan 01a2785b). macOS lists
+//! the open windows in the Window menu by their titles itself (`set_as_windows_menu_for_nsapp`);
+//! elsewhere [`sync_windows`] lists them at the foot of the Window menu, and choosing one brings
+//! it forward. Every window's menu handler sees each event and only the front window acts on it.
+//! On Windows and Linux each window carries its own copy of the menu bar, so the items kept here
+//! to grey out or relabel are kept for every copy.
 //!
 //! Open Commander… carries Cmd+K on macOS only. Elsewhere Ctrl+K is the shell's kill-line in a
 //! focused terminal, and a menu accelerator would take it first: on Linux muda puts accelerators
@@ -43,6 +51,10 @@ const NEW_TAB: &str = "ot-new-tab";
 const REOPEN_TAB: &str = "ot-reopen-tab";
 const NEXT_TAB: &str = "ot-next-tab";
 const PREVIOUS_TAB: &str = "ot-previous-tab";
+const NEW_WINDOW: &str = "ot-new-window";
+const MOVE_TAB: &str = "ot-move-tab-to-new-window";
+/// A window's entry in the Window menu (off macOS): this prefix and the window's key.
+const SHOW_WINDOW: &str = "ot-show-window-";
 
 /// The tab items' accelerators: on macOS only (see the module docs).
 const fn mac_only(accelerator: &'static str) -> Option<&'static str> {
@@ -76,9 +88,16 @@ struct HistoryItems {
     forward: MenuItem,
 }
 
+/// A Window menu and the window entries [`sync_windows`] put at its foot.
+struct WindowList {
+    menu: Submenu,
+    entries: Vec<MenuItem>,
+}
+
 thread_local! {
-    static ZOOM_ITEMS: RefCell<Option<ZoomItems>> = const { RefCell::new(None) };
-    static HISTORY_ITEMS: RefCell<Option<HistoryItems>> = const { RefCell::new(None) };
+    static ZOOM_ITEMS: RefCell<Vec<ZoomItems>> = const { RefCell::new(Vec::new()) };
+    static HISTORY_ITEMS: RefCell<Vec<HistoryItems>> = const { RefCell::new(Vec::new()) };
+    static WINDOW_LISTS: RefCell<Vec<WindowList>> = const { RefCell::new(Vec::new()) };
 }
 
 fn item(id: &str, label: &str, accelerator: &str) -> MenuItem {
@@ -114,6 +133,7 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
             "Show Previous Tab",
             mac_only("Ctrl+Shift+Tab"),
         ),
+        &MenuItem::with_id(MOVE_TAB, "Move Tab to New Window", true, None),
         &PredefinedMenuItem::separator(),
         &item(CLOSE_TAB, "Close Tab", "CmdOrCtrl+KeyW"),
         &item(CLOSE, "Close Window", "CmdOrCtrl+Shift+KeyW"),
@@ -131,9 +151,17 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
         &PredefinedMenuItem::separator(),
         &PredefinedMenuItem::select_all(None),
     ])?;
-    menu.append_items(&[&window, &edit])?;
+    let file = Submenu::new("File", true);
+    file.append_items(&[&item(NEW_WINDOW, "New Window", "CmdOrCtrl+Shift+KeyN")])?;
+    menu.append_items(&[&window, &file, &edit])?;
     #[cfg(target_os = "macos")]
     window.set_as_windows_menu_for_nsapp();
+    WINDOW_LISTS.with(|lists| {
+        lists.borrow_mut().push(WindowList {
+            menu: window,
+            entries: Vec::new(),
+        });
+    });
     Ok(menu)
 }
 
@@ -159,7 +187,7 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
+/// The menu bar: Window, File (New Window), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
 /// Terminal, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
 /// in debug builds.
 pub(crate) fn menu_bar() -> Menu {
@@ -217,14 +245,48 @@ pub(crate) fn menu_bar() -> Menu {
         }
     }
     ZOOM_ITEMS.with(|items| {
-        *items.borrow_mut() = Some(ZoomItems {
+        items.borrow_mut().push(ZoomItems {
             increase,
             decrease,
             reset,
         });
     });
-    HISTORY_ITEMS.with(|items| *items.borrow_mut() = Some(HistoryItems { back, forward }));
+    HISTORY_ITEMS.with(|items| items.borrow_mut().push(HistoryItems { back, forward }));
     menu
+}
+
+/// Whether a menu event is File → New Window.
+pub(crate) fn is_new_window(event: &MenuEvent) -> bool {
+    event.id().as_ref() == NEW_WINDOW
+}
+
+/// The window a Window menu entry names, if the event is one (off macOS).
+pub(crate) fn window_for(event: &MenuEvent) -> Option<u64> {
+    event.id().as_ref().strip_prefix(SHOW_WINDOW)?.parse().ok()
+}
+
+/// List the open windows, by key and title, at the foot of every Window menu (off macOS, where
+/// the system does not). Nothing on macOS, which lists them itself.
+pub(crate) fn sync_windows(windows: &[(u64, String)]) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    WINDOW_LISTS.with(|lists| {
+        for list in lists.borrow_mut().iter_mut() {
+            for entry in list.entries.drain(..) {
+                let _ = list.menu.remove(&entry);
+            }
+            if windows.len() < 2 {
+                continue;
+            }
+            for (key, title) in windows {
+                let entry = MenuItem::with_id(format!("{SHOW_WINDOW}{key}"), title, true, None);
+                if list.menu.append(&entry).is_ok() {
+                    list.entries.push(entry);
+                }
+            }
+        }
+    });
 }
 
 /// The text-size step a menu event asks for, if it is one of ours.
@@ -274,8 +336,14 @@ pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
         REOPEN_TAB => Some(ot_ui::reopen_window_tab),
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
+        MOVE_TAB => Some(move_tab_to_new_window),
         _ => None,
     }
+}
+
+/// Window → Move Tab to New Window: the front window's active tab, with its back and forward.
+fn move_tab_to_new_window() {
+    ot_ui::move_tab_to_new_window();
 }
 
 /// Whether a menu event is Go → Open Commander….
@@ -295,7 +363,7 @@ pub(crate) fn history_for(event: &MenuEvent) -> Option<bool> {
 /// Enable Back and Forward only when the history has somewhere to go.
 pub(crate) fn sync_history(state: HistoryState) {
     HISTORY_ITEMS.with(|items| {
-        if let Some(items) = items.borrow().as_ref() {
+        for items in items.borrow().iter() {
             items.back.set_enabled(state.can_go_back);
             items.forward.set_enabled(state.can_go_forward);
         }
@@ -305,7 +373,7 @@ pub(crate) fn sync_history(state: HistoryState) {
 /// Enable each View item only when it would change something.
 pub(crate) fn sync_items(scale: TextScale) {
     ZOOM_ITEMS.with(|items| {
-        if let Some(items) = items.borrow().as_ref() {
+        for items in items.borrow().iter() {
             items.increase.set_enabled(scale.can_increase());
             items.decrease.set_enabled(scale.can_decrease());
             items.reset.set_enabled(!scale.is_default());
@@ -330,6 +398,7 @@ mod tests {
             "CmdOrCtrl+KeyJ",
             "CmdOrCtrl+KeyW",
             "CmdOrCtrl+Shift+KeyW",
+            "CmdOrCtrl+Shift+KeyN",
             "CmdOrCtrl+KeyT",
             "CmdOrCtrl+Shift+KeyT",
             "Ctrl+Tab",
@@ -344,6 +413,19 @@ mod tests {
                 "{accelerator} does not parse"
             );
         }
+    }
+
+    #[test]
+    fn a_window_entry_names_its_window() {
+        let event = MenuEvent {
+            id: format!("{SHOW_WINDOW}3").into(),
+        };
+        assert_eq!(window_for(&event), Some(3));
+        let other = MenuEvent {
+            id: NEW_WINDOW.into(),
+        };
+        assert_eq!(window_for(&other), None);
+        assert!(is_new_window(&other));
     }
 
     /// Off macOS, Ctrl+K stays with a focused terminal's shell: the menu must not bind it.

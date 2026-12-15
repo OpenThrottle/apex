@@ -103,9 +103,13 @@ pub struct CommanderRowView {
 /// A row's "Tab 2 · switch" pill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommanderOpenTabView {
-    /// The tab's id, as `WindowTabInput::Select` takes it.
+    /// The tab's id, as `WindowTabInput::Select` takes it; for a tab of another window, its
+    /// position there (1 is first).
     pub tab_id: String,
-    /// "Tab 2 · switch".
+    /// The other window of the group (plan 01a2785b) that shows it; `None` for a tab of this
+    /// window. Activating the row brings that window forward on that tab.
+    pub window: Option<u64>,
+    /// "Tab 2 · switch", or "Other window · switch".
     pub label: String,
 }
 
@@ -146,8 +150,18 @@ pub struct CommanderView {
     /// The daemon is unreachable: commands work, lookups are skipped.
     pub stale: bool,
     /// The footer's key hints, in order: ↵ opens here, ⌘↵ in a new tab
-    /// (`Intent::ActivateCommanderSelectionInNewTab`).
+    /// (`Intent::ActivateCommanderSelectionInNewTab`), and in a window group ⇧⌘↵ in a new window
+    /// (`Intent::ActivateCommanderSelectionInNewWindow`).
     pub hints: Vec<CommanderHintView>,
+}
+
+/// The footer's hint for ⇧⌘↵, which a window group adds (plan 01a2785b).
+#[must_use]
+pub fn new_window_hint() -> CommanderHintView {
+    CommanderHintView {
+        keys: "⇧⌘↵".to_owned(),
+        label: "New window".to_owned(),
+    }
 }
 
 /// The footer's key hints.
@@ -256,6 +270,11 @@ impl CommanderScreen {
             self.ids_pending = false;
             self.search_pending = false;
         }
+    }
+
+    /// Another window's recents, merged with this one's (plan 01a2785b).
+    pub(crate) fn adopt_prefs(&mut self, prefs: CommanderPrefs) {
+        self.prefs = prefs;
     }
 
     pub(crate) const fn prefs(&self) -> &CommanderPrefs {

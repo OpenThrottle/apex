@@ -277,6 +277,12 @@ pub enum Intent {
     WindowTab {
         input: WindowTabInput,
     },
+    /// Open `target` in a new window (⇧⌘-click, a row menu's Open in New Window), on one tab with
+    /// the stack it would get in a new tab; this window stays as it was. Only in a window group
+    /// (`AppConfig::window_group`); alone, it opens in a new tab instead.
+    OpenInNewWindow {
+        target: TabTarget,
+    },
     /// The page on show is scrolled `offset` pixels from its start, as the UI measures its main
     /// scroll column. Kept with the screen in the history, so [`Intent::HistoryBack`] can put
     /// the page back where it was (see [`PageScrollView`]). A UI sends it when scrolling settles,
@@ -1281,6 +1287,13 @@ pub enum Intent {
     },
     /// Activate the selected row in a new tab (⌘↵), as `ActivateCommanderRowInNewTab` does.
     ActivateCommanderSelectionInNewTab,
+    /// Activate a row in a new window (⇧⌘-click on it), as `Intent::OpenInNewWindow` does, even
+    /// when a tab already shows it. A row that opens no page does what it says, here.
+    ActivateCommanderRowInNewWindow {
+        row_id: String,
+    },
+    /// Activate the selected row in a new window (⇧⌘↵).
+    ActivateCommanderSelectionInNewWindow,
 
     // ----- toasts (plan f0d67eeb) -----
     /// A toast's button, by the `ToastView` and `ToastActionView` ids.
@@ -1518,6 +1531,8 @@ pub enum Event {
     DaemonReplaced {
         pid: u32,
     },
+    /// From the other windows of the app (plan 01a2785b): see [`crate::window_group`].
+    Window(crate::window_group::WindowEvent),
     /// A toast timer ran out (`Effect::ToastTimer`); `generation` makes a stale one a no-op.
     ToastExpired {
         toast_id: u64,
@@ -1710,6 +1725,10 @@ pub struct AppConfig {
     /// The tabs open when the app last quit, read by the driver at startup; `None` opens one tab
     /// on Plans.
     pub window_tabs: Option<SavedWindows>,
+    /// The app is one window of several, each with its own driver, in a window group
+    /// (`crate::window_group`): daemon news goes out as `Effect::NewsToast` and a toast's link as
+    /// `Effect::OpenLink`, for the group to settle.
+    pub window_group: bool,
 }
 
 impl Default for AppConfig {
@@ -1736,8 +1755,20 @@ impl Default for AppConfig {
             starting_grace: crate::connection::STARTING_GRACE,
             terminal_buffers: TerminalBuffers::new(),
             window_tabs: None,
+            window_group: false,
         }
     }
+}
+
+/// Where a commander row opens what it stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenIn {
+    /// Here: in the active tab, or the tab or window that already shows it.
+    Here,
+    /// In a background tab (⌘↵, ⌘-click).
+    NewTab,
+    /// In a new window (⇧⌘↵, ⇧⌘-click).
+    NewWindow,
 }
 
 /// What a commander result (a plan, a task, a thread, a context item's project) opens, for the
@@ -2028,9 +2059,10 @@ pub struct AppView {
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
-    /// The window's title: what the chat in focus needs and its title (`Needs approval · Fix
-    /// flaky test`), the chat's title alone while it is idle, the app's name otherwise, and how
-    /// many other chats wait on the user (see [`crate::window_title`]).
+    /// The window's title: the active tab's title, after what the chat in focus needs
+    /// (`Needs approval · Fix flaky test`), and how many other chats wait on the user (see
+    /// [`crate::window_title`]). It tells the windows apart in the Window menu and Mission
+    /// Control (plan 01a2785b).
     pub window_title: String,
     /// The bottom panel of project-action terminals; drawn while `open` (plan 69db36ec).
     pub terminal_panel: TerminalPanelView,
@@ -2076,6 +2108,8 @@ pub struct App {
     /// ([`App::take_tabs_to_save`]).
     tabs_saved: SavedWindows,
     tabs_to_save: Option<SavedWindows>,
+    /// In a window group, the other windows' tabs, by window (`WindowEvent::OtherWindows`).
+    other_windows: Vec<(u64, crate::window_tabs_file::SavedWindow)>,
     /// Where the UI was last told to scroll the page.
     page_scroll: PageScrollView,
     plans: PlansScreen,
@@ -2185,6 +2219,8 @@ pub struct App {
     /// What the daemon's events have shown so far, for the "pull request opened" and "run
     /// settled" toasts (see `app/watch.rs`).
     watch: watch::Watch,
+    /// One window of several (`AppConfig::window_group`).
+    window_group: bool,
 }
 
 /// The warning for `Event::DaemonReplaced`. Keyed, so a repeat replaces it instead of stacking.
@@ -2335,6 +2371,7 @@ impl App {
             repository_browser_shown: false,
             terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
             toasts: toasts::Toasts::new(&config.clock),
+            window_group: config.window_group,
             watch: watch::Watch::default(),
             config,
             utc_offset_secs: 0,
@@ -2343,6 +2380,7 @@ impl App {
             window_tabs: WindowTabs::default(),
             tabs_saved: SavedWindows::default(),
             tabs_to_save: None,
+            other_windows: Vec::new(),
             page_scroll: PageScrollView::default(),
             plans,
             live_plans: LivePlans::default(),
@@ -2584,6 +2622,7 @@ impl App {
                 self.toast_expired(toast_id, generation);
                 Vec::new()
             }
+            Event::Window(event) => self.window_event(event),
             Event::Plans(event) => self.plans.update(event),
             Event::LivePlans(event) => self.live_plans.update(event),
             Event::LiveThreads(event) => self.live_threads.update(event),
@@ -3009,7 +3048,7 @@ impl App {
             Event::DaemonLifecycle(lifecycle) => self.link.host(lifecycle),
             Event::DaemonReplaced { pid } => {
                 self.link.replaced();
-                vec![Effect::Toast(daemon_replaced_toast(pid))]
+                vec![Effect::NewsToast(daemon_replaced_toast(pid))]
             }
             Event::Connection(ConnectionEvent::Connected) => {
                 self.link.connected();
@@ -4615,6 +4654,7 @@ impl App {
                 None => Vec::new(),
             },
             Intent::WindowTab { input } => self.window_tab_intent(input),
+            Intent::OpenInNewWindow { target } => self.open_in_new_window(target),
             Intent::SetPageScroll { offset } => {
                 self.tab.scroll_offset = offset;
                 Vec::new()
@@ -5595,24 +5635,20 @@ impl App {
                 self.commander_event(commander::Event::MoveSelection(delta))
             }
             Intent::ActivateCommanderRow { row_id } => {
-                let (screen, commands) = self.screen_and_commands();
-                let activated = self.commander.activate(&row_id, &commands);
-                self.commander_activated(activated, &screen, false)
+                self.activate_commander_row(Some(&row_id), OpenIn::Here)
             }
-            Intent::ActivateCommanderSelection => {
-                let (screen, commands) = self.screen_and_commands();
-                let activated = self.commander.activate_selection(&commands);
-                self.commander_activated(activated, &screen, false)
-            }
+            Intent::ActivateCommanderSelection => self.activate_commander_row(None, OpenIn::Here),
             Intent::ActivateCommanderRowInNewTab { row_id } => {
-                let (screen, commands) = self.screen_and_commands();
-                let activated = self.commander.activate(&row_id, &commands);
-                self.commander_activated(activated, &screen, true)
+                self.activate_commander_row(Some(&row_id), OpenIn::NewTab)
             }
             Intent::ActivateCommanderSelectionInNewTab => {
-                let (screen, commands) = self.screen_and_commands();
-                let activated = self.commander.activate_selection(&commands);
-                self.commander_activated(activated, &screen, true)
+                self.activate_commander_row(None, OpenIn::NewTab)
+            }
+            Intent::ActivateCommanderRowInNewWindow { row_id } => {
+                self.activate_commander_row(Some(&row_id), OpenIn::NewWindow)
+            }
+            Intent::ActivateCommanderSelectionInNewWindow => {
+                self.activate_commander_row(None, OpenIn::NewWindow)
             }
             // ⌘I comes from the menu too, on any screen: only a thread on screen has a drawer to
             // toggle, so anywhere else it must not flip the remembered choice behind the user.
@@ -5742,14 +5778,26 @@ impl App {
         self.commander.update(event, &commands)
     }
 
-    /// The palette closed on `activated`: send what it stands for, in a new tab when `new_tab`
-    /// asks for one. A result another tab already shows selects that tab instead.
+    /// Activate the commander row `row_id`, or the selected one.
+    fn activate_commander_row(&mut self, row_id: Option<&str>, open_in: OpenIn) -> Vec<Effect> {
+        let (screen, commands) = self.screen_and_commands();
+        let activated = match row_id {
+            Some(row_id) => self.commander.activate(row_id, &commands),
+            None => self.commander.activate_selection(&commands),
+        };
+        self.commander_activated(activated, &screen, open_in)
+    }
+
+    /// The palette closed on `activated`: send what it stands for, here or in a new tab or
+    /// window as `open_in` asks. Here, a result another tab already shows selects that tab, and
+    /// one another window shows brings that window forward on it.
     fn commander_activated(
         &mut self,
         activated: Option<Activated>,
         screen: &ScreenView,
-        new_tab: bool,
+        open_in: OpenIn,
     ) -> Vec<Effect> {
+        let new_tab = open_in != OpenIn::Here;
         let Some(Activated { row, query }) = activated else {
             return Vec::new();
         };
@@ -5830,16 +5878,30 @@ impl App {
             _ => None,
         };
         let open_tab = target.as_ref().and_then(|t| self.tab_showing(t));
-        let input = match (target, open_tab) {
-            (Some(target), _) if new_tab => Some(WindowTabInput::Open {
-                target,
-                background: true,
+        let elsewhere = target.as_ref().and_then(|t| self.window_showing(t));
+        let mut shown_elsewhere = None;
+        let intent = match (target, open_tab, elsewhere) {
+            (Some(target), _, _) if open_in == OpenIn::NewWindow => {
+                Some(Intent::OpenInNewWindow { target })
+            }
+            (Some(target), _, _) if new_tab => Some(Intent::WindowTab {
+                input: WindowTabInput::Open {
+                    target,
+                    background: true,
+                },
             }),
-            (Some(_), Some((_, id))) => Some(WindowTabInput::Select { id: id.to_string() }),
+            (Some(_), Some((_, id)), _) => Some(Intent::WindowTab {
+                input: WindowTabInput::Select { id: id.to_string() },
+            }),
+            (Some(target), None, Some((window, _))) => {
+                shown_elsewhere = Some(Effect::ShowInWindow { window, target });
+                None
+            }
             _ => None,
         };
-        match input {
-            Some(input) => effects.extend(self.window_tab_intent(input)),
+        match intent {
+            Some(intent) => effects.extend(self.intent(intent)),
+            None if shown_elsewhere.is_some() => effects.extend(shown_elsewhere),
             None => {
                 for intent in intents {
                     effects.extend(self.intent(intent));
@@ -6626,17 +6688,30 @@ impl App {
                 self.commander
                     .view_with_tabs(&self.commands_for(&screen, &connection), |target| {
                         let target = commander_result_target(target)?;
-                        let (position, id) = self.tab_showing(&target)?;
+                        if let Some((position, id)) = self.tab_showing(&target) {
+                            return Some(commander::CommanderOpenTabView {
+                                tab_id: id.to_string(),
+                                window: None,
+                                label: format!("Tab {position} · switch"),
+                            });
+                        }
+                        let (window, position) = self.window_showing(&target)?;
                         Some(commander::CommanderOpenTabView {
-                            tab_id: id.to_string(),
-                            label: format!("Tab {position} · switch"),
+                            tab_id: position.to_string(),
+                            window: Some(window),
+                            label: "Other window · switch".to_owned(),
                         })
                     });
             view.model_download = self.model_offer(view.search_mode_note.is_some());
+            if self.window_group {
+                view.hints.push(commander::new_window_hint());
+            }
             view
         });
         let tab = self.tab.stack.first().map_or(Tab::Plans, Route::tab);
         let problem = self.screen_problem();
+        let open_tabs = self.open_tabs_view();
+        let window_title = self.window_title(&open_tabs);
         let (toasts, toast_overflow) = self.toast_views();
         AppView {
             toasts,
@@ -6672,7 +6747,7 @@ impl App {
                     },
                 })
                 .collect(),
-            open_tabs: self.open_tabs_view(),
+            open_tabs,
             can_go_back: self.tab.stack.len() > 1,
             can_go_history_back: self.tab.history.can_go_back(),
             can_go_forward: self.tab.history.can_go_forward(),
@@ -6681,7 +6756,7 @@ impl App {
             problem,
             commander,
             sidebar_hidden: self.sidebar_hidden,
-            window_title: self.window_title(),
+            window_title,
             terminal_panel: self.terminal_panel_view(),
             action_chords: self.action_chords(),
             toolbar: self.toolbar_view(),
@@ -6790,9 +6865,15 @@ impl App {
         }
     }
 
-    /// [`AppView::window_title`]: the focused chat's state from the sidebar's rows, which follow
-    /// the daemon's `chatChanged` stream, and the count of the other chats that wait on the user.
-    fn window_title(&self) -> String {
+    /// [`AppView::window_title`]: the active tab's title (`open_tabs`), the focused chat's state
+    /// from the sidebar's rows, which follow the daemon's `chatChanged` stream, and the count of
+    /// the other chats that wait on the user.
+    fn window_title(&self, open_tabs: &OpenTabsView) -> String {
+        let tab_title = open_tabs
+            .tabs
+            .iter()
+            .find(|tab| tab.active)
+            .map_or("", |tab| tab.title.as_str());
         let focused = self.open_chat_id();
         let item = focused.and_then(|id| self.chat_list.chat(id));
         let others = self
@@ -6801,14 +6882,8 @@ impl App {
             .iter()
             .filter(|row| Some(row.chat.id) != focused && row.attention.is_waiting())
             .count();
-        crate::window_title::window_title(
-            focused.map(|_| {
-                item.map_or(("", ChatAttention::Idle), |item| {
-                    (item.chat.title.as_str(), item.attention)
-                })
-            }),
-            others,
-        )
+        let attention = item.map_or(ChatAttention::Idle, |item| item.attention);
+        crate::window_title::window_title(tab_title, attention, others)
     }
 
     /// The screen on top, and its title.
@@ -9630,10 +9705,10 @@ mod tests {
     }
 
     #[test]
-    fn the_window_title_names_what_the_focused_chat_needs() {
+    fn the_window_title_is_the_active_tabs_with_what_the_focused_chat_needs() {
         use ot_client::domain::ChatAttention;
         let mut app = app();
-        assert_eq!(app.view().window_title, "OpenThrottle");
+        assert_eq!(app.view().window_title, "Plans");
         let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
         let Some(Effect::LoadChats { generation, .. }) = effects
             .iter()
@@ -9661,7 +9736,7 @@ mod tests {
                 next: None,
             },
         }));
-        assert_eq!(app.view().window_title, "OpenThrottle · 2 waiting");
+        assert_eq!(app.view().window_title, "Threads · 2 waiting");
         intent(
             &mut app,
             Intent::SelectChat {
