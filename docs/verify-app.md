@@ -30,9 +30,18 @@ Scenarios:
 - `tabs`: the tab strip over the seeded plan: one tab, a new tab (`newtab`) moved to Threads, the
   first thread opened behind it (`opentab:1`), back on the plan (`selecttab:1`), and the thread's
   tab closed (`closetab:3`).
+- `tabs-move`: two tabs over the seeded plan, the second moved through Threads to Usage; its
+  right-click menu, then Move Tab to New Window: the new window in front, holding that tab with
+  its back (`inwindow:2` brings it forward for the shot).
 - `tabs-narrow`: a 520 px window with three tabs: the header's tabs button and count, its list of
   the tabs, a cross that closes one with the list kept open, a row that switches and shuts it, and
   the window widened to 1000 px with the strip back.
+- `open-in-window`: the Plans list's row menu with Open in New Window, a ⇧⌘-click on the plan
+  that opens it in a second window (shot there, 600 × 480), the first window back in front still
+  on Plans, ⌘K there marking the plan "Other window · switch", and ↵ leaving that window as it was.
+- `windows`: two windows, 1100 × 760: the seeded plan in the first, a second opened with New
+  Window (`newwindow`) and moved to Threads (`inwindow:2`), and a shot of each window, the second's
+  first (`threads-window`, then `plan-window` after `inwindow:1`).
 - `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
   per-driver win rate and cost.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
@@ -52,8 +61,17 @@ commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, 
 `plantab:<label>` (a plan tab by its label, such as `chat`), `docksend:<text>` (send from the plan
 chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on the active one's route, as ⌘T), `selecttab:<n>` and
-`closetab:<n>` (the window's nth tab), `opentab:<n>` (the nth row of the Plans or Threads list on
-screen, in a background tab), `window:<w>x<h>` (resize the window, in points) and `shot:<name>`. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
+`closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
+to New Window, Close Tab), `opentab:<n>` (the nth row of the Plans or Threads list on
+screen, in a background tab), `window:<w>x<h>` (resize the window the script runs in, in points), `newwindow` (open another
+window, as New Window does; the script goes on in the one it was in), `inwindow:<n>` (once the nth
+window is open, counted in the order they opened from 1, bring it to the front and run the rest of
+the script there: its view, intents, page steps and `window:` size),
+`planwindow:<n>` and `rowwindow:<n>` (⇧⌘-click the nth plan or thread row: open it in a new
+window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K) and
+`shot:<name>`. A capture takes the app's front window, so with several windows put the script in
+the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
+as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
 `crates/app-core/src/script.rs`, with a test.
 
 ## One-time Screen Recording grant

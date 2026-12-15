@@ -220,6 +220,85 @@ impl ChatPrefs {
         }
         self
     }
+
+    /// `shared`, another window's newest (plan 01a2785b), with this window's own layout kept:
+    /// whether its drawer, inspector and dock are open is each window's.
+    #[must_use]
+    pub fn adopt(&self, shared: &Self) -> Self {
+        Self {
+            drawer_wide: self.drawer_wide,
+            drawer_narrow: self.drawer_narrow,
+            inspector_wide: self.inspector_wide,
+            inspector_narrow: self.inspector_narrow,
+            dock_wide: self.dock_wide,
+            dock_narrow: self.dock_narrow,
+            ..shared.clone()
+        }
+    }
+}
+
+/// Merge a window's save three ways (plan 01a2785b): each field `mine` changed since `base` (what
+/// that window last agreed on with the others) in its new value, every other field as `theirs`
+/// (the newest any window saved) has it. Each driver's choices count as one field; the recent
+/// models keep both sides' newest.
+#[must_use]
+pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPrefs {
+    use crate::window_group::{merge_recent, pick};
+    let mut drivers: Vec<DriverPrefs> = Vec::new();
+    let names = theirs
+        .drivers
+        .iter()
+        .chain(&mine.drivers)
+        .map(|d| d.driver.as_str());
+    for name in names {
+        if drivers.iter().any(|d| d.driver == name) {
+            continue;
+        }
+        let one = |prefs: &ChatPrefs| prefs.driver(name).cloned();
+        if let Some(driver) = pick(&one(base), &one(mine), &one(theirs)) {
+            drivers.push(driver);
+        }
+    }
+    ChatPrefs {
+        version: VERSION,
+        drivers,
+        drawer_wide: pick(&base.drawer_wide, &mine.drawer_wide, &theirs.drawer_wide),
+        drawer_narrow: pick(
+            &base.drawer_narrow,
+            &mine.drawer_narrow,
+            &theirs.drawer_narrow,
+        ),
+        last_driver: pick(&base.last_driver, &mine.last_driver, &theirs.last_driver),
+        inspector_wide: pick(
+            &base.inspector_wide,
+            &mine.inspector_wide,
+            &theirs.inspector_wide,
+        ),
+        inspector_narrow: pick(
+            &base.inspector_narrow,
+            &mine.inspector_narrow,
+            &theirs.inspector_narrow,
+        ),
+        plain_composer: pick(
+            &base.plain_composer,
+            &mine.plain_composer,
+            &theirs.plain_composer,
+        ),
+        dock_wide: pick(&base.dock_wide, &mine.dock_wide, &theirs.dock_wide),
+        dock_narrow: pick(&base.dock_narrow, &mine.dock_narrow, &theirs.dock_narrow),
+        recent_models: merge_recent(
+            &base.recent_models,
+            &mine.recent_models,
+            &theirs.recent_models,
+            |r| (r.driver.clone(), r.model.clone()),
+            RECENT_MODELS,
+        ),
+        new_thread_default: pick(
+            &base.new_thread_default,
+            &mine.new_thread_default,
+            &theirs.new_thread_default,
+        ),
+    }
 }
 
 /// Read the preferences in `dir`. A missing, unreadable or older-version file is no preferences.
@@ -354,5 +433,36 @@ mod tests {
         assert!(relaunched.dock_expanded(WidthClass::Wide));
         assert!(!relaunched.dock_expanded(WidthClass::Narrow));
         Ok(())
+    }
+
+    #[test]
+    fn a_merge_takes_what_each_side_changed() {
+        let base = ChatPrefs::default();
+        let mut mine = base.clone();
+        mine.set_last_driver("codex");
+        mine.note_recent_model("codex", "gpt-5");
+        let mut claude = DriverPrefs::new("claude");
+        claude.model = Some("opus".to_owned());
+        mine.set(claude.clone());
+        let mut theirs = base.clone();
+        theirs.plain_composer = true;
+        theirs.note_recent_model("claude", "sonnet");
+        let mut codex = DriverPrefs::new("codex");
+        codex.effort = Some("high".to_owned());
+        theirs.set(codex.clone());
+
+        let merged = merge(&base, &mine, &theirs);
+        assert_eq!(merged.last_driver.as_deref(), Some("codex"));
+        assert!(merged.plain_composer);
+        assert_eq!(merged.driver("claude"), Some(&claude));
+        assert_eq!(merged.driver("codex"), Some(&codex));
+        let recent: Vec<&str> = merged
+            .recent_models
+            .iter()
+            .map(|r| r.model.as_str())
+            .collect();
+        assert_eq!(recent, ["gpt-5", "sonnet"]);
+        // Nothing changed on one side: the other side as it is.
+        assert_eq!(merge(&base, &base, &theirs), theirs);
     }
 }

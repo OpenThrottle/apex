@@ -10,9 +10,12 @@
 use ot_client::domain::ChatId;
 
 use super::open_tabs::TabWatch;
+use super::saved_tabs::{load_tab, moving_tab};
 use super::tab_targets::{Place, TabTarget};
 use super::{App, History, Route, Tab};
 use crate::effect::Effect;
+use crate::window_group::TabDestination;
+use crate::window_tabs_file::SavedTab;
 
 /// How many closed tabs `WindowTabInput::Reopen` can bring back.
 const CLOSED_CAP: usize = 20;
@@ -245,17 +248,88 @@ impl App {
                 }
             }
         }
+        self.entered_if_switched(before, Vec::new())
+    }
+
+    /// After a change to the tabs: `effects`, and when the active tab is no longer `before`,
+    /// what showing the new one takes.
+    fn entered_if_switched(&mut self, before: u64, mut effects: Vec<Effect>) -> Vec<Effect> {
         if self.tab.id == before {
-            return Vec::new();
+            return effects;
         }
-        let mut effects = match self.tab.thread {
+        effects.extend(match self.tab.thread {
             Some(thread) if matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat)) => {
                 self.show_conversation(thread)
             }
             _ => Vec::new(),
-        };
+        });
         effects.extend(self.enter());
         effects
+    }
+
+    /// Take in a tab another window gave up (`WindowEvent::TakeTab`), with its back and
+    /// forward, at position `to` (past the end is last), and select it.
+    pub(super) fn take_window_tab(&mut self, saved: &SavedTab, to: u32) -> Vec<Effect> {
+        let before = self.tab.id;
+        self.tab.thread = self.thread_on_show();
+        let id = self.window_tabs.next_id;
+        self.window_tabs.next_id += 1;
+        let tab = load_tab(id, saved);
+        let to = usize::try_from(to).unwrap_or(usize::MAX);
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            let at = to.min(all.len());
+            all.insert(at, tab);
+            *active = at;
+        });
+        self.entered_if_switched(before, Vec::new())
+    }
+
+    /// Give up the tab `id` names (the active one for `None`) to `to`, with its back and forward
+    /// (`WindowEvent::MoveTabOut`). A window's last tab is swapped for a fresh one on Plans, and
+    /// the window closes: a hidden primary must not come back on a tab another window now has.
+    /// Nothing outside a window group.
+    pub(super) fn move_tab_out(&mut self, id: Option<&str>, to: TabDestination) -> Vec<Effect> {
+        if !self.window_group {
+            return Vec::new();
+        }
+        let before = self.tab.id;
+        self.tab.thread = self.thread_on_show();
+        let effects = self.give_up_tab(id, to);
+        self.entered_if_switched(before, effects)
+    }
+
+    fn give_up_tab(&mut self, id: Option<&str>, to: TabDestination) -> Vec<Effect> {
+        let id = match id {
+            None => Some(self.tab.id),
+            Some(id) => self.window_tab_id(id),
+        };
+        let Some(id) = id else {
+            return Vec::new();
+        };
+        if self.window_tabs.len() < 2 {
+            let tab = moving_tab(&self.tab, self.tab.thread);
+            let fresh = self.window_tabs.next_id;
+            self.window_tabs.next_id += 1;
+            self.tab = WindowTab::on(fresh, vec![Route::Plans]);
+            return vec![Effect::MoveTab { tab, to }, Effect::CloseWindow];
+        }
+        let tab = with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            let at = all.iter().position(|t| t.id == id)?;
+            let gone = all.remove(at);
+            if at < *active || (at == *active && at == all.len()) {
+                *active -= 1;
+            }
+            Some(gone)
+        });
+        tab.map(|tab| {
+            let thread = tab.thread;
+            Effect::MoveTab {
+                tab: moving_tab(&tab, thread),
+                to,
+            }
+        })
+        .into_iter()
+        .collect()
     }
 
     /// The thread on show on the Threads section, if it is on show: the one a tab left there
@@ -406,6 +480,9 @@ mod tests {
     use super::WindowTabInput as Input;
     use crate::app::{App, AppConfig, Event, Intent, Route, Tab};
     use crate::connection::ConnectionEvent;
+    use crate::effect::Effect;
+    use crate::window_group::{TabDestination, WindowEvent};
+    use crate::window_tabs_file::SavedRoute;
 
     fn app() -> App {
         let mut app = App::new(AppConfig::default(), None, 0);
@@ -757,5 +834,134 @@ mod tests {
         );
         tabs(&mut app, Input::Reopen);
         assert_eq!(app.tab.stack, [Route::Repositories], "and a closed tab's");
+    }
+
+    /// One window of a group (plan 01a2785b).
+    fn grouped() -> App {
+        let config = AppConfig {
+            window_group: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app
+    }
+
+    fn move_out(app: &mut App, id: Option<u64>, to: TabDestination) -> Vec<Effect> {
+        let id = id.map(|id| id.to_string());
+        app.update(Event::Window(WindowEvent::MoveTabOut { id, to }))
+    }
+
+    fn plan_route(plan_id: PlanId) -> SavedRoute {
+        SavedRoute::Plan {
+            plan_id: plan_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn move_tab_to_new_window_takes_the_active_tab_with_its_back_and_forward() {
+        let mut app = grouped();
+        let (first, second) = (PlanId::new_v7(), PlanId::new_v7());
+        tabs(&mut app, Input::New);
+        open_plan(&mut app, first);
+        open_section(&mut app, Tab::Usage);
+        open_plan(&mut app, second);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(order(&app), (vec![1, 2], 1));
+
+        let to = TabDestination::NewWindow { at: Some((40, 60)) };
+        let effects = move_out(&mut app, None, to);
+        let Some(Effect::MoveTab { tab, to: went }) = effects.first() else {
+            panic!("the tab moves: {effects:?}");
+        };
+        assert_eq!(*went, to);
+        assert_eq!(tab.stack, [SavedRoute::Usage]);
+        let history = tab.history.clone().unwrap_or_default();
+        let backs: Vec<_> = history.back.iter().map(|s| s.stack.clone()).collect();
+        assert_eq!(
+            backs,
+            [
+                vec![SavedRoute::Plans],
+                vec![SavedRoute::Plans, plan_route(first)],
+            ]
+        );
+        let forwards: Vec<_> = history.forward.iter().map(|s| s.stack.clone()).collect();
+        assert_eq!(forwards, [vec![SavedRoute::Usage, plan_route(second)]]);
+        assert!(!effects.contains(&Effect::CloseWindow), "a tab is left");
+        assert_eq!(order(&app), (vec![1], 0), "the tab left this window");
+        assert_eq!(app.tab.stack, [Route::Plans]);
+
+        // Taken in by another window: its back and forward come with it.
+        let mut other = grouped();
+        let effects = other.update(Event::Window(WindowEvent::TakeTab {
+            tab: tab.clone(),
+            to: 9,
+        }));
+        assert!(!effects.is_empty(), "the moved tab is shown");
+        assert_eq!(order(&other), (vec![1, 2], 1), "at the end, selected");
+        assert_eq!(other.tab.stack, [Route::Usage]);
+        let view = other.view();
+        assert!(view.can_go_history_back && view.can_go_forward);
+        intent(&mut other, Intent::HistoryForward);
+        assert_eq!(other.tab.stack, [Route::Usage, Route::Detail(second)]);
+        intent(&mut other, Intent::HistoryBack);
+        intent(&mut other, Intent::HistoryBack);
+        assert_eq!(other.tab.stack, [Route::Plans, Route::Detail(first)]);
+    }
+
+    #[test]
+    fn a_tab_dropped_on_another_window_goes_where_it_was_dropped() {
+        let mut app = grouped();
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Usage);
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Loops);
+        select(&mut app, 1);
+        let to = TabDestination::Window { window: 7, to: 0 };
+        let effects = move_out(&mut app, Some(2), to);
+        let Some(Effect::MoveTab { tab, to: went }) = effects.first() else {
+            panic!("the tab moves: {effects:?}");
+        };
+        assert_eq!((tab.stack.clone(), *went), (vec![SavedRoute::Usage], to));
+        assert_eq!(order(&app), (vec![1, 3], 0), "the active tab stays");
+        assert_eq!(effects.len(), 1, "nothing to show anew here");
+
+        let mut other = grouped();
+        other.update(Event::Window(WindowEvent::TakeTab {
+            tab: tab.clone(),
+            to: 0,
+        }));
+        assert_eq!(order(&other), (vec![2, 1], 0), "first, selected");
+        assert_eq!(other.tab.stack, [Route::Usage]);
+    }
+
+    #[test]
+    fn moving_a_windows_last_tab_away_closes_the_window() {
+        let mut app = grouped();
+        let plan_id = PlanId::new_v7();
+        open_plan(&mut app, plan_id);
+        let effects = move_out(&mut app, None, TabDestination::NewWindow { at: None });
+        let Some(Effect::MoveTab { tab, .. }) = effects.first() else {
+            panic!("the tab moves: {effects:?}");
+        };
+        assert_eq!(tab.stack, [SavedRoute::Plans, plan_route(plan_id)]);
+        assert!(effects.contains(&Effect::CloseWindow));
+        assert_eq!(
+            app.tab.stack,
+            [Route::Plans],
+            "nothing of it is left behind"
+        );
+        assert!(!app.view().can_go_history_back);
+    }
+
+    #[test]
+    fn alone_a_tab_has_no_window_to_move_to() {
+        let mut app = app();
+        tabs(&mut app, Input::New);
+        let effects = move_out(&mut app, None, TabDestination::NewWindow { at: None });
+        assert!(effects.is_empty());
+        assert_eq!(order(&app), (vec![1, 2], 1));
+        let effects = move_out(&mut app, Some(9), TabDestination::NewWindow { at: None });
+        assert!(effects.is_empty(), "no such tab");
     }
 }

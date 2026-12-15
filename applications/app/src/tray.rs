@@ -23,8 +23,9 @@
 //! `MudaMenuEvent`, not the `TrayMenuEvent` `use_tray_menu_event_handler` waits for. Both are
 //! listened to; each click comes down exactly one of them.
 //!
-//! On macOS closing the window hides it and the app stays in the menu bar (`main`): Open
-//! OpenThrottle or a Dock click brings it back, and only Quit (here or Cmd+Q) ends the app.
+//! On macOS closing the first window hides it and the app stays in the menu bar (`main`): Open
+//! OpenThrottle or a Dock click brings back the window used last (the first one only when no
+//! window is open, `windows`), and only Quit (here or Cmd+Q) ends the app.
 
 use dioxus::desktop::muda::accelerator::Accelerator;
 use dioxus::desktop::trayicon::menu::{
@@ -236,13 +237,11 @@ fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
     })
 }
 
-/// Bring the window forward: shown, restored and focused (which activates the app on macOS). Also
-/// what a Dock click does once closing the window has hidden it (`main`).
-pub(crate) fn show_window() {
-    let window = dioxus::desktop::window();
-    window.set_visible(true);
-    window.set_minimized(false);
-    window.set_focus();
+/// Bring the window used last forward: shown, restored and focused (which activates the app on
+/// macOS). With several windows open it is the one used last, and none is made: the hidden first
+/// window comes back only when no window is open (`windows`).
+fn show_window() {
+    crate::windows::show_last_used();
 }
 
 /// What a status item entry sends, in order; `None` if the event is not one of ours.
@@ -370,7 +369,7 @@ fn explain_claude_code(claude: &ClaudeCode) {
     };
     let text = crate::claude_code::explanation(source.as_deref());
     show_window();
-    let window = dioxus::desktop::window();
+    let window = crate::windows::front_window().unwrap_or_else(dioxus::desktop::window);
     let dialog = rfd::AsyncMessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Claude Code not found")

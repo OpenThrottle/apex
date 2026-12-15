@@ -26,6 +26,8 @@ fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
         dictation: None,
         notifier: None,
         platform: None,
+        start_window: None,
+        window: None,
     };
     let sink: Arc<dyn ViewSink> = frames.clone();
     let controller = driver::spawn_with(daemon.clone(), config, options, sink, None);

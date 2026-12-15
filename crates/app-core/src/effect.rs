@@ -1172,6 +1172,31 @@ pub enum Effect {
     /// Show a toast. A screen returns it with its other effects and `App` takes it out, so the
     /// driver never sees it.
     Toast(crate::toasts::Toast),
+    /// Show a toast for something the daemon did (a run settled, a pull request opened or merged,
+    /// a scheduled run's news): every window's app sees the same event. Alone, `App` takes it as
+    /// a toast; in a window group (`AppConfig::window_group`) the driver hands it to the group,
+    /// which shows it once, in the front window (plan 01a2785b).
+    NewsToast(crate::toasts::Toast),
+    /// In a window group: go to what a toast's link opens, in the window and tab that show it,
+    /// else in this window. Alone, `App` navigates itself.
+    OpenLink(crate::toasts::ToastLink),
+    /// In a window group: open a new window with this one tab (Open in New Window, plan
+    /// 01a2785b). The launcher opens it; with none, nothing happens.
+    OpenWindow(crate::window_tabs_file::SavedTab),
+    /// In a window group: this tab left the window (Move Tab to New Window, a tab dragged out
+    /// or onto another window's strip), with its back and forward: the group moves it to `to`.
+    MoveTab {
+        tab: crate::window_tabs_file::SavedTab,
+        to: crate::window_group::TabDestination,
+    },
+    /// In a window group: close this window, whose last tab moved to another.
+    CloseWindow,
+    /// In a window group: bring `window` forward on the tab that shows `target` (a commander
+    /// result already open in another window).
+    ShowInWindow {
+        window: u64,
+        target: crate::app::TabTarget,
+    },
     /// After `after`, report `Event::ToastExpired { toast_id, generation }`: the queue's timer for
     /// one toast. A timer whose generation is stale is a no-op when it fires, so none is ever
     /// cancelled.

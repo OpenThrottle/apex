@@ -10,11 +10,13 @@
 
 use ot_client::domain::{ChatId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId};
 
-use super::{App, Intent, Route, Tab, WindowTab};
+use super::{App, Intent, Route, Tab, WindowTab, WindowTabInput};
 use crate::chat_ref::parse_chat_link;
+use crate::effect::Effect;
 use crate::issues::IssuesInput;
 use crate::loops::{LoopsInput, StackKey};
 use crate::skill_library::SkillLibraryInput;
+use crate::window_tabs_file::{SavedRoute, SavedTab};
 
 /// Something a tab can be opened on. Ids are the strings the views carry; one that does not
 /// parse, or names nothing the app can open, opens nothing.
@@ -253,6 +255,65 @@ impl App {
     }
 }
 
+/// Whether the saved tab `tab` shows the page `page` (a target as [`App::saved_tab_of`] saves
+/// it): the same page on top, and the same thread on a thread, as [`Place::shown_by`] asks.
+fn saved_shows(page: &SavedTab, tab: &SavedTab) -> bool {
+    match (page.stack.last(), &page.thread) {
+        (Some(SavedRoute::Thread), Some(thread)) => {
+            matches!(
+                tab.stack.last(),
+                Some(SavedRoute::Threads | SavedRoute::Thread)
+            ) && tab.thread.as_ref() == Some(thread)
+                && thread.chat_id.is_some()
+        }
+        (top, _) => top.is_some() && tab.stack.last() == top,
+    }
+}
+
+impl App {
+    /// Another window of the group that shows `target`, and the position (1 is first) of its
+    /// tab that does: its active tab when that one does, else the first.
+    pub(super) fn window_showing(&self, target: &TabTarget) -> Option<(u64, usize)> {
+        let page = self.saved_tab_of(target)?;
+        self.other_windows.iter().find_map(|(window, saved)| {
+            let active = saved
+                .tabs
+                .get(saved.active)
+                .filter(|tab| saved_shows(&page, tab))
+                .map(|_| saved.active);
+            let at =
+                active.or_else(|| saved.tabs.iter().position(|tab| saved_shows(&page, tab)))?;
+            Some((*window, at + 1))
+        })
+    }
+
+    /// Open `target` in a new window (`Intent::OpenInNewWindow`); alone, in a background tab.
+    pub(super) fn open_in_new_window(&mut self, target: TabTarget) -> Vec<Effect> {
+        if !self.window_group {
+            return self.window_tab_intent(WindowTabInput::Open {
+                target,
+                background: true,
+            });
+        }
+        self.saved_tab_of(&target)
+            .map(Effect::OpenWindow)
+            .into_iter()
+            .collect()
+    }
+
+    /// Go to the tab that shows `target`: nothing to do when the active one does, else select
+    /// the other. `None` when no tab shows it.
+    pub(super) fn go_to_shown(&mut self, target: &TabTarget) -> Option<Vec<Effect>> {
+        let place = self.place_of(target)?;
+        self.tab.thread = self.thread_on_show();
+        if place.shown_by(&self.tab) {
+            return Some(Vec::new());
+        }
+        let (_, id) = self.tab_showing(target)?;
+        Some(self.window_tab_intent(WindowTabInput::Select { id: id.to_string() }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{ChatId, PlanId, ScheduleId, TaskId};
@@ -260,6 +321,9 @@ mod tests {
     use crate::app::{App, AppConfig, Event, Intent, Route, Tab, TabTarget, WindowTabInput};
     use crate::chat_ref::chat_link;
     use crate::connection::ConnectionEvent;
+    use crate::effect::Effect;
+    use crate::window_group::WindowEvent;
+    use crate::window_tabs_file::{SavedRoute, SavedTab, SavedWindow};
 
     fn app() -> App {
         let mut app = App::new(AppConfig::default(), None, 0);
@@ -604,5 +668,166 @@ mod tests {
         intent(&mut app, Intent::ActivateCommanderRow { row_id: row.id });
         assert_eq!(order(&app), (vec![1], 0));
         assert_eq!(app.tab.stack, [Route::Usage, Route::Detail(plan_id)]);
+    }
+
+    /// One window of a group (plan 01a2785b).
+    fn grouped() -> App {
+        let config = AppConfig {
+            window_group: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app
+    }
+
+    fn saved_plan(plan_id: PlanId) -> SavedTab {
+        SavedTab {
+            stack: vec![
+                SavedRoute::Plans,
+                SavedRoute::Plan {
+                    plan_id: plan_id.to_string(),
+                },
+            ],
+            thread: None,
+            settings_return: Vec::new(),
+            history: None,
+        }
+    }
+
+    #[test]
+    fn open_in_new_window_asks_for_a_window_on_its_stack_and_leaves_this_one() {
+        let mut app = grouped();
+        let plan_id = PlanId::new_v7();
+        let effects = app.update(Event::Intent(Intent::OpenInNewWindow {
+            target: TabTarget::Plan {
+                plan_id: plan_id.to_string(),
+            },
+        }));
+        assert_eq!(effects, [Effect::OpenWindow(saved_plan(plan_id))]);
+        assert_eq!(order(&app), (vec![1], 0), "no tab here");
+        assert_eq!(app.tab.stack, [Route::Plans]);
+
+        let chat = ChatId::new_v7();
+        let effects = app.update(Event::Intent(Intent::OpenInNewWindow {
+            target: TabTarget::Thread {
+                chat_id: Some(chat.to_string()),
+            },
+        }));
+        let Some(Effect::OpenWindow(tab)) = effects.first() else {
+            panic!("a window: {effects:?}");
+        };
+        assert_eq!(tab.stack, [SavedRoute::Threads, SavedRoute::Thread]);
+        assert_eq!(
+            tab.thread.as_ref().and_then(|t| t.chat_id.clone()),
+            Some(chat.to_string())
+        );
+
+        // Nothing to open: no window.
+        let effects = app.update(Event::Intent(Intent::OpenInNewWindow {
+            target: TabTarget::Section { tab: Tab::Settings },
+        }));
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn open_in_new_window_alone_opens_a_background_tab() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        intent(
+            &mut app,
+            Intent::OpenInNewWindow {
+                target: TabTarget::Plan {
+                    plan_id: plan_id.to_string(),
+                },
+            },
+        );
+        assert_eq!(order(&app), (vec![1, 2], 0));
+        assert_eq!(stack_of(&app, 2), [Route::Plans, Route::Detail(plan_id)]);
+    }
+
+    #[test]
+    fn a_commander_result_open_in_another_window_names_it_and_brings_it_forward() {
+        let mut app = grouped();
+        let plan_id = PlanId::new_v7();
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
+        let on_plans = SavedTab {
+            stack: vec![SavedRoute::Plans],
+            ..SavedTab::default()
+        };
+        app.update(Event::Window(WindowEvent::OtherWindows(vec![(
+            5,
+            SavedWindow {
+                tabs: vec![on_plans, saved_plan(plan_id)],
+                active: 0,
+                ..SavedWindow::default()
+            },
+        )])));
+
+        intent(&mut app, Intent::OpenCommander);
+        let view = app.view().commander.unwrap_or_else(|| unreachable!());
+        let hints: Vec<_> = view.hints.iter().map(|h| h.keys.as_str()).collect();
+        assert_eq!(hints, ["↵", "⌘↵", "⇧⌘↵"], "the footer names ⇧⌘↵");
+        let row = plan_row(&app);
+        let pill = row
+            .open_tab
+            .as_ref()
+            .map(|t| (t.window, t.tab_id.as_str(), t.label.as_str()));
+        assert_eq!(pill, Some((Some(5), "2", "Other window · switch")));
+
+        let effects = app.update(Event::Intent(Intent::ActivateCommanderRow {
+            row_id: row.id,
+        }));
+        let target = TabTarget::Plan {
+            plan_id: plan_id.to_string(),
+        };
+        assert!(
+            effects.contains(&Effect::ShowInWindow { window: 5, target }),
+            "that window comes forward: {effects:?}"
+        );
+        assert_eq!(app.tab.stack, [Route::Usage], "no copy opens here");
+        assert_eq!(order(&app), (vec![1], 0));
+        assert!(app.view().commander.is_none());
+
+        // ⇧⌘↵ opens a new window anyway.
+        intent(&mut app, Intent::OpenCommander);
+        let effects = app.update(Event::Intent(Intent::ActivateCommanderRowInNewWindow {
+            row_id: plan_row(&app).id,
+        }));
+        assert!(effects.contains(&Effect::OpenWindow(saved_plan(plan_id))));
+        assert_eq!(app.tab.stack, [Route::Usage]);
+
+        // The other window closed: the result opens here again.
+        app.update(Event::Window(WindowEvent::OtherWindows(Vec::new())));
+        intent(&mut app, Intent::OpenCommander);
+        assert_eq!(plan_row(&app).open_tab, None);
+    }
+
+    #[test]
+    fn a_window_brought_forward_for_a_target_selects_its_tab_or_opens_one() {
+        let mut app = grouped();
+        let plan_id = PlanId::new_v7();
+        let target = TabTarget::Plan {
+            plan_id: plan_id.to_string(),
+        };
+        open(&mut app, target.clone());
+        app.update(Event::Window(WindowEvent::ShowTarget(target)));
+        assert_eq!(order(&app), (vec![1, 2], 1), "its tab is selected");
+
+        let other = TabTarget::Plan {
+            plan_id: PlanId::new_v7().to_string(),
+        };
+        app.update(Event::Window(WindowEvent::ShowTarget(other)));
+        assert_eq!(
+            order(&app),
+            (vec![1, 2, 3], 2),
+            "closed since: opened in front"
+        );
     }
 }

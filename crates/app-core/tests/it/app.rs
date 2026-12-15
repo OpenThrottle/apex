@@ -772,6 +772,68 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
     Ok(())
 }
 
+/// A second window (New Window, plan 01a2785b) starts on the one tab it is given, not on the
+/// saved tabs, and leaves the first window's tabs file alone however it moves.
+#[tokio::test]
+async fn another_window_starts_on_its_own_tab_and_never_writes_the_tabs_file() -> anyhow::Result<()>
+{
+    use ot_app_core::window_tabs_file::{self, SavedRoute, SavedTab, SavedWindow, SavedWindows};
+    let dir = std::env::temp_dir().join(format!("ot-app-window-{}", uuid::Uuid::now_v7()));
+    let first = SavedWindows {
+        version: window_tabs_file::VERSION,
+        windows: vec![SavedWindow {
+            tabs: vec![SavedTab {
+                stack: vec![SavedRoute::Plans],
+                ..SavedTab::default()
+            }],
+            active: 0,
+            ..SavedWindow::default()
+        }],
+        last_used: 0,
+    };
+    window_tabs_file::save(&dir, &first)?;
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(
+        &daemon,
+        Options {
+            start_window: Some(SavedWindow {
+                tabs: vec![SavedTab {
+                    stack: vec![SavedRoute::Scheduled],
+                    ..SavedTab::default()
+                }],
+                active: 0,
+                ..SavedWindow::default()
+            }),
+            ..options(Some(dir.clone()))
+        },
+    );
+    frames
+        .until("on the tab it was given", |v| {
+            v.connection.online && v.tab == Tab::Scheduled && v.open_tabs.count == 1
+        })
+        .await?;
+    assert_eq!(
+        controller.active_tab().map(|tab| tab.stack),
+        Some(vec![SavedRoute::Scheduled]),
+        "what a window opened from this one would start on"
+    );
+    controller.intent(Intent::WindowTab {
+        input: ot_app_core::WindowTabInput::New,
+    });
+    controller.intent(Intent::OpenTab { tab: Tab::Usage });
+    frames
+        .until("two tabs, on Usage", |v| {
+            v.tab == Tab::Usage && v.open_tabs.count == 2
+        })
+        .await?;
+    // Past the tabs' save delay: a first window would have written by now.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(window_tabs_file::load(&dir), Some(first));
+    drop(controller);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 fn settings(view: &ot_app_core::AppView) -> Option<&ot_app_core::SettingsView> {
     match &view.screen {
         ScreenView::Settings { view } => Some(view),

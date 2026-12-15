@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
-use ot_app_core::driver::Controller;
 use ot_app_core::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, Event, HighlightRange,
     Intent,
@@ -64,28 +63,25 @@ fn wants_new_tab(modifiers: Modifiers) -> bool {
     }
 }
 
-/// A footer hint's keys as this platform writes them: Ctrl+ for ⌘ off macOS.
+/// Whether a click or key with the new-tab modifier asks for a new window instead: ⇧ with it.
+fn wants_new_window(modifiers: Modifiers) -> bool {
+    wants_new_tab(modifiers) && modifiers.shift()
+}
+
+/// A footer hint's keys as this platform writes them: Ctrl+ for ⌘ off macOS, Ctrl+Shift+ for ⇧⌘.
 fn platform_keys(keys: &str) -> String {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         keys.to_owned()
     } else {
-        keys.replace('\u{2318}', "Ctrl+")
+        keys.replace("\u{21e7}\u{2318}", "Ctrl+Shift+")
+            .replace('\u{2318}', "Ctrl+")
     }
 }
 
 /// Two toggles closer than this are one key press seen twice.
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
 
-static CONTROLLER: Mutex<Option<Controller>> = Mutex::new(None);
 static LAST_TOGGLE: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// Remembers the app's controller for [`toggle_commander`] (called from outside the component
-/// tree, by the desktop menu).
-pub(crate) fn register(controller: &Controller) {
-    if let Ok(mut slot) = CONTROLLER.lock() {
-        *slot = Some(controller.clone());
-    }
-}
 
 /// Opens the commander, or closes it when it is open. Safe to call from the menu handler and the
 /// page's key handler for the same press.
@@ -106,26 +102,26 @@ pub fn check_dictation_model() {
     send_outside(Intent::CheckDictationModel);
 }
 
-/// Send `intent` from outside the component tree (a menu handler).
+/// Send `intent` from outside the component tree (a menu handler), to the front window's app.
 pub(crate) fn send_outside(intent: Intent) {
     send_event_outside(Event::Intent(intent));
 }
 
-/// Send `event` from outside the component tree, from any thread. Dropped before the app starts.
+/// Send `event` from outside the component tree, from any thread, to the front window's app
+/// (`app_windows`). Dropped before an app starts.
 pub(crate) fn send_event_outside(event: Event) -> bool {
-    let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());
-    controller.is_some_and(|controller| {
-        controller.send(event);
-        true
-    })
+    crate::app_windows::send_to_front(event)
 }
 
 /// Catches Cmd/Ctrl+K anywhere in the page. Draws nothing.
 #[component]
 pub fn CommanderHotkey() -> Element {
-    use_future(|| async move {
+    let window = crate::app_windows::use_this_window();
+    use_future(move || async move {
         let mut listener = document::eval(HOTKEY_LISTENER);
         while listener.recv::<bool>().await.is_ok() {
+            // The key reached this window's page: it is the one in front.
+            crate::app_windows::set_front_window(window);
             toggle_commander();
         }
     });
@@ -199,7 +195,9 @@ fn Row(row: CommanderRowView, selected: bool) -> Element {
                     let id = id.clone();
                     move |event: MouseEvent| {
                         let row_id = id.clone();
-                        if wants_new_tab(event.modifiers()) {
+                        if wants_new_window(event.modifiers()) {
+                            send(Intent::ActivateCommanderRowInNewWindow { row_id });
+                        } else if wants_new_tab(event.modifiers()) {
                             send(Intent::ActivateCommanderRowInNewTab { row_id });
                         } else {
                             send(Intent::ActivateCommanderRow { row_id });
@@ -322,7 +320,9 @@ pub fn Commander(view: CommanderView) -> Element {
                                 }
                                 Key::Enter if !e.is_composing() => {
                                     e.prevent_default();
-                                    if wants_new_tab(modifiers) {
+                                    if wants_new_window(modifiers) {
+                                        send(Intent::ActivateCommanderSelectionInNewWindow);
+                                    } else if wants_new_tab(modifiers) {
                                         send(Intent::ActivateCommanderSelectionInNewTab);
                                     } else {
                                         send(Intent::ActivateCommanderSelection);

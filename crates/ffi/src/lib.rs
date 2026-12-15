@@ -1338,6 +1338,9 @@ pub enum Intent {
     WindowTab {
         input: WindowTabInput,
     },
+    OpenInNewWindow {
+        target: TabTarget,
+    },
     SetPageScroll {
         offset: i32,
     },
@@ -1933,6 +1936,10 @@ pub enum Intent {
         row_id: String,
     },
     ActivateCommanderSelectionInNewTab,
+    ActivateCommanderRowInNewWindow {
+        row_id: String,
+    },
+    ActivateCommanderSelectionInNewWindow,
     ToastAction {
         toast_id: u64,
         action_id: u8,
@@ -10127,6 +10134,7 @@ pub struct CommanderRowView {
 #[uniffi::remote(Record)]
 pub struct CommanderOpenTabView {
     pub tab_id: String,
+    pub window: Option<u64>,
     pub label: String,
 }
 

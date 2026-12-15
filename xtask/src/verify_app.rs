@@ -87,6 +87,27 @@ const SCENARIOS: &[Scenario] = &[
                  palettekey:enter,sleep:1000,shot:palette-switched",
     },
     Scenario {
+        name: "open-in-window",
+        about: "Open in New Window: the row menu, ⇧⌘-click on a plan, and ⌘K's pill for a result open in another window",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:plans,sleep:1500,shot:plans,planmenu:1,sleep:500,shot:row-menu,menuescape,sleep:300,\
+                 planwindow:1,inwindow:2,sleep:6000,window:600x480,sleep:1500,shot:new-window,\
+                 inwindow:1,window:1100x780,sleep:1000,shot:first-window,\
+                 palettetype:Review the fixture,sleep:1500,shot:palette-other-window,\
+                 palettekey:enter,sleep:1200,shot:after-enter",
+    },
+    Scenario {
+        name: "windows",
+        about: "two windows: the seeded plan in the first, Threads in a second opened with New Window, a shot of each",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x760"),
+        script: "sleep:1500,newwindow,inwindow:2,sleep:2500,tab:chats,sleep:1500,shot:threads-window,\
+                 inwindow:1,sleep:1000,shot:plan-window",
+    },
+    Scenario {
         name: "plan-chat",
         about: "the plan's docked strip and composer, a send from it, and the Chat tab",
         open_task: false,
@@ -112,6 +133,15 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,shot:one-tab,newtab,tab:chats,sleep:1500,shot:two-tabs,\
                  opentab:1,sleep:800,shot:three-tabs,selecttab:1,sleep:1200,shot:back-on-plan,\
                  closetab:3,sleep:600,shot:closed-one",
+    },
+    Scenario {
+        name: "tabs-move",
+        about: "Move Tab to New Window from a tab's right-click menu: the moved tab in its own window, back and forward kept",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        script: "sleep:1500,newtab,tab:chats,sleep:1200,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
+                 shot:tab-menu,menuitem:1,inwindow:2,sleep:2500,shot:moved-window",
     },
     Scenario {
         name: "tabs-narrow",
@@ -179,7 +209,8 @@ const SCENARIOS: &[Scenario] = &[
 ];
 
 /// The helper: `preflight` exits 0 when Screen Recording is allowed, `window <pid>` prints the id
-/// of that process's largest on-screen window.
+/// of that process's front on-screen window (the list runs front to back), passing over any too
+/// small to be one of the app's: with several windows, the one an `inwindow` step brought forward.
 const HELPER: &str = r#"
 import CoreGraphics
 import Foundation
@@ -190,17 +221,16 @@ if args.count >= 2, args[1] == "preflight" {
 }
 if args.count >= 3, args[1] == "window", let pid = Int32(args[2]) {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    var best: (Int, Double)? = nil
     for window in list {
         guard (window[kCGWindowOwnerPID as String] as? Int32) == pid,
               (window[kCGWindowLayer as String] as? Int) == 0,
               let number = window[kCGWindowNumber as String] as? Int,
-              let bounds = window[kCGWindowBounds as String] as? [String: Double]
+              let bounds = window[kCGWindowBounds as String] as? [String: Double],
+              (bounds["Width"] ?? 0) >= 200, (bounds["Height"] ?? 0) >= 200
         else { continue }
-        let area = (bounds["Width"] ?? 0) * (bounds["Height"] ?? 0)
-        if best == nil || area > best!.1 { best = (number, area) }
+        print(number)
+        exit(0)
     }
-    if let best = best { print(best.0); exit(0) }
     exit(1)
 }
 exit(2)
@@ -465,7 +495,7 @@ fn tail(lines: &[&str]) -> String {
     lines[lines.len().saturating_sub(10)..].join("\n")
 }
 
-/// Capture the app's window (not the screen) to `file`.
+/// Capture the app's front window (not the screen) to `file`.
 fn capture(pid: u32, helper: &Path, file: &Path) -> anyhow::Result<()> {
     let started = Instant::now();
     let id = loop {

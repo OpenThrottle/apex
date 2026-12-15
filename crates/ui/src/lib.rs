@@ -8,6 +8,7 @@
 
 mod actions_editor;
 mod agent_clients;
+mod app_windows;
 mod appearance;
 mod attachment;
 mod avatar;
@@ -86,6 +87,10 @@ mod worktree_picker;
 
 use std::sync::{Arc, OnceLock};
 
+pub use app_windows::{
+    AppWindow, WindowRequest, WindowState, move_tab_to_new_window, set_front_window,
+    use_window_state, window_active_tab, window_group, window_requests,
+};
 pub use appearance::{AppearancePrefs, use_appearance};
 pub use commander::{check_dictation_model, toggle_commander};
 pub use connection_state::{
@@ -102,6 +107,11 @@ pub use ot_app_core::script::Script;
 pub use ot_app_core::source::{
     load_credentials_with, remote_source, save_credentials, save_credentials_with,
 };
+/// The windows kept from the last launch in a cache folder; `None` when there are none to read.
+pub use ot_app_core::window_tabs_file::load as load_saved_windows;
+/// One window's tabs, as a window starts on them (`Launch::start_window`), and every window's,
+/// as a launcher restores them at launch (`load_saved_windows`).
+pub use ot_app_core::window_tabs_file::{SavedFrame, SavedTab, SavedWindow, SavedWindows};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
     DictationEngine, DictationSink, ImageInput, Intent, IssueCredentialInput, IssuePickerKind,
@@ -113,7 +123,7 @@ pub use ot_app_core::{
 };
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
-pub use script::set_window_sizer;
+pub use script::{set_window_focuser, set_window_opener, set_window_sizer};
 pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
     close_focused_terminal, close_window_tab, new_terminal, new_window_tab, next_window_tab,
@@ -217,6 +227,10 @@ pub struct Launch {
     pub changes_open: bool,
     /// `OT_APP_SCRIPT`, run once the start intents are sent (profiling: `cargo xtask profile-app`).
     pub script: Option<Script>,
+    /// The window starts on these tabs and sidebar: one New Window opened, or one the launcher
+    /// restored (`driver::Options::start_window`). `None`: one tab on Plans with several windows
+    /// (the launcher restores them), the saved tabs with one.
+    pub start_window: Option<SavedWindow>,
 }
 
 /// The cloneable, comparable part of the driver's [`Options`] a launcher sets.
@@ -277,15 +291,17 @@ pub fn App(launch: Launch) -> Element {
     let history = try_use_context::<Signal<history::HistoryState>>();
     // And its status item follows the connection (`use_connection_state`).
     let connection = try_use_context::<Signal<ConnectionState>>();
+    // And its window's tabs and title, with several windows (`use_window_state`).
+    let window_state = try_use_context::<Signal<app_windows::WindowState>>();
+    let window = app_windows::use_this_window();
     let controller: Controller = use_hook(|| {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (platform_tx, mut platform_rx) = mpsc::unbounded_channel::<PlatformRequest>();
         let (terminal_ready, _) = broadcast::channel(64);
         // Told of each new view while a script runs, so a waiting step looks again.
-        let view_changed = launch
-            .script
-            .as_ref()
-            .map(|_| Arc::new(tokio::sync::Notify::new()));
+        // Every window's while a script runs anywhere: `inwindow` can hand it to any of them.
+        let view_changed = (launch.script.is_some() || script::scripted())
+            .then(|| Arc::new(tokio::sync::Notify::new()));
         provide_context(terminal::TerminalReady(terminal_ready.clone()));
         let _guard = runtime().enter();
         let controller = driver::spawn(
@@ -294,6 +310,9 @@ pub fn App(launch: Launch) -> Element {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
                 platform: Some(Arc::new(ChannelPlatform(platform_tx))),
+                start_window: launch.start_window.clone(),
+                // A launcher with several windows names each: their drivers share one group.
+                window: try_consume_context::<AppWindow>().map(app_windows::seat),
                 ..Options::default()
             },
             Arc::new(ChannelSink {
@@ -302,7 +321,7 @@ pub fn App(launch: Launch) -> Element {
             }),
         );
         // What the launcher reported about the daemon before this app started.
-        commander::register(&controller);
+        app_windows::register(window, &controller);
         connection_state::replay_daemon_lifecycle(&controller);
         let starter = controller.clone();
         if launch.start_intent_delay.is_zero() {
@@ -351,14 +370,26 @@ pub fn App(launch: Launch) -> Element {
                         connection.set(now);
                     }
                 }
+                if let Some(mut state) = window_state {
+                    let now = app_windows::WindowState::of(&next);
+                    if *state.peek() != now {
+                        state.set(now);
+                    }
+                }
                 view.set(Some(next));
                 if let Some(changed) = &script_changed {
                     changed.notify_one();
                 }
             }
         });
-        if let (Some(script), Some(changed)) = (launch.script.clone(), view_changed) {
-            script::start(script, view, controller.clone(), changed);
+        if let Some(changed) = view_changed {
+            script::start(
+                launch.script.clone(),
+                view,
+                controller.clone(),
+                changed,
+                window,
+            );
         }
         controller
     });
@@ -370,7 +401,8 @@ pub fn App(launch: Launch) -> Element {
     }
     let changes_open = launch.changes_open;
     use_hook(|| provide_context(changes::ChangesOpen(changes_open)));
-    commander::register(&controller);
+    app_windows::register(window, &controller);
+    use_drop(move || app_windows::unregister(window));
     use_context_provider(|| controller);
     use_effect(move || {
         if view.read().is_some() {

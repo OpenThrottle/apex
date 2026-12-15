@@ -29,7 +29,9 @@
 //! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
 //!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
 //! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots); without it the
-//!   window opens maximized.
+//!   windows of the last launch come back, with their tabs, places and sizes
+//!   (`app-cache/window-tabs.json`), or one window opens maximized. With it, or with
+//!   `OT_APP_SCRIPT`, one window opens and nothing is restored or saved.
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - On macOS 26 the chat composer dictates on device (Cmd+Shift+M), through the SwiftUI app's
 //!   SpeechAnalyzer engine linked in as a static library (`build.rs`, `src/dictation.rs`).
@@ -111,6 +113,12 @@ mod daemon_health;
 mod dictation;
 
 mod qr_scan;
+
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+mod windows;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
@@ -222,6 +230,8 @@ struct Boot {
     /// The build or `OT_SOURCE` asks for a paired daemon and none is paired yet: show the pairing
     /// screen first, then start on what it pairs with.
     pair: bool,
+    /// Which window this is (`windows`): 0 for the first, the primary.
+    window: u64,
 }
 
 /// Whether to ask for a pairing code before starting: a remote source with no saved credentials
@@ -632,15 +642,40 @@ fn parse_window_size(size: &str) -> Option<dioxus::desktop::LogicalSize<f64>> {
     ))
 }
 
-/// The size a maximized window returns to when the user un-zooms it.
+/// The size a maximized window returns to when the user un-zooms it, and a new window's when the
+/// front one is maximized.
 #[cfg(feature = "desktop")]
 const RESTORED_WINDOW_SIZE: (f64, f64) = (980.0, 700.0);
 
-/// The main window: maximized, filling the screen's visible frame (not full screen), unless
-/// `OT_APP_WINDOW_SIZE` asks for a fixed size.
+/// Whether this launch brings back the windows of the last one, and keeps them for the next: not
+/// when `OT_APP_WINDOW_SIZE` or `OT_APP_SCRIPT` ask for one window of their own (screenshots,
+/// `cargo xtask verify-app`).
 #[cfg(feature = "desktop")]
-fn main_window() -> dioxus::desktop::WindowBuilder {
+fn keeps_windows() -> bool {
+    window_size().is_none() && std::env::var_os("OT_APP_SCRIPT").is_none()
+}
+
+/// The main window: where the first restored window was (`restored`), else maximized, filling
+/// the screen's visible frame (not full screen), unless `OT_APP_WINDOW_SIZE` asks for a fixed
+/// size.
+#[cfg(feature = "desktop")]
+fn main_window(restored: Option<&ot_ui::SavedWindow>) -> dioxus::desktop::WindowBuilder {
     let window = dioxus::desktop::WindowBuilder::new().with_title("OpenThrottle");
+    if let Some(restored) = restored
+        && let Some(frame) = restored.frame
+    {
+        // Moved fully on screen once up, should its display be gone (`windows`).
+        return window
+            .with_position(dioxus::desktop::LogicalPosition::new(
+                f64::from(frame.x),
+                f64::from(frame.y),
+            ))
+            .with_inner_size(dioxus::desktop::LogicalSize::new(
+                f64::from(frame.width),
+                f64::from(frame.height),
+            ))
+            .with_maximized(restored.maximized);
+    }
     match window_size() {
         Some(size) => window.with_inner_size(size),
         None => {
@@ -675,7 +710,43 @@ fn main() {
     ot_ui::set_window_sizer(|width, height| {
         dioxus::desktop::window().set_inner_size(dioxus::desktop::LogicalSize::new(width, height));
     });
+    // A script's `newwindow` step: what New Window does.
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    ot_ui::set_window_opener(windows::open_new_window);
+    // A script's `inwindow:<n>` step: that window to the front, where the script goes on.
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    ot_ui::set_window_focuser(windows::show);
     let pair = needs_pairing();
+    // The windows of the last launch: the first opens here, the others once it is up.
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    let restored = keeps_windows()
+        .then(|| {
+            ot_ui::window_group().keep_windows_in(cache_dir());
+            ot_ui::load_saved_windows(&cache_dir())
+        })
+        .flatten();
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    if let Some(saved) = &restored {
+        windows::restore(saved);
+    }
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    )))]
+    let restored: Option<ot_ui::SavedWindows> = None;
+    let first_window = restored.as_ref().and_then(|saved| saved.windows.first());
     let launch = Launch {
         // Replaced by the paired daemon once the pairing screen is done.
         source: if pair {
@@ -691,6 +762,7 @@ fn main() {
         },
         changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
         script: script(),
+        start_window: first_window.cloned(),
         start_intents: start_intents(),
         start_intent_delay: std::env::var("OT_APP_STEP_DELAY_MS")
             .ok()
@@ -698,34 +770,31 @@ fn main() {
             .map(std::time::Duration::from_millis)
             .unwrap_or_default(),
     };
-    let builder = dioxus::LaunchBuilder::new().with_context(Boot { launch, pair });
+    let builder = dioxus::LaunchBuilder::new().with_context(Boot {
+        launch,
+        pair,
+        window: 0,
+    });
     #[cfg(feature = "desktop")]
-    let config = dioxus::desktop::Config::new().with_window(main_window());
-    // xterm.js, as text the page evaluates when it is idle, so the first terminal waits for nothing.
-    #[cfg(feature = "desktop")]
-    let config = config.with_custom_head(ot_ui::terminal_head());
-    // The window icon on Windows and Linux; macOS has none, and a bundle takes the Dock icon from
-    // `Dioxus.toml`. A PNG that fails to decode keeps the default rather than stopping launch.
-    #[cfg(feature = "desktop")]
-    let config = match dioxus::desktop::icon_from_memory(APP_ICON) {
-        Ok(icon) => config.with_icon(icon),
-        Err(_) => config,
-    };
-    // On Windows the webview's own file-drop handler swallows HTML drag and drop, which the chat
-    // sidebar uses to move threads into groups.
-    #[cfg(all(feature = "desktop", target_os = "windows"))]
-    let config = config.with_disable_drag_drop_handler(true);
+    let config = window_config(main_window(first_window));
+    // Quitting writes the open windows one last time, before they close (`windows`).
     #[cfg(all(
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
-    let config = config
-        .with_menu(menu::menu_bar())
-        // A left click on the status item opens its menu (`tray`), not the window.
-        .with_tray_icon_show_window_on_click(false);
-    // macOS: closing the window (its button or Cmd+W) hides it and the app stays in the menu bar,
-    // as an app with a status item does there; Cmd+Q and the status item's Quit end it. Windows and
-    // Linux keep quitting on close.
+    let config = config.with_custom_event_handler(|event, _| {
+        if matches!(event, dioxus::desktop::tao::event::Event::LoopDestroyed) {
+            ot_ui::window_group().save_at_quit();
+        }
+    });
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    let config = config.with_menu(menu::menu_bar());
+    // macOS: closing the first window (its button or Cmd+W) hides it and the app stays in the menu
+    // bar, as an app with a status item does there; Cmd+Q and the status item's Quit end it.
+    // Windows and Linux keep quitting on close, once no other window is open (`windows`).
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     let config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
     #[cfg(feature = "desktop")]
@@ -733,8 +802,31 @@ fn main() {
     builder.launch(Root);
 }
 
+/// What every window is built with: the page's head, the icon, and the platform's drag and drop
+/// and status item settings. The menu bar and close behaviour are added per window.
+#[cfg(feature = "desktop")]
+fn window_config(window: dioxus::desktop::WindowBuilder) -> dioxus::desktop::Config {
+    let config = dioxus::desktop::Config::new().with_window(window);
+    // xterm.js, as text the page evaluates when it is idle, so the first terminal waits for nothing.
+    let config = config.with_custom_head(ot_ui::terminal_head());
+    // The window icon on Windows and Linux; macOS has none, and a bundle takes the Dock icon from
+    // `Dioxus.toml`. A PNG that fails to decode keeps the default rather than stopping launch.
+    let config = match dioxus::desktop::icon_from_memory(APP_ICON) {
+        Ok(icon) => config.with_icon(icon),
+        Err(_) => config,
+    };
+    // On Windows the webview's own file-drop handler swallows HTML drag and drop, which the chat
+    // sidebar uses to move threads into groups.
+    #[cfg(target_os = "windows")]
+    let config = config.with_disable_drag_drop_handler(true);
+    // A left click on the status item opens its menu (`tray`), not the window.
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    let config = config.with_tray_icon_show_window_on_click(false);
+    config
+}
+
 #[component]
-fn Root() -> Element {
+pub(crate) fn Root() -> Element {
     let boot: Boot = use_context();
     let mut paired = use_signal(|| None::<Source>);
     let scale = ot_ui::use_text_scale(Some(prefs_path()));
@@ -746,9 +838,34 @@ fn Root() -> Element {
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
     {
-        tray::use_status_item(connection, APP_ICON);
+        let key = boot.window;
+        windows::use_window(key);
+        // One status item for the app: the primary window's, which never closes on macOS.
+        if key == windows::PRIMARY {
+            tray::use_status_item(connection, APP_ICON);
+        }
+        // A notification, a toast's link or a commander result for something open in a window
+        // behind brings that window forward; Open in New Window opens one. The primary listens,
+        // as it outlives every other window.
+        use_hook(move || {
+            if key == windows::PRIMARY {
+                spawn(ot_ui::window_requests(|request| match request {
+                    ot_ui::WindowRequest::Focus(window) => windows::show(window),
+                    ot_ui::WindowRequest::Open { tab, at } => windows::open_window_on(tab, at),
+                    ot_ui::WindowRequest::Close(window) => windows::close(window),
+                }));
+            }
+        });
         dioxus::desktop::use_muda_event_handler(move |event| {
-            if let Some(step) = menu::zoom_for(event) {
+            // Every window sees each menu event: only the front one acts on it.
+            if !windows::is_front(key) {
+                return;
+            }
+            if menu::is_new_window(event) {
+                windows::open_new_window();
+            } else if let Some(key) = menu::window_for(event) {
+                windows::show(key);
+            } else if let Some(step) = menu::zoom_for(event) {
                 ot_ui::zoom(scale, step);
             } else if let Some(back) = menu::history_for(event) {
                 if back {
@@ -781,8 +898,8 @@ fn Root() -> Element {
                 action();
             } else if menu::is_close_tab(event) {
                 // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
-                // window's active tab (app-core keeps the last one). Nothing while a busy shell's
-                // close asks.
+                // window's active tab, or the window on its last tab (hidden, for the first window
+                // on macOS). Nothing while a busy shell's close asks.
                 spawn(async move {
                     if ot_ui::terminal_close_confirm_open().await {
                         return;
@@ -790,32 +907,61 @@ fn Root() -> Element {
                     if ot_ui::terminal_has_focus().await {
                         ot_ui::close_focused_terminal();
                     } else {
-                        ot_ui::close_window_tab();
+                        windows::close_tab_or_window(key);
                     }
                 });
             } else if menu::is_close(event) {
-                // Shift+Cmd+W: the window (hidden on macOS: the app stays in the menu bar).
+                // Shift+Cmd+W: the window (the first one hides on macOS: the app stays in the
+                // menu bar).
                 dioxus::desktop::window().close();
             }
         });
-        dioxus::desktop::use_wry_event_handler(|event, _| {
+        dioxus::desktop::use_wry_event_handler(move |event, _| {
             use dioxus::desktop::tao::event::{Event, WindowEvent};
             match event {
-                // The OS can install or remove the speech model while the window is away: ask again.
+                // Only this window's own events arrive here (Dioxus filters them by window).
                 Event::WindowEvent {
                     event: WindowEvent::Focused(true),
                     ..
-                } => ot_ui::check_dictation_model(),
-                // A Dock click with the window closed (hidden, on macOS) brings it back.
+                } => {
+                    windows::focused(key);
+                    // The menus follow the window in front.
+                    menu::sync_items(*scale.peek());
+                    menu::sync_history(*history.peek());
+                    // The OS can install or remove the speech model while the window is away:
+                    // ask again.
+                    ot_ui::check_dictation_model();
+                }
+                // Its place is kept for the next launch.
+                Event::WindowEvent {
+                    event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
+                    ..
+                } => windows::moved(key),
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => windows::closing(key),
+                // A Dock click with no window showing (the first one hidden, on macOS) brings the
+                // one used last back. Every window sees it: the first one answers.
                 Event::Reopen {
                     has_visible_windows: false,
                     ..
-                } => tray::show_window(),
+                } if key == windows::PRIMARY => windows::show_last_used(),
                 _ => {}
             }
         });
-        use_effect(move || menu::sync_items(scale()));
-        use_effect(move || menu::sync_history(history()));
+        use_effect(move || {
+            let scale = scale();
+            if windows::is_front(key) {
+                menu::sync_items(scale);
+            }
+        });
+        use_effect(move || {
+            let history = history();
+            if windows::is_front(key) {
+                menu::sync_history(history);
+            }
+        });
     }
     #[cfg(not(all(
         feature = "desktop",
@@ -824,6 +970,7 @@ fn Root() -> Element {
     let _ = (scale, history, connection);
     if !boot.pair {
         let launch = boot.launch;
+        remember_launch(boot.window, &launch);
         return rsx! { App { launch } };
     }
     match paired() {
@@ -832,6 +979,7 @@ fn Root() -> Element {
                 source,
                 ..boot.launch
             };
+            remember_launch(boot.window, &launch);
             rsx! { App { launch } }
         }
         None => rsx! {
@@ -852,6 +1000,22 @@ fn Root() -> Element {
             }
         },
     }
+}
+
+/// The first window's launch is what New Window starts from (`windows`).
+fn remember_launch(window: u64, launch: &Launch) {
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    if window == windows::PRIMARY {
+        windows::set_base_launch(launch);
+    }
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    )))]
+    let _ = (window, launch);
 }
 
 /// The credentials file this launch reads and writes: `OT_REMOTE_CREDENTIALS`, else the default.

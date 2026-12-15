@@ -4,16 +4,24 @@
 //! finished step to stderr as `ot-app script: <n>/<total> <step> at <ms> ms`. A step that fails ends the app with
 //! exit status 3 after logging `ot-app script: FAILED …`, so a capture never runs on a screen the
 //! scenario did not reach.
+//!
+//! With several windows each one's app is ready to run a script: `inwindow:<n>` hands the rest of
+//! it to the nth open window (in the order they opened), brings that window to the front and goes
+//! on there, with that window's view, intents and page.
 
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 use ot_app_core::driver::Controller;
 use ot_app_core::script::{Edge, Gesture, Next, PageStep, Script};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::app_windows::AppWindow;
 use crate::runtime;
 
 /// The exit status of a failed script.
@@ -28,103 +36,212 @@ pub fn set_window_sizer(resize: fn(f64, f64)) {
     let _ = WINDOW_SIZER.set(resize);
 }
 
-/// Start running `script` on the UI's executor. `changed` is notified each time `view` changes.
+/// What opens another window for a `newwindow` step: the launcher's New Window.
+static WINDOW_OPENER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Register how the launcher opens another window, for the script's `newwindow` step; the first
+/// call wins.
+pub fn set_window_opener(open: fn()) {
+    let _ = WINDOW_OPENER.set(open);
+}
+
+/// What brings a window to the front for an `inwindow` step, by its key: the launcher's.
+static WINDOW_FOCUSER: OnceLock<fn(u64)> = OnceLock::new();
+
+/// Register how the launcher brings a window (by its [`AppWindow`] key) to the front, for the
+/// script's `inwindow` step; the first call wins.
+pub fn set_window_focuser(focus: fn(u64)) {
+    let _ = WINDOW_FOCUSER.set(focus);
+}
+
+/// A script runs in this app: every window's app, the ones opened later too, is ready to take it.
+static SCRIPTED: AtomicBool = AtomicBool::new(false);
+
+/// When the script started, for its log's times in every window.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+thread_local! {
+    /// Each window's app that can take the script, by its window's key. A closed window's
+    /// receiver is gone, so its sender reads as closed. Every window runs on the UI thread.
+    static TAKERS: RefCell<Vec<(u64, mpsc::UnboundedSender<Script>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a script runs in this app, so a window opened during it is ready to take it over.
+pub(crate) fn scripted() -> bool {
+    SCRIPTED.load(Ordering::Relaxed)
+}
+
+/// Make `window`'s app ready to run the script, and run `first` now when it has one: the window
+/// the launch's `OT_APP_SCRIPT` starts in. `changed` is notified each time `view` changes.
 pub(crate) fn start(
-    mut script: Script,
+    first: Option<Script>,
     view: Signal<Option<AppView>>,
     controller: Controller,
     changed: Arc<Notify>,
+    window: AppWindow,
 ) {
+    if first.is_some() {
+        SCRIPTED.store(true, Ordering::Relaxed);
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    TAKERS.with(|takers| {
+        let mut takers = takers.borrow_mut();
+        takers.retain(|(key, sender)| *key != window.0 && !sender.is_closed());
+        takers.push((window.0, tx));
+    });
     spawn(async move {
-        let started = Instant::now();
-        // The deadline a timer is already set for.
-        let mut armed = None;
-        let mut seen = false;
+        let mut next = first.map(|script| (script, true));
         loop {
-            if !seen && view.peek().is_some() {
-                // `cargo xtask profile-app` starts its capture here, past the launch.
-                seen = true;
+            let (script, first) = match next.take() {
+                Some(next) => next,
+                None => match rx.recv().await {
+                    Some(script) => (script, false),
+                    None => return,
+                },
+            };
+            run(script, first, view, &controller, &changed).await;
+        }
+    });
+}
+
+/// The `n`th (1-based) open window that can take the script, in the order they opened: its key
+/// and where to send the script.
+fn taker(n: usize) -> Option<(u64, mpsc::UnboundedSender<Script>)> {
+    TAKERS.with(|takers| {
+        let mut open: Vec<_> = takers
+            .borrow()
+            .iter()
+            .filter(|(_, sender)| !sender.is_closed())
+            .cloned()
+            .collect();
+        // The launcher numbers its windows in the order they open.
+        open.sort_by_key(|(key, _)| *key);
+        open.into_iter().nth(n.checked_sub(1)?)
+    })
+}
+
+/// Run `script` in this window until it is done, fails or moves to another window. `first`: the
+/// run that starts the script, which logs the first view.
+async fn run(
+    mut script: Script,
+    first: bool,
+    view: Signal<Option<AppView>>,
+    controller: &Controller,
+    changed: &Arc<Notify>,
+) {
+    let started = *STARTED.get_or_init(Instant::now);
+    // The deadline a timer is already set for.
+    let mut armed = None;
+    let mut seen = !first;
+    loop {
+        if !seen && view.peek().is_some() {
+            // `cargo xtask profile-app` starts its capture here, past the launch.
+            seen = true;
+            eprintln!(
+                "ot-app script: first view at {} ms",
+                started.elapsed().as_millis()
+            );
+        }
+        let next = script.next(view.peek().as_ref(), Instant::now());
+        for note in script.take_notes() {
+            eprintln!("ot-app script: {note}");
+        }
+        let log = |steps: Vec<String>| {
+            for step in steps {
                 eprintln!(
-                    "ot-app script: first view at {} ms",
+                    "ot-app script: {step} at {} ms",
                     started.elapsed().as_millis()
                 );
             }
-            let next = script.next(view.peek().as_ref(), Instant::now());
-            for note in script.take_notes() {
-                eprintln!("ot-app script: {note}");
-            }
-            let log = |steps: Vec<String>| {
-                for step in steps {
-                    eprintln!(
-                        "ot-app script: {step} at {} ms",
-                        started.elapsed().as_millis()
-                    );
-                }
-            };
-            // A sleep is logged once it is over; every other step as it finishes.
-            let mut finished = script.take_finished();
-            if let Next::Sleep(pause) = next {
-                let sleep = finished.pop();
-                log(finished);
-                pause_for(pause).await;
-                log(sleep.into_iter().collect());
-                continue;
-            }
+        };
+        // A sleep is logged once it is over; every other step as it finishes.
+        let mut finished = script.take_finished();
+        if let Next::Sleep(pause) = next {
+            let sleep = finished.pop();
             log(finished);
-            match next {
-                Next::Send(intents) => {
-                    for intent in intents {
-                        controller.intent(intent);
+            pause_for(pause).await;
+            log(sleep.into_iter().collect());
+            continue;
+        }
+        log(finished);
+        match next {
+            Next::Send(intents) => {
+                for intent in intents {
+                    controller.intent(intent);
+                }
+            }
+            Next::Page(PageStep::Upload(path)) => {
+                script.page_done(upload_design(&path, controller));
+            }
+            Next::Page(PageStep::InWindow(n)) => match taker(n) {
+                Some((key, to)) => {
+                    script.page_done(Ok(()));
+                    if let Some(focus) = WINDOW_FOCUSER.get() {
+                        focus(key);
                     }
-                }
-                Next::Page(PageStep::Upload(path)) => {
-                    script.page_done(upload_design(&path, &controller));
-                }
-                Next::Page(PageStep::WindowSize { width, height }) => {
-                    script.page_done(match WINDOW_SIZER.get() {
-                        Some(resize) => {
-                            resize(f64::from(width), f64::from(height));
-                            Ok(())
-                        }
-                        None => Err("this launcher cannot resize its window".to_owned()),
-                    });
-                }
-                Next::Page(step) => script.page_done(run_page(&step).await),
-                Next::Sleep(_) => {}
-                Next::Wait { until } => {
-                    let now = Instant::now();
-                    if let Some(stall) = script.take_stall(now) {
-                        eprintln!(
-                            "ot-app script: {stall} (at {} ms)",
-                            started.elapsed().as_millis()
-                        );
+                    // That window logs this step as finished and goes on from the next.
+                    if to.send(script).is_err() {
+                        eprintln!("ot-app script: FAILED window {n} closed as it took over");
+                        std::process::exit(FAILED);
                     }
-                    // The next view, or the deadline: a timer that notifies once it passes.
-                    if armed != Some(until) {
-                        armed = Some(until);
-                        let deadline = Arc::clone(&changed);
-                        let pause = until.saturating_duration_since(Instant::now());
-                        runtime().spawn(async move {
-                            tokio::time::sleep(pause).await;
-                            deadline.notify_one();
-                        });
-                    }
-                    changed.notified().await;
-                }
-                Next::Failed(why) => {
-                    eprintln!("ot-app script: FAILED {why}");
-                    std::process::exit(FAILED);
-                }
-                Next::Done => {
-                    eprintln!(
-                        "ot-app script: done at {} ms",
-                        started.elapsed().as_millis()
-                    );
                     return;
                 }
+                None => script.page_done(Err(format!("window {n} is not open"))),
+            },
+            Next::Page(PageStep::NewWindow) => {
+                script.page_done(match WINDOW_OPENER.get() {
+                    Some(open) => {
+                        open();
+                        Ok(())
+                    }
+                    None => Err("this launcher cannot open another window".to_owned()),
+                });
+            }
+            Next::Page(PageStep::WindowSize { width, height }) => {
+                script.page_done(match WINDOW_SIZER.get() {
+                    Some(resize) => {
+                        resize(f64::from(width), f64::from(height));
+                        Ok(())
+                    }
+                    None => Err("this launcher cannot resize its window".to_owned()),
+                });
+            }
+            Next::Page(step) => script.page_done(run_page(&step).await),
+            Next::Sleep(_) => {}
+            Next::Wait { until } => {
+                let now = Instant::now();
+                if let Some(stall) = script.take_stall(now) {
+                    eprintln!(
+                        "ot-app script: {stall} (at {} ms)",
+                        started.elapsed().as_millis()
+                    );
+                }
+                // The next view, or the deadline: a timer that notifies once it passes.
+                if armed != Some(until) {
+                    armed = Some(until);
+                    let deadline = Arc::clone(changed);
+                    let pause = until.saturating_duration_since(Instant::now());
+                    runtime().spawn(async move {
+                        tokio::time::sleep(pause).await;
+                        deadline.notify_one();
+                    });
+                }
+                changed.notified().await;
+            }
+            Next::Failed(why) => {
+                eprintln!("ot-app script: FAILED {why}");
+                std::process::exit(FAILED);
+            }
+            Next::Done => {
+                eprintln!(
+                    "ot-app script: done at {} ms",
+                    started.elapsed().as_millis()
+                );
+                return;
             }
         }
-    });
+    }
 }
 
 /// Sleep on the app's runtime, whatever executor awaits it.
@@ -238,6 +355,9 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::NewTabClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::NewWindowClick => {
+                    "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
+                }
                 Gesture::MiddleClick => {
                     "el.dispatchEvent(new MouseEvent('mousedown', { ...at, button: 1, buttons: 4 }));
                      el.dispatchEvent(new PointerEvent('auxclick', { ...at, button: 1 }));"
@@ -255,6 +375,9 @@ fn page_code(step: &PageStep) -> String {
                 }
                 Gesture::Enter { new_tab: false } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));"
+                }
+                Gesture::NewWindowEnter => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
                 Gesture::Enter { new_tab: true } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
@@ -277,7 +400,9 @@ fn page_code(step: &PageStep) -> String {
         // Done in Rust by `upload_design`, never sent to the page.
         PageStep::Upload(_) => "dioxus.send('an upload is not a page step');".to_owned(),
         // Done in Rust by the launcher's sizer, never sent to the page.
-        PageStep::WindowSize { .. } => "dioxus.send('a window size is not a page step');".to_owned(),
+        PageStep::WindowSize { .. } | PageStep::NewWindow | PageStep::InWindow(_) => {
+            "dioxus.send('a window step is not a page step');".to_owned()
+        }
         // What the panel's drag handle sets.
         PageStep::PanelHeight(px) => format!(
             "if (!document.getElementById('term-panel')) dioxus.send('no terminal panel on the page');

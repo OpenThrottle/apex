@@ -259,6 +259,12 @@ impl Toast {
         Self(self.0.with_body(body))
     }
 
+    /// Its key, when it has one: what a repeat replaces it by.
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        self.0.key.as_deref()
+    }
+
     /// A toast with the same key replaces the earlier one in place.
     #[must_use]
     pub fn with_key(self, key: impl Into<String>) -> Self {

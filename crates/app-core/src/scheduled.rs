@@ -337,7 +337,7 @@ impl ScheduledScreen {
     }
 
     /// The notification a change calls for, if any, and note that its run has been seen. The same
-    /// news is also an in-app toast (`Effect::Toast`): a shell that is frontmost shows that and
+    /// news is also an in-app toast (`Effect::NewsToast`): a shell that is frontmost shows that and
     /// holds back the system banner, and a shell that is not shows the banner only.
     fn observe(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
         let Some(notify) = self.notify else {
@@ -372,7 +372,7 @@ impl ScheduledScreen {
                 body: notice.body,
                 chat_id: notice.chat_id,
             },
-            Effect::Toast(toast),
+            Effect::NewsToast(toast),
         ]
     }
 
@@ -1323,7 +1323,7 @@ pub(crate) mod tests {
         let expected = Toast::error("Nightly failed", "exit code 2")
             .with_key(format!("schedule-run-{run_id}"))
             .with_link("Open chat", ToastLink::Chat(chat));
-        assert_eq!(effects[1..], [Effect::Toast(expected)]);
+        assert_eq!(effects[1..], [Effect::NewsToast(expected)]);
         assert_eq!(
             changed(&mut screen, failed),
             [],
@@ -1383,7 +1383,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             effects.as_slice(),
-            [Effect::Notify { title, .. }, Effect::Toast(_)] if title == "Loud finished"
+            [Effect::Notify { title, .. }, Effect::NewsToast(_)] if title == "Loud finished"
         ));
 
         let mut limited = with_run(
@@ -1401,7 +1401,7 @@ pub(crate) mod tests {
         }
         assert!(matches!(
             changed(&mut screen, limited).as_slice(),
-            [Effect::Notify { title, body, .. }, Effect::Toast(_)]
+            [Effect::Notify { title, body, .. }, Effect::NewsToast(_)]
                 if title == "Limited hit a usage limit" && body.contains("a day away")
         ));
     }

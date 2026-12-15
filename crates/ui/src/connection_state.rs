@@ -65,7 +65,8 @@ pub fn report_daemon_lifecycle(lifecycle: DaemonLifecycle) {
     if let Ok(mut last) = LIFECYCLE.lock() {
         *last = Some(lifecycle.clone());
     }
-    crate::commander::send_event_outside(Event::DaemonLifecycle(lifecycle));
+    // Every window's banner follows it.
+    crate::app_windows::send_to_all(&Event::DaemonLifecycle(lifecycle));
 }
 
 /// A replacement reported before any app had started, handed to the first one that does.
