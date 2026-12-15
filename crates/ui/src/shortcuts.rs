@@ -25,9 +25,9 @@
 //!
 //! The window's tabs (plan 01a2785b): Cmd+T opens a copy of the active tab, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
-//! one closed, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab step
-//! to the next and previous. Off macOS Ctrl stands for Cmd, and a focused terminal keeps those
-//! Ctrl keys for its shell, as it keeps Ctrl+K.
+//! one closed, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
+//! Cmd+Option+Left / Right step to the next and previous. Off macOS Ctrl stands for Cmd, and a
+//! focused terminal keeps those Ctrl keys for its shell, as it keeps Ctrl+K.
 //!
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, an option is its
@@ -137,6 +137,13 @@ window.addEventListener('keydown', (event) => {
   const shellKeys = !mac && within('.term-host');
   if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Tab' && !shellKeys) {
     claim(event, event.shiftKey ? 'tab-previous' : 'tab-next');
+    return;
+  }
+  // Cmd+Option+Left/Right step to the previous and next tab too, like Safari and Chrome: wherever
+  // the keyboard is, a text field included (the chord edits nothing there).
+  if (cmd && !ctrl && event.altKey && !event.shiftKey && !shellKeys
+      && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')) {
+    claim(event, event.code === 'ArrowLeft' ? 'tab-previous' : 'tab-next');
     return;
   }
   if (cmd && !ctrl && !event.altKey) {
