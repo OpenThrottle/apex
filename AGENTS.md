@@ -121,6 +121,7 @@ cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead bui
 cargo xtask install-hooks                # once per clone: commit-msg lint, attribution guard, post-merge/post-checkout skill sync
 cargo xtask local-signing                # once per Mac: sign local app builds so macOS keeps privacy grants
 cargo xtask dev-app                      # macOS: the dev ot-app as target/dev-app/OpenThrottle Dev.app, own bundle id, for computer use
+cargo xtask verify-app --check-access    # macOS: is Screen Recording allowed for this process? (exit 0 off macOS)
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 

@@ -14,7 +14,7 @@ arguments:
 metadata:
   author: openthrottle
   last-reviewed: '2026-12-09'
-  version: '1.1.0'
+  version: '1.2.0'
 ---
 
 `$planId` is the only argument. If it is not an OpenThrottle plan or task id, stop and say so.
@@ -41,15 +41,23 @@ validation and teardown steps are apex's.
    `append_plan_output`, `register_plan_run`, at once `settle_plan_run(planRunId, 'FAILED')`, and
    end with the same numbers. The plan keeps its status. Never lower the threshold
    (`LOOP_MIN_FREE_GB`, default 30) or build in the base checkout to get around it.
-4. **Create the worktree with the `ot-worktree` skill**, never a bare `git worktree add` (that skips the
+4. **Check Screen Recording**, only on macOS and only when an unresolved task from step 1 has the
+   requirement `screenshot` (trimmed, any case, as `Task::needs_screenshot`): run
+   `cargo xtask verify-app --check-access` from the repository root. It checks this session's own
+   process, which is the one macOS asks when verify-app captures, not otd (that one only when otd
+   launched you). On a non-zero exit, stop before any worktree: post its message with
+   `append_plan_output`, `register_plan_run`, at once `settle_plan_run(planRunId, 'FAILED')`, and
+   end by telling the user the message, which names the process and the fix. The plan keeps its
+   status. Never skip the check or drop the `screenshot` requirement to get around it.
+5. **Create the worktree with the `ot-worktree` skill**, never a bare `git worktree add` (that skips the
    `setup` list in `.openthrottle/worktree.json`, which links the skills the final list checks). `git fetch` first:
    create forks from `origin/main` as last fetched. Name the branch for the plan; use the path
    create prints.
-5. **Set the plan `IN_PROGRESS`** with `update_plan` if it isn't already.
-6. **Open a run row:** `register_plan_run({ planId, model, branch })`, then
+6. **Set the plan `IN_PROGRESS`** with `update_plan` if it isn't already.
+7. **Open a run row:** `register_plan_run({ planId, model, branch })`, then
    `register_plan_run_worktree_checkout({ planRunId, filesystemPath })`. Carry the run id: every
    exit settles it. Read [references/run-row.md](./references/run-row.md) once before registering.
-7. **Fetch the loop commands:** `get_loop_commands({ planId, worktreePath })` with the worktree's
+8. **Fetch the loop commands:** `get_loop_commands({ planId, worktreePath })` with the worktree's
    path, after the run row is registered ([§ Validation](#validation)). Keep the three lists.
    - **A list is unapproved** (`approved: false`): stop before the first task. Post the tool's
      `refusal` with `append_plan_output`, `settle_plan_run(planRunId, 'FAILED')`, and tell the user
@@ -57,7 +65,7 @@ validation and teardown steps are apex's.
      plan keeps its status. Never run an unapproved list, and never approve one yourself.
    - **Nothing is configured** (every `source` is `none`): say so as the first line of the plan
      output and to the user, then run without validation.
-8. **Run the setup list once**, from the worktree root, in order, stopping at the first non-zero
+9. **Run the setup list once**, from the worktree root, in order, stopping at the first non-zero
    exit. An empty list runs nothing. Red setup: post the failing command and its output with
    `append_plan_output`, `settle_plan_run(planRunId, 'FAILED')`, and stop before any task. The plan
    keeps its status.
@@ -124,7 +132,7 @@ The commands are not in this skill. They come from `get_loop_commands`, the same
 own runner uses: per list the plan's run config, else the repository's setting, else its committed
 `.openthrottle/ot-loop.json`, else nothing. Three lists:
 
-- **setup**, once, at [§ Setup](#setup-once-before-the-loop) step 8;
+- **setup**, once, at [§ Setup](#setup-once-before-the-loop) step 9;
 - **validation**, per task, at loop step 3;
 - **final**, once, at [§ Finishing](#finishing) step 4, on the squashed commit.
 
