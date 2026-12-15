@@ -499,6 +499,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .md hr { border: 0; border-top: 1px solid var(--ot-color-border); width: 100%; }
 .md a { color: var(--ot-color-tone-active); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
+.prompt-link { color: var(--ot-color-tone-active); text-decoration: underline; }
 .md-table { overflow-x: auto; }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--ot-color-border); padding: var(--ot-space-xs) var(--ot-space-sm); vertical-align: top; }

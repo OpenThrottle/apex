@@ -394,6 +394,25 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
                 PromptSegment::Text { text } => rsx! {
                     span { key: "{n}", "{text}" }
                 },
+                PromptSegment::Link { url } => {
+                    if ot_app_core::markdown::is_safe_link(&url) {
+                        rsx! {
+                            a {
+                                key: "{n}",
+                                class: "prompt-link",
+                                href: "{url}",
+                                "data-tip": "{url}",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "{url}"
+                            }
+                        }
+                    } else {
+                        rsx! {
+                            span { key: "{n}", "{url}" }
+                        }
+                    }
+                }
                 PromptSegment::FileMention { path, label, icon } => {
                     let written = mention_text(&path);
                     let written = written.trim_end().to_owned();

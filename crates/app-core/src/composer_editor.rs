@@ -35,7 +35,9 @@
 
 use std::ops::Range;
 
-use ot_markdown::{SourceStyle, highlight as source_runs, is_fence, list_marker_len};
+use ot_markdown::{
+    SourceStyle, UrlRun, highlight as source_runs, is_fence, list_marker_len, split_url_runs,
+};
 
 use crate::chat_ref::{self, ChatRefView};
 use crate::file_icon::{FileIconKind, file_icon, mention_label};
@@ -578,6 +580,10 @@ pub enum PromptSegment {
     Text {
         text: String,
     },
+    /// A bare `http(s)://` URL in the prompt, as written.
+    Link {
+        url: String,
+    },
     /// An `@path` mention: draw `label` with `icon`, and `path` as the tooltip.
     FileMention {
         path: String,
@@ -586,18 +592,16 @@ pub enum PromptSegment {
     },
 }
 
-/// `text` (a sent prompt) cut into plain text and file mentions, in order. A mention's trailing
-/// space stays in the text after it, so the text segments and the mentions' `@path` forms
-/// concatenate back to the prompt.
+/// `text` (a sent prompt) cut into plain text, URLs and file mentions, in order. A mention's
+/// trailing space stays in the text after it, so the text and link segments and the mentions'
+/// `@path` forms concatenate back to the prompt. URLs end where `ot-markdown`'s do.
 #[must_use]
 pub fn prompt_segments(text: &str) -> Vec<PromptSegment> {
     let mut segments = Vec::new();
     let mut at = 0;
     for mention in mentions(text, false) {
         if mention.range.start > at {
-            segments.push(PromptSegment::Text {
-                text: text[at..mention.range.start].to_owned(),
-            });
+            push_text_and_links(&mut segments, &text[at..mention.range.start]);
         }
         segments.push(PromptSegment::FileMention {
             label: mention_label(&mention.path).to_owned(),
@@ -606,12 +610,19 @@ pub fn prompt_segments(text: &str) -> Vec<PromptSegment> {
         });
         at = mention.range.end;
     }
-    if at < text.len() {
-        segments.push(PromptSegment::Text {
-            text: text[at..].to_owned(),
-        });
-    }
+    push_text_and_links(&mut segments, &text[at..]);
     segments
+}
+
+fn push_text_and_links(segments: &mut Vec<PromptSegment>, text: &str) {
+    segments.extend(split_url_runs(text).into_iter().map(|run| match run {
+        UrlRun::Text(text) => PromptSegment::Text {
+            text: text.to_owned(),
+        },
+        UrlRun::Url(url) => PromptSegment::Link {
+            url: url.to_owned(),
+        },
+    }));
 }
 
 /// Tab and Shift-Tab: shift every list line the selection touches by one level. A level is the
@@ -1114,6 +1125,43 @@ mod tests {
 
     fn text(t: &str) -> PromptSegment {
         PromptSegment::Text { text: t.to_owned() }
+    }
+
+    fn link(u: &str) -> PromptSegment {
+        PromptSegment::Link { url: u.to_owned() }
+    }
+
+    #[test]
+    fn prompt_segments_split_out_urls() {
+        assert_eq!(
+            prompt_segments("rebase https://github.com/o/r/pull/231 with main"),
+            vec![
+                text("rebase "),
+                link("https://github.com/o/r/pull/231"),
+                text(" with main")
+            ]
+        );
+        assert_eq!(
+            prompt_segments("see https://example.com/a."),
+            vec![text("see "), link("https://example.com/a"), text(".")]
+        );
+        assert_eq!(
+            prompt_segments("(http://a.io/x), https://b.io"),
+            vec![
+                text("("),
+                link("http://a.io/x"),
+                text("), "),
+                link("https://b.io")
+            ]
+        );
+        assert_eq!(
+            prompt_segments("@a.rs https://b.io"),
+            vec![mention("a.rs"), text(" "), link("https://b.io")]
+        );
+        assert_eq!(
+            prompt_segments("no url here, example.com"),
+            vec![text("no url here, example.com")]
+        );
     }
 
     #[test]
