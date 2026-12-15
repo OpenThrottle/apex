@@ -44,7 +44,8 @@
 //! `closetab:<n>` select and close the window's nth tab, and `opentab:<n>` opens the nth row of
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
-//! Tab), whose items `menuitem:<n>` clicks.
+//! Tab), whose items `menuitem:<n>` clicks. `settingspage:<n>` opens the nth page of Settings
+//! (7 is MCP & Skills).
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -98,6 +99,9 @@ const MENU_ITEM: &str = ".context-menu [role^=menuitem]";
 /// A narrow window's list of the tabs (`tabsbutton` opens it): its rows and their crosses.
 const NARROW_TAB_ROW: &str = ".wtab-narrow-list .wtab-all-open";
 const NARROW_TAB_CLOSE: &str = ".wtab-narrow-list .wtab-close";
+/// A page of the Settings screen's picker, in the order the pages are listed.
+const SETTINGS_PAGE: &str = ".settings-pages .seg";
+
 /// A tab of the window's strip.
 const STRIP_TAB: &str = ".wtab-list .wtab";
 
@@ -684,6 +688,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),
+        "settingspage" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
+            _ => Err(format!(
+                "`{raw}`: pick a settings page by its position, from 1"
+            )),
+        },
         "tabmenu" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(STRIP_TAB.to_owned(), n, Gesture::RightClick)),
             _ => Err(format!("`{raw}`: pick a tab by its position, from 1")),

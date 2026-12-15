@@ -130,7 +130,7 @@ fn ServerRow(server: McpServerRowView) -> Element {
     let toggle_id = server.id.clone();
     let selected = server.selected;
     rsx! {
-        div { class: "ws-row mcp-server", "data-server": "{server.name}",
+        div { class: "ws-row mcp-settings-server", "data-server": "{server.name}",
             div { class: "ws-row-text",
                 div { class: "title-row",
                     span { class: "ws-row-title", "{server.name}" }
@@ -143,7 +143,7 @@ fn ServerRow(server: McpServerRowView) -> Element {
                         Pill { label: sign_in.label.clone(), tone: sign_in.tone }
                     }
                 }
-                div { class: "ws-row-desc mcp-transport", "{server.transport}" }
+                div { class: "ws-row-desc mcp-transport", title: "{server.transport}", "{server.transport}" }
                 if server.needs_secret.is_some() || server.overrides_label.is_some() {
                     div { class: "ws-row-meta",
                         if let Some(text) = &server.needs_secret {

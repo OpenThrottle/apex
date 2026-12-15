@@ -120,6 +120,14 @@ const SCENARIOS: &[Scenario] = &[
                  shot:sent-from-dock,plantab:chat,sleep:1000,shot:chat-tab",
     },
     Scenario {
+        name: "mcp-servers",
+        about: "Settings > MCP & Skills: the Your servers rows",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
+    },
+    Scenario {
         name: "plan-tabs-narrow",
         about: "the plan page 520 px wide: icon tabs, only the selected one labelled",
         open_task: false,
