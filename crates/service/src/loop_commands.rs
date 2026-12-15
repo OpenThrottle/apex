@@ -1,6 +1,8 @@
 //! `loopCommands.get`, `.set`, `.approve` and `.withdraw` (decisions 3, 4 and 8 of the
 //! per-repository loop commands plan): a repository's loop command lists held in otd, and the
-//! user's approval of each list of its committed `.openthrottle/ot-loop.json`.
+//! user's approval of each list of its committed `.openthrottle/ot-loop.json`. `.approveVerify`
+//! and `.withdrawVerify` do the same for the file's `verify` block (plan 01a26879), which has no
+//! setting: the file is its only source.
 //!
 //! Reading is open to agents. Setting, approving and withdrawing are local clients only and are in
 //! `AGENT_DENIED`: shell text from a repository runs only after a person approved it here, and
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
     CheckoutKind, LoopCommands, LoopCommandsSetting, LoopFileList, LoopListKind, LoopListSource,
-    PlanId, RepositoryId, ResolvedLoopCommands, ResolvedLoopList,
+    LoopVerifyFile, PlanId, RepositoryId, ResolvedLoopCommands, ResolvedLoopList,
 };
 use ot_api::{ApiError, RpcResult};
 use ot_git::loop_config::{FileList, LoopFile, list_hash, read_file};
@@ -118,11 +120,30 @@ impl Service {
                 approved,
             });
         }
+        let verify = match file.verify {
+            Some(block) => {
+                let hash = block.hash();
+                let approved = self
+                    .store
+                    .loop_verify_approved_hash(repository)
+                    .await
+                    .map_err(store_error)?
+                    .is_some_and(|stored| stored == hash);
+                Some(LoopVerifyFile {
+                    commands: block.commands,
+                    about: block.about,
+                    hash,
+                    approved,
+                })
+            }
+            None => None,
+        };
         Ok(LoopCommands {
             repository_id: repository,
             setting,
             file: lists,
             file_error,
+            verify,
         })
     }
 
@@ -268,6 +289,80 @@ impl Service {
             .map_err(store_error)?;
         let file = self.read_loop_file(primary).await?;
         self.loop_commands_state(repository, file).await
+    }
+
+    pub(crate) async fn loop_commands_approve_verify_impl(
+        &self,
+        repository: RepositoryId,
+        hash: String,
+    ) -> RpcResult<LoopCommands> {
+        self.local_only("approve a repository's verify commands")?;
+        let primary = self.loop_primary(repository).await?;
+        if primary.is_none() {
+            return Err(
+                ApiError::Invalid("the repository has no primary checkout".to_owned()).into(),
+            );
+        }
+        let file = self.read_loop_file(primary).await?;
+        let parsed = file
+            .as_ref()
+            .map_err(|why| ApiError::Invalid(why.clone()))?;
+        let current = parsed
+            .verify
+            .as_ref()
+            .filter(|block| block.hash() == hash)
+            .ok_or_else(|| {
+                ApiError::Invalid("the verify commands changed, review them again".to_owned())
+            })?;
+        self.store
+            .approve_loop_verify(repository, &hash, &current.display_text())
+            .await
+            .map_err(store_error)?;
+        self.loop_commands_state(repository, file).await
+    }
+
+    pub(crate) async fn loop_commands_withdraw_verify_impl(
+        &self,
+        repository: RepositoryId,
+    ) -> RpcResult<LoopCommands> {
+        self.local_only("withdraw a repository's verify commands approval")?;
+        let primary = self.loop_primary(repository).await?;
+        self.store
+            .withdraw_loop_verify(repository)
+            .await
+            .map_err(store_error)?;
+        let file = self.read_loop_file(primary).await?;
+        self.loop_commands_state(repository, file).await
+    }
+
+    /// The repositories whose `verify` block, as their primary checkout's file reads now, is
+    /// approved: an approval whose file changed, went missing or no longer parses does not count.
+    /// For `ot doctor`'s Screen Recording finding (plan 01a26879), which matters only when one has.
+    ///
+    /// # Errors
+    /// The store failing; a repository that is gone or has no checkout is skipped.
+    pub async fn repositories_with_approved_verify(&self) -> RpcResult<Vec<RepositoryId>> {
+        let approvals = self
+            .store
+            .loop_verify_approvals()
+            .await
+            .map_err(store_error)?;
+        let mut found = Vec::new();
+        for (repository, stored) in approvals {
+            let Ok(primary @ Some(_)) = self.loop_primary(repository).await else {
+                continue;
+            };
+            let current = self
+                .read_loop_file(primary)
+                .await?
+                .ok()
+                .and_then(|file| file.verify)
+                .map(|block| block.hash());
+            if current.as_deref() == Some(stored.as_str()) {
+                found.push(repository);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -431,6 +526,161 @@ mod tests {
         Ok(())
     }
 
+    fn write_verify(
+        primary: &std::path::Path,
+        commands: &[&str],
+        about: &str,
+    ) -> anyhow::Result<()> {
+        std::fs::write(
+            primary.join(CONFIG_PATH),
+            serde_json::json!({ "verify": { "commands": commands, "about": about } }).to_string(),
+        )?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_verify_block_is_approved_on_the_hash_of_its_commands_and_about()
+    -> anyhow::Result<()> {
+        let (_dir, service, repository, primary) = service_with_repository().await?;
+        assert!(
+            service
+                .loop_commands_get_impl(repository)
+                .await?
+                .verify
+                .is_none()
+        );
+        assert!(
+            service
+                .repositories_with_approved_verify()
+                .await?
+                .is_empty()
+        );
+
+        write_verify(&primary, &["make shots"], "See `make shots list`.")?;
+        let shown = service
+            .loop_commands_get_impl(repository)
+            .await?
+            .verify
+            .context("verify")?;
+        assert_eq!(shown.commands, ["make shots"]);
+        assert_eq!(shown.about, "See `make shots list`.");
+        assert!(!shown.approved);
+
+        // The file changes after the client looked: the shown hash is stale.
+        write_verify(&primary, &["make shots"], "Something else.")?;
+        assert!(
+            service
+                .loop_commands_approve_verify_impl(repository, shown.hash.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .store
+                .loop_verify_approved_hash(repository)
+                .await?
+                .is_none()
+        );
+
+        write_verify(&primary, &["make shots"], "See `make shots list`.")?;
+        let approved = service
+            .loop_commands_approve_verify_impl(repository, shown.hash.clone())
+            .await?;
+        assert!(approved.verify.is_some_and(|verify| verify.approved));
+        assert_eq!(
+            service.repositories_with_approved_verify().await?,
+            [repository]
+        );
+
+        // Changing `about` or a command drops it; the earlier text brings it back.
+        for (commands, about) in [
+            (&["make shots"][..], "Changed."),
+            (&["make shots --all"][..], "See `make shots list`."),
+        ] {
+            write_verify(&primary, commands, about)?;
+            let now = service.loop_commands_get_impl(repository).await?;
+            assert!(now.verify.is_some_and(|verify| !verify.approved));
+            assert!(
+                service
+                    .repositories_with_approved_verify()
+                    .await?
+                    .is_empty()
+            );
+        }
+        write_verify(&primary, &["make shots"], "See `make shots list`.")?;
+        assert!(
+            service
+                .loop_commands_get_impl(repository)
+                .await?
+                .verify
+                .is_some_and(|verify| verify.approved)
+        );
+
+        // An agent or anonymous caller can neither approve nor withdraw it.
+        for caller in [Caller::LEGACY_AGENT, Caller::Anonymous] {
+            let other = service.as_caller(caller);
+            assert!(
+                other
+                    .loop_commands_withdraw_verify_impl(repository)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                other
+                    .loop_commands_approve_verify_impl(repository, shown.hash.clone())
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            service
+                .store
+                .loop_verify_approved_hash(repository)
+                .await?
+                .is_some()
+        );
+
+        let withdrawn = service
+            .loop_commands_withdraw_verify_impl(repository)
+            .await?;
+        assert!(withdrawn.verify.is_some_and(|verify| !verify.approved));
+        assert!(
+            service
+                .repositories_with_approved_verify()
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_agent_cannot_approve_a_verify_block_it_was_never_shown() -> anyhow::Result<()> {
+        let (_dir, service, repository, primary) = service_with_repository().await?;
+        write_verify(&primary, &["make shots"], "")?;
+        let hash = ot_git::loop_config::verify_hash(&["make shots".to_owned()], "");
+        let agent = service.as_caller(Caller::LEGACY_AGENT);
+        assert!(
+            agent
+                .loop_commands_approve_verify_impl(repository, hash.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .repositories_with_approved_verify()
+                .await?
+                .is_empty()
+        );
+        service
+            .loop_commands_approve_verify_impl(repository, hash)
+            .await?;
+        assert_eq!(
+            service.repositories_with_approved_verify().await?,
+            [repository]
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_malformed_file_is_reported_and_cannot_be_approved() -> anyhow::Result<()> {
         let (_dir, service, repository, primary) = service_with_repository().await?;
@@ -504,6 +754,8 @@ mod tests {
             "loopCommands.set",
             "loopCommands.approve",
             "loopCommands.withdraw",
+            "loopCommands.approveVerify",
+            "loopCommands.withdrawVerify",
         ] {
             assert!(!names.contains(&denied), "{denied}");
         }

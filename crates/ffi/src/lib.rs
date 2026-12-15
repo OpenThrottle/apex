@@ -58,8 +58,8 @@ use ot_app_core::{
     LocalModelsTestView, LoopActionOptionView, LoopActionView, LoopFileView, LoopListView,
     LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView, LoopSettingView,
     LoopStateView, LoopStopConfirmView, LoopValidationInput, LoopValidationLabelsView,
-    LoopValidationView, LoopsFilterView, LoopsInput, LoopsScopeGroupView, LoopsView,
-    McpAddByUrlView, MentionKey, MisfireChoiceView, ModelChipView, ModelDownloadState,
+    LoopValidationView, LoopVerifyView, LoopsFilterView, LoopsInput, LoopsScopeGroupView,
+    LoopsView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelChipView, ModelDownloadState,
     ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView,
     NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
     NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
@@ -4101,6 +4101,8 @@ pub struct ActionsSettingsView {
 pub enum LoopValidationInput {
     Approve { list: String, hash: String },
     Withdraw { list: String },
+    ApproveVerify { hash: String },
+    WithdrawVerify,
     SetDraft { list: String, text: String },
     AddCommand { list: String },
     AddAction { list: String, action_id: String },
@@ -4233,7 +4235,19 @@ pub struct LoopValidationView {
     pub file_error: Option<String>,
     pub working: bool,
     pub lists: Vec<LoopListView>,
+    pub verify: Option<LoopVerifyView>,
     pub labels: LoopValidationLabelsView,
+}
+
+#[uniffi::remote(Record)]
+pub struct LoopVerifyView {
+    pub title: String,
+    pub description: String,
+    pub source_label: String,
+    pub commands: Vec<String>,
+    pub about_label: String,
+    pub about: Option<String>,
+    pub approval: LoopFileView,
 }
 
 #[uniffi::remote(Record)]

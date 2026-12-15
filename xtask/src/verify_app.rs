@@ -1,12 +1,12 @@
-//! `cargo xtask verify-app <scenario> --out <dir>`: run the Dioxus app from this worktree against
+//! `cargo xtask verify-app <scenario> [--out <dir>]`: run the Dioxus app from this worktree against
 //! the seeded verification sandbox ([`verify_sandbox`]), drive it with a scenario's `OT_APP_SCRIPT`
 //! and write one window-only PNG per `shot:<name>` step (OT plan 01a26879's first user).
 //!
 //! The app logs `ot-app script: shot <name>` and waits for `<name>.done` in `OT_APP_SHOT_DIR`; this
 //! finds the app's window, captures just it (`screencapture -l <window id>`, never the screen) to
-//! `<dir>/<n>-<name>.png` and then writes the marker, so the step is released only once the image
-//! exists. A step that fails ends the app with status 3 and a `FAILED` line: the command exits
-//! non-zero naming it. Without Screen Recording access a capture is a blank image, so access is
+//! `<dir>/<n>-<name>.png` (`--out`, or a loop run's `OT_SCREENSHOT_DIR`) and then writes the
+//! marker, so the step is released only once the image exists. A step that fails ends the app with
+//! status 3 and a `FAILED` line: the command exits non-zero naming it. Without Screen Recording access a capture is a blank image, so access is
 //! checked first and the error names the process that needs the grant.
 //!
 //! `cargo xtask verify-app --check-access` runs only that check and exits, so a loop can stop before
@@ -260,6 +260,17 @@ if args.count >= 3, args[1] == "window", let pid = Int32(args[2]) {
 exit(2)
 "#;
 
+/// The folder a loop run gives each task for its screenshots (OT plan 01a26879): the runner records
+/// every image that lands there on the task.
+const SCREENSHOT_DIR_ENV: &str = "OT_SCREENSHOT_DIR";
+
+/// Where the screenshots go: `--out`, else the loop's `OT_SCREENSHOT_DIR` when it is set and not
+/// empty, else nowhere (the caller errors).
+fn out_dir(out: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    out.map(Path::to_path_buf)
+        .or_else(|| env.filter(|dir| !dir.is_empty()).map(PathBuf::from))
+}
+
 pub(crate) struct Options {
     pub(crate) scenario: String,
     pub(crate) out: Option<PathBuf>,
@@ -281,9 +292,10 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
             options.scenario
         );
     };
-    let Some(out) = &options.out else {
-        bail!("verify-app needs --out <dir> for the screenshots");
+    let Some(out) = out_dir(options.out.as_deref(), std::env::var_os(SCREENSHOT_DIR_ENV)) else {
+        bail!("verify-app needs --out <dir> for the screenshots, or {SCREENSHOT_DIR_ENV} set");
     };
+    let out = &out;
     if !cfg!(target_os = "macos") {
         bail!("verify-app captures the macOS app's window, so it runs on macOS only");
     }
@@ -587,6 +599,21 @@ mod tests {
     fn check_access_passes_off_macos() {
         // Off macOS it returns before touching the root.
         assert!(check_access(Path::new("/nonexistent")).is_ok());
+    }
+
+    #[test]
+    fn out_wins_over_the_loop_screenshot_dir() {
+        let env = || Some(std::ffi::OsString::from("/wt/.openthrottle/screenshots/t"));
+        assert_eq!(
+            out_dir(Some(Path::new("/tmp/shots")), env()),
+            Some(PathBuf::from("/tmp/shots"))
+        );
+        assert_eq!(
+            out_dir(None, env()),
+            Some(PathBuf::from("/wt/.openthrottle/screenshots/t"))
+        );
+        assert_eq!(out_dir(None, Some(std::ffi::OsString::new())), None);
+        assert_eq!(out_dir(None, None), None);
     }
 
     #[test]

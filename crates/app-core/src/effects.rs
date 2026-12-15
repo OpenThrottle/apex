@@ -2877,6 +2877,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SetLoopCommands { .. }
         | Effect::ApproveLoopCommands { .. }
         | Effect::WithdrawLoopCommands { .. }
+        | Effect::ApproveLoopVerify { .. }
+        | Effect::WithdrawLoopVerify { .. }
         | Effect::LoadWorktreeCommands { .. }
         | Effect::ApproveWorktreeCommand { .. }
         | Effect::RevokeWorktreeCommand { .. }) => multi_repo::perform(client, effect, out).await,

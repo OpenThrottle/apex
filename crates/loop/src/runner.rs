@@ -57,7 +57,7 @@ use ot_agents::{
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     ArtifactKind, BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NEEDS_REVIEW_TAG,
-    NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
+    NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
     RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats, TaskCheckOutcome, TaskDraft,
     TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis, WorkStatus, WorktreeCommandKind,
     WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
@@ -76,7 +76,9 @@ use crate::blocked::blocked_reply;
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::caveat_report;
 use crate::caveats;
-use crate::commands::{FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, resolve_loop_commands};
+use crate::commands::{
+    FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, ResolvedVerify, resolve_loop_commands,
+};
 use crate::config::{CommandList, RunConfig, configured_driver};
 use crate::context::{PromptContext, resolve_context};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
@@ -85,7 +87,8 @@ use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_
 use crate::output::{self, Lines, PlanOutput};
 use crate::pr_body::{self, BodyTask};
 use crate::prompt::{
-    PromptInput, build_prompt, commit_fix_prompt, final_fix_prompt, tail, validation_fix_prompt,
+    PromptInput, PromptVerify, build_prompt, commit_fix_prompt, final_fix_prompt, tail,
+    validation_fix_prompt,
 };
 use crate::race::{
     self, CandidateResult, DiffSize, Finish, RaceCandidate, RaceConfig, Tiebreak, Validation,
@@ -93,6 +96,7 @@ use crate::race::{
 };
 use crate::reaper;
 use crate::routing;
+use crate::screenshots::{self, CopyError, SCREENSHOT_DIR_ENV};
 use crate::share;
 use crate::summary;
 use crate::timing::{self, Stage, Timings};
@@ -145,6 +149,9 @@ pub struct RunnerConfig {
     /// The machine's cores, which running loops split between them (see `share`). Defaults to the
     /// available parallelism; tests set it so the share does not depend on the machine.
     pub cores: usize,
+    /// Where each run's screenshots are copied, one folder per run: `<data dir>/runs`, as
+    /// `ledger.recordArtifact` copies them. Defaults to `runs` beside `worktrees_root`.
+    pub runs_folder: PathBuf,
 }
 
 impl RunnerConfig {
@@ -153,6 +160,7 @@ impl RunnerConfig {
     pub fn new(worktrees_root: PathBuf) -> Self {
         Self {
             worktree_defaults: WorktreeSettings::built_in(worktrees_root.to_string_lossy()),
+            runs_folder: worktrees_root.with_file_name(screenshots::RUNS_FOLDER),
             worktrees_root,
             git: "git".into(),
             hooks: None,
@@ -180,7 +188,8 @@ struct Inner {
     availability: Arc<dyn DriverCheck>,
     /// Whether there is a browser to give a run whose repository asks for one.
     browser: Arc<dyn BrowserCheck>,
-    /// Whether otd holds Screen Recording, asked only for a plan with a screenshot task left.
+    /// Whether otd holds Screen Recording, asked only for a plan with a screenshot task left or
+    /// a repository with approved verify commands.
     permissions: Arc<dyn PermissionCheck>,
     /// Which account a task session bills, resolved in the background as it begins.
     accounts: AccountResolver,
@@ -408,6 +417,66 @@ struct Ctx<'a> {
     announced_share: AtomicUsize,
     /// What the run's checks found, saved on the run as it goes and at settle (OT plan 01a26736).
     gate: GateLog,
+    /// The repository's approved verify commands (plan 01a26879); `None` when it has none, and
+    /// then no task gets a screenshot folder.
+    verify: Option<RunVerify>,
+}
+
+/// A run's approved verify commands, and whether its agents are offered them.
+#[derive(Clone, Debug)]
+struct RunVerify {
+    list: ResolvedVerify,
+    /// Whether otd holds Screen Recording. Without it the turns are not allowed the commands (and
+    /// the prompt does not offer them); each task still gets its folder, and what lands there is
+    /// recorded.
+    granted: bool,
+}
+
+impl RunVerify {
+    /// The commands as the prompt offers them: `None` without the grant.
+    fn offered(verify: Option<&Self>) -> Option<PromptVerify<'_>> {
+        verify
+            .filter(|verify| verify.granted)
+            .map(|verify| PromptVerify {
+                commands: &verify.list.commands,
+                about: &verify.list.about,
+            })
+    }
+
+    /// The allow rules a turn of `driver` gets: the commands, when they are offered and the driver
+    /// takes rules.
+    fn allowed_commands(verify: Option<&Self>, driver: &dyn AgentDriver) -> Vec<String> {
+        verify
+            .filter(|verify| verify.granted && driver.capabilities().allowed_commands)
+            .map(|verify| verify.list.allowed_patterns())
+            .unwrap_or_default()
+    }
+}
+
+/// What a task's screenshot folder held, for its one plan-output line.
+#[derive(Debug, Default)]
+struct TaskShots {
+    /// The names recorded, in order.
+    recorded: std::collections::BTreeSet<String>,
+    /// The names skipped once already, so a file left there is reported once.
+    skipped: std::collections::BTreeSet<String>,
+}
+
+impl TaskShots {
+    /// The task's one line on its screenshots: how many and their names.
+    fn summary_line(&self) -> String {
+        match self.recorded.len() {
+            0 => "[loop] screenshots: none recorded from the task's screenshot folder".to_owned(),
+            count => format!(
+                "[loop] screenshots: {count} recorded ({})",
+                self.recorded
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
 }
 
 /// The agent sessions of one attempt. Dropped with the attempt, it has the driver remove what it
@@ -1061,6 +1130,13 @@ impl Inner {
         if let Some(reason) = commands.refusal() {
             return Err(Stop::Fail(reason));
         }
+        // Asked only for a repository with verify commands. A run that reached here without the
+        // grant has no screenshot task (that refused it above), so it goes on, without offering
+        // the commands.
+        let verify = commands.approved_verify().cloned().map(|list| RunVerify {
+            granted: self.permissions.screen_recording_granted(),
+            list,
+        });
         let worktree_setup = self.worktree_setup(repository, &ws.path).await?;
         // Read once per attempt, from the primary checkout: nothing a task writes in the
         // worktree changes what this attempt may open.
@@ -1077,6 +1153,25 @@ impl Inner {
         }
         for line in commands.describe() {
             out.line(None, &line).await;
+        }
+        if let Some(verify) = &verify {
+            out.line(
+                None,
+                &format!(
+                    "[loop] verify commands from {CONFIG_PATH}: {}; each task's screenshots \
+                     go in {SCREENSHOT_DIR_ENV} and are recorded on it",
+                    verify.list.commands.join(", ")
+                ),
+            )
+            .await;
+            if !verify.granted {
+                out.line(
+                    None,
+                    "[loop] Screen Recording is not granted to otd, so the agent is not offered \
+                     the verify commands",
+                )
+                .await;
+            }
         }
         out.line(
             None,
@@ -1118,6 +1213,7 @@ impl Inner {
             session_folders,
             announced_share: AtomicUsize::new(0),
             gate: GateLog::new(run_gate),
+            verify,
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
         // reused worktree may have lost its setup or hold a stale one, and a command that is
@@ -2394,6 +2490,8 @@ impl Inner {
         {
             return self.race_task(ctx, task, &race).await;
         }
+        let shots_folder = self.screenshot_folder(ctx, task.id).await;
+        let mut shots = TaskShots::default();
         let Choice {
             model,
             recorded,
@@ -2460,6 +2558,7 @@ impl Inner {
             validation,
             final_validation,
             answers_review: round.is_some(),
+            verify: RunVerify::offered(ctx.verify.as_ref()),
         });
         ctx.out
             .line(
@@ -2520,6 +2619,10 @@ impl Inner {
         let (summary, agent_session, committed) = loop {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
+            }
+            if let Some(folder) = &shots_folder {
+                self.record_screenshots(ctx, task.id, folder, &mut shots)
+                    .await?;
             }
             self.uncommit(ctx, task.id, &start).await?;
             match &turn.outcome {
@@ -2606,7 +2709,17 @@ impl Inner {
                     .clone()
                     .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
                 turn = self
-                    .turn(ctx, task.id, session, validation_fix_prompt(&reason), ask)
+                    .turn(
+                        ctx,
+                        task.id,
+                        session,
+                        validation_fix_prompt(
+                            &reason,
+                            RunVerify::offered(ctx.verify.as_ref()),
+                            task,
+                        ),
+                        ask,
+                    )
                     .await?;
                 continue;
             }
@@ -2648,7 +2761,17 @@ impl Inner {
                         .clone()
                         .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
                     turn = self
-                        .turn(ctx, task.id, session, commit_fix_prompt(&output), ask)
+                        .turn(
+                            ctx,
+                            task.id,
+                            session,
+                            commit_fix_prompt(
+                                &output,
+                                RunVerify::offered(ctx.verify.as_ref()),
+                                task,
+                            ),
+                            ask,
+                        )
                         .await?;
                 }
                 Committed::Refused(output) => {
@@ -2657,6 +2780,10 @@ impl Inner {
                 }
             }
         };
+
+        if shots_folder.is_some() {
+            ctx.out.line(Some(task.id), &shots.summary_line()).await;
+        }
 
         // A task whose requirements ask for a screenshot and that recorded none is listed as not
         // verified; it still completes, and the pull request says so.
@@ -2718,6 +2845,126 @@ impl Inner {
             )
             .await;
         self.after_turn(ctx, task, left).await
+    }
+
+    /// The task's screenshot folder, made empty, for a run with verify commands; `None` without
+    /// them, or when it cannot be made (said in the plan output; the task goes on without it).
+    /// The folder is kept out of commits by the repository's `.git/info/exclude` first.
+    async fn screenshot_folder(&self, ctx: &Ctx<'_>, task_id: TaskId) -> Option<PathBuf> {
+        ctx.verify.as_ref()?;
+        let folder = screenshots::task_folder(&ctx.ws.path, task_id);
+        let made = async {
+            let out = self
+                .git
+                .output(
+                    &ctx.ws.path,
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    ctx.cancel,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            let common = out.stdout.trim();
+            if !out.success || common.is_empty() {
+                return Err(format!(
+                    "could not find the repository's git folder: {}",
+                    out.combined.trim()
+                ));
+            }
+            screenshots::exclude_screenshots(Path::new(common))
+                .map_err(|err| format!("could not update .git/info/exclude: {err}"))?;
+            screenshots::empty_folder(&folder)
+                .map_err(|err| format!("could not empty {}: {err}", folder.display()))
+        };
+        match made.await {
+            Ok(()) => Some(folder),
+            Err(why) => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!("[loop] no screenshot folder for this task: {why}"),
+                    )
+                    .await;
+                None
+            }
+        }
+    }
+
+    /// Record each image in the task's screenshot folder as a `screenshot` artifact, as
+    /// `ledger.recordArtifact` does (the same copy and checks; the same name replaces). Anything
+    /// else is skipped with a plan-output line, once per file.
+    async fn record_screenshots(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: TaskId,
+        folder: &Path,
+        shots: &mut TaskShots,
+    ) -> Result<(), Stop> {
+        let listed = folder.to_path_buf();
+        let entries = tokio::task::spawn_blocking(move || screenshots::entries(&listed))
+            .await
+            .map_err(|err| Stop::Fail(format!("the screenshot folder was not read: {err}")))?;
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(err) => {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!(
+                            "[loop] could not read the screenshot folder {}: {err}",
+                            folder.display()
+                        ),
+                    )
+                    .await;
+                return Ok(());
+            }
+        };
+        for (name, source, is_file) in entries {
+            let copied = if is_file {
+                let (out_folder, target) =
+                    screenshots::copy_target(&self.config.runs_folder, ctx.run.id, task_id, &name);
+                let copy = target.clone();
+                tokio::task::spawn_blocking(move || {
+                    screenshots::copy_image(&source, &out_folder, &copy)
+                })
+                .await
+                .map_err(|err| CopyError::Failed(format!("the copy did not finish: {err}")))
+                .and_then(|copied| copied)
+                .map(|()| target)
+            } else {
+                Err(CopyError::Rejected("not a file".to_owned()))
+            };
+            let why = match copied {
+                Ok(target) => {
+                    self.store
+                        .record_artifact(NewArtifact {
+                            plan_id: ctx.plan.id,
+                            task_id: Some(task_id),
+                            run_id: Some(ctx.run.id),
+                            kind: ArtifactKind::Screenshot,
+                            repository_id: ctx.repository,
+                            sha: None,
+                            pr_number: None,
+                            path: Some(target.display().to_string()),
+                        })
+                        .await?;
+                    shots.skipped.remove(&name);
+                    shots.recorded.insert(name);
+                    continue;
+                }
+                Err(CopyError::Rejected(why) | CopyError::Failed(why)) => why,
+            };
+            if shots.skipped.insert(name.clone()) {
+                // The reason names the file by its full path; the line names it as listed.
+                let why = why.replace(&format!("{} ", folder.join(&name).display()), "");
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!("[loop] screenshot folder: skipped {name}: {why}"),
+                    )
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     /// The run's first task: now the plan is in progress.
@@ -3168,7 +3415,9 @@ impl Inner {
                 .capabilities()
                 .mcp
                 .then(|| ctx.mcp.resolution.clone()),
-            allowed_commands: Vec::new(),
+            // The approved verify commands (plan 01a26879), for a driver that takes allow rules;
+            // they matter only to a turn that is not in bypass.
+            allowed_commands: RunVerify::allowed_commands(ctx.verify.as_ref(), ctx.driver.as_ref()),
             hidden_skills: ctx.hidden_skills.clone(),
             no_tools: false,
             // A plan run's turns send no images.
@@ -3189,6 +3438,13 @@ impl Inner {
         };
         spec.env.extend(self.run_env(ctx, Some(task_id)).await);
         spec.env.extend(ctx.mcp.env_extras());
+        if ctx.verify.is_some() {
+            let folder = screenshots::task_folder(&ctx.ws.path, task_id);
+            if folder.is_dir() {
+                spec.env
+                    .push((SCREENSHOT_DIR_ENV.into(), folder.into_os_string()));
+            }
+        }
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let driver = Arc::clone(&ctx.driver);
@@ -4256,6 +4512,8 @@ impl Inner {
             validation: &ctx.config.validation.commands,
             final_validation: &[],
             answers_review: false,
+            // A race candidate gets no screenshot folder, so it is not offered the commands.
+            verify: None,
         });
         let start = ctx.ws.head(git, cancel).await?;
         ctx.out
@@ -4471,6 +4729,8 @@ impl Inner {
             session_folders: SessionFolders::new(driver),
             announced_share: AtomicUsize::new(0),
             gate: GateLog::new(None),
+            // A race candidate gets no screenshot folder: only the winner's work lands.
+            verify: None,
         };
         if let Some(hooks) = &self.config.hooks
             && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin)

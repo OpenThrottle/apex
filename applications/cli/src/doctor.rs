@@ -9,8 +9,9 @@ use ot_client::domain::{
     AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, UnattributedReason,
 };
 use ot_client::{
-    DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, ScheduledWorktreeSummary,
-    ShellFailure, summarize_scheduled_worktrees,
+    DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, Permission,
+    PermissionState, PermissionStatus, ScheduledWorktreeSummary, ShellFailure,
+    summarize_scheduled_worktrees,
 };
 use serde_json::json;
 
@@ -361,6 +362,49 @@ fn path_line(path: &PathInfo) -> String {
     )
 }
 
+/// Screen Recording as `permissions.get` reports it, and whether some repository has an approved
+/// verify list (`loopCommands.get`), asked only when the grant is missing. `None` when the daemon
+/// cannot say.
+async fn screen_recording(socket: &Path) -> Option<(PermissionState, bool)> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        let state = screen_recording_state(&client.permissions_get().await.ok()?)?;
+        if state != PermissionState::NotGranted {
+            return Some((state, false));
+        }
+        let mut verify = false;
+        for repository in client.repository_list(None).await.ok()? {
+            let commands = client.loop_commands_get(repository.id).await.ok()?;
+            if commands.verify.is_some_and(|block| block.approved) {
+                verify = true;
+                break;
+            }
+        }
+        Some((state, verify))
+    };
+    tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
+fn screen_recording_state(statuses: &[PermissionStatus]) -> Option<PermissionState> {
+    statuses
+        .iter()
+        .find(|status| status.permission == Permission::ScreenRecording)
+        .map(|status| status.state)
+}
+
+/// The missing-grant warning (plan 01a26879, decision 8): only when Screen Recording is not
+/// granted and a repository's approved verify list would want it. Granted and not applicable
+/// (off macOS) say nothing; the loop refuses such a run by itself, so this is a warning.
+fn screen_recording_finding(state: PermissionState, approved_verify: bool) -> Option<String> {
+    (state == PermissionState::NotGranted && approved_verify).then(|| {
+        format!(
+            "Screen Recording is not granted to otd, and a repository has approved verify \
+             commands, so a loop run cannot take its screenshots: {}",
+            ot_permissions::screen_recording_fix()
+        )
+    })
+}
+
 /// The daemon's agents (`agents.list`); empty when it cannot say. Never a failure of the check.
 async fn agents(socket: &Path) -> Vec<AgentStatus> {
     let call = async {
@@ -591,11 +635,19 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(scheduled_worktrees(&socket)),
         None => None,
     };
+    let screen = match info {
+        Some(_) => runtime.block_on(screen_recording(&socket)),
+        None => None,
+    };
     let gathered = gather(info.as_ref(), agents);
     let mut found = findings(info.as_ref(), &socket, &gathered);
     found
         .warnings
         .extend(forges.iter().filter_map(|forge| forge_line(forge).1));
+    found.warnings.extend(
+        screen
+            .and_then(|(state, approved_verify)| screen_recording_finding(state, approved_verify)),
+    );
     let ok = found.problems.is_empty();
 
     if args.json {
@@ -871,6 +923,56 @@ mod tests {
             },
             repositories,
         }
+    }
+
+    #[test]
+    fn a_missing_screen_recording_grant_warns_only_with_an_approved_verify_list() {
+        let warning =
+            screen_recording_finding(PermissionState::NotGranted, true).unwrap_or_default();
+        assert!(
+            warning.contains("Screen Recording is not granted"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(&format!(
+                "switch on OpenThrottle in {}",
+                ot_permissions::SCREEN_RECORDING_PANE
+            )),
+            "{warning}"
+        );
+        assert!(warning.contains("Reset and ask"), "{warning}");
+        assert!(
+            warning.contains(&format!(
+                "tccutil reset ScreenCapture {}",
+                ot_permissions::BUNDLE_ID
+            )),
+            "{warning}"
+        );
+        assert_eq!(
+            screen_recording_finding(PermissionState::NotGranted, false),
+            None
+        );
+        assert_eq!(
+            screen_recording_finding(PermissionState::Granted, true),
+            None
+        );
+        assert_eq!(
+            screen_recording_finding(PermissionState::NotApplicable, true),
+            None
+        );
+    }
+
+    #[test]
+    fn the_screen_recording_state_is_read_from_its_row() {
+        let rows = [PermissionStatus {
+            permission: Permission::ScreenRecording,
+            state: PermissionState::NotGranted,
+        }];
+        assert_eq!(
+            screen_recording_state(&rows),
+            Some(PermissionState::NotGranted)
+        );
+        assert_eq!(screen_recording_state(&[]), None);
     }
 
     #[test]

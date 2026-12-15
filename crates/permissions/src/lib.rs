@@ -34,6 +34,18 @@ pub const SCREEN_CAPTURE_SERVICE: &str = "ScreenCapture";
 pub const SCREEN_RECORDING_PANE: &str =
     "System Settings > Privacy & Security > Screen & System Audio Recording";
 
+/// How to give `otd` Screen Recording: the exact entry to switch on, and the fix for a stale one.
+/// Shared by the loop's refusal and `ot doctor`, so both name the same entry and commands.
+#[must_use]
+pub fn screen_recording_fix() -> String {
+    format!(
+        "switch on OpenThrottle in {SCREEN_RECORDING_PANE}. If OpenThrottle is already switched on \
+         there, its entry is from an earlier signing certificate: use Reset and ask in \
+         OpenThrottle > Settings > Permissions (or run `tccutil reset {SCREEN_CAPTURE_SERVICE} \
+         {BUNDLE_ID}`)."
+    )
+}
+
 /// How one permission stands for `otd`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {

@@ -17,9 +17,10 @@ through `ot-client`. The one exception is `ot import v1`, which uses `ot-import`
 
 ## Building `ot-app` (Dioxus)
 
-To check a UI change in the running app, use `cargo xtask verify-app <scenario> --out <dir>`: it builds
-`otd` and `ot-app` from the worktree, drives a seeded sandbox with no real agent and writes window-only
-PNGs. See [docs/verify-app.md](../docs/verify-app.md).
+To check a UI change in the running app, use `cargo xtask verify-app <scenario> --out <dir>` (in a loop
+run, leave out `--out`: it writes into `OT_SCREENSHOT_DIR`): it builds `otd` and `ot-app` from the
+worktree, drives a seeded sandbox with no real agent and writes window-only PNGs. The scenarios and
+how to add one: [docs/verify-app.md](../docs/verify-app.md).
 
 `cargo check -p ot-app` needs nothing extra on macOS and Windows. On Linux install the Dioxus desktop
 system packages first (the Linux CI job does the same):

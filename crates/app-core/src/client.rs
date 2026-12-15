@@ -1757,6 +1757,18 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         list: LoopListKind,
     ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
+    /// Approve the file's `verify` block whose commands and `about` hash to `hash`
+    /// (`loopCommands.approveVerify`).
+    fn loop_commands_approve_verify(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
+    /// Withdraw the `verify` block's approval (`loopCommands.withdrawVerify`).
+    fn loop_commands_withdraw_verify(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<LoopCommands>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -4293,6 +4305,25 @@ impl AppClient for ot_client::Client {
         list: LoopListKind,
     ) -> Fallible<LoopCommands> {
         OtApiClient::loop_commands_withdraw(self, repository_id, list)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands_approve_verify(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_approve_verify(self, repository_id, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_commands_withdraw_verify(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<LoopCommands> {
+        OtApiClient::loop_commands_withdraw_verify(self, repository_id)
             .await
             .map_err(failure)
     }

@@ -70,11 +70,13 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search, git} ← import ← cli (the v1 importer, retired at cutover: ADR-18)
 domain ← git ← {loop, chat, import}      (running git and creating worktrees, plan 9be2c046)
+          schedule ← git            (a verify command is checked as an allowed command, plan 01a26879)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
+permissions ← {service, loop, cli} (Screen Recording status in otd; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)

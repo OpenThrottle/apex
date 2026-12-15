@@ -10,5 +10,9 @@
   "finalValidation": {
     "commands": ["cargo xtask ci --base origin/main"],
     "timeoutMinutes": 45
+  },
+  "verify": {
+    "commands": ["cargo xtask verify-app"],
+    "about": "Builds otd and ot-app from this worktree and drives a seeded sandbox app (no real agent) through a named scenario, one window-only PNG per step. Run `cargo xtask verify-app list` for the scenarios, then `cargo xtask verify-app <scenario>`; without --out it writes into OT_SCREENSHOT_DIR. Add a scenario as docs/verify-app.md says when none shows your change."
   }
 }

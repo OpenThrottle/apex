@@ -3,25 +3,22 @@
 //! run's worktree is deleted when its pull request opens, and records the copy's path. The app
 //! reads it back with `ledger.screenshot`.
 //!
-//! Only an image is copied (PNG, JPEG, GIF or WebP by its bytes, at most
-//! [`MAX_ATTACHMENT_BYTES`]): the path comes from an agent, so otd must not copy any file it is
-//! pointed at into its own folder.
+//! The copy and its checks are `ot_loop::screenshots::copy_image`, which the loop runner also
+//! uses for the images a task leaves in its screenshot folder (plan 01a26879): only an image is
+//! copied (PNG, JPEG, GIF or WebP by its bytes, at most 10 MiB), since the path comes from an
+//! agent and otd must not copy any file it is pointed at into its own folder.
 
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ot_api::domain::{
-    ArtifactId, ArtifactKind, AttachmentMime, MAX_ATTACHMENT_BYTES, NewArtifact, PlanId,
-    RepositoryId, TaskId, WorkArtifact, attachment_name,
+    ArtifactId, ArtifactKind, AttachmentMime, NewArtifact, PlanId, RepositoryId, TaskId,
+    WorkArtifact,
 };
 use ot_api::{ApiError, Base64Bytes, RpcResult, ScreenshotData};
+use ot_loop::screenshots::{CopyError, RUNS_FOLDER, copy_image, copy_target};
 
 use crate::Service;
-use crate::attachments::write_file;
 use crate::rpc::store_error;
-
-/// The folder a run's screenshots are copied to: `runs/` beside the database.
-pub(crate) const RUNS_FOLDER: &str = "runs";
 
 fn invalid<T>(why: impl Into<String>) -> RpcResult<T> {
     Err(ApiError::Invalid(why.into()).into())
@@ -74,18 +71,19 @@ impl Service {
                         .to_owned(),
                 )
             })?;
-        let name = attachment_name(
-            &source
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        );
-        let folder = self.runs_folder().join(run.id.to_string());
-        let target = folder.join(format!("{task_id}-{name}"));
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (folder, target) = copy_target(&self.runs_folder(), run.id, task_id, &name);
         let copy = target.clone();
         tokio::task::spawn_blocking(move || copy_image(&source, &folder, &copy))
             .await
-            .map_err(|err| ApiError::Internal(format!("the copy did not finish: {err}")))??;
+            .map_err(|err| ApiError::Internal(format!("the copy did not finish: {err}")))?
+            .map_err(|err| match err {
+                CopyError::Rejected(why) => ApiError::Invalid(why),
+                CopyError::Failed(why) => ApiError::Internal(why),
+            })?;
         self.store
             .record_artifact(NewArtifact {
                 plan_id,
@@ -126,30 +124,4 @@ impl Service {
             data: Base64Bytes(data),
         })
     }
-}
-
-/// Read `source`, check it is an image of at most [`MAX_ATTACHMENT_BYTES`], and write it to
-/// `target` in `folder` (owner-only, created when missing).
-fn copy_image(source: &Path, folder: &Path, target: &Path) -> RpcResult<()> {
-    let shown = source.display();
-    let file = std::fs::File::open(source).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => ApiError::Invalid(format!("{shown} does not exist")),
-        _ => ApiError::Invalid(format!("could not open {shown}: {err}")),
-    })?;
-    let mut bytes = Vec::new();
-    let limit = u64::try_from(MAX_ATTACHMENT_BYTES).unwrap_or(u64::MAX) + 1;
-    file.take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(|err| ApiError::Invalid(format!("could not read {shown}: {err}")))?;
-    if bytes.len() > MAX_ATTACHMENT_BYTES {
-        return invalid(format!(
-            "{shown} is larger than {} MiB",
-            MAX_ATTACHMENT_BYTES / (1024 * 1024)
-        ));
-    }
-    if AttachmentMime::sniff(&bytes).is_none() {
-        return invalid(format!("{shown} is not a PNG, JPEG, GIF or WebP image"));
-    }
-    write_file(folder, target, &bytes)
-        .map_err(|err| ApiError::Internal(format!("could not copy {shown}: {err}")).into())
 }

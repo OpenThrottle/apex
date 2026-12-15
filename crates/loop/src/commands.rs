@@ -9,6 +9,10 @@
 //! the plan's and the setting's commands count as approved. The timeout is resolved the same way
 //! but separately (the plan cannot set one): setting, file, then the list's default.
 //!
+//! The file's `verify` block (plan 01a26879) is resolved beside them, from the file alone: the
+//! commands a loop run's agent may run to see the UI. An unapproved block refuses the run like an
+//! unapproved list; no block means the run has no verify commands and no screenshot folder.
+//!
 //! [`resolve_loop_commands`] is the one place that decides this. The runner calls it at the start
 //! of a run and again before each task's validation and the final check; the service exposes it
 //! to the MCP. `{taskStartSha}` is left as written: only the runner knows it.
@@ -100,6 +104,30 @@ impl ResolvedList {
     }
 }
 
+/// The file's `verify` block, resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedVerify {
+    /// In order, at least one; each a prefix the agent may run with further arguments.
+    pub commands: Vec<String>,
+    /// What the prompt says about them, as written; empty when the file gives none.
+    pub about: String,
+    /// Whether the user approved exactly these commands and this `about` for the repository.
+    pub approved: bool,
+    /// What an approval is keyed on (`ot_git::loop_config::verify_hash`).
+    pub hash: String,
+}
+
+impl ResolvedVerify {
+    /// The commands as a driver's allow rules: each with any further arguments (`<command> *`).
+    #[must_use]
+    pub fn allowed_patterns(&self) -> Vec<String> {
+        self.commands
+            .iter()
+            .map(|command| format!("{command} *"))
+            .collect()
+    }
+}
+
 /// The three lists a run uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedCommands {
@@ -109,6 +137,8 @@ pub struct ResolvedCommands {
     /// The file's `validation.skipBeforeFinal`, true only when the validation list itself comes
     /// from the file: a plan's or the setting's list never skips.
     pub skip_validation_before_final: bool,
+    /// The file's `verify` block; `None` when it has none.
+    pub verify: Option<ResolvedVerify>,
 }
 
 impl ResolvedCommands {
@@ -138,24 +168,44 @@ impl ResolvedCommands {
         self.lists().all(|list| list.source == ListSource::None)
     }
 
-    /// Why a run may not start on these lists, `None` when every list may run.
+    /// The `verify` block when the user has not approved it as it reads now.
+    #[must_use]
+    pub fn unapproved_verify(&self) -> Option<&ResolvedVerify> {
+        self.verify.as_ref().filter(|verify| !verify.approved)
+    }
+
+    /// The `verify` block a run may use: present and approved.
+    #[must_use]
+    pub fn approved_verify(&self) -> Option<&ResolvedVerify> {
+        self.verify.as_ref().filter(|verify| verify.approved)
+    }
+
+    /// Why a run may not start on these lists and verify block, `None` when every one may run.
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
         let unapproved = self.unapproved();
-        if unapproved.is_empty() {
+        let names: Vec<&str> = unapproved.iter().map(|list| list.kind.as_str()).collect();
+        let mut what = Vec::new();
+        match names.len() {
+            0 => {}
+            1 => what.push(format!("the {} list", join_names(&names))),
+            _ => what.push(format!("the {} lists", join_names(&names))),
+        }
+        if self.unapproved_verify().is_some() {
+            what.push("the verify commands".to_owned());
+        }
+        if what.is_empty() {
             return None;
         }
-        let names: Vec<&str> = unapproved.iter().map(|list| list.kind.as_str()).collect();
-        let (noun, verb) = if names.len() == 1 {
-            ("list", "has")
+        let (verb, them) = if what.len() == 1 && names.len() == 1 {
+            ("has", "it")
         } else {
-            ("lists", "have")
+            ("have", "them")
         };
         Some(format!(
-            "the {} {noun} in {CONFIG_PATH} {verb} not been approved: review and approve \
-             {} on {FILE_APPROVAL_PLACE}, then start the run again",
-            join_names(&names),
-            if names.len() == 1 { "it" } else { "them" },
+            "{} in {CONFIG_PATH} {verb} not been approved: review and approve {them} on \
+             {FILE_APPROVAL_PLACE}, then start the run again",
+            what.join(" and "),
         ))
     }
 
@@ -288,6 +338,23 @@ pub async fn resolve_loop_commands(
             timeout,
         });
     }
+    let verify = match file.verify {
+        Some(block) => {
+            let hash = block.hash();
+            let approved = store
+                .loop_verify_approved_hash(repository)
+                .await?
+                .as_deref()
+                == Some(hash.as_str());
+            Some(ResolvedVerify {
+                commands: block.commands,
+                about: block.about,
+                approved,
+                hash,
+            })
+        }
+        None => None,
+    };
     let mut lists = resolved.into_iter();
     let (Some(setup), Some(validation), Some(final_validation)) =
         (lists.next(), lists.next(), lists.next())
@@ -300,11 +367,13 @@ pub async fn resolve_loop_commands(
             && validation.source == ListSource::File,
         validation,
         final_validation,
+        verify,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use ot_store::domain::{LoopCommandsSetting, NewRepository};
     use serde_json::{Value, json};
 
@@ -503,6 +572,80 @@ mod tests {
         );
         assert!(text.contains("make check"), "{text}");
         assert!(text.contains("setup: no commands"), "{text}");
+        Ok(())
+    }
+
+    const VERIFY: &str = r#"{
+        "verify": { "commands": ["make shots"], "about": "See make shots list." }
+    }"#;
+
+    impl World {
+        async fn approve_verify(&self, commands: &[&str], about: &str) -> anyhow::Result<()> {
+            let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+            self.store
+                .approve_loop_verify(
+                    self.repository,
+                    &loop_config::verify_hash(&commands, about),
+                    &commands.join("\n"),
+                )
+                .await?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn no_verify_block_means_no_verify_commands() -> anyhow::Result<()> {
+        let w = world(Some(FILE)).await?;
+        let got = w.resolve(json!({})).await?;
+        assert_eq!(got.verify, None);
+        assert!(got.approved_verify().is_none() && got.unapproved_verify().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_verify_block_refuses_the_run() -> anyhow::Result<()> {
+        let w = world(Some(VERIFY)).await?;
+        let got = w.resolve(json!({})).await?;
+        assert!(got.approved_verify().is_none());
+        assert_eq!(
+            got.refusal().as_deref(),
+            Some(
+                "the verify commands in .openthrottle/ot-loop.json have not been approved: \
+                 review and approve them on the repository's page in the app (Loop \
+                 validation), then start the run again"
+            )
+        );
+
+        // Approved for another `about`: still refused.
+        w.approve_verify(&["make shots"], "Something else.").await?;
+        assert!(w.resolve(json!({})).await?.refusal().is_some());
+
+        w.approve_verify(&["make shots"], "See make shots list.")
+            .await?;
+        let got = w.resolve(json!({})).await?;
+        assert!(got.refusal().is_none(), "{:?}", got.refusal());
+        let verify = got.approved_verify().context("approved")?;
+        assert_eq!(verify.about, "See make shots list.");
+        assert_eq!(verify.allowed_patterns(), ["make shots *"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unapproved_list_and_verify_block_are_named_together() -> anyhow::Result<()> {
+        let w = world(Some(
+            r#"{ "setup": { "commands": ["file setup"] },
+                 "verify": { "commands": ["make shots"] } }"#,
+        ))
+        .await?;
+        let got = w.resolve(json!({})).await?;
+        let refusal = got.refusal().unwrap_or_default();
+        assert!(
+            refusal.starts_with(
+                "the setup list and the verify commands in .openthrottle/ot-loop.json have \
+                 not been approved: review and approve them"
+            ),
+            "{refusal}"
+        );
         Ok(())
     }
 

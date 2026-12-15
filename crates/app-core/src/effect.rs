@@ -1559,6 +1559,15 @@ pub enum Effect {
         repository_id: RepositoryId,
         list: LoopListKind,
     },
+    /// `loopCommands.approveVerify`: `hash` is the block the user saw.
+    ApproveLoopVerify {
+        repository_id: RepositoryId,
+        hash: String,
+    },
+    /// `loopCommands.withdrawVerify`.
+    WithdrawLoopVerify {
+        repository_id: RepositoryId,
+    },
     /// `worktree.commands` for a repository.
     LoadWorktreeCommands {
         repository_id: RepositoryId,

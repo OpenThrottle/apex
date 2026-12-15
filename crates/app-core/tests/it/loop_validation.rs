@@ -1,7 +1,7 @@
 //! A repository page's Loop validation section headless (decision 12 of the per-repository loop
 //! commands plan): the driver over the in-memory daemon. The demo's apex repository has a setting
 //! for the per-task list, an approved file list (setup) and an unapproved one (final); the other
-//! repositories have nothing.
+//! repositories have nothing. Its file also has a `verify` block, not yet approved.
 
 use crate::common;
 
@@ -14,7 +14,8 @@ use ot_app_core::domain::{LoopListKind, RepositoryId};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
-    AppConfig, AppView, Intent, LoopListView, LoopValidationInput, LoopValidationView, Tab,
+    AppConfig, AppView, Intent, LoopListView, LoopValidationInput, LoopValidationView,
+    LoopVerifyView, Tab,
 };
 use uuid::Uuid;
 
@@ -49,6 +50,10 @@ fn section(view: &AppView) -> Option<&LoopValidationView> {
 
 fn list<'a>(view: &'a AppView, kind: &str) -> Option<&'a LoopListView> {
     section(view)?.lists.iter().find(|l| l.kind == kind)
+}
+
+fn verify(view: &AppView) -> Option<&LoopVerifyView> {
+    section(view)?.verify.as_ref()
 }
 
 fn open_apex(controller: &Controller) {
@@ -104,6 +109,78 @@ async fn each_list_says_where_its_commands_come_from() -> anyhow::Result<()> {
     let notice = file.notice.as_deref().unwrap_or_default();
     assert!(notice.contains("will not run") && notice.contains("refuses to start"));
     assert!(last.timeout_label.contains("45 minutes"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_verify_block_is_shown_approved_withdrawn_and_reapproved_after_a_change()
+-> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(Demo::default());
+    let (controller, frames) = start(&daemon);
+    open_apex(&controller);
+    let view = frames
+        .until("the verify block", |v| verify(v).is_some())
+        .await?;
+    let shown = verify(&view).ok_or_else(|| anyhow::anyhow!("verify"))?;
+    assert_eq!(shown.title, "UI verification");
+    assert_eq!(shown.commands, ["cargo xtask verify-app"]);
+    assert!(
+        shown
+            .about
+            .as_deref()
+            .is_some_and(|about| about.contains("verify-app list"))
+    );
+    assert!(!shown.approval.approved && shown.approval.can_approve);
+    assert!(shown.approval.notice.is_some());
+    let old_hash = shown.approval.hash.clone();
+
+    send(
+        &controller,
+        LoopValidationInput::ApproveVerify {
+            hash: old_hash.clone(),
+        },
+    );
+    let view = frames
+        .until("approved", |v| {
+            verify(v).is_some_and(|v| v.approval.approved)
+        })
+        .await?;
+    let approved = verify(&view).ok_or_else(|| anyhow::anyhow!("verify"))?;
+    assert!(approved.approval.can_withdraw && approved.approval.notice.is_none());
+
+    send(&controller, LoopValidationInput::WithdrawVerify);
+    frames
+        .until("withdrawn", |v| {
+            verify(v).is_some_and(|v| !v.approval.approved)
+        })
+        .await?;
+
+    // A changed `about` is a new text: the old hash no longer approves it.
+    daemon.set_loop_verify(apex(), &["cargo xtask verify-app"], "Something else.");
+    let view = frames
+        .until("the new text", |v| {
+            verify(v).is_some_and(|v| v.about.as_deref() == Some("Something else."))
+        })
+        .await?;
+    assert_ne!(
+        verify(&view).map(|v| v.approval.hash.as_str()),
+        Some(old_hash.as_str())
+    );
+    send(
+        &controller,
+        LoopValidationInput::ApproveVerify { hash: old_hash },
+    );
+    frames.until("a toast", |v| !v.toasts.is_empty()).await?;
+    let view = frames.last().ok_or_else(|| anyhow::anyhow!("frame"))?;
+    assert!(verify(&view).is_some_and(|v| !v.approval.approved));
+
+    // Removing the block from the file removes it from the section.
+    daemon.set_loop_verify(apex(), &[], "");
+    frames
+        .until("no verify block", |v| {
+            section(v).is_some_and(|s| s.loaded && s.verify.is_none())
+        })
+        .await?;
     Ok(())
 }
 

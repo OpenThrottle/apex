@@ -3,14 +3,15 @@
 //! which live in `worktree_command_approvals` under the kinds `loopSetup`, `loopValidation` and
 //! `loopFinal` (one current row per (repository, list), keyed on the hash of the list's text).
 //! The approval of the repository's browser site list is a row of the same table, kind
-//! `browserSites`.
+//! `browserSites`, and that of the file's `verify` block (plan 01a26879) one of kind
+//! `loopVerify`.
 //!
 //! The store only keeps what it is told. Whether a file's list matches an approval is decided by
 //! comparing hashes where the list would run.
 
 use ot_api::domain::{
-    BROWSER_SITES_APPROVAL_KIND, LoopCommandList, LoopCommandsSetting, LoopListKind, RepositoryId,
-    SettingsScope, UnixMillis,
+    BROWSER_SITES_APPROVAL_KIND, LOOP_VERIFY_APPROVAL_KIND, LoopCommandList, LoopCommandsSetting,
+    LoopListKind, RepositoryId, SettingsScope, UnixMillis,
 };
 
 use crate::events::{Change, record_change};
@@ -175,6 +176,56 @@ impl Store {
     /// Withdraw the approval of the site list. Nothing to withdraw is fine. Records a change event.
     pub async fn revoke_browser_sites(&self, repository: RepositoryId) -> Result<(), StoreError> {
         self.withdraw_list(repository, BROWSER_SITES_APPROVAL_KIND)
+            .await
+    }
+
+    /// The hash of the `verify` block approved for the repository, if any.
+    pub async fn loop_verify_approved_hash(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<Option<String>, StoreError> {
+        self.approved_list_hash(repository, LOOP_VERIFY_APPROVAL_KIND)
+            .await
+    }
+
+    /// Every repository with an approval of its `verify` block, with the approved hash, oldest
+    /// approval first. Whether it still matches the file is the caller's to check.
+    pub async fn loop_verify_approvals(&self) -> Result<Vec<(RepositoryId, String)>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT repository_id AS "repository_id!", command_hash AS "hash!"
+               FROM worktree_command_approvals WHERE kind = ?1
+               ORDER BY approved_at, repository_id"#,
+            LOOP_VERIFY_APPROVAL_KIND,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row
+                    .repository_id
+                    .parse::<RepositoryId>()
+                    .map_err(StoreError::corrupt)?;
+                Ok((id, row.hash))
+            })
+            .collect()
+    }
+
+    /// Approve exactly the `verify` block whose hash is `hash` (`text` is kept for display), as
+    /// [`approve_loop_list`](Self::approve_loop_list) does a command list.
+    pub async fn approve_loop_verify(
+        &self,
+        repository: RepositoryId,
+        hash: &str,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        self.approve_list(repository, LOOP_VERIFY_APPROVAL_KIND, hash, text)
+            .await
+    }
+
+    /// Withdraw the approval of the `verify` block. Nothing to withdraw is fine. Records a change
+    /// event.
+    pub async fn withdraw_loop_verify(&self, repository: RepositoryId) -> Result<(), StoreError> {
+        self.withdraw_list(repository, LOOP_VERIFY_APPROVAL_KIND)
             .await
     }
 

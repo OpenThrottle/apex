@@ -19960,11 +19960,12 @@ public struct LoopValidationView: Equatable, Hashable {
     public var fileError: String?
     public var working: Bool
     public var lists: [LoopListView]
+    public var verify: LoopVerifyView?
     public var labels: LoopValidationLabelsView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, loaded: Bool, loading: Bool, error: String?, fileError: String?, working: Bool, lists: [LoopListView], labels: LoopValidationLabelsView) {
+    public init(repositoryId: String, loaded: Bool, loading: Bool, error: String?, fileError: String?, working: Bool, lists: [LoopListView], verify: LoopVerifyView?, labels: LoopValidationLabelsView) {
         self.repositoryId = repositoryId
         self.loaded = loaded
         self.loading = loading
@@ -19972,6 +19973,7 @@ public struct LoopValidationView: Equatable, Hashable {
         self.fileError = fileError
         self.working = working
         self.lists = lists
+        self.verify = verify
         self.labels = labels
     }
 
@@ -19998,6 +20000,7 @@ public struct FfiConverterTypeLoopValidationView: FfiConverterRustBuffer {
                 fileError: FfiConverterOptionString.read(from: &buf), 
                 working: FfiConverterBool.read(from: &buf), 
                 lists: FfiConverterSequenceTypeLoopListView.read(from: &buf), 
+                verify: FfiConverterOptionTypeLoopVerifyView.read(from: &buf), 
                 labels: FfiConverterTypeLoopValidationLabelsView.read(from: &buf)
         )
     }
@@ -20010,6 +20013,7 @@ public struct FfiConverterTypeLoopValidationView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.fileError, into: &buf)
         FfiConverterBool.write(value.working, into: &buf)
         FfiConverterSequenceTypeLoopListView.write(value.lists, into: &buf)
+        FfiConverterOptionTypeLoopVerifyView.write(value.verify, into: &buf)
         FfiConverterTypeLoopValidationLabelsView.write(value.labels, into: &buf)
     }
 }
@@ -20027,6 +20031,80 @@ public func FfiConverterTypeLoopValidationView_lift(_ buf: RustBuffer) throws ->
 #endif
 @Sendable public func FfiConverterTypeLoopValidationView_lower(_ value: LoopValidationView) -> RustBuffer {
     return FfiConverterTypeLoopValidationView.lower(value)
+}
+
+
+public struct LoopVerifyView: Equatable, Hashable {
+    public var title: String
+    public var description: String
+    public var sourceLabel: String
+    public var commands: [String]
+    public var aboutLabel: String
+    public var about: String?
+    public var approval: LoopFileView
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, description: String, sourceLabel: String, commands: [String], aboutLabel: String, about: String?, approval: LoopFileView) {
+        self.title = title
+        self.description = description
+        self.sourceLabel = sourceLabel
+        self.commands = commands
+        self.aboutLabel = aboutLabel
+        self.about = about
+        self.approval = approval
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LoopVerifyView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLoopVerifyView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LoopVerifyView {
+        return
+            try LoopVerifyView(
+                title: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                sourceLabel: FfiConverterString.read(from: &buf), 
+                commands: FfiConverterSequenceString.read(from: &buf), 
+                aboutLabel: FfiConverterString.read(from: &buf), 
+                about: FfiConverterOptionString.read(from: &buf), 
+                approval: FfiConverterTypeLoopFileView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LoopVerifyView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterString.write(value.sourceLabel, into: &buf)
+        FfiConverterSequenceString.write(value.commands, into: &buf)
+        FfiConverterString.write(value.aboutLabel, into: &buf)
+        FfiConverterOptionString.write(value.about, into: &buf)
+        FfiConverterTypeLoopFileView.write(value.approval, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLoopVerifyView_lift(_ buf: RustBuffer) throws -> LoopVerifyView {
+    return try FfiConverterTypeLoopVerifyView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLoopVerifyView_lower(_ value: LoopVerifyView) -> RustBuffer {
+    return FfiConverterTypeLoopVerifyView.lower(value)
 }
 
 
@@ -61625,6 +61703,9 @@ public enum LoopValidationInput: Equatable, Hashable {
     )
     case withdraw(list: String
     )
+    case approveVerify(hash: String
+    )
+    case withdrawVerify
     case setDraft(list: String, text: String
     )
     case addCommand(list: String
@@ -61666,25 +61747,30 @@ public struct FfiConverterTypeLoopValidationInput: FfiConverterRustBuffer {
         case 2: return .withdraw(list: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .setDraft(list: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 3: return .approveVerify(hash: try FfiConverterString.read(from: &buf)
         )
         
-        case 4: return .addCommand(list: try FfiConverterString.read(from: &buf)
+        case 4: return .withdrawVerify
+        
+        case 5: return .setDraft(list: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .addAction(list: try FfiConverterString.read(from: &buf), actionId: try FfiConverterString.read(from: &buf)
+        case 6: return .addCommand(list: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .remove(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        case 7: return .addAction(list: try FfiConverterString.read(from: &buf), actionId: try FfiConverterString.read(from: &buf)
         )
         
-        case 7: return .moveUp(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        case 8: return .remove(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 8: return .moveDown(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        case 9: return .moveUp(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 9: return .setTimeout(list: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 10: return .moveDown(list: try FfiConverterString.read(from: &buf), index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 11: return .setTimeout(list: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -61706,43 +61792,52 @@ public struct FfiConverterTypeLoopValidationInput: FfiConverterRustBuffer {
             FfiConverterString.write(list, into: &buf)
             
         
-        case let .setDraft(list,text):
+        case let .approveVerify(hash):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(hash, into: &buf)
+            
+        
+        case .withdrawVerify:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .setDraft(list,text):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(list, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .addCommand(list):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(list, into: &buf)
             
         
         case let .addAction(list,actionId):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(7))
             FfiConverterString.write(list, into: &buf)
             FfiConverterString.write(actionId, into: &buf)
             
         
         case let .remove(list,index):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(list, into: &buf)
-            FfiConverterUInt32.write(index, into: &buf)
-            
-        
-        case let .moveUp(list,index):
-            writeInt(&buf, Int32(7))
-            FfiConverterString.write(list, into: &buf)
-            FfiConverterUInt32.write(index, into: &buf)
-            
-        
-        case let .moveDown(list,index):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(list, into: &buf)
             FfiConverterUInt32.write(index, into: &buf)
             
         
-        case let .setTimeout(list,text):
+        case let .moveUp(list,index):
             writeInt(&buf, Int32(9))
+            FfiConverterString.write(list, into: &buf)
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .moveDown(list,index):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(list, into: &buf)
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .setTimeout(list,text):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(list, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
@@ -74765,6 +74860,30 @@ fileprivate struct FfiConverterOptionTypeLoopStopConfirmView: FfiConverterRustBu
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeLoopStopConfirmView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLoopVerifyView: FfiConverterRustBuffer {
+    typealias SwiftType = LoopVerifyView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLoopVerifyView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLoopVerifyView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
