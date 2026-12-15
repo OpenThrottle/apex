@@ -33,6 +33,9 @@ const APP_PACKAGE: &str = "ot-app";
 const APP_DIR: &str = "applications/app";
 /// The bundle's file and display name; the frozen SwiftUI app is `OpenThrottle Beta`.
 const NAME: &str = "OpenThrottle";
+/// The macOS app icon, made in Icon Composer: the gauge from `MenuBarIcon.svg` on the dark fill of
+/// `AppIcon.png`, which iOS and the window icon still use.
+const MAC_ICON: &str = "applications/app/assets/AppIcon.icon";
 
 const DICTATION_USAGE: &[(&str, &str)] = &[
     (
@@ -106,6 +109,7 @@ fn finish_macos(
             "--target builds another architecture, but otd, ot and ot-mcp are built for this one"
         );
     }
+    add_mac_icon(root, &app, &plist)?;
     let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
     package::add_daemon(root, &signer, &app, &bundle_id)?;
     let dmg = out.join(format!(
@@ -114,6 +118,39 @@ fn finish_macos(
         dmg_arch()
     ));
     package::seal_macos(root, &signer, &app, &bundle_id, &dmg, NAME)
+}
+
+/// Swap the `.icns` `dx` makes from the square PNG for the Icon Composer icon. macOS 26 and later
+/// shrink an icon that is not the rounded-square shape onto a grey plate; `actool` compiles the
+/// `.icon` into `Assets.car` for them and an `AppIcon.icns` fallback for older macOS.
+fn add_mac_icon(root: &Path, app: &Path, plist: &Path) -> anyhow::Result<()> {
+    let resources = app.join("Contents/Resources");
+    let dx_icon = plist_get(plist, "CFBundleIconFile").ok();
+    let staged = tempfile::tempdir().context("staging the app icon")?;
+    let partial = staged.path().join("icon-info.plist");
+    workspace::run(
+        Command::new("xcrun")
+            .arg("actool")
+            .arg(root.join(MAC_ICON))
+            .arg("--compile")
+            .arg(&resources)
+            .args(["--platform", "macosx"])
+            .args(["--minimum-deployment-target", apple::MACOS_MIN])
+            .args(["--app-icon", "AppIcon"])
+            .arg("--output-partial-info-plist")
+            .arg(&partial),
+    )?;
+    if let Some(name) = dx_icon.filter(|name| !name.is_empty() && name != "AppIcon") {
+        let file = if name.ends_with(".icns") {
+            name
+        } else {
+            format!("{name}.icns")
+        };
+        let _ = fs::remove_file(resources.join(file));
+    }
+    plist_delete(plist, "CFBundleIconFile")?;
+    plist_delete(plist, "CFBundleIconName")?;
+    plist_buddy(plist, &format!("Merge {}", partial.display()))
 }
 
 fn dmg_arch() -> &'static str {

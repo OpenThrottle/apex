@@ -20,6 +20,7 @@
   `Assets.car` and merges the icon keys into the bundle's Info.plist. `AppIcon.png` (1024x1024, opaque)
   is the single source for the app icon: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build
   time. `AppIcon.png` is hand-supplied art (the gauge logo): replace the file to change the icon, and
-  nothing regenerates it. The Dioxus app uses the same PNG for its window and bundle icon.
+  nothing regenerates it. The Dioxus app uses the same PNG for its window icon and its iOS icon; its macOS
+  icon is `applications/app/assets/AppIcon.icon` (Icon Composer), which draws the same gauge.
   `MenuBarIcon.imageset` is the menu-bar status item's logo: the gauge mark's outer paths in one fill, as
   a template vector (SVG), so macOS tints it for light and dark menu bars.
