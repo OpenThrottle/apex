@@ -3162,6 +3162,107 @@ mod tests {
         Ok(())
     }
 
+    /// A stub `gh` whose `issue create` fails with `stderr` when it is given a `--label`, and
+    /// files issue 7 otherwise; `issue view` answers as in [`stub_gh`].
+    fn stub_label_refusing_gh(bin: &Bin, stderr: &str) -> std::io::Result<std::path::PathBuf> {
+        bin.stub(
+            "gh",
+            &format!(
+                "case \"$1 $2\" in\n\
+                 'issue view') cat <<'JSON'\n{VIEW}\nJSON\n;;\n\
+                 'issue create') case \"$*\" in *--label*) echo '{stderr}' >&2; exit 1;; esac; \
+                 echo https://github.com/OpenThrottle/apex/issues/7;;\n\
+                 *) echo ok;;\nesac"
+            ),
+        )
+    }
+
+    fn feedback_issue() -> NewIssue {
+        NewIssue {
+            title: "Crash".to_owned(),
+            body: "It crashes.".to_owned(),
+            labels: vec!["bug".to_owned()],
+            assignees: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn feedback_is_filed_to_the_named_repository_with_its_label() -> TestResult {
+        let bin = Bin::new()?;
+        let gh = tracker(&bin, stub_gh(&bin, VIEW)?).with_repo("OpenThrottle/apex");
+        let summary =
+            crate::file_feedback(&gh, &feedback_issue(), &CancellationToken::new()).await?;
+        assert_eq!(summary.key, "7");
+        let calls = bin.calls("gh");
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].windows(2).any(|w| w == ["--label", "bug"]));
+        assert!(
+            calls[0]
+                .windows(2)
+                .any(|w| w == ["--repo", "OpenThrottle/apex"])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn feedback_retries_once_without_labels_when_a_label_is_refused() -> TestResult {
+        let bin = Bin::new()?;
+        let program = stub_label_refusing_gh(&bin, "could not add label: 'bug' not found")?;
+        let gh = tracker(&bin, program);
+        let summary =
+            crate::file_feedback(&gh, &feedback_issue(), &CancellationToken::new()).await?;
+        assert_eq!(summary.key, "7");
+        let creates: Vec<_> = bin
+            .calls("gh")
+            .into_iter()
+            .filter(|call| call[..2] == ["issue", "create"])
+            .collect();
+        assert_eq!(creates.len(), 2);
+        assert!(creates[0].iter().any(|arg| arg == "--label"));
+        assert!(!creates[1].iter().any(|arg| arg == "--label"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn feedback_failing_for_another_reason_is_not_retried() -> TestResult {
+        let bin = Bin::new()?;
+        let program = stub_label_refusing_gh(&bin, "HTTP 500 server error")?;
+        let gh = tracker(&bin, program);
+        // The stub only fails when given a label, so no label would succeed: an unrelated
+        // failure must surface from the first call instead of being retried.
+        let result = crate::file_feedback(&gh, &feedback_issue(), &CancellationToken::new()).await;
+        assert!(matches!(result, Err(IssueError::Failed(_))), "{result:?}");
+        assert_eq!(bin.calls("gh").len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn feedback_with_an_empty_title_is_invalid_and_signed_out_gh_is_unavailable() -> TestResult
+    {
+        let bin = Bin::new()?;
+        let gh = tracker(&bin, stub_gh(&bin, VIEW)?);
+        let blank = NewIssue {
+            title: "  ".to_owned(),
+            ..feedback_issue()
+        };
+        assert!(matches!(
+            crate::file_feedback(&gh, &blank, &CancellationToken::new()).await,
+            Err(IssueError::Invalid(_))
+        ));
+        let signed_out = bin.stub(
+            "gh",
+            "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4",
+        )?;
+        let gh = tracker(&bin, signed_out);
+        match crate::file_feedback(&gh, &feedback_issue(), &CancellationToken::new()).await {
+            Err(IssueError::Unavailable(message)) => {
+                assert_eq!(message, "Not signed in: run `gh auth login`");
+            }
+            other => panic!("{other:?}"),
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn assignable_users_are_paged_and_identified_by_login() -> TestResult {
         let bin = Bin::new()?;

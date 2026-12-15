@@ -203,6 +203,10 @@ pub enum Intent {
     OpenIssues {
         repository_id: Option<String>,
     },
+    /// Something on the feedback sheet (see [`crate::feedback::FeedbackInput`]).
+    Feedback {
+        input: crate::feedback::FeedbackInput,
+    },
     /// Something on the Issues screen (see [`IssuesInput`]).
     Issues {
         input: IssuesInput,
@@ -1519,6 +1523,8 @@ pub enum Intent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Intent(Intent),
+    /// A `feedback.file` ended.
+    Feedback(crate::feedback::FeedbackEvent),
     /// A start's grace period ran out (`Effect::StartingDeadline`); `generation` makes one from
     /// an earlier start a no-op.
     StartingDeadline {
@@ -2079,6 +2085,8 @@ pub struct AppView {
     pub toolbar: Option<RouteToolbarView>,
     /// The "Add to project context" dialog, drawn over the screen while it is open.
     pub context_attach: Option<ContextAttachView>,
+    /// The "Report a bug" / "Request a feature" sheet, drawn over any screen while it is open.
+    pub feedback: Option<crate::feedback::FeedbackSheetView>,
 }
 
 /// Where the page on show should be scrolled (plan 01a25804). `seq` counts navigations: when it
@@ -2147,6 +2155,8 @@ pub struct App {
     skill_library: SkillLibraryScreen,
     /// The Issues tab (OT plan 01a2344c).
     issues: IssuesScreen,
+    /// The bug report / feature request sheet (OT plan 01a27b06).
+    feedback: crate::feedback::Feedback,
     /// The new thread page: the open issues it offers and the one staged (see [`crate::new_thread`]).
     new_thread: crate::new_thread::NewThread,
     /// The Add menu's flows, drawn as a sheet over the repositories list.
@@ -2331,6 +2341,7 @@ impl App {
                 issues.set_catalog(&catalog);
                 issues
             },
+            feedback: crate::feedback::Feedback::default(),
             new_thread: crate::new_thread::NewThread::default(),
             cursor: cache.usable_cursor(now_ms),
             chat_list,
@@ -2518,6 +2529,12 @@ impl App {
     }
 
     /// Apply an event and return the effects it calls for.
+    /// The feedback sheet, while it is open.
+    #[must_use]
+    pub const fn feedback_sheet(&self) -> Option<&crate::feedback::FeedbackSheet> {
+        self.feedback.sheet()
+    }
+
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         // Every stack change, wherever it comes from (an intent, a palette row, a started run, a
         // saved project, a delete), is one step in the history, except a history move itself.
@@ -2739,6 +2756,7 @@ impl App {
                 }
                 effects
             }
+            Event::Feedback(event) => self.feedback.event(event),
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
@@ -4468,6 +4486,7 @@ impl App {
             Intent::CopyText { text, label } => copy_text_effects(text, &label),
             Intent::ShowSampleToasts => sample_toasts(),
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
+            Intent::Feedback { input } => self.feedback.input(input),
             Intent::Issues { input } => self.issues_intent(input),
             Intent::LinkPastedIssue { url } => {
                 self.conversation_intent(conversation::Event::LinkIssue { reference: url })
@@ -6764,6 +6783,10 @@ impl App {
                 .context_attach
                 .as_ref()
                 .map(|dialog| dialog.view(&self.catalog, self.online())),
+            feedback: self
+                .feedback
+                .sheet()
+                .map(crate::feedback::FeedbackSheet::view),
         }
     }
 

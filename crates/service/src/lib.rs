@@ -21,6 +21,7 @@ mod context_summary;
 mod create;
 mod discovery;
 mod dispatch;
+mod feedback;
 mod files;
 mod folders;
 mod forge;
@@ -541,9 +542,17 @@ impl Service {
                 store.clone(),
                 Arc::clone(&secrets),
                 Arc::clone(&forges),
-                Arc::new(ot_issues::FakeTracker::new(
-                    ot_api::domain::IssueTrackerKind::GitHub,
-                )),
+                // `OT_FAKE_ISSUES_UNREACHABLE` makes every issue call fail as unavailable, so
+                // `cargo xtask verify-app` can draw the signed-out error state.
+                Arc::new(
+                    if std::env::var_os("OT_FAKE_ISSUES_UNREACHABLE").is_some() {
+                        ot_issues::FakeTracker::unreachable(
+                            ot_api::domain::IssueTrackerKind::GitHub,
+                        )
+                    } else {
+                        ot_issues::FakeTracker::new(ot_api::domain::IssueTrackerKind::GitHub)
+                    },
+                ),
             ),
         });
         let worktree_defaults = config

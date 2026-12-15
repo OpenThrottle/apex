@@ -106,6 +106,7 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod feedback;
 pub mod file_icon;
 pub mod forge_picker;
 pub mod issue_settings;

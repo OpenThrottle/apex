@@ -356,6 +356,13 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 },
             );
         }
+        Effect::FileFeedback { token, feedback } => {
+            let result = settle(out, client.feedback_file(feedback).await);
+            out.send(Event::Feedback(crate::feedback::FeedbackEvent::Filed {
+                token,
+                result,
+            }));
+        }
         Effect::CreateIssue {
             token,
             repository_id,

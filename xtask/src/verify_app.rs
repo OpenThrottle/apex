@@ -147,6 +147,27 @@ const SCENARIOS: &[Scenario] = &[
                  shot:tab-menu,menuitem:1,inwindow:2,sleep:2500,shot:moved-window",
     },
     Scenario {
+        name: "feedback",
+        about: "⌘K Report a bug and Request a feature: the sheet for each kind, then a submit that fails (run with OT_FAKE_ISSUES_UNREACHABLE=1: the sandbox's tracker is a fake, so nothing is filed)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:plans,sleep:1500,palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,\
+                 shot:bug-empty,feedbacktitle:The sidebar flickers on resize,\
+                 feedbackbody:Resize the window quickly.,sleep:500,shot:bug-filled,\
+                 feedbacksubmit,sleep:800,shot:bug-signed-out",
+    },
+    Scenario {
+        name: "feedback-feature",
+        about: "⌘K Request a feature: the sheet, empty and filled",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:plans,sleep:1500,palettetype:Request a feature,sleep:800,palettekey:enter,sleep:800,\
+                 shot:feature-empty,feedbacktitle:Export a plan as Markdown,\
+                 feedbackbody:I want to share a plan outside the app.,sleep:500,shot:feature-filled",
+    },
+    Scenario {
         name: "tabs-narrow",
         about: "520 px wide: the header's tabs button, its list (a cross, a switch), then widened to the strip",
         open_task: false,

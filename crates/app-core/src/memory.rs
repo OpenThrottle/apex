@@ -2419,6 +2419,23 @@ impl AppClient for MemoryDaemon {
         self.issues_linked_work_now(repository_id, &keys)
     }
 
+    async fn feedback_file(
+        &self,
+        feedback: ot_client::domain::NewFeedback,
+    ) -> Fallible<ot_client::domain::FiledFeedback> {
+        self.reach()?;
+        if feedback.title.trim().is_empty() {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "feedback needs a title",
+            ));
+        }
+        Ok(ot_client::domain::FiledFeedback {
+            number: 1,
+            url: "https://github.com/OpenThrottle/apex/issues/1".to_owned(),
+        })
+    }
+
     async fn issues_create(
         &self,
         repository_id: RepositoryId,

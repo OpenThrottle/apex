@@ -792,6 +792,11 @@ pub trait AppClient: Send + Sync + 'static {
         key: String,
         milestone_id: Option<String>,
     ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// File feedback on apex itself (`feedback.file`).
+    fn feedback_file(
+        &self,
+        feedback: ot_client::domain::NewFeedback,
+    ) -> impl Future<Output = Fallible<ot_client::domain::FiledFeedback>> + Send;
     /// File an issue (`issues.create`); the issue as filed.
     fn issues_create(
         &self,
@@ -2821,6 +2826,15 @@ impl AppClient for ot_client::Client {
         milestone_id: Option<String>,
     ) -> Fallible<Issue> {
         OtApiClient::issues_set_milestone(self, repository_id, key, milestone_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn feedback_file(
+        &self,
+        feedback: ot_client::domain::NewFeedback,
+    ) -> Fallible<ot_client::domain::FiledFeedback> {
+        OtApiClient::feedback_file(self, feedback)
             .await
             .map_err(failure)
     }
