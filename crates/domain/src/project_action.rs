@@ -159,6 +159,8 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     "cmd+t",
     "cmd+shift+t",
     "cmd+shift+w",
+    "cmd+alt+left",
+    "cmd+alt+right",
     // The Window and Edit menus.
     "cmd+q",
     "cmd+w",
