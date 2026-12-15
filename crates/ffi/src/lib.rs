@@ -44,11 +44,12 @@ use ot_app_core::{
     ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
     ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
     ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
-    CloneView, CloseOutView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
+    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
+    DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
     FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
     ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, ImageInput, InFlightView,
     InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
@@ -118,21 +119,22 @@ use ot_app_core::{
     StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
     StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
-    StatusStripView, StepperView, StripState, SwatchView, Tab, TabEntry, TargetChoiceView,
-    TargetGroupView, TaskChangesInput, TaskChangesView, TaskCommitView, TaskDetailRowView,
-    TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView, TaskReviewBarView,
-    TaskRowView, TaskScreenshotView, TaskTab, TerminalBytes, TerminalCloseConfirmView,
-    TerminalPanelView, TerminalSearchHit, TerminalSearchView, TerminalTabView, TerminalView,
-    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
-    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
-    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnAttachmentView, TurnItemView,
-    TurnView, UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView,
-    UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView,
-    UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
-    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    StatusStripView, StepperView, StripState, SwatchView, Tab, TabEntry, TabTarget,
+    TargetChoiceView, TargetGroupView, TaskChangesInput, TaskChangesView, TaskCommitView,
+    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
+    TaskReviewBarView, TaskRowView, TaskScreenshotView, TaskTab, TerminalBytes,
+    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
+    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
+    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
+    TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
+    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
+    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WindowTabInput,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
     WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
     WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
@@ -218,6 +220,7 @@ use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
 };
+use ot_app_core::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
@@ -526,6 +529,44 @@ pub struct TabEntry {
     pub tab: Tab,
     pub count: Option<u32>,
     pub alert: Option<String>,
+}
+
+/// What an open tab is on: see `ot_app_core::OpenTabKind`.
+#[uniffi::remote(Enum)]
+pub enum OpenTabKind {
+    Thread,
+    Plan,
+    Loop,
+    Schedule,
+    Section { section: Tab },
+}
+
+/// An open tab's state dot: see `ot_app_core::OpenTabState`.
+#[uniffi::remote(Enum)]
+pub enum OpenTabState {
+    None,
+    Running,
+    NeedsYou,
+    Finished,
+    Failed,
+}
+
+/// One open tab of the window: see `ot_app_core::OpenTabView`.
+#[uniffi::remote(Record)]
+pub struct OpenTabView {
+    pub id: String,
+    pub kind: OpenTabKind,
+    pub title: String,
+    pub state: OpenTabState,
+    pub active: bool,
+}
+
+/// The window's open tabs: see `ot_app_core::OpenTabsView`.
+#[uniffi::remote(Record)]
+pub struct OpenTabsView {
+    pub tabs: Vec<OpenTabView>,
+    pub count: u32,
+    pub needs_you: bool,
 }
 
 /// One live plan under Plans in the sidebar: see `ot_app_core::LivePlanView`.
@@ -1294,6 +1335,9 @@ pub enum Intent {
     Back,
     HistoryBack,
     HistoryForward,
+    WindowTab {
+        input: WindowTabInput,
+    },
     SetPageScroll {
         offset: i32,
     },
@@ -1885,6 +1929,10 @@ pub enum Intent {
         row_id: String,
     },
     ActivateCommanderSelection,
+    ActivateCommanderRowInNewTab {
+        row_id: String,
+    },
+    ActivateCommanderSelectionInNewTab,
     ToastAction {
         toast_id: u64,
         action_id: u8,
@@ -5826,6 +5874,70 @@ pub struct AddActionView {
     pub label: String,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+}
+
+/// What the user can do with the window's tabs: see `ot_app_core::WindowTabInput`.
+#[uniffi::remote(Enum)]
+pub enum WindowTabInput {
+    New,
+    Close { id: Option<String> },
+    Select { id: String },
+    SelectAt { position: u32 },
+    Next,
+    Previous,
+    Reopen,
+    Move { id: String, to: u32 },
+    Open { target: TabTarget, background: bool },
+}
+
+/// Something a tab can be opened on: see `ot_app_core::TabTarget`.
+#[uniffi::remote(Enum)]
+pub enum TabTarget {
+    Section {
+        tab: Tab,
+    },
+    Plan {
+        plan_id: String,
+    },
+    Task {
+        plan_id: String,
+        task_id: String,
+    },
+    Run {
+        plan_id: String,
+        run_id: Option<String>,
+    },
+    Thread {
+        chat_id: Option<String>,
+    },
+    Schedule {
+        schedule_id: String,
+    },
+    Loop {
+        stack_id: String,
+    },
+    Project {
+        project_id: String,
+    },
+    Repository {
+        repository_id: String,
+    },
+    Skill {
+        name: String,
+    },
+    Issue {
+        repository_id: String,
+        key: String,
+    },
+    ListedIssue {
+        key: String,
+    },
+    Reference {
+        id: String,
+    },
+    Link {
+        url: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -10009,6 +10121,19 @@ pub struct CommanderRowView {
     pub id_highlight: Option<HighlightRange>,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+    pub open_tab: Option<CommanderOpenTabView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommanderOpenTabView {
+    pub tab_id: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommanderHintView {
+    pub keys: String,
+    pub label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -10027,6 +10152,7 @@ pub struct CommanderView {
     pub search_mode_note: Option<String>,
     pub model_download: Option<ModelDownloadView>,
     pub stale: bool,
+    pub hints: Vec<CommanderHintView>,
 }
 
 #[uniffi::remote(Record)]
@@ -10042,6 +10168,7 @@ pub struct AppView {
     pub tab: Tab,
     pub sidebar_tab: Tab,
     pub tabs: Vec<TabEntry>,
+    pub open_tabs: OpenTabsView,
     pub live_plans: Vec<LivePlanView>,
     pub live_threads: Vec<LiveThreadView>,
     pub loops: LoopsView,

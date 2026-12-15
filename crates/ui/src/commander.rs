@@ -11,6 +11,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
 use ot_app_core::{
@@ -53,6 +54,24 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
   if (row) row.scrollIntoView({ block: 'nearest' });
 }));
 ";
+
+/// Whether a click or key asks for a new tab: ⌘ on macOS, Ctrl elsewhere.
+fn wants_new_tab(modifiers: Modifiers) -> bool {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        modifiers.meta() && !modifiers.ctrl()
+    } else {
+        modifiers.ctrl() && !modifiers.meta()
+    }
+}
+
+/// A footer hint's keys as this platform writes them: Ctrl+ for ⌘ off macOS.
+fn platform_keys(keys: &str) -> String {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        keys.to_owned()
+    } else {
+        keys.replace('\u{2318}', "Ctrl+")
+    }
+}
 
 /// Two toggles closer than this are one key press seen twice.
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -176,7 +195,29 @@ fn Row(row: CommanderRowView, selected: bool) -> Element {
                 role: "option",
                 aria_selected: "{selected}",
                 aria_disabled: "{!row.enabled}",
-                onclick: move |_| send(Intent::ActivateCommanderRow { row_id: id.clone() }),
+                onclick: {
+                    let id = id.clone();
+                    move |event: MouseEvent| {
+                        let row_id = id.clone();
+                        if wants_new_tab(event.modifiers()) {
+                            send(Intent::ActivateCommanderRowInNewTab { row_id });
+                        } else {
+                            send(Intent::ActivateCommanderRow { row_id });
+                        }
+                    }
+                },
+                // The middle button: no autoscroll on press, and the click opens a new tab.
+                onmousedown: move |event| {
+                    if event.trigger_button() == Some(MouseButton::Auxiliary) {
+                        event.prevent_default();
+                    }
+                },
+                onauxclick: move |event: PointerEvent| {
+                    if event.trigger_button() == Some(MouseButton::Auxiliary) {
+                        event.prevent_default();
+                        send(Intent::ActivateCommanderRowInNewTab { row_id: id.clone() });
+                    }
+                },
                 svg {
                     class: "cmd-icon",
                     view_box: "0 0 24 24",
@@ -202,6 +243,9 @@ fn Row(row: CommanderRowView, selected: bool) -> Element {
                     if let Some(subtitle) = subtitle {
                         div { class: "cmd-sub", "{subtitle}" }
                     }
+                }
+                if let Some(open_tab) = &row.open_tab {
+                    span { class: "cmd-open-tab", "{open_tab.label}" }
                 }
                 if let (Some(status), Some(tone)) = (row.status.clone(), row.status_tone) {
                     Pill { label: status, tone }
@@ -278,7 +322,11 @@ pub fn Commander(view: CommanderView) -> Element {
                                 }
                                 Key::Enter if !e.is_composing() => {
                                     e.prevent_default();
-                                    send(Intent::ActivateCommanderSelection);
+                                    if wants_new_tab(modifiers) {
+                                        send(Intent::ActivateCommanderSelectionInNewTab);
+                                    } else {
+                                        send(Intent::ActivateCommanderSelection);
+                                    }
                                 }
                                 Key::Escape => {
                                     e.prevent_default();
@@ -319,17 +367,23 @@ pub fn Commander(view: CommanderView) -> Element {
                         }
                     }
                 }
-                if view.stale || view.search_mode_note.is_some() {
-                    div { class: "cmd-footer",
-                        if view.stale {
-                            div { "OpenThrottle is not connected. Commands still work; lookups are skipped." }
+                div { class: "cmd-footer",
+                    div { class: "cmd-keys",
+                        for hint in view.hints.iter() {
+                            span { key: "{hint.keys}",
+                                kbd { class: "cmd-kbd", "{platform_keys(&hint.keys)}" }
+                                " {hint.label}"
+                            }
                         }
-                        if let Some(note) = &view.search_mode_note {
-                            div { "{note}" }
-                        }
-                        if let Some(model) = &view.model_download {
-                            ModelDownloadNotice { view: model.clone() }
-                        }
+                    }
+                    if view.stale {
+                        div { "OpenThrottle is not connected. Commands still work; lookups are skipped." }
+                    }
+                    if let Some(note) = &view.search_mode_note {
+                        div { "{note}" }
+                    }
+                    if let Some(model) = &view.model_download {
+                        ModelDownloadNotice { view: model.clone() }
                     }
                 }
             }

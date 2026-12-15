@@ -11,6 +11,7 @@ use ot_app_core::{
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{Dot, Empty, Icon, Progress, send, tone};
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
+use crate::open_in_tab::tab_attr;
 use crate::popover_list::{SearchPopover, UnderlineTabs};
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
@@ -174,6 +175,7 @@ pub fn PlansScreen(view: PlansView, loops: LoopsView) -> Element {
                         button {
                             class: "btn toolbar-btn",
                             "data-tip": "Show the loops and chains",
+                            "data-tab": tab_attr(&Intent::OpenTab { tab: Tab::Loops }),
                             onclick: move |_| send(Intent::OpenTab { tab: Tab::Loops }),
                             span { class: "plans-key-label", "Loops" }
                             if loops.loaded {
@@ -404,6 +406,7 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
     rsx! {
         li {
             class: "plan-row",
+            "data-tab": tab_attr(&Intent::OpenPlan { plan_id: id.clone() }),
             onclick: {
                 let id = id.clone();
                 move |_| send(Intent::OpenPlan { plan_id: id.clone() })
@@ -523,7 +526,10 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
 pub fn PlanRow(row: PlanRowView) -> Element {
     let id = row.id.clone();
     rsx! {
-        button { class: "row", onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
+        button {
+            class: "row",
+            "data-tab": tab_attr(&Intent::OpenPlan { plan_id: id.clone() }),
+            onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
             Dot { tone: row.tone, active: row.is_active }
             div { class: "row-main",
                 div { class: "row-title", "{row.title}" }

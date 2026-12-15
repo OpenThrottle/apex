@@ -330,7 +330,7 @@ pub(crate) enum StackKey {
 }
 
 impl StackKey {
-    fn id(self) -> String {
+    pub(crate) fn id(self) -> String {
         match self {
             Self::Chain(id) => format!("chain:{id}"),
             Self::Loop(id) => format!("loop:{id}"),
@@ -1227,6 +1227,15 @@ impl LoopsModel {
             StackKey::Chain(id) => self.chain(id).map(|c| c.chain.name.clone()),
             StackKey::Loop(id) => self.loop_item(id).map(|item| item.title.clone()),
         }
+    }
+
+    /// The group of the stack `key` lists under, and whether one of its plans failed; `None` for
+    /// a stack the list does not show (unknown, gone, or a delegated chain under its loop).
+    pub(crate) fn stack_state(&self, key: StackKey) -> Option<(StackGroup, bool)> {
+        self.built_stacks()
+            .into_iter()
+            .find(|b| b.key == key)
+            .map(|b| (b.group, b.is_in(StackFilterState::Failed)))
     }
 
     /// The detail route came on top, showing `key`.

@@ -29,6 +29,8 @@ pub fn TaskRail(
     /// (a column when wide, a sheet when narrow). A screen short of room for its other columns
     /// passes `false` to keep the sheet on a wide window.
     inline: Option<bool>,
+    /// A row's `data-tab` (see `crate::open_in_tab`) from its id, when its rows can open in a tab.
+    tab_of: Option<Callback<String, String>>,
 ) -> Element {
     let wide: Wide = use_context();
     let wide = inline.unwrap_or_else(|| wide.0());
@@ -53,7 +55,7 @@ pub fn TaskRail(
         }
         nav { class: "rail", aria_label: "{title}",
             for (index , group) in view.groups.iter().enumerate() {
-                RailGroup { key: "{index}", group: group.clone(), onselect }
+                RailGroup { key: "{index}", group: group.clone(), onselect, tab_of }
             }
         }
     };
@@ -91,7 +93,11 @@ pub fn TaskRail(
 }
 
 #[component]
-fn RailGroup(group: RailGroupView, onselect: EventHandler<String>) -> Element {
+fn RailGroup(
+    group: RailGroupView,
+    onselect: EventHandler<String>,
+    tab_of: Option<Callback<String, String>>,
+) -> Element {
     rsx! {
         if group.header.is_some() || group.note.is_some() {
             div { class: "rail-head",
@@ -100,17 +106,25 @@ fn RailGroup(group: RailGroupView, onselect: EventHandler<String>) -> Element {
             }
         }
         for row in group.rows.iter() {
-            RailRow { key: "{row.id}", row: row.clone(), onselect }
+            RailRow { key: "{row.id}", row: row.clone(), onselect, tab_of }
         }
     }
 }
 
 #[component]
-fn RailRow(row: RailRowView, onselect: EventHandler<String>) -> Element {
+fn RailRow(
+    row: RailRowView,
+    onselect: EventHandler<String>,
+    tab_of: Option<Callback<String, String>>,
+) -> Element {
     let id = row.id.clone();
+    let tab = tab_of
+        .map(|tab_of| tab_of.call(id.clone()))
+        .unwrap_or_default();
     rsx! {
         button {
             class: if row.selected { "rail-row selected" } else { "rail-row" },
+            "data-tab": "{tab}",
             aria_current: if row.selected { "true" },
             onclick: move |_| onselect.call(id.clone()),
             if let Some(icon) = row.icon {

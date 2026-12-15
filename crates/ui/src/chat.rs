@@ -20,6 +20,7 @@ use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
+use crate::open_in_tab::tab_attr;
 use crate::request_card::{DockedAsks, PermissionCard};
 use crate::rewind::{MessageFooter, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
@@ -211,6 +212,7 @@ fn LinkedIssues(chips: Vec<LinkedIssueChipView>, hint: Option<String>) -> Elemen
                                 r#type: "button",
                                 class: "issue-chip-open",
                                 "data-tip": "{tip}",
+                                "data-tab": tab_attr(&Intent::OpenLinkedIssue { repository_id: open_repo.clone(), key: open_key.clone() }),
                                 onclick: move |_| send(Intent::OpenLinkedIssue {
                                     repository_id: open_repo.clone(),
                                     key: open_key.clone(),

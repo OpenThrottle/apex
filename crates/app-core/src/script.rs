@@ -26,6 +26,18 @@
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row.
 //!
+//! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
+//! `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
+//! (right-click) and `rowmenukey:<n>` (focus and ⇧F10) on the Threads list's nth row;
+//! `menuitem:<n>` clicks the open row menu's nth item, `menuescape` presses Escape in it and
+//! `menuoutside` clicks outside it; `palettekey:<enter|cmdenter>` presses ↵ or ⌘↵ in the ⌘K
+//! palette. In a narrow window `tabsbutton` taps the header's tabs button, and `tabsrow:<n>` and
+//! `tabsclose:<n>` its list's nth row and cross; `window:<w>x<h>` resizes the window, in points
+//! (the launcher does it), to cross the narrow breakpoint. With the intents the strip and the
+//! keys send: `newtab` opens a tab on the route the active one is on (⌘T), `selecttab:<n>` and
+//! `closetab:<n>` select and close the window's nth tab, and `opentab:<n>` opens the nth row of
+//! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends).
+//!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
 //! that number in the new file (the old one for a removed line) and saves a draft there (the text
@@ -55,7 +67,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::app::{AppView, Intent, ScreenView, Tab};
+use crate::app::{AppView, Intent, OpenTabView, ScreenView, Tab, TabTarget, WindowTabInput};
 use crate::chat_changes::{ChangesInput, DiffLineKindView, ReviewSelectedView};
 use crate::chat_list::ChatListView;
 use crate::common::IN_REVIEW;
@@ -68,6 +80,14 @@ use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
 use ot_client::domain::ContextKind;
+
+/// The Threads list's rows, for the row gestures.
+const THREAD_ROW: &str = ".chat-row";
+/// The open row menu's items.
+const MENU_ITEM: &str = ".context-menu [role^=menuitem]";
+/// A narrow window's list of the tabs (`tabsbutton` opens it): its rows and their crosses.
+const NARROW_TAB_ROW: &str = ".wtab-narrow-list .wtab-all-open";
+const NARROW_TAB_CLOSE: &str = ".wtab-narrow-list .wtab-close";
 
 /// How long a step may wait for its target or its effect before the run fails.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -122,9 +142,38 @@ pub enum PageStep {
     TranscriptShown,
     /// Click the first element matching this selector, as a tap does (`viewsheet`, `viewrow`).
     Click(String),
+    /// Do `gesture` on the `nth` (from 1) element matching `selector` (plan 01a2785b's tab
+    /// gestures: `rowtab`, `rowmenu`, `menuitem`, `palettekey`, …).
+    Gesture {
+        selector: String,
+        nth: usize,
+        gesture: Gesture,
+    },
     /// Read this image file, scale it as the picture field does and send it to the open context
     /// sheet (`ContextInput::SetImage`): not JavaScript, so the UI does it.
     Upload(std::path::PathBuf),
+    /// Resize the window to this many points wide and high (`window:<w>x<h>`): the launcher does
+    /// it, not the page.
+    WindowSize { width: u32, height: u32 },
+}
+
+/// What [`PageStep::Gesture`] does to its element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    /// A plain click.
+    Click,
+    /// ⌘-click on macOS, Ctrl-click elsewhere: open in a new tab.
+    NewTabClick,
+    /// A middle-button click.
+    MiddleClick,
+    /// A right-click at the element's centre.
+    RightClick,
+    /// Focus the element and press ⇧F10, the keyboard's way to a context menu.
+    MenuKey,
+    /// Escape on the focused element.
+    Escape,
+    /// Return in the element (a field), with ⌘ (Ctrl off macOS) when `new_tab`.
+    Enter { new_tab: bool },
 }
 
 /// What a UI does next.
@@ -168,8 +217,23 @@ enum Step {
     ModelPicker,
     /// Tap a list screen's View button (the narrow toolbar's sheet).
     ViewSheet,
+    /// A page gesture on the nth element of a selector (`rowtab`, `rowmenu`, `menuitem`, …).
+    Gesture(String, usize, Gesture),
     /// Tap the `n`th row (1-based) of the open View sheet.
     ViewRow(usize),
+    /// Open a tab on the route the active one is on, as ⌘T does.
+    NewTab,
+    /// Select the window's `n`th tab (1-based).
+    SelectTab(usize),
+    /// Close the window's `n`th tab (1-based).
+    CloseTab(usize),
+    /// Open the `n`th row (1-based) of the Plans or Threads list on screen in a background tab.
+    OpenRowInTab(usize),
+    /// Resize the window, in points.
+    Window {
+        width: u32,
+        height: u32,
+    },
     /// Tick the box of the threads list's `n`th drawn row (1-based), as a click does; `range`
     /// is a shift-click.
     Pick {
@@ -250,6 +314,12 @@ enum Check {
     TaskOpen(String),
     TaskOtherThan(String),
     MoreTerminals(usize),
+    /// The window has more tabs than this.
+    MoreTabs(usize),
+    /// The tab with this id is the active one.
+    ActiveTab(String),
+    /// No tab has this id any more.
+    TabClosed(String),
     FocusOtherThan(Option<String>),
     SearchQuery(String),
     ScheduleOpen(String),
@@ -554,6 +624,67 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
         "viewsheet" => one(Step::ViewSheet),
+        "rowclick" | "rowtab" | "rowmiddle" | "rowmenu" | "rowmenukey" => {
+            let gesture = match verb {
+                "rowclick" => Gesture::Click,
+                "rowtab" => Gesture::NewTabClick,
+                "rowmiddle" => Gesture::MiddleClick,
+                "rowmenu" => Gesture::RightClick,
+                _ => Gesture::MenuKey,
+            };
+            match arg.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(THREAD_ROW.to_owned(), n, gesture)),
+                _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+            }
+        }
+        "menuitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(MENU_ITEM.to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
+        },
+        "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
+        "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),
+        "tabsrow" | "tabsclose" => {
+            let selector = if verb == "tabsrow" {
+                NARROW_TAB_ROW
+            } else {
+                NARROW_TAB_CLOSE
+            };
+            match arg.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(selector.to_owned(), n, Gesture::Click)),
+                _ => Err(format!("`{raw}`: pick a tab by its row, from 1")),
+            }
+        }
+        "newtab" => one(Step::NewTab),
+        "selecttab" | "closetab" | "opentab" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(match verb {
+                "selecttab" => Step::SelectTab(n),
+                "closetab" => Step::CloseTab(n),
+                _ => Step::OpenRowInTab(n),
+            }),
+            _ if verb == "opentab" => Err(format!("`{raw}`: pick a row by its number, from 1")),
+            _ => Err(format!("`{raw}`: pick a tab by its position, from 1")),
+        },
+        "window" => arg
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            .filter(|&(w, h): &(u32, u32)| w > 0 && h > 0)
+            .map(|(width, height)| vec![(raw.to_owned(), Step::Window { width, height })])
+            .ok_or_else(|| format!("`{raw}`: window takes a size, such as 980x700")),
+        "menuoutside" => one(Step::Gesture(
+            ".menu-backdrop".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "palettekey" => match arg {
+            "enter" | "cmdenter" => one(Step::Gesture(
+                ".cmd-input".to_owned(),
+                1,
+                Gesture::Enter {
+                    new_tab: arg == "cmdenter",
+                },
+            )),
+            _ => Err(format!("`{raw}`: press `enter` or `cmdenter`")),
+        },
         "viewrow" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::ViewRow(n)),
             _ => Err(format!("`{raw}`: pick a sheet row by its number, from 1")),
@@ -812,6 +943,53 @@ fn context_intent(input: ContextInput) -> Intent {
 
 const NO_CHAT: &str = "no conversation on screen";
 
+fn tab_intent(input: WindowTabInput) -> Intent {
+    Intent::WindowTab { input }
+}
+
+/// The window's `n`th tab (1-based), or why there is none.
+fn nth_tab(view: &AppView, n: usize) -> Result<&OpenTabView, String> {
+    let tabs = &view.open_tabs.tabs;
+    tabs.get(n - 1)
+        .ok_or_else(|| format!("the window has {} tabs, not {n}", tabs.len()))
+}
+
+/// What the `n`th drawn row (1-based) of the Plans or Threads list on screen opens, or why
+/// there is none.
+fn listed_target(view: &AppView, n: usize) -> Result<TabTarget, String> {
+    let targets: Vec<TabTarget> = match &view.screen {
+        ScreenView::Plans { view: plans } => {
+            let rows: Vec<&crate::plans::PlanRowView> = if plans.grouped {
+                plans.groups.iter().flat_map(|group| &group.rows).collect()
+            } else {
+                plans.rows.iter().collect()
+            };
+            rows.into_iter()
+                .map(|row| TabTarget::Plan {
+                    plan_id: row.id.clone(),
+                })
+                .collect()
+        }
+        _ => match chat_list(view) {
+            Some(list) => list
+                .sections
+                .iter()
+                .filter(|section| !section.collapsed)
+                .flat_map(|section| &section.rows)
+                .map(|row| TabTarget::Thread {
+                    chat_id: Some(row.id.clone()),
+                })
+                .collect(),
+            None => return Err("no Plans or Threads list on screen".to_owned()),
+        },
+    };
+    let shown = targets.len();
+    targets
+        .into_iter()
+        .nth(n - 1)
+        .ok_or_else(|| format!("the list shows {shown} rows, not {n}"))
+}
+
 impl Step {
     fn act(&self, view: &AppView) -> Act {
         let not_yet = |why: &str| Act::NotYet(why.to_owned());
@@ -906,6 +1084,48 @@ impl Step {
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
             Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
+            Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
+                selector: selector.clone(),
+                nth: *nth,
+                gesture: *gesture,
+            }),
+            Self::NewTab => Act::Send(
+                vec![tab_intent(WindowTabInput::New)],
+                Some(Check::MoreTabs(view.open_tabs.tabs.len())),
+            ),
+            Self::SelectTab(n) => match nth_tab(view, *n) {
+                Ok(tab) => Act::Send(
+                    vec![tab_intent(WindowTabInput::Select { id: tab.id.clone() })],
+                    Some(Check::ActiveTab(tab.id.clone())),
+                ),
+                Err(why) => Act::NotYet(why),
+            },
+            Self::CloseTab(n) => match nth_tab(view, *n) {
+                Ok(_) if view.open_tabs.tabs.len() < 2 => {
+                    not_yet("the window's last tab cannot be closed")
+                }
+                Ok(tab) => Act::Send(
+                    vec![tab_intent(WindowTabInput::Close {
+                        id: Some(tab.id.clone()),
+                    })],
+                    Some(Check::TabClosed(tab.id.clone())),
+                ),
+                Err(why) => Act::NotYet(why),
+            },
+            Self::OpenRowInTab(n) => match listed_target(view, *n) {
+                Ok(target) => Act::Send(
+                    vec![tab_intent(WindowTabInput::Open {
+                        target,
+                        background: true,
+                    })],
+                    Some(Check::MoreTabs(view.open_tabs.tabs.len())),
+                ),
+                Err(why) => Act::NotYet(why),
+            },
+            Self::Window { width, height } => Act::Page(PageStep::WindowSize {
+                width: *width,
+                height: *height,
+            }),
             Self::ViewRow(n) => Act::Page(PageStep::Click(format!(
                 ".view-sheet .view-row:nth-child({})",
                 n + 2
@@ -1449,6 +1669,9 @@ impl Check {
                 matches!(&view.screen, ScreenView::TaskDetail { view } if view.task_id != *id)
             }
             Self::MoreTerminals(before) => view.terminal_panel.tabs.len() > *before,
+            Self::MoreTabs(before) => view.open_tabs.tabs.len() > *before,
+            Self::ActiveTab(id) => view.open_tabs.tabs.iter().any(|t| t.active && t.id == *id),
+            Self::TabClosed(id) => view.open_tabs.tabs.iter().all(|t| t.id != *id),
             Self::FocusOtherThan(before) => view.terminal_panel.focused != *before,
             Self::SearchQuery(query) => {
                 matches!(&view.screen, ScreenView::Search { view } if view.query == *query)
@@ -1565,6 +1788,116 @@ mod tests {
         assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
         let script = Script::parse("modelpicker").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::ModelPicker);
+    }
+
+    #[test]
+    fn the_tab_gestures_name_rows_and_items_from_one() {
+        let script = Script::parse(
+            "rowtab:2,rowmenu:1,rowmenukey:1,menuitem:2,menuescape,menuoutside,palettekey:cmdenter",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(THREAD_ROW.to_owned(), 2, Gesture::NewTabClick),
+                &Step::Gesture(THREAD_ROW.to_owned(), 1, Gesture::RightClick),
+                &Step::Gesture(THREAD_ROW.to_owned(), 1, Gesture::MenuKey),
+                &Step::Gesture(MENU_ITEM.to_owned(), 2, Gesture::Click),
+                &Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape),
+                &Step::Gesture(".menu-backdrop".to_owned(), 1, Gesture::Click),
+                &Step::Gesture(".cmd-input".to_owned(), 1, Gesture::Enter { new_tab: true }),
+            ]
+        );
+        assert!(Script::parse("rowtab:0").is_err());
+        assert!(Script::parse("palettekey:space").is_err());
+    }
+
+    #[test]
+    fn the_narrow_tab_list_steps_and_window_take_their_arguments() {
+        let script = Script::parse("window:520x760,tabsbutton,tabsrow:2,tabsclose:1")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Window {
+                    width: 520,
+                    height: 760
+                },
+                &Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click),
+                &Step::Gesture(NARROW_TAB_ROW.to_owned(), 2, Gesture::Click),
+                &Step::Gesture(NARROW_TAB_CLOSE.to_owned(), 1, Gesture::Click),
+            ]
+        );
+        assert!(Script::parse("tabsrow:0").is_err());
+        assert!(Script::parse("window:520").is_err());
+        assert!(Script::parse("window:0x700").is_err());
+    }
+
+    #[test]
+    fn the_tab_steps_take_a_position_from_one() {
+        let script = Script::parse("newtab,selecttab:2,closetab:1,opentab:3")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::NewTab,
+                &Step::SelectTab(2),
+                &Step::CloseTab(1),
+                &Step::OpenRowInTab(3),
+            ]
+        );
+        for bad in ["selecttab:0", "closetab", "opentab:x"] {
+            assert!(Script::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Run `script` against a fresh app, sending what it asks for, until it is done or stuck.
+    fn run_on_app(script: &str) -> (crate::App, Next) {
+        let mut app = crate::App::new(crate::AppConfig::default(), None, 0);
+        let mut script = Script::parse(script).unwrap_or_else(|e| panic!("{e}"));
+        let now = Instant::now();
+        for _ in 0..50 {
+            let view = app.view();
+            match script.next(Some(&view), now) {
+                Next::Send(intents) => {
+                    for intent in intents {
+                        app.update(crate::Event::Intent(intent));
+                    }
+                }
+                Next::Wait { .. } => match script.next(Some(&view), now + STEP_TIMEOUT) {
+                    Next::Send(_) => panic!("a step acted only after its timeout"),
+                    other => return (app, other),
+                },
+                other => return (app, other),
+            }
+        }
+        panic!("the script never finished");
+    }
+
+    #[test]
+    fn newtab_selecttab_and_closetab_drive_the_window_tabs() {
+        let (app, next) = run_on_app("newtab,newtab,selecttab:1,closetab:2");
+        assert_eq!(next, Next::Done);
+        let tabs = app.view().open_tabs.tabs;
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs[0].active, "{tabs:?}");
+    }
+
+    #[test]
+    fn a_tab_step_with_no_such_tab_fails_naming_it() {
+        for (step, wanted) in [
+            ("selecttab:3", "has 1 tabs, not 3"),
+            ("closetab:1", "last tab cannot be closed"),
+            ("opentab:1", "the list shows 0 rows, not 1"),
+            ("tab:usage,opentab:1", "no Plans or Threads list"),
+        ] {
+            match run_on_app(step).1 {
+                Next::Failed(why) => assert!(why.contains(wanted), "{step}: {why}"),
+                other => panic!("{step}: expected a failure, got {other:?}"),
+            }
+        }
     }
 
     #[test]

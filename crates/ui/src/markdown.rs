@@ -11,6 +11,7 @@ use ot_app_core::markdown::{Block, ColumnAlignment, Document, Inline, ListItem, 
 use ot_app_core::{Intent, ReferenceView};
 
 use crate::common::send;
+use crate::open_in_tab::tab_attr;
 
 /// The resolved references of a document by id; a reference not in it is unresolved.
 type Refs<'a> = HashMap<&'a str, &'a ReferenceView>;
@@ -159,7 +160,22 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
             title,
             content,
         } => {
-            if is_safe_link(url) {
+            if let Some(chat_id) = ot_app_core::chat_ref::parse_chat_link(url) {
+                // A thread's link to another thread opens it here; ⌘-click in a new tab.
+                let open = Intent::OpenChat {
+                    chat_id: Some(chat_id.to_string()),
+                };
+                rsx! {
+                    button {
+                        class: "md-ref",
+                        r#type: "button",
+                        "data-tip": title.clone().unwrap_or_else(|| "Open thread".to_owned()),
+                        "data-tab": tab_attr(&open),
+                        onclick: move |_| send(open.clone()),
+                        {inlines(content, refs)}
+                    }
+                }
+            } else if is_safe_link(url) {
                 rsx! {
                     a {
                         href: url.clone(),
@@ -188,6 +204,7 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                         r#type: "button",
                         "data-tip": "{label}",
                         aria_label: "{text}: {label}",
+                        "data-tab": tab_attr(&Intent::OpenReference { id: id.clone() }),
                         onclick: move |_| send(Intent::OpenReference { id: id.clone() }),
                         "{text}"
                     }

@@ -8,8 +8,14 @@
 //! Dioxus replaces its default menu bar when one is given and does not export the default, so
 //! [`menu_bar`] rebuilds the same Window and Edit menus (Edit carries the macOS copy and paste
 //! shortcuts, which the terminal's copy and paste use too) and, in debug builds, the Help menu
-//! whose items Dioxus handles by id. Window's Close is ours rather than the predefined one: Cmd+W
-//! closes the focused terminal's tab while a terminal has the keyboard (plan 74423800).
+//! whose items Dioxus handles by id. Window's Close Tab (Cmd+W) closes the focused terminal's tab
+//! while a terminal has the keyboard (plan 74423800), else the window's active tab (plan
+//! 01a2785b); Close Window moves to Shift+Cmd+W.
+//!
+//! The Window menu also carries the tab items: New Tab (Cmd+T), Reopen Closed Tab (Shift+Cmd+T),
+//! Show Next / Previous Tab (Ctrl+Tab / Ctrl+Shift+Tab). Those four have accelerators on macOS
+//! only, like Open Commander…: off macOS Ctrl+T and Ctrl+Tab belong to a focused terminal's
+//! shell, and the page's key handler (`ot_ui`'s shortcuts module) catches them everywhere else.
 //!
 //! Open Commander… carries Cmd+K on macOS only. Elsewhere Ctrl+K is the shell's kill-line in a
 //! focused terminal, and a menu accelerator would take it first: on Linux muda puts accelerators
@@ -32,6 +38,20 @@ const DETAILS: &str = "ot-toggle-session-details";
 const TERMINAL: &str = "ot-toggle-terminal";
 const NEW_TERMINAL: &str = "ot-new-terminal";
 const CLOSE: &str = "ot-close-window";
+const CLOSE_TAB: &str = "ot-close-tab";
+const NEW_TAB: &str = "ot-new-tab";
+const REOPEN_TAB: &str = "ot-reopen-tab";
+const NEXT_TAB: &str = "ot-next-tab";
+const PREVIOUS_TAB: &str = "ot-previous-tab";
+
+/// The tab items' accelerators: on macOS only (see the module docs).
+const fn mac_only(accelerator: &'static str) -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some(accelerator)
+    } else {
+        None
+    }
+}
 const BACK: &str = "ot-history-back";
 
 /// Open Commander…'s accelerator: Cmd+K on macOS, none elsewhere (see the module docs).
@@ -82,7 +102,21 @@ fn default_menus() -> Result<Menu, dioxus::desktop::muda::Error> {
         &PredefinedMenuItem::show_all(None),
         &PredefinedMenuItem::maximize(None),
         &PredefinedMenuItem::minimize(None),
-        &item(CLOSE, "Close Window", "CmdOrCtrl+KeyW"),
+        &optional_item(NEW_TAB, "New Tab", mac_only("CmdOrCtrl+KeyT")),
+        &optional_item(
+            REOPEN_TAB,
+            "Reopen Closed Tab",
+            mac_only("CmdOrCtrl+Shift+KeyT"),
+        ),
+        &optional_item(NEXT_TAB, "Show Next Tab", mac_only("Ctrl+Tab")),
+        &optional_item(
+            PREVIOUS_TAB,
+            "Show Previous Tab",
+            mac_only("Ctrl+Shift+Tab"),
+        ),
+        &PredefinedMenuItem::separator(),
+        &item(CLOSE_TAB, "Close Tab", "CmdOrCtrl+KeyW"),
+        &item(CLOSE, "Close Window", "CmdOrCtrl+Shift+KeyW"),
         &PredefinedMenuItem::separator(),
         &PredefinedMenuItem::quit(None),
     ])?;
@@ -223,9 +257,25 @@ pub(crate) fn is_new_terminal(event: &MenuEvent) -> bool {
     event.id().as_ref() == NEW_TERMINAL
 }
 
-/// Whether a menu event is Window → Close Window (Cmd+W).
+/// Whether a menu event is Window → Close Window (Shift+Cmd+W).
 pub(crate) fn is_close(event: &MenuEvent) -> bool {
     event.id().as_ref() == CLOSE
+}
+
+/// Whether a menu event is Window → Close Tab (Cmd+W).
+pub(crate) fn is_close_tab(event: &MenuEvent) -> bool {
+    event.id().as_ref() == CLOSE_TAB
+}
+
+/// The window-tab action a Window menu event asks for, if it is one (Close Tab aside).
+pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
+    match event.id().as_ref() {
+        NEW_TAB => Some(ot_ui::new_window_tab),
+        REOPEN_TAB => Some(ot_ui::reopen_window_tab),
+        NEXT_TAB => Some(ot_ui::next_window_tab),
+        PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
+        _ => None,
+    }
 }
 
 /// Whether a menu event is Go → Open Commander….
@@ -279,6 +329,11 @@ mod tests {
             "CmdOrCtrl+KeyI",
             "CmdOrCtrl+KeyJ",
             "CmdOrCtrl+KeyW",
+            "CmdOrCtrl+Shift+KeyW",
+            "CmdOrCtrl+KeyT",
+            "CmdOrCtrl+Shift+KeyT",
+            "Ctrl+Tab",
+            "Ctrl+Shift+Tab",
             "Ctrl+Shift+Backquote",
         ]
         .into_iter()

@@ -1,0 +1,761 @@
+//! The window's tabs (plan 01a2785b): several places open at once, each with its own back and
+//! forward.
+//!
+//! A tab is a navigation stack, not a copy of the app. The screens stay single: the active tab
+//! is `App::tab`, whose stack the screens show, and the others wait in [`WindowTabs`] with their
+//! stack, history and scroll. Selecting one swaps it in and enters its stack, the way
+//! `Intent::HistoryBack` enters an earlier one, so the screen reloads (drafts live in the
+//! composer per chat and per plan, so they survive the swap).
+
+use ot_client::domain::ChatId;
+
+use super::open_tabs::TabWatch;
+use super::tab_targets::{Place, TabTarget};
+use super::{App, History, Route, Tab};
+use crate::effect::Effect;
+
+/// How many closed tabs `WindowTabInput::Reopen` can bring back.
+const CLOSED_CAP: usize = 20;
+
+/// What the user can do with the window's tabs. Ids are the strings the views carry; one that
+/// does not parse, or names no open tab, is ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowTabInput {
+    /// Open a tab on the route the active one is on (⌘T, the strip's `+`), right after it, and
+    /// select it. It starts with no history.
+    New,
+    /// Close a tab (its close button, middle-click), or the active one when `id` is `None` (⌘W).
+    /// Closing the active tab selects its right neighbour, or the left one when it was last. The
+    /// last remaining tab cannot be closed.
+    Close { id: Option<String> },
+    /// Select a tab (a click on it).
+    Select { id: String },
+    /// Select by position, 1 to 9 (⌘1…⌘9): 9 is always the last tab. A position past the last
+    /// tab, or 0, does nothing.
+    SelectAt { position: u32 },
+    /// Select the next tab (⌃Tab), wrapping round at the end.
+    Next,
+    /// Select the previous tab (⌃⇧Tab), wrapping round at the start.
+    Previous,
+    /// Bring back the most recently closed tab (⇧⌘T), at the position it had, with its stack and
+    /// history, and select it.
+    Reopen,
+    /// Move a tab to `to` (0 is first; past the end is last). The active tab stays active.
+    Move { id: String, to: u32 },
+    /// Open `target` in a new tab right after the active one (⌘-click, middle-click, a row
+    /// menu's Open in New Tab, ⌘↵ in the commander), with no history. In the `background` it
+    /// leaves the active tab as it was, its stack, history and scroll included; otherwise the
+    /// new tab is selected. A target that opens nothing (see [`TabTarget`]) adds no tab.
+    Open { target: TabTarget, background: bool },
+}
+
+/// One tab: a navigation stack with its own history and scroll.
+#[derive(Debug, Default)]
+pub(super) struct WindowTab {
+    /// Unique within the run of the app; `0` only for the placeholder of [`with_all`].
+    pub(super) id: u64,
+    pub(super) stack: Vec<Route>,
+    /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
+    pub(super) history: History,
+    /// Where the page on show is scrolled, as the UI last said (`Intent::SetPageScroll`).
+    pub(super) scroll_offset: i32,
+    /// The stack Settings was opened from in this tab, for `Intent::LeaveSettings`; empty
+    /// outside Settings.
+    pub(super) settings_return: Vec<Route>,
+    /// The thread this tab showed on the Threads section when it was left: `Some(None)` for a
+    /// new thread, `None` when it showed no thread. The app has one conversation, so selecting
+    /// the tab again puts this one back (its draft is kept per thread by the composer).
+    pub(super) thread: Option<Option<ChatId>>,
+    /// What the tab strip remembers of the tab: its last title and state.
+    pub(super) watch: TabWatch,
+    /// Brought back from the last launch and not moved since: a plan, thread, schedule, project
+    /// or repository on it that turns out gone sends it back to its list.
+    pub(super) restored: bool,
+}
+
+impl WindowTab {
+    /// The tab a new window starts with.
+    pub(super) fn first() -> Self {
+        Self::on(1, vec![Route::Plans])
+    }
+
+    pub(super) fn on(id: u64, stack: Vec<Route>) -> Self {
+        Self {
+            id,
+            stack,
+            ..Self::default()
+        }
+    }
+
+    /// `route` is gone: drop it from the history, and from the stack with everything stacked on
+    /// it (a page opened from a deleted project belonged to it). A stack left empty goes back to
+    /// `fallback`.
+    fn forget(&mut self, route: &Route, fallback: Tab) {
+        self.history.forget(route);
+        if let Some(at) = self.stack.iter().position(|r| r == route) {
+            self.stack.truncate(at);
+            self.scroll_offset = 0;
+        }
+        if self.stack.is_empty() {
+            self.stack.push(fallback.root());
+        }
+        if self.settings_return.contains(route) {
+            self.settings_return.clear();
+        }
+    }
+}
+
+/// The window's tabs other than the active one, and the ones closed lately.
+#[derive(Debug)]
+pub(super) struct WindowTabs {
+    /// Every tab but the active one, in order.
+    others: Vec<WindowTab>,
+    /// Where the active tab sits among all of them.
+    active: usize,
+    /// The id the next new tab takes.
+    next_id: u64,
+    /// Closed tabs, the newest last, with the position each had.
+    closed: Vec<(usize, WindowTab)>,
+}
+
+impl Default for WindowTabs {
+    fn default() -> Self {
+        Self {
+            others: Vec::new(),
+            active: 0,
+            // `WindowTab::first` is 1.
+            next_id: 2,
+            closed: Vec::new(),
+        }
+    }
+}
+
+impl WindowTabs {
+    /// The tabs brought back at launch: `others` in order, the active one being at `active`.
+    pub(super) fn restored(others: Vec<WindowTab>, active: usize, next_id: u64) -> Self {
+        Self {
+            active: active.min(others.len()),
+            others,
+            next_id,
+            closed: Vec::new(),
+        }
+    }
+
+    /// How many tabs are open, the active one included.
+    pub(super) fn len(&self) -> usize {
+        self.others.len() + 1
+    }
+
+    /// The tabs in the background, in order.
+    pub(super) fn others(&self) -> impl Iterator<Item = &WindowTab> {
+        self.others.iter()
+    }
+
+    /// Where the active tab sits among all of them.
+    pub(super) const fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// The tabs in the background.
+    pub(super) fn others_mut(&mut self) -> impl Iterator<Item = &mut WindowTab> {
+        self.others.iter_mut()
+    }
+
+    /// The ids of every tab, in order, the active one being `active_id`.
+    pub(super) fn ids(&self, active_id: u64) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.others.iter().map(|t| t.id).collect();
+        ids.insert(self.active, active_id);
+        ids
+    }
+}
+
+/// Run `f` over every tab in order, with where the active one is; `f` may reorder, add and
+/// remove tabs, and moves `active` to the tab that should be active after. The active tab is
+/// swapped back into `tab`.
+fn with_all<R>(
+    tab: &mut WindowTab,
+    tabs: &mut WindowTabs,
+    f: impl FnOnce(&mut Vec<WindowTab>, &mut usize, &mut WindowTabs) -> R,
+) -> R {
+    let mut all = std::mem::take(&mut tabs.others);
+    all.insert(tabs.active, std::mem::take(tab));
+    let mut active = tabs.active;
+    let out = f(&mut all, &mut active, tabs);
+    let active = active.min(all.len().saturating_sub(1));
+    *tab = all.remove(active);
+    tabs.others = all;
+    tabs.active = active;
+    out
+}
+
+impl App {
+    pub(super) fn window_tab_intent(&mut self, input: WindowTabInput) -> Vec<Effect> {
+        let before = self.tab.id;
+        self.tab.thread = self.thread_on_show();
+        match input {
+            WindowTabInput::New => self.new_window_tab(),
+            WindowTabInput::Close { id } => {
+                let id = match id {
+                    None => Some(self.tab.id),
+                    Some(id) => self.window_tab_id(&id),
+                };
+                if let Some(id) = id {
+                    self.close_window_tab(id);
+                }
+            }
+            WindowTabInput::Select { id } => {
+                if let Some(at) = self.window_tab_index(&id) {
+                    self.select_window_tab(at);
+                }
+            }
+            WindowTabInput::SelectAt { position } => {
+                let len = self.window_tabs.len();
+                let at = match position {
+                    9 => Some(len - 1),
+                    1..=8 => usize::try_from(position - 1).ok().filter(|at| *at < len),
+                    _ => None,
+                };
+                if let Some(at) = at {
+                    self.select_window_tab(at);
+                }
+            }
+            WindowTabInput::Next => {
+                let len = self.window_tabs.len();
+                self.select_window_tab((self.window_tabs.active + 1) % len);
+            }
+            WindowTabInput::Previous => {
+                let len = self.window_tabs.len();
+                self.select_window_tab((self.window_tabs.active + len - 1) % len);
+            }
+            WindowTabInput::Reopen => self.reopen_window_tab(),
+            WindowTabInput::Open { target, background } => {
+                if let Some(place) = self.place_of(&target) {
+                    self.open_window_tab(place, background);
+                }
+            }
+            WindowTabInput::Move { id, to } => {
+                if let Some(from) = self.window_tab_index(&id) {
+                    let to = usize::try_from(to).unwrap_or(usize::MAX);
+                    with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+                        let active_id = all[*active].id;
+                        let moved = all.remove(from);
+                        all.insert(to.min(all.len()), moved);
+                        *active = all.iter().position(|t| t.id == active_id).unwrap_or(0);
+                    });
+                }
+            }
+        }
+        if self.tab.id == before {
+            return Vec::new();
+        }
+        let mut effects = match self.tab.thread {
+            Some(thread) if matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat)) => {
+                self.show_conversation(thread)
+            }
+            _ => Vec::new(),
+        };
+        effects.extend(self.enter());
+        effects
+    }
+
+    /// The thread on show on the Threads section, if it is on show: the one a tab left there
+    /// comes back with the tab.
+    pub(super) fn thread_on_show(&self) -> Option<Option<ChatId>> {
+        let on_threads = matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat));
+        if !on_threads || self.conversation_plan.is_some() {
+            return None;
+        }
+        self.conversation.as_ref().map(|c| c.chat_id())
+    }
+
+    /// A tab on the active tab's route, right after it, selected.
+    fn new_window_tab(&mut self) {
+        let id = self.window_tabs.next_id;
+        self.window_tabs.next_id += 1;
+        let mut tab = WindowTab::on(id, self.tab.stack.clone());
+        tab.scroll_offset = self.tab.scroll_offset;
+        tab.settings_return.clone_from(&self.tab.settings_return);
+        tab.thread = self.tab.thread;
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            *active += 1;
+            all.insert(*active, tab);
+        });
+    }
+
+    /// A tab on `place`, right after the active one; selected unless in the `background`.
+    fn open_window_tab(&mut self, place: Place, background: bool) {
+        let id = self.window_tabs.next_id;
+        self.window_tabs.next_id += 1;
+        let mut tab = WindowTab::on(id, place.stack);
+        tab.thread = place.thread;
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            all.insert(*active + 1, tab);
+            if !background {
+                *active += 1;
+            }
+        });
+    }
+
+    fn close_window_tab(&mut self, id: u64) {
+        if self.window_tabs.len() < 2 {
+            return;
+        }
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, tabs| {
+            let Some(at) = all.iter().position(|t| t.id == id) else {
+                return;
+            };
+            let closed = all.remove(at);
+            if at < *active || (at == *active && at == all.len()) {
+                *active -= 1;
+            }
+            tabs.closed.push((at, closed));
+            if tabs.closed.len() > CLOSED_CAP {
+                tabs.closed.remove(0);
+            }
+        });
+    }
+
+    fn reopen_window_tab(&mut self) {
+        let Some((at, tab)) = self.window_tabs.closed.pop() else {
+            return;
+        };
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            let at = at.min(all.len());
+            all.insert(at, tab);
+            *active = at;
+        });
+    }
+
+    fn select_window_tab(&mut self, at: usize) {
+        if at != self.window_tabs.active {
+            with_all(&mut self.tab, &mut self.window_tabs, |_, active, _| {
+                *active = at;
+            });
+        }
+    }
+
+    fn window_tab_id(&self, id: &str) -> Option<u64> {
+        let id = id.parse::<u64>().ok()?;
+        self.window_tabs
+            .ids(self.tab.id)
+            .contains(&id)
+            .then_some(id)
+    }
+
+    fn window_tab_index(&self, id: &str) -> Option<usize> {
+        let id = id.parse::<u64>().ok()?;
+        self.window_tabs
+            .ids(self.tab.id)
+            .iter()
+            .position(|t| *t == id)
+    }
+
+    /// A deleted thread: a tab that showed it shows a new thread when it is selected again.
+    pub(super) fn forget_thread_in_tabs(&mut self, chat_id: ChatId) {
+        let others = self.window_tabs.others.iter_mut();
+        let closed = self.window_tabs.closed.iter_mut().map(|(_, tab)| tab);
+        for tab in others.chain(closed) {
+            if tab.thread == Some(Some(chat_id)) {
+                tab.thread = Some(None);
+            }
+        }
+    }
+
+    /// `route` is gone (a deleted repository or project, a loop the daemon no longer has):
+    /// forget it in the history of every tab, and in the stacks of the tabs in the background.
+    /// The active tab's stack is the screens' to leave.
+    pub(super) fn forget_in_every_tab(&mut self, route: &Route) {
+        self.tab.history.forget(route);
+        if self.tab.settings_return.contains(route) {
+            self.tab.settings_return.clear();
+        }
+        let fallback = route.tab();
+        for tab in self.window_tabs.others_mut() {
+            tab.forget(route, fallback);
+        }
+        // A closed tab is reopened as it was; one showing a gone route goes back to its list.
+        for (_, tab) in &mut self.window_tabs.closed {
+            tab.forget(route, fallback);
+        }
+    }
+}
+
+impl Tab {
+    /// The screen at the bottom of the section's stack.
+    pub(super) const fn root(self) -> Route {
+        match self {
+            Self::Plans => Route::Plans,
+            Self::Projects => Route::Projects,
+            Self::Repositories => Route::Repositories,
+            Self::Skills => Route::Skills,
+            Self::Issues => Route::Issues,
+            Self::Search => Route::Search,
+            Self::Usage => Route::Usage,
+            Self::Loops => Route::Loops,
+            Self::Settings => Route::Settings(crate::settings::SettingsPage::General),
+            Self::Chats => Route::Chats,
+            Self::Scheduled => Route::Scheduled,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{ChatId, PlanId, RepositoryId, TaskId};
+
+    use super::WindowTabInput as Input;
+    use crate::app::{App, AppConfig, Event, Intent, Route, Tab};
+    use crate::connection::ConnectionEvent;
+
+    fn app() -> App {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app
+    }
+
+    fn intent(app: &mut App, intent: Intent) {
+        app.update(Event::Intent(intent));
+    }
+
+    fn tabs(app: &mut App, input: Input) {
+        intent(app, Intent::WindowTab { input });
+    }
+
+    /// The ids of the tabs in order, and where the active one is.
+    fn order(app: &App) -> (Vec<u64>, usize) {
+        (app.window_tabs.ids(app.tab.id), app.window_tabs.active)
+    }
+
+    fn select(app: &mut App, id: u64) {
+        tabs(app, Input::Select { id: id.to_string() });
+    }
+
+    fn open_plan(app: &mut App, plan_id: PlanId) {
+        let plan_id = plan_id.to_string();
+        intent(app, Intent::OpenPlan { plan_id });
+    }
+
+    fn open_task(app: &mut App, plan_id: PlanId, task_id: TaskId) {
+        let (plan_id, task_id) = (plan_id.to_string(), task_id.to_string());
+        intent(app, Intent::OpenTask { plan_id, task_id });
+    }
+
+    fn open_section(app: &mut App, tab: Tab) {
+        intent(app, Intent::OpenTab { tab });
+    }
+
+    #[test]
+    fn a_new_tab_starts_on_the_same_route_right_after_its_opener_and_is_active() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        open_plan(&mut app, plan_id);
+        tabs(&mut app, Input::New);
+        assert_eq!(order(&app), (vec![1, 2], 1));
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+        assert!(!app.view().can_go_history_back, "a new tab has no history");
+
+        select(&mut app, 1);
+        tabs(&mut app, Input::New);
+        assert_eq!(
+            order(&app),
+            (vec![1, 3, 2], 1),
+            "right after the tab it came from"
+        );
+        assert_eq!(app.view().sidebar_tab, Tab::Plans);
+    }
+
+    #[test]
+    fn each_tab_has_its_own_stack_and_history() {
+        let mut app = app();
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        open_plan(&mut app, plan_id);
+        open_task(&mut app, plan_id, task_id);
+        let first = app.tab.stack.clone();
+
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Repositories);
+        assert_eq!(
+            app.view().sidebar_tab,
+            Tab::Repositories,
+            "the sidebar follows the tab"
+        );
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.tab.stack, first, "back in this tab only");
+        assert!(
+            !app.view().can_go_history_back,
+            "it was opened with no history"
+        );
+        assert!(app.view().can_go_forward);
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(app.tab.stack, [Route::Repositories]);
+
+        select(&mut app, 1);
+        assert_eq!(app.tab.stack, first, "untouched by the other tab");
+        assert_eq!(app.view().sidebar_tab, Tab::Plans);
+        assert!(
+            !app.view().can_go_forward,
+            "the other tab's forward is not this one's"
+        );
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+
+        select(&mut app, 2);
+        assert_eq!(app.tab.stack, [Route::Repositories], "where it was left");
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.tab.stack, first, "its own history is intact");
+    }
+
+    #[test]
+    fn selecting_a_tab_is_no_step_in_either_history_and_puts_its_page_back_where_it_was() {
+        let mut app = app();
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Search);
+        intent(&mut app, Intent::SetPageScroll { offset: 300 });
+        select(&mut app, 1);
+        assert_eq!(app.view().page_scroll.offset, 0);
+        assert!(
+            !app.view().can_go_history_back,
+            "the switch was not recorded"
+        );
+        intent(&mut app, Intent::SetPageScroll { offset: 120 });
+
+        let seq = app.view().page_scroll.seq;
+        select(&mut app, 2);
+        let scroll = app.view().page_scroll;
+        assert_eq!((scroll.seq, scroll.offset), (seq + 1, 300));
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(
+            app.tab.stack,
+            [Route::Plans],
+            "its own step, from before the switch"
+        );
+        select(&mut app, 1);
+        assert_eq!(app.view().page_scroll.offset, 120);
+    }
+
+    #[test]
+    fn closing_the_active_tab_selects_its_right_neighbour_or_the_left_one_when_last() {
+        let mut app = app();
+        tabs(&mut app, Input::New);
+        tabs(&mut app, Input::New);
+        tabs(&mut app, Input::New);
+        assert_eq!(order(&app), (vec![1, 2, 3, 4], 3));
+
+        select(&mut app, 2);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(order(&app), (vec![1, 3, 4], 1), "the right neighbour");
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("4".to_owned()),
+            },
+        );
+        assert_eq!(
+            order(&app),
+            (vec![1, 3], 1),
+            "another tab: the active one stays"
+        );
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("1".to_owned()),
+            },
+        );
+        assert_eq!(order(&app), (vec![3], 0), "one before it: still active");
+
+        tabs(&mut app, Input::New);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(
+            order(&app),
+            (vec![3], 0),
+            "the last one: the left neighbour"
+        );
+        tabs(&mut app, Input::Close { id: None });
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("3".to_owned()),
+            },
+        );
+        assert_eq!(order(&app), (vec![3], 0), "the last remaining tab stays");
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("99".to_owned()),
+            },
+        );
+        assert_eq!(order(&app), (vec![3], 0));
+    }
+
+    #[test]
+    fn reopen_brings_back_the_last_closed_tab_where_it_was_with_its_stack() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        tabs(&mut app, Input::New);
+        open_plan(&mut app, plan_id);
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Search);
+        select(&mut app, 2);
+        tabs(&mut app, Input::Close { id: None });
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(order(&app), (vec![1], 0));
+
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(order(&app), (vec![1, 3], 1), "the newest closed first");
+        assert_eq!(app.tab.stack, [Route::Search]);
+        assert!(app.view().can_go_history_back, "with its history");
+        select(&mut app, 1);
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(
+            order(&app),
+            (vec![1, 2, 3], 1),
+            "at its old position, selected"
+        );
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(order(&app), (vec![1, 2, 3], 1), "nothing left to reopen");
+    }
+
+    #[test]
+    fn select_by_position_with_nine_the_last_and_next_and_previous_wrap() {
+        let mut app = app();
+        for _ in 0..3 {
+            tabs(&mut app, Input::New);
+        }
+        tabs(&mut app, Input::SelectAt { position: 1 });
+        assert_eq!(order(&app).1, 0);
+        tabs(&mut app, Input::SelectAt { position: 9 });
+        assert_eq!(order(&app).1, 3, "9 is the last");
+        tabs(&mut app, Input::SelectAt { position: 2 });
+        assert_eq!(order(&app).1, 1);
+        tabs(&mut app, Input::SelectAt { position: 5 });
+        tabs(&mut app, Input::SelectAt { position: 0 });
+        assert_eq!(order(&app).1, 1, "past the last tab, or 0: nothing");
+
+        tabs(&mut app, Input::Previous);
+        assert_eq!(order(&app).1, 0);
+        tabs(&mut app, Input::Previous);
+        assert_eq!(order(&app).1, 3, "wraps to the end");
+        tabs(&mut app, Input::Next);
+        assert_eq!(order(&app).1, 0, "wraps to the start");
+        select(&mut app, 3);
+        assert_eq!(order(&app).1, 2);
+        select(&mut app, 42);
+        assert_eq!(order(&app).1, 2, "an unknown id is ignored");
+    }
+
+    #[test]
+    fn a_moved_tab_takes_its_new_place_and_the_active_one_stays_active() {
+        let mut app = app();
+        tabs(&mut app, Input::New);
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Usage);
+        let id = "1".to_owned();
+        tabs(
+            &mut app,
+            Input::Move {
+                id: id.clone(),
+                to: 9,
+            },
+        );
+        assert_eq!(order(&app), (vec![2, 3, 1], 1), "past the end: last");
+        assert_eq!(app.tab.stack, [Route::Usage]);
+        tabs(
+            &mut app,
+            Input::Move {
+                id: "3".to_owned(),
+                to: 0,
+            },
+        );
+        assert_eq!(order(&app), (vec![3, 2, 1], 0));
+        assert_eq!(app.tab.stack, [Route::Usage]);
+        tabs(&mut app, Input::Move { id, to: 1 });
+        assert_eq!(order(&app), (vec![3, 1, 2], 0));
+    }
+
+    #[test]
+    fn a_thread_draft_and_a_plan_dock_draft_survive_a_tab_switch() {
+        let mut app = app();
+        let (mine, other) = (ChatId::new_v7(), ChatId::new_v7());
+        let plan_id = PlanId::new_v7();
+        let draft = |app: &mut App, text: &str| {
+            intent(
+                app,
+                Intent::SetChatDraft {
+                    text: text.to_owned(),
+                },
+            );
+        };
+        let open_chat = |app: &mut App, id: ChatId| {
+            let chat_id = Some(id.to_string());
+            intent(app, Intent::OpenChat { chat_id });
+        };
+
+        open_chat(&mut app, mine);
+        draft(&mut app, "half a thought");
+        tabs(&mut app, Input::New);
+        open_chat(&mut app, other);
+        assert_eq!(app.composer.draft(), "");
+        draft(&mut app, "another thread's words");
+        tabs(&mut app, Input::New);
+        open_plan(&mut app, plan_id);
+        // The plan has no chat yet: the dock's draft is the plan's new chat's.
+        app.update(Event::PlanChatLoaded {
+            plan_id,
+            outcome: Ok(None),
+        });
+        draft(&mut app, "for the plan");
+
+        select(&mut app, 1);
+        assert_eq!(app.selected_chat(), Some(mine), "the tab's own thread");
+        assert_eq!(app.composer.draft(), "half a thought");
+        select(&mut app, 3);
+        assert_eq!(app.composer.draft(), "for the plan");
+        select(&mut app, 2);
+        assert_eq!(app.selected_chat(), Some(other));
+        assert_eq!(app.composer.draft(), "another thread's words");
+    }
+
+    #[test]
+    fn a_deleted_repository_is_forgotten_in_every_tab() {
+        let mut app = app();
+        let gone = RepositoryId::new_v7();
+        open_section(&mut app, Tab::Repositories);
+        let repository_id = gone.to_string();
+        intent(&mut app, Intent::OpenRepository { repository_id });
+        open_section(&mut app, Tab::Search);
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Repositories);
+        let repository_id = gone.to_string();
+        intent(&mut app, Intent::OpenRepository { repository_id });
+        tabs(&mut app, Input::New);
+        tabs(&mut app, Input::Close { id: None });
+        select(&mut app, 1);
+
+        app.update(Event::RepositoryWritten {
+            repository_id: gone,
+            outcome: Ok(None),
+        });
+        let shows_gone = |stack: &Vec<Route>| stack.contains(&Route::Repository(gone));
+        let history = &app.tab.history;
+        assert!(
+            !history.back.iter().any(|entry| shows_gone(&entry.stack)),
+            "gone from this tab's history"
+        );
+        select(&mut app, 2);
+        assert_eq!(
+            app.tab.stack,
+            [Route::Repositories],
+            "and the other tab's stack"
+        );
+        assert!(
+            !app.tab
+                .history
+                .back
+                .iter()
+                .any(|entry| shows_gone(&entry.stack))
+        );
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(app.tab.stack, [Route::Repositories], "and a closed tab's");
+    }
+}

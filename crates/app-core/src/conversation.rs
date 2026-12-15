@@ -44,7 +44,7 @@ pub use self::status_strip::{StatusStripView, StripState};
 use crate::catalog::Catalog;
 use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
-use crate::client::ClientFailure;
+use crate::client::{ClientFailure, FailureKind};
 use crate::rewind::{self, RewindModel, RewindSubject, RewindView};
 use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesView};
 
@@ -1411,6 +1411,8 @@ pub struct ConversationScreen {
     online: bool,
     retrying: bool,
     error: Option<String>,
+    /// The daemon has no such chat: its first page came back without one, or `NOT_FOUND`.
+    not_found: bool,
     /// The drawer's data as last read or streamed. Kept while offline, so a phone still shows it.
     session: Option<ChatSession>,
     /// A `sessionChanged` arrived on the current stream, so an older `chat.session` answer must
@@ -1530,6 +1532,7 @@ impl ConversationScreen {
             online: false,
             retrying: false,
             error: None,
+            not_found: false,
             session: None,
             session_streamed: false,
             clock: Clock::system(),
@@ -1664,6 +1667,11 @@ impl ConversationScreen {
         self.generation = epoch << 24;
         self.stream_generation = epoch << 24;
         self
+    }
+
+    /// The daemon has no such chat (it was deleted).
+    pub(crate) const fn is_not_found(&self) -> bool {
+        self.not_found
     }
 
     #[must_use]
@@ -2234,6 +2242,9 @@ impl ConversationScreen {
                     return Vec::new();
                 }
                 self.error = None;
+                if before.is_none() {
+                    self.not_found = chat.is_none();
+                }
                 if before.is_none() && self.from_cache {
                     // The cached thread may miss removals: the daemon's answer replaces it.
                     self.from_cache = false;
@@ -2278,6 +2289,7 @@ impl ConversationScreen {
                 if generation == self.generation {
                     self.loading = false;
                     self.loading_earlier = false;
+                    self.not_found = failure.kind == FailureKind::NotFound;
                     self.error = failure.display();
                 }
                 Vec::new()

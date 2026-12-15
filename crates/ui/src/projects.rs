@@ -18,6 +18,7 @@ use crate::common::{
     tone,
 };
 use crate::issues::FilterBox;
+use crate::open_in_tab::tab_attr;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
 use crate::popover_list::UnderlineTabs;
 use crate::project_context::{ContextDialogs, ProjectContext};
@@ -196,6 +197,7 @@ fn ProjectRow(row: ProjectRowView, open_work: bool, updated: bool) -> Element {
         button {
             r#type: "button",
             class: "{class}",
+            "data-tab": tab_attr(&Intent::OpenProject { project_id: id.clone() }),
             onclick: move |_| send(Intent::OpenProject { project_id: id.clone() }),
             Badge { badge: row.badge.clone(), size: BadgeSize::Medium }
             span { class: "pg-row-main",
@@ -399,6 +401,7 @@ fn ProjectPlan(row: ProjectPlanRowView) -> Element {
         button {
             r#type: "button",
             class: "{class}",
+            "data-tab": tab_attr(&Intent::OpenPlan { plan_id: id.clone() }),
             onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
             Dot { tone: plan.state.tone, active: plan.is_active }
             span { class: "proj-plan-title", "{plan.title}" }
@@ -602,6 +605,7 @@ fn ProjectRail(view: ProjectDetailView) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "pg-rail-open",
+                                    "data-tab": tab_attr(&Intent::OpenRepository { repository_id: open_id.clone() }),
                                     onclick: move |_| send(Intent::OpenRepository { repository_id: open_id.clone() }),
                                     Icon { d: ICON_BUILDING }
                                     span { class: "pg-rail-name", "{repo.name}" }

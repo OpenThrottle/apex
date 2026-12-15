@@ -115,6 +115,13 @@ sidebar-row = 28
 toast-width = 340
 toast-bar = 2
 toast-accent = 3
+# The window's tab strip (plan 01a2785b): the strip's height, a tab's height, the widest and
+# narrowest a tab gets while tabs share the strip, and the overflow button's least width.
+window-tab-strip = 36
+window-tab = 30
+window-tab-max = 190
+window-tab-min = 96
+window-tab-more = 44
 
 # Unitless multiples of the font size, so they scale with it.
 [line-height]

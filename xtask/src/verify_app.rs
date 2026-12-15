@@ -73,6 +73,20 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,shot:before,pick:1,pickrange:3,sleep:500,shot:bulk-bar",
     },
     Scenario {
+        name: "open-in-tab",
+        about: "⌘-click, right-click and ⇧F10 on a thread row, then ⌘↵ and the switch pill in ⌘K",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,shot:threads,rowtab:1,sleep:800,shot:cmd-click,\
+                 rowmenu:1,sleep:500,shot:row-menu,menuescape,sleep:400,shot:menu-escaped,\
+                 rowmenukey:1,sleep:500,shot:menu-key,menuoutside,sleep:400,shot:menu-outside,\
+                 rowclick:1,sleep:1200,shot:plain-click,\
+                 palettetype:Review the fixture,sleep:1500,shot:palette,palettekey:cmdenter,sleep:800,\
+                 shot:palette-new-tab,palettetype:Review the fixture,sleep:1500,shot:palette-switch,\
+                 palettekey:enter,sleep:1000,shot:palette-switched",
+    },
+    Scenario {
         name: "plan-chat",
         about: "the plan's docked strip and composer, a send from it, and the Chat tab",
         open_task: false,
@@ -88,6 +102,27 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: Some("520x760"),
         script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
+    },
+    Scenario {
+        name: "tabs",
+        about: "the tab strip: the seeded plan, a new tab moved to Threads, a row opened behind it, a switch and a close",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        script: "sleep:1500,shot:one-tab,newtab,tab:chats,sleep:1500,shot:two-tabs,\
+                 opentab:1,sleep:800,shot:three-tabs,selecttab:1,sleep:1200,shot:back-on-plan,\
+                 closetab:3,sleep:600,shot:closed-one",
+    },
+    Scenario {
+        name: "tabs-narrow",
+        about: "520 px wide: the header's tabs button, its list (a cross, a switch), then widened to the strip",
+        open_task: false,
+        open_plan: false,
+        window: Some("520x760"),
+        script: "tab:chats,sleep:1500,rowtab:1,sleep:600,palettetype:Review the fixture,sleep:1500,\
+                 palettekey:cmdenter,sleep:800,shot:tabs-button,\
+                 tabsbutton,sleep:500,shot:tab-list,tabsclose:3,sleep:600,shot:closed-one,\
+                 tabsrow:2,sleep:1200,shot:switched,window:1000x760,sleep:1200,shot:widened",
     },
     Scenario {
         name: "list-toolbar-phone",

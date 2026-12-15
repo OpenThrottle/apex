@@ -37,6 +37,7 @@ mod mcp_skills;
 mod model_download;
 mod needs_you;
 mod new_thread;
+mod open_in_tab;
 mod page;
 mod page_scroll;
 mod pair_phone;
@@ -80,6 +81,7 @@ mod text_scale;
 mod toasts;
 mod tooltip;
 mod usage;
+mod window_tabs;
 mod worktree_picker;
 
 use std::sync::{Arc, OnceLock};
@@ -111,9 +113,11 @@ pub use ot_app_core::{
 };
 pub use pair_phone::{PairingScreen, QrScanner};
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
+pub use script::set_window_sizer;
 pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
-    close_focused_terminal, new_terminal, terminal_close_confirm_open, terminal_has_focus,
+    close_focused_terminal, close_window_tab, new_terminal, new_window_tab, next_window_tab,
+    previous_window_tab, reopen_window_tab, terminal_close_confirm_open, terminal_has_focus,
     terminal_takes_commander_key, toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use terminal::head as terminal_head;

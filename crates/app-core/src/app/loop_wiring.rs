@@ -12,7 +12,7 @@ impl App {
     /// The section follows the repository page on top: a model for it, asked for its lists once
     /// per connection.
     pub(super) fn loop_validation_sync(&mut self) -> Vec<Effect> {
-        let Some(Route::Repository(id)) = self.stack.last().cloned() else {
+        let Some(Route::Repository(id)) = self.tab.stack.last().cloned() else {
             return Vec::new();
         };
         let online = self.online();

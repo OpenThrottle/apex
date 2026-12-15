@@ -27,6 +27,12 @@ Scenarios:
   (`docksend`), and the Chat tab at full height (`plantab:chat`).
 - `plan-tabs-narrow`: the seeded plan in a 520 px window: icon tabs with only the selected one
   labelled, on Tasks and on Chat.
+- `tabs`: the tab strip over the seeded plan: one tab, a new tab (`newtab`) moved to Threads, the
+  first thread opened behind it (`opentab:1`), back on the plan (`selecttab:1`), and the thread's
+  tab closed (`closetab:3`).
+- `tabs-narrow`: a 520 px window with three tabs: the header's tabs button and count, its list of
+  the tabs, a cross that closes one with the list kept open, a row that switches and shuts it, and
+  the window widened to 1000 px with the strip back.
 - `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
   per-driver win rate and cost.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
@@ -44,7 +50,10 @@ parsed by `ot_app_core::script`; besides the existing ones there are `comment:<f
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
 `plantab:<label>` (a plan tab by its label, such as `chat`), `docksend:<text>` (send from the plan
-chat dock) and `shot:<name>`. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
+chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
+list's nth row and cross), `newtab` (a tab on the active one's route, as ⌘T), `selecttab:<n>` and
+`closetab:<n>` (the window's nth tab), `opentab:<n>` (the nth row of the Plans or Threads list on
+screen, in a background tab), `window:<w>x<h>` (resize the window, in points) and `shot:<name>`. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
 `crates/app-core/src/script.rs`, with a test.
 
 ## One-time Screen Recording grant

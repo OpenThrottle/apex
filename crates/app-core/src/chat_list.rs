@@ -2129,6 +2129,12 @@ impl ChatListScreen {
         effects
     }
 
+    /// The generation of the thread feed now followed, for a test to send it a change.
+    #[cfg(test)]
+    pub(crate) const fn sub_generation(&self) -> u64 {
+        self.sub_generation
+    }
+
     #[cfg(test)]
     fn needs_you_has_entry(&self, id: ChatId) -> bool {
         self.needs_you.has_entry(id)

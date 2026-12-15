@@ -12,6 +12,7 @@ use ot_app_core::{
 use crate::chat_list::ChoiceButton;
 use crate::common::{Dot, Icon, Modal, Switch, send, tone};
 use crate::issues::{FilterBox, ICON_SEARCH};
+use crate::open_in_tab::tab_attr;
 use crate::page::{ListGroup, ListKeys};
 use crate::popover_list::{SearchPopover, UnderlineTabs};
 use crate::schedule_detail::ScheduleDetailScreen;
@@ -416,6 +417,7 @@ fn ScheduleRow(row: ScheduleRowView) -> Element {
         li {
             class: "pg-row sched-row",
             tabindex: "0",
+            "data-tab": tab_attr(&Intent::OpenSchedule { schedule_id: id.clone() }),
             "data-id": "{row.id}",
             "data-row-keys": "erd",
             aria_keyshortcuts: "Enter E R D",

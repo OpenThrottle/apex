@@ -289,7 +289,7 @@ impl App {
             return Vec::new();
         }
         let on_screen = matches!(
-            self.stack.last(),
+            self.tab.stack.last(),
             Some(Route::Run { plan_id, .. }) if *plan_id == run.plan_id
         );
         let link = (!on_screen).then_some(ToastLink::Run {
@@ -334,7 +334,7 @@ impl App {
     /// when the run is the one on screen.
     fn run_settled(&self, run: &PlanRun) -> Vec<Effect> {
         let on_screen = matches!(
-            self.stack.last(),
+            self.tab.stack.last(),
             Some(Route::Run { plan_id, .. }) if *plan_id == run.plan_id
         );
         if on_screen {

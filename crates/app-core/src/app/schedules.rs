@@ -82,13 +82,13 @@ impl App {
                 effects.extend(detail.update(schedule_detail::Event::Written { item: Some(item) }));
                 effects.extend(detail.update(schedule_detail::Event::Refresh));
             }
-            if self.stack.last() == Some(&Route::ScheduleEditor) {
+            if self.tab.stack.last() == Some(&Route::ScheduleEditor) {
                 if created {
-                    if let Some(top) = self.stack.last_mut() {
+                    if let Some(top) = self.tab.stack.last_mut() {
                         *top = Route::Schedule(id);
                     }
                 } else {
-                    self.stack.pop();
+                    self.tab.stack.pop();
                 }
                 effects.extend(self.enter());
             }
@@ -174,15 +174,15 @@ impl App {
                     effects.extend(detail.update(schedule_detail::Event::Written { item: None }));
                 }
                 // The copy opens, with Back to the schedule it was made from.
-                if self.stack.last() == Some(&Route::Schedule(id)) {
-                    self.stack.push(Route::Schedule(copy_id));
+                if self.tab.stack.last() == Some(&Route::Schedule(id)) {
+                    self.tab.stack.push(Route::Schedule(copy_id));
                     effects.extend(self.enter());
                 }
             }
             Ok(ScheduleWritten::Deleted) => {
                 self.scheduled.remove(id);
-                if self.stack.last() == Some(&Route::Schedule(id)) {
-                    self.stack.pop();
+                if self.tab.stack.last() == Some(&Route::Schedule(id)) {
+                    self.tab.stack.pop();
                     effects.extend(self.enter());
                 }
                 if self
@@ -236,13 +236,13 @@ impl App {
             editor.set_setup(setup);
         }
         self.schedule_editor = Some(editor);
-        self.stack.push(Route::ScheduleEditor);
+        self.tab.stack.push(Route::ScheduleEditor);
         self.enter()
     }
 
     /// An event for the editor, when it is on top.
     fn schedule_editor_intent(&mut self, event: schedule_editor::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.schedule_editor.as_mut()) {
+        match (self.tab.stack.last(), self.schedule_editor.as_mut()) {
             (Some(Route::ScheduleEditor), Some(editor)) => editor.update(event),
             _ => Vec::new(),
         }
@@ -250,7 +250,7 @@ impl App {
 
     /// An event for a schedule's detail, when it is on top.
     fn schedule_detail_intent(&mut self, event: schedule_detail::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.schedule.as_mut()) {
+        match (self.tab.stack.last(), self.schedule.as_mut()) {
             (Some(Route::Schedule(id)), Some(screen)) if screen.schedule_id() == *id => {
                 screen.update(event)
             }
@@ -264,7 +264,7 @@ impl App {
         match intent {
             Intent::OpenSchedule { schedule_id } => match schedule_id.parse() {
                 Ok(id) => {
-                    self.stack.push(Route::Schedule(id));
+                    self.tab.stack.push(Route::Schedule(id));
                     self.enter()
                 }
                 Err(_) => Vec::new(),
@@ -279,7 +279,7 @@ impl App {
                 self.push_schedule_editor(editor)
             }
             // The list is on top, or beside an open detail.
-            Intent::Scheduled { input } => match self.stack.last() {
+            Intent::Scheduled { input } => match self.tab.stack.last() {
                 Some(Route::Scheduled | Route::Schedule(_)) => {
                     self.scheduled.update(scheduled::Event::Input(input))
                 }
@@ -292,7 +292,7 @@ impl App {
                 let Ok(id) = schedule_id.parse::<ScheduleId>() else {
                     return Vec::new();
                 };
-                match self.stack.last() {
+                match self.tab.stack.last() {
                     Some(Route::Schedule(on)) if *on == id => self
                         .schedule_detail_intent(schedule_detail::Event::EnabledTapped { enabled }),
                     // The list beside an open detail toggles the other rows.
@@ -329,7 +329,7 @@ impl App {
             Intent::ScheduleDetail {
                 input: schedule_detail::ScheduleDetailInput::OpenWorktreeTerminal { checkout_id },
             } => {
-                let checkout = match (self.stack.last(), self.schedule.as_ref()) {
+                let checkout = match (self.tab.stack.last(), self.schedule.as_ref()) {
                     (Some(Route::Schedule(id)), Some(screen)) if screen.schedule_id() == *id => {
                         screen.worktree(&checkout_id).map(|(id, _)| id)
                     }

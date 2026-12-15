@@ -706,9 +706,21 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
             })
             .await?;
         // Wait for the debounced write to land, however slow the machine, then stop the app.
+        // The tabs too: the run screen is the tab the next launch opens on.
+        let on_run = |saved: ot_app_core::window_tabs_file::SavedWindows| {
+            saved.windows.first().is_some_and(|w| {
+                w.tabs.get(w.active).is_some_and(|t| {
+                    matches!(
+                        t.stack.last(),
+                        Some(ot_app_core::window_tabs_file::SavedRoute::Run { .. })
+                    )
+                })
+            })
+        };
         let saved = || {
             ot_app_core::cache::load(&dir)
                 .is_some_and(|data| data.runs.iter().any(|run| run.tasks.len() == 3))
+                && ot_app_core::window_tabs_file::load(&dir).is_some_and(on_run)
         };
         tokio::time::timeout(Duration::from_secs(10), async {
             while !saved() {
@@ -722,6 +734,20 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
     let down = MemoryDaemon::empty();
     down.set_reachable(false);
     let (controller, frames) = start(&down, options(Some(dir.clone())));
+    // The tab the app quit on comes back: the cached run screen, with its writes disabled.
+    let view = frames
+        .until("the cached run", |v| {
+            run(v).is_some_and(|r| r.tasks.len() == 3)
+        })
+        .await?;
+    let cached = run(&view).ok_or_else(|| anyhow::anyhow!("run"))?;
+    assert!(cached.stale && !cached.can_start);
+    assert_eq!(
+        cached.start_disabled_reason.as_deref(),
+        Some(OFFLINE_REASON)
+    );
+
+    controller.intent(Intent::OpenTab { tab: Tab::Plans });
     let view = frames
         .until("cached plans", |v| plans(v).is_some_and(|p| p.total >= 6))
         .await?;
@@ -741,23 +767,6 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
         .banner
         .ok_or_else(|| anyhow::anyhow!("no banner"))?;
     assert!(banner.busy && banner.actions.is_empty(), "{banner:?}");
-
-    // The cached run screen, too, with its writes disabled.
-    controller.intent(Intent::OpenRun {
-        plan_id: MemoryDaemon::new(quick_demo()).bench_plan_id().to_string(),
-        run_id: None,
-    });
-    let view = frames
-        .until("the cached run", |v| {
-            run(v).is_some_and(|r| r.tasks.len() == 3)
-        })
-        .await?;
-    let cached = run(&view).ok_or_else(|| anyhow::anyhow!("run"))?;
-    assert!(cached.stale && !cached.can_start);
-    assert_eq!(
-        cached.start_disabled_reason.as_deref(),
-        Some(OFFLINE_REASON)
-    );
     let _ = RunStatus::Completed;
     std::fs::remove_dir_all(&dir)?;
     Ok(())
