@@ -28,6 +28,7 @@ mod race;
 mod reaper;
 mod routing;
 mod runner;
+pub mod screenshots;
 mod scripted;
 mod search;
 mod share;
@@ -50,7 +51,7 @@ pub use availability::{
 };
 pub use browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 pub use commands::{
-    FILE_APPROVAL_PLACE, ListSource, ResolveError, ResolvedCommands, ResolvedList,
+    FILE_APPROVAL_PLACE, ListSource, ResolveError, ResolvedCommands, ResolvedList, ResolvedVerify,
     resolve_loop_commands,
 };
 pub use config::{CommandList, RunConfig, RunConfigError, configured_driver, configured_model};
@@ -72,7 +73,7 @@ pub use pr_watch::{
     PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PullRequestWatcher, PullRequestWatches, WatchError,
     WatchReport,
 };
-pub use prompt::{CONTEXT_BUDGET, CONTEXT_SECTION_MAX, PromptInput, build_prompt};
+pub use prompt::{CONTEXT_BUDGET, CONTEXT_SECTION_MAX, PromptInput, PromptVerify, build_prompt};
 pub use race::{RaceCandidate, RaceConfig, Tiebreak};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};

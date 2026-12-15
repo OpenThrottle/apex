@@ -189,8 +189,9 @@ enum Command {
         keep: bool,
     },
     /// Run a scripted scenario in the Dioxus app built from this worktree, against a seeded
-    /// sandbox daemon, and write one window-only PNG per `shot` step to `--out` (`list` lists the
-    /// scenarios). Fails, naming the step, when one fails or Screen Recording is not allowed.
+    /// sandbox daemon, and write one window-only PNG per `shot` step to `--out`, or to a loop run's
+    /// `OT_SCREENSHOT_DIR` without it (`list` lists the scenarios). Fails, naming the step, when one
+    /// fails or Screen Recording is not allowed.
     VerifyApp {
         #[arg(required_unless_present = "check_access")]
         scenario: Option<String>,
@@ -198,7 +199,7 @@ enum Command {
         /// scenario, build or sandbox. Passes off macOS, where the check does not apply.
         #[arg(long, conflicts_with_all = ["scenario", "out", "no_build", "script"])]
         check_access: bool,
-        /// Where the screenshots go: `<n>-<name>.png`.
+        /// Where the screenshots go: `<n>-<name>.png`. Defaults to `OT_SCREENSHOT_DIR` when set.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Use the binaries the last debug build left.

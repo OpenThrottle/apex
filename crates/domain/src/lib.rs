@@ -125,8 +125,9 @@ pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
 };
 pub use loop_commands::{
-    LoopCommandList, LoopCommands, LoopCommandsError, LoopCommandsSetting, LoopFileList,
-    LoopListKind, LoopListSource, ResolvedLoopCommands, ResolvedLoopList,
+    LOOP_VERIFY_APPROVAL_KIND, LoopCommandList, LoopCommands, LoopCommandsError,
+    LoopCommandsSetting, LoopFileList, LoopListKind, LoopListSource, LoopVerifyFile,
+    ResolvedLoopCommands, ResolvedLoopList,
 };
 pub use loops::{
     DEFAULT_MAX_CONCURRENT_LOOPS, Loop, LoopOrigin, LoopOverrides, LoopRefusal, LoopSettings,

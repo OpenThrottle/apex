@@ -10,6 +10,7 @@ use ot_store::domain::{
 };
 
 use crate::context::PromptContext;
+use crate::screenshots::SCREENSHOT_DIR_ENV;
 
 /// The most characters a prompt's project context takes.
 pub use ot_store::domain::CONTEXT_BUDGET;
@@ -55,6 +56,18 @@ pub struct PromptInput<'a> {
     /// The task's work is already committed, and this turn answers the reviewer's comments on it,
     /// which are among `messages`.
     pub answers_review: bool,
+    /// The repository's approved verify commands (plan 01a26879), when the agent is offered them:
+    /// `None` without an approved list or when Screen Recording is missing.
+    pub verify: Option<PromptVerify<'a>>,
+}
+
+/// A repository's approved verify commands, as the prompt names them.
+#[derive(Clone, Copy, Debug)]
+pub struct PromptVerify<'a> {
+    /// Each a prefix the agent may run with further arguments.
+    pub commands: &'a [String],
+    /// The repository's text about them, as written; may be empty.
+    pub about: &'a str,
 }
 
 /// How a turn reports a task that cannot be done; the runner reads it with `blocked_reply`.
@@ -91,6 +104,7 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
         validation,
         final_validation,
         answers_review,
+        verify,
     } = input;
     let mut prompt = String::from(
         "You are working one task from a plan, inside a git worktree at the repository root.\n",
@@ -147,6 +161,12 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
             let _ = writeln!(prompt, "- {kind}: {}", message.body.trim());
         }
     }
+    // A review turn is a fix turn: it repeats the section only for a screenshot task.
+    let verify = verify.filter(|_| !answers_review || task.needs_screenshot());
+    if let Some(verify) = verify {
+        prompt.push('\n');
+        prompt.push_str(&verify_section(verify, task));
+    }
     prompt.push_str(
         "\n# Hard rules\n\
          - Do NOT commit, push, open a pull request, or change any plan or task status. The \
@@ -167,7 +187,8 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
     let _ = writeln!(prompt, "- {BLOCKED_RULE}");
     if !answers_review {
         let _ = writeln!(prompt, "- {CAVEATS_RULE}");
-        if task.needs_screenshot() {
+        // With verify commands, the section above says how a screenshot is recorded.
+        if task.needs_screenshot() && verify.is_none() {
             let _ = writeln!(prompt, "- {SCREENSHOT_RULE}");
         }
     }
@@ -252,6 +273,41 @@ fn context_block(name: &str, item: &PromptContext, room: usize) -> Option<String
     Some(block)
 }
 
+/// The `# Verifying the UI` section: the commands, the repository's text about them, where the
+/// screenshots go, and whether this task must use them.
+fn verify_section(verify: PromptVerify<'_>, task: &Task) -> String {
+    let mut section = format!(
+        "# Verifying the UI\nThis repository declares commands that run its app for checking a \
+         change in it: {}. Each may be run with further arguments.\n",
+        code_list(verify.commands)
+    );
+    if let Some(about) = nonblank(Some(verify.about)) {
+        let _ = writeln!(section, "\n{about}");
+    }
+    let _ = writeln!(
+        section,
+        "\nSave screenshots in the folder `${SCREENSHOT_DIR_ENV}` names. Every image there (PNG, \
+         JPEG, GIF or WebP, at most 10 MiB) is recorded on this task after your turn, with no \
+         `record_artifact` call."
+    );
+    section.push_str(if task.needs_screenshot() {
+        "\nThis task's acceptance criteria include `screenshot`, so running a verify command is \
+         required: check the change in the running app with one and leave its screenshots in \
+         that folder. A task that records none is listed as not verified.\n"
+    } else {
+        "\nUse a verify command when this task changed what the app shows.\n"
+    });
+    section
+}
+
+/// The verify section a fix turn repeats: only for a task with the `screenshot` requirement.
+fn fix_verify(verify: Option<PromptVerify<'_>>, task: &Task) -> String {
+    verify
+        .filter(|_| task.needs_screenshot())
+        .map(|verify| format!("\n\n{}", verify_section(verify, task).trim_end()))
+        .unwrap_or_default()
+}
+
 /// The commands as an inline-code list: `a`, `b`.
 fn code_list(commands: &[String]) -> String {
     commands
@@ -262,23 +318,35 @@ fn code_list(commands: &[String]) -> String {
 }
 
 /// The prompt for the one fix attempt after the commit was refused.
-pub(crate) fn commit_fix_prompt(output: &str) -> String {
+/// `verify` is the run's offered verify commands, repeated for a `screenshot` task.
+pub(crate) fn commit_fix_prompt(
+    output: &str,
+    verify: Option<PromptVerify<'_>>,
+    task: &Task,
+) -> String {
     format!(
         "The runner tried to commit your changes and the repository's commit hooks refused \
          them. Fix what the output below reports, leave the fix in the working tree (do NOT \
          commit), and reply with a one-paragraph summary. {BLOCKED_RULE} \
-         {CAVEATS_RULE}\n\n```\n{}\n```\n",
+         {CAVEATS_RULE}{}\n\n```\n{}\n```\n",
+        fix_verify(verify, task),
         tail(output, 80)
     )
 }
 
 /// The prompt for the one fix attempt after validation went red. `failure` is the failing
-/// command's report: the command, its exit code and the tail of its output.
-pub(crate) fn validation_fix_prompt(failure: &str) -> String {
+/// command's report: the command, its exit code and the tail of its output. `verify` is the
+/// run's offered verify commands, repeated for a `screenshot` task.
+pub(crate) fn validation_fix_prompt(
+    failure: &str,
+    verify: Option<PromptVerify<'_>>,
+    task: &Task,
+) -> String {
     format!(
         "The runner validated your changes and validation failed. Fix what the output below \
          reports, leave the fix in the working tree (do NOT commit), and reply with a \
-         one-paragraph summary. {BLOCKED_RULE} {CAVEATS_RULE}\n\n```\n{}\n```\n",
+         one-paragraph summary. {BLOCKED_RULE} {CAVEATS_RULE}{}\n\n```\n{}\n```\n",
+        fix_verify(verify, task),
         tail(failure, 80)
     )
 }
@@ -383,6 +451,7 @@ mod tests {
                 validation: &[],
                 final_validation: &[],
                 answers_review: false,
+                verify: None,
             })
         };
         let prompt = prompt_for(&shown);
@@ -391,6 +460,137 @@ mod tests {
             "{prompt}"
         );
         assert!(!prompt_for(&plain).contains("record_artifact"));
+    }
+
+    fn verify_prompt(task: &Task, verify: Option<PromptVerify<'_>>, review: bool) -> String {
+        let plan = plan();
+        build_prompt(PromptInput {
+            plan: &plan,
+            context: &[],
+            task,
+            done: &[],
+            messages: &[],
+            validation: &[],
+            final_validation: &[],
+            answers_review: review,
+            verify,
+        })
+    }
+
+    fn shots() -> Vec<String> {
+        vec!["make shots".to_owned(), "make tour".to_owned()]
+    }
+
+    const ABOUT: &str = "Run `make shots list` for the scenarios.";
+
+    #[test]
+    fn an_approved_verify_list_is_named_in_the_prompt() {
+        let plan = plan();
+        let commands = shots();
+        let verify = PromptVerify {
+            commands: &commands,
+            about: ABOUT,
+        };
+        let plain = task(&plan, "Write it", None);
+        let prompt = verify_prompt(&plain, Some(verify), false);
+        for expected in [
+            "# Verifying the UI",
+            "`make shots`, `make tour`. Each may be run with further arguments.",
+            ABOUT,
+            "`$OT_SCREENSHOT_DIR`",
+            "with no `record_artifact` call",
+            "Use a verify command when this task changed what the app shows.",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "missing {expected:?} in:\n{prompt}"
+            );
+        }
+        assert!(!prompt.contains("so running a verify command is required"));
+        // The section comes before the rules.
+        let section = prompt.find("# Verifying the UI").unwrap_or(usize::MAX);
+        assert!(
+            section < prompt.find("# Hard rules").unwrap_or(0),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn without_a_list_or_the_grant_the_prompt_is_unchanged() {
+        let plan = plan();
+        let mut shown = task(&plan, "Draw it", None);
+        shown.requirements.push("screenshot".into());
+        let plain = task(&plan, "Write it", None);
+        for task in [&shown, &plain] {
+            // `None` is both: no approved list, and an approved one without Screen Recording.
+            let prompt = verify_prompt(task, None, false);
+            assert!(!prompt.contains("Verifying the UI"), "{prompt}");
+            assert!(!prompt.contains("OT_SCREENSHOT_DIR"), "{prompt}");
+        }
+        assert!(
+            verify_prompt(&shown, None, false).contains("`record_artifact`, type `screenshot`")
+        );
+    }
+
+    #[test]
+    fn a_screenshot_task_is_required_to_run_a_verify_command() {
+        let plan = plan();
+        let commands = shots();
+        let verify = PromptVerify {
+            commands: &commands,
+            about: "",
+        };
+        let mut shown = task(&plan, "Draw it", None);
+        shown.requirements.push("screenshot".into());
+        let prompt = verify_prompt(&shown, Some(verify), false);
+        assert!(
+            prompt.contains("so running a verify command is required"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Use a verify command when"), "{prompt}");
+        // The folder records it, so #203's record_artifact rule is not given as well.
+        assert!(!prompt.contains("`record_artifact`, type"), "{prompt}");
+        // An empty `about` adds nothing.
+        assert!(
+            prompt.contains("further arguments.\n\nSave screenshots"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn fix_and_review_prompts_repeat_the_section_for_a_screenshot_task_only() {
+        let plan = plan();
+        let commands = shots();
+        let verify = PromptVerify {
+            commands: &commands,
+            about: ABOUT,
+        };
+        let mut shown = task(&plan, "Draw it", None);
+        shown.requirements.push("screenshot".into());
+        let plain = task(&plan, "Write it", None);
+        for fix in [
+            validation_fix_prompt("red", Some(verify), &shown),
+            commit_fix_prompt("red", Some(verify), &shown),
+            verify_prompt(&shown, Some(verify), true),
+        ] {
+            assert!(fix.contains("# Verifying the UI"), "{fix}");
+            assert!(fix.contains(ABOUT), "{fix}");
+            assert!(
+                fix.contains("so running a verify command is required"),
+                "{fix}"
+            );
+        }
+        for fix in [
+            validation_fix_prompt("red", Some(verify), &plain),
+            commit_fix_prompt("red", Some(verify), &plain),
+            verify_prompt(&plain, Some(verify), true),
+            validation_fix_prompt("red", None, &shown),
+            commit_fix_prompt("red", None, &shown),
+        ] {
+            assert!(!fix.contains("Verifying the UI"), "{fix}");
+        }
+        // The failure output still ends the fix prompt.
+        assert!(validation_fix_prompt("red", Some(verify), &shown).ends_with("```\nred\n```\n"));
     }
 
     #[test]
@@ -419,6 +619,7 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: false,
+            verify: None,
         });
         for expected in [
             "# Plan\nGreet\n\nSay hello in files.",
@@ -449,6 +650,7 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: false,
+            verify: None,
         });
         assert!(!prompt.contains("# Acceptance criteria"));
         assert!(!prompt.contains("# Done so far"));
@@ -470,6 +672,7 @@ mod tests {
             validation,
             final_validation,
             answers_review: false,
+            verify: None,
         };
         let prompt = build_prompt(input(&validation, &last));
         for expected in [
@@ -506,11 +709,12 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: false,
+            verify: None,
         });
         for prompt in [
             prompt,
-            validation_fix_prompt("red"),
-            commit_fix_prompt("red"),
+            validation_fix_prompt("red", None, &only),
+            commit_fix_prompt("red", None, &only),
         ] {
             for expected in [
                 "make the first line of your final reply `BLOCKED: <reason>`",
@@ -536,6 +740,7 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: true,
+            verify: None,
         });
         assert!(!review.contains("Not verified:"), "{review}");
         assert!(!final_fix_prompt("Greet", &[only], "red").contains("BLOCKED"));
@@ -554,6 +759,7 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: false,
+            verify: None,
         });
         assert!(
             prompt.contains(
@@ -586,6 +792,7 @@ mod tests {
             validation: &[],
             final_validation: &[],
             answers_review: false,
+            verify: None,
         })
     }
 

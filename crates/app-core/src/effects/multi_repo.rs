@@ -403,6 +403,33 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 outcome,
             }));
         }
+        Effect::ApproveLoopVerify {
+            repository_id,
+            hash,
+        } => {
+            let outcome = settle(
+                out,
+                client
+                    .loop_commands_approve_verify(repository_id, hash)
+                    .await,
+            );
+            out.send(loop_validation(loop_validation::Event::Written {
+                repository_id,
+                write: Write::ApproveVerify,
+                outcome,
+            }));
+        }
+        Effect::WithdrawLoopVerify { repository_id } => {
+            let outcome = settle(
+                out,
+                client.loop_commands_withdraw_verify(repository_id).await,
+            );
+            out.send(loop_validation(loop_validation::Event::Written {
+                repository_id,
+                write: Write::WithdrawVerify,
+                outcome,
+            }));
+        }
         Effect::LoadWorktreeCommands { repository_id } => {
             let event = match client.worktree_commands(repository_id).await {
                 Ok(commands) => worktrees::Event::CommandsLoaded { commands },

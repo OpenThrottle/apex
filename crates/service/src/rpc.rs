@@ -4770,6 +4770,22 @@ impl OtApiServer for Service {
         self.loop_commands_withdraw_impl(repository_id, list).await
     }
 
+    async fn loop_commands_approve_verify(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> RpcResult<LoopCommands> {
+        self.loop_commands_approve_verify_impl(repository_id, hash)
+            .await
+    }
+
+    async fn loop_commands_withdraw_verify(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<LoopCommands> {
+        self.loop_commands_withdraw_verify_impl(repository_id).await
+    }
+
     async fn worktrees_cleanup_preview(
         &self,
         scope: SettingsScope,

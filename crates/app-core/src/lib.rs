@@ -314,7 +314,7 @@ pub use local_models_settings::{
 };
 pub use loop_validation::{
     LoopActionOptionView, LoopFileView, LoopListView, LoopSettingRowView, LoopSettingView,
-    LoopValidationInput, LoopValidationLabelsView, LoopValidationView,
+    LoopValidationInput, LoopValidationLabelsView, LoopValidationView, LoopVerifyView,
 };
 pub use loops::{
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,

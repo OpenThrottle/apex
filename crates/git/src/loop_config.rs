@@ -1,7 +1,9 @@
 //! A repository's committed loop commands: `<primary checkout>/.openthrottle/ot-loop.json`, in
 //! v1's shape. Each of `setup`, `validation` and `finalValidation` is a block with a `commands`
 //! array of strings and an optional `timeoutMinutes`; other keys (such as `uiVerification`) are
-//! ignored. `validation.skipBeforeFinal` (a boolean, default false) opts a run out of the per-task
+//! ignored. An optional `verify` block (plan 01a26879) names the commands a loop run's agent may
+//! run to see the repository's UI, and a short `about` for its prompt: `{ "commands": [..],
+//! "about": ".." }`, nothing else. It is read from the file only. `validation.skipBeforeFinal` (a boolean, default false) opts a run out of the per-task
 //! validation on a plan's last task when a final list runs straight after it; like
 //! `timeoutMinutes`, it is not part of the text an approval covers.
 //!
@@ -39,6 +41,50 @@ pub struct LoopFile {
     /// `validation.skipBeforeFinal`: skip the per-task validation on the plan's last task when an
     /// approved final list follows. Opt-in, and read from the file only.
     pub skip_validation_before_final: bool,
+    /// The `verify` block: `None` when absent or `null`.
+    pub verify: Option<VerifyList>,
+}
+
+/// The longest `verify.about` may be, in characters: it goes into every task prompt as written.
+pub const MAX_VERIFY_ABOUT_CHARS: usize = 500;
+
+/// The file's `verify` block: the commands a loop run's agent may run to verify the UI, each a
+/// prefix it may add arguments to, and what to tell the agent about them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyList {
+    /// Trimmed, in order, at least one; each passes `ot_schedule::check_allowed_commands`.
+    pub commands: Vec<String>,
+    /// Trimmed; empty when the file gives none.
+    pub about: String,
+}
+
+impl VerifyList {
+    /// What an approval is keyed on: unlike the other lists it covers `about` too, since that
+    /// reaches the agent as well.
+    #[must_use]
+    pub fn hash(&self) -> String {
+        verify_hash(&self.commands, &self.about)
+    }
+
+    /// The approved text kept for display: the commands, one per line, then `about` after a blank
+    /// line.
+    #[must_use]
+    pub fn display_text(&self) -> String {
+        let commands = self.commands.join("\n");
+        if self.about.is_empty() {
+            commands
+        } else {
+            format!("{commands}\n\n{}", self.about)
+        }
+    }
+}
+
+/// The SHA-256 of the verify block's canonical text, the JSON `[commands, about]`, in lower-case
+/// hex. Any change to a command, their order or count, or `about` changes it.
+#[must_use]
+pub fn verify_hash(commands: &[String], about: &str) -> String {
+    // Serializing strings cannot fail.
+    command_hash(&serde_json::to_string(&(commands, about)).unwrap_or_default())
 }
 
 /// The canonical text of a list that an approval covers: the commands as a JSON array of strings,
@@ -91,7 +137,62 @@ pub fn parse(text: &str) -> Result<LoopFile, String> {
             "finalValidation",
         )?,
         skip_validation_before_final: skip_before_final(object.get("validation"))?,
+        verify: verify(object.get("verify"))?,
     })
+}
+
+fn verify(value: Option<&Value>) -> Result<Option<VerifyList>, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{CONFIG_PATH}: \"verify\" must be an object"))?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "commands" | "about"))
+    {
+        return Err(format!(
+            "{CONFIG_PATH}: \"verify\" has an unknown key \"{key}\" (it takes \"commands\" \
+             and \"about\")"
+        ));
+    }
+    let bad = || format!("{CONFIG_PATH}: \"verify.commands\" must be an array of strings");
+    let mut list = VerifyList::default();
+    for entry in object
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?
+    {
+        let command = entry.as_str().ok_or_else(bad)?.trim();
+        if command.is_empty() {
+            return Err(format!(
+                "{CONFIG_PATH}: \"verify.commands\" has an empty command"
+            ));
+        }
+        list.commands.push(command.to_owned());
+    }
+    if list.commands.is_empty() {
+        return Err(format!(
+            "{CONFIG_PATH}: \"verify.commands\" must name at least one command"
+        ));
+    }
+    ot_schedule::check_allowed_commands(&list.commands)
+        .map_err(|err| format!("{CONFIG_PATH}: \"verify.commands\": {err}"))?;
+    if let Some(about) = object.get("about").filter(|value| !value.is_null()) {
+        let about = about
+            .as_str()
+            .ok_or_else(|| format!("{CONFIG_PATH}: \"verify.about\" must be a string"))?
+            .trim();
+        if about.chars().count() > MAX_VERIFY_ABOUT_CHARS {
+            return Err(format!(
+                "{CONFIG_PATH}: \"verify.about\" is longer than {MAX_VERIFY_ABOUT_CHARS} \
+                 characters"
+            ));
+        }
+        about.clone_into(&mut list.about);
+    }
+    Ok(Some(list))
 }
 
 fn skip_before_final(validation: Option<&Value>) -> Result<bool, String> {
@@ -290,6 +391,78 @@ mod tests {
                 .skip_validation_before_final
         );
         Ok(())
+    }
+
+    #[test]
+    fn the_verify_block_is_optional_and_parsed_trimmed() -> Result<(), String> {
+        assert_eq!(parse(r#"{ "setup": { "commands": ["a"] } }"#)?.verify, None);
+        assert_eq!(parse(r#"{ "verify": null }"#)?.verify, None);
+        let file = parse(
+            r#"{ "verify": { "commands": [" cargo xtask verify-app "],
+                             "about": " See `cargo xtask verify-app list`. " } }"#,
+        )?;
+        assert_eq!(
+            file.verify,
+            Some(VerifyList {
+                commands: strings(&["cargo xtask verify-app"]),
+                about: "See `cargo xtask verify-app list`.".to_owned(),
+            })
+        );
+        let bare = parse(r#"{ "verify": { "commands": ["make shots"], "about": null } }"#)?;
+        assert_eq!(bare.verify.map(|list| list.about), Some(String::new()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_verify_block_is_an_error_with_a_reason() {
+        let long = "x".repeat(MAX_VERIFY_ABOUT_CHARS + 1);
+        let too_long =
+            format!(r#"{{ "verify": {{ "commands": ["make shots"], "about": "{long}" }} }}"#);
+        for bad in [
+            r#"{ "verify": [] }"#,
+            r#"{ "verify": {} }"#,
+            r#"{ "verify": { "commands": [] } }"#,
+            r#"{ "verify": { "commands": "make" } }"#,
+            r#"{ "verify": { "commands": [1] } }"#,
+            r#"{ "verify": { "commands": ["make shots", "  "] } }"#,
+            r#"{ "verify": { "commands": ["bash -c x"] } }"#,
+            r#"{ "verify": { "commands": ["*"] } }"#,
+            r#"{ "verify": { "commands": ["make a,b"] } }"#,
+            r#"{ "verify": { "commands": ["make"] } }"#,
+            r#"{ "verify": { "commands": ["make shots"], "about": 3 } }"#,
+            r#"{ "verify": { "commands": ["make shots"], "timeoutMinutes": 5 } }"#,
+            &too_long,
+        ] {
+            let err = parse(bad).err();
+            assert!(
+                err.as_ref().is_some_and(|why| why.contains("verify")),
+                "{bad}: {err:?}"
+            );
+        }
+        let at_limit = "x".repeat(MAX_VERIFY_ABOUT_CHARS);
+        let ok =
+            format!(r#"{{ "verify": {{ "commands": ["make shots"], "about": "{at_limit}" }} }}"#);
+        assert!(parse(&ok).is_ok());
+    }
+
+    #[test]
+    fn the_verify_hash_covers_the_commands_and_about() {
+        let list = |commands: &[&str], about: &str| VerifyList {
+            commands: strings(commands),
+            about: about.to_owned(),
+        };
+        let base = list(&["a", "b"], "see a").hash();
+        assert_eq!(base, list(&["a", "b"], "see a").hash());
+        for other in [
+            list(&["a", "c"], "see a"),
+            list(&["b", "a"], "see a"),
+            list(&["a"], "see a"),
+            list(&["a", "b"], "see b"),
+            list(&["a", "b"], ""),
+        ] {
+            assert_ne!(base, other.hash(), "{other:?}");
+        }
+        assert_ne!(base, list_hash(&strings(&["a", "b"])));
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! The demo daemon's side of a repository's loop commands: the setting in otd, a committed
-//! `.openthrottle/ot-loop.json` as the demo reads it, and the approval of each file list. The data
+//! `.openthrottle/ot-loop.json` as the demo reads it (its `verify` block too), and the approval of
+//! each file list and of that block. The data
 //! is canned and small, enough for the UIs' demo mode and for tests.
 
 use std::collections::HashMap;
 
 use ot_client::Change;
 use ot_client::domain::{
-    LoopCommandList, LoopCommands, LoopCommandsSetting, LoopFileList, LoopListKind, RepositoryId,
-    SettingsScope,
+    LoopCommandList, LoopCommands, LoopCommandsSetting, LoopFileList, LoopListKind, LoopVerifyFile,
+    RepositoryId, SettingsScope,
 };
 
 use super::multi_repo::hash_of;
@@ -34,6 +35,10 @@ struct Row {
     file_error: Option<String>,
     /// The hash approved for each file list.
     approved: HashMap<LoopListKind, String>,
+    /// The file's `verify` block: its commands and `about`.
+    verify: Option<(Vec<String>, String)>,
+    /// The hash approved for the `verify` block.
+    verify_approved: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +48,11 @@ pub(super) struct LoopCommandsState {
 
 fn text(commands: &[String]) -> String {
     commands.join("\n")
+}
+
+/// The demo's stand-in for `ot_git::loop_config::verify_hash`: a hash of both parts.
+fn verify_hash_of(commands: &[String], about: &str) -> String {
+    hash_of(&format!("{}\u{0}{about}", text(commands)))
 }
 
 fn strings(commands: &[&str]) -> Vec<String> {
@@ -86,6 +96,13 @@ pub(super) fn seed(state: &mut State) {
             ],
             file_error: None,
             approved,
+            verify: Some((
+                strings(&["cargo xtask verify-app"]),
+                "Run `cargo xtask verify-app list` for the scenarios; each writes one PNG per \
+                 shot into OT_SCREENSHOT_DIR."
+                    .to_owned(),
+            )),
+            verify_approved: None,
         },
     );
 }
@@ -120,6 +137,15 @@ impl MemoryDaemon {
                 })
                 .collect(),
             file_error: row.file_error,
+            verify: row.verify.map(|(commands, about)| {
+                let hash = verify_hash_of(&commands, &about);
+                LoopVerifyFile {
+                    approved: row.verify_approved.as_ref() == Some(&hash),
+                    commands,
+                    about,
+                    hash,
+                }
+            }),
         })
     }
 
@@ -191,6 +217,48 @@ impl MemoryDaemon {
             .remove(&kind);
         Self::loop_changed(&mut state, id);
         Self::loop_commands_of(&state, id)
+    }
+
+    pub(crate) fn loop_verify_approve_now(
+        &self,
+        id: RepositoryId,
+        hash: &str,
+    ) -> Fallible<LoopCommands> {
+        let mut state = self.state();
+        let current = Self::loop_commands_of(&state, id)?;
+        if !current.verify.is_some_and(|verify| verify.hash == hash) {
+            return Err(invalid("the verify commands changed, review them again"));
+        }
+        state
+            .loop_commands
+            .rows
+            .entry(id)
+            .or_default()
+            .verify_approved = Some(hash.to_owned());
+        Self::loop_changed(&mut state, id);
+        Self::loop_commands_of(&state, id)
+    }
+
+    pub(crate) fn loop_verify_withdraw_now(&self, id: RepositoryId) -> Fallible<LoopCommands> {
+        let mut state = self.state();
+        Self::loop_commands_of(&state, id)?;
+        state
+            .loop_commands
+            .rows
+            .entry(id)
+            .or_default()
+            .verify_approved = None;
+        Self::loop_changed(&mut state, id);
+        Self::loop_commands_of(&state, id)
+    }
+
+    /// Change the demo's committed `verify` block, for a test of the file changing under the
+    /// user: `commands` empty removes it. Its approval stays, so a new text is unapproved.
+    pub fn set_loop_verify(&self, repository_id: RepositoryId, commands: &[&str], about: &str) {
+        let mut state = self.state();
+        let row = state.loop_commands.rows.entry(repository_id).or_default();
+        row.verify = (!commands.is_empty()).then(|| (strings(commands), about.to_owned()));
+        Self::loop_changed(&mut state, repository_id);
     }
 
     /// Change a list of the demo's committed file, for a test of the file changing under the

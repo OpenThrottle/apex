@@ -4858,6 +4858,23 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         self.loop_commands_withdraw_now(repository_id, list)
     }
+
+    async fn loop_commands_approve_verify(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_verify_approve_now(repository_id, &hash)
+    }
+
+    async fn loop_commands_withdraw_verify(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<LoopCommands> {
+        self.reach()?;
+        self.loop_verify_withdraw_now(repository_id)
+    }
 }
 
 /// Six projects over three repositories, one of them archived, so the Projects and Repositories

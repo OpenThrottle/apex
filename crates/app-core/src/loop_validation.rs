@@ -3,7 +3,9 @@
 //! final) the commands in effect and where they come from, Approve and Withdraw for a list that
 //! comes from the committed `.openthrottle/ot-loop.json`, and an editor for the repository's setting
 //! in otd (add, remove, reorder, timeout), where a command can also be picked from the repository's
-//! saved project actions.
+//! saved project actions. Below them, the file's `verify` block (plan 01a26879): the commands a
+//! loop run's agent may run to see the UI, with its `about` text, Approve and Withdraw. It comes
+//! from the file only, so it has no editor.
 //!
 //! The daemon resolves a list in this order, and so does [`resolve`]: the setting when it has
 //! commands for the list, else the file's, else nothing. File commands are never edited here.
@@ -13,8 +15,8 @@
 //! worktree commands card.
 
 use ot_client::domain::{
-    LoopCommandList, LoopCommands, LoopCommandsSetting, LoopFileList, LoopListKind, ProjectAction,
-    RepositoryId,
+    LoopCommandList, LoopCommands, LoopCommandsSetting, LoopFileList, LoopListKind, LoopVerifyFile,
+    ProjectAction, RepositoryId,
 };
 
 use crate::Tone;
@@ -40,6 +42,12 @@ pub enum LoopValidationInput {
     Withdraw {
         list: String,
     },
+    /// Approve the file's `verify` block whose commands and `about` hash to `hash`.
+    ApproveVerify {
+        hash: String,
+    },
+    /// Withdraw the approval of the file's `verify` block.
+    WithdrawVerify,
     /// The text of the "add a command" box.
     SetDraft {
         list: String,
@@ -97,6 +105,8 @@ pub enum Write {
     Setting,
     Approve(LoopListKind),
     Withdraw(LoopListKind),
+    ApproveVerify,
+    WithdrawVerify,
 }
 
 /// Where a list's commands in effect come from.
@@ -325,13 +335,20 @@ impl LoopValidation {
                         ))
                         .with_key(key),
                     )],
+                    Write::ApproveVerify => vec![Effect::Toast(
+                        Toast::success("Approved the UI verification commands").with_key(key),
+                    )],
+                    Write::WithdrawVerify => vec![Effect::Toast(
+                        Toast::info("Withdrew the approval of the UI verification commands")
+                            .with_key(key),
+                    )],
                 }
             }
             Err(failure) => {
                 let title = match write {
                     Write::Setting => "Could not save the loop commands",
-                    Write::Approve(_) => "Could not approve the commands",
-                    Write::Withdraw(_) => "Could not withdraw the approval",
+                    Write::Approve(_) | Write::ApproveVerify => "Could not approve the commands",
+                    Write::Withdraw(_) | Write::WithdrawVerify => "Could not withdraw the approval",
                 };
                 let mut effects = Toast::action_failed(title, &failure);
                 // The file may have changed since it was read: read it again.
@@ -360,7 +377,15 @@ impl LoopValidation {
         actions: &[ProjectAction],
         online: bool,
     ) -> Vec<Effect> {
+        match input {
+            LoopValidationInput::ApproveVerify { hash } => {
+                return self.approve_verify(hash, online);
+            }
+            LoopValidationInput::WithdrawVerify => return self.withdraw_verify(online),
+            _ => {}
+        }
         let Some(kind) = (match &input {
+            LoopValidationInput::ApproveVerify { .. } | LoopValidationInput::WithdrawVerify => None,
             LoopValidationInput::Approve { list, .. }
             | LoopValidationInput::Withdraw { list }
             | LoopValidationInput::SetDraft { list, .. }
@@ -478,8 +503,35 @@ impl LoopValidation {
                 }
                 self.edit(kind, |list| list.timeout_minutes = minutes)
             }
-            LoopValidationInput::SetDraft { .. } => Vec::new(),
+            LoopValidationInput::SetDraft { .. }
+            | LoopValidationInput::ApproveVerify { .. }
+            | LoopValidationInput::WithdrawVerify => Vec::new(),
         }
+    }
+
+    fn verify_file(&self) -> Option<&LoopVerifyFile> {
+        self.commands.as_ref().and_then(|c| c.verify.as_ref())
+    }
+
+    fn approve_verify(&mut self, hash: String, online: bool) -> Vec<Effect> {
+        if self.block(online).is_some() || !self.verify_file().is_some_and(|v| !v.approved) {
+            return Vec::new();
+        }
+        self.working = true;
+        vec![Effect::ApproveLoopVerify {
+            repository_id: self.repository_id,
+            hash,
+        }]
+    }
+
+    fn withdraw_verify(&mut self, online: bool) -> Vec<Effect> {
+        if self.block(online).is_some() || !self.verify_file().is_some_and(|v| v.approved) {
+            return Vec::new();
+        }
+        self.working = true;
+        vec![Effect::WithdrawLoopVerify {
+            repository_id: self.repository_id,
+        }]
     }
 
     /// Replace the setting with `apply` done to its `kind` list.
@@ -519,6 +571,9 @@ impl LoopValidation {
             file_error: commands.and_then(|c| c.file_error.clone()),
             working: self.working,
             lists,
+            verify: commands
+                .and_then(|c| c.verify.as_ref())
+                .map(|verify| verify_view(verify, reason.as_deref())),
             labels: LoopValidationLabelsView {
                 title: "Loop validation".to_owned(),
                 note: "Commands a loop runs here: setup, after each task, and on the final head"
@@ -559,19 +614,13 @@ impl LoopValidation {
         let file_view = (source == Source::File)
             .then_some(file)
             .flatten()
-            .map(|list| LoopFileView {
-                hash: list.hash.clone(),
-                approved: list.approved,
-                status_label: if list.approved { "Approved" } else { "Needs approval" }.to_owned(),
-                tone: if list.approved { Tone::Success } else { Tone::Warning },
-                notice: (!list.approved).then(|| {
-                    "This list will not run until you approve it, and a loop refuses to start while it is unapproved."
-                        .to_owned()
-                }),
-                can_approve: reason.is_none() && !list.approved,
-                can_withdraw: reason.is_none() && list.approved,
-                approve_label: "Approve".to_owned(),
-                withdraw_label: "Withdraw".to_owned(),
+            .map(|list| {
+                approval_view(
+                    list.approved,
+                    &list.hash,
+                    "This list will not run until you approve it, and a loop refuses to start while it is unapproved.",
+                    reason,
+                )
             });
         let shadowed = (source == Source::Setting)
             .then_some(file)
@@ -637,6 +686,67 @@ impl LoopValidation {
     }
 }
 
+fn approval_view(approved: bool, hash: &str, notice: &str, reason: Option<&str>) -> LoopFileView {
+    LoopFileView {
+        hash: hash.to_owned(),
+        approved,
+        status_label: if approved {
+            "Approved"
+        } else {
+            "Needs approval"
+        }
+        .to_owned(),
+        tone: if approved {
+            Tone::Success
+        } else {
+            Tone::Warning
+        },
+        notice: (!approved).then(|| notice.to_owned()),
+        can_approve: reason.is_none() && !approved,
+        can_withdraw: reason.is_none() && approved,
+        approve_label: "Approve".to_owned(),
+        withdraw_label: "Withdraw".to_owned(),
+    }
+}
+
+fn verify_view(verify: &LoopVerifyFile, reason: Option<&str>) -> LoopVerifyView {
+    LoopVerifyView {
+        title: "UI verification".to_owned(),
+        description: "Commands a loop run's agent may run, with any further arguments, to see \
+                      what its task changed in the app."
+            .to_owned(),
+        source_label: "From .openthrottle/ot-loop.json".to_owned(),
+        commands: verify.commands.clone(),
+        about_label: "What the agent is told".to_owned(),
+        about: (!verify.about.is_empty()).then(|| verify.about.clone()),
+        approval: approval_view(
+            verify.approved,
+            &verify.hash,
+            "A loop run's agent is not offered these commands until you approve them. A change \
+             to the commands or to what the agent is told needs a new approval.",
+            reason,
+        ),
+    }
+}
+
+/// The file's `verify` block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopVerifyView {
+    /// "UI verification".
+    pub title: String,
+    pub description: String,
+    /// "From .openthrottle/ot-loop.json".
+    pub source_label: String,
+    /// In order, as written.
+    pub commands: Vec<String>,
+    /// "What the agent is told".
+    pub about_label: String,
+    /// The block's `about`, when it has one.
+    pub about: Option<String>,
+    /// Approve and Withdraw; Approve sends `approval.hash` back.
+    pub approval: LoopFileView,
+}
+
 /// The fixed words of the section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoopValidationLabelsView {
@@ -659,6 +769,8 @@ pub struct LoopValidationView {
     pub working: bool,
     /// Setup, Per task and Final, in order; empty until loaded.
     pub lists: Vec<LoopListView>,
+    /// The file's `verify` block, when it has one.
+    pub verify: Option<LoopVerifyView>,
     pub labels: LoopValidationLabelsView,
 }
 

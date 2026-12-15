@@ -892,6 +892,7 @@ impl Service {
             stub_step: self.config.stub_step,
             worktree_defaults: self.worktree_defaults(),
             textgen: self.textgen(),
+            runs_folder: self.runs_folder(),
             ..RunnerConfig::new(self.config.worktrees_root.clone())
         };
         let runner_config = RunnerConfig {

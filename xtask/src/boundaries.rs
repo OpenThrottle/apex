@@ -40,8 +40,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
     ("ot-schedule", &["ot-domain"]),
     // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
-    // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d).
-    ("ot-git", &["ot-domain"]),
+    // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-schedule` for
+    // the allowed-command rules a verify command is checked by (plan 01a26879).
+    ("ot-git", &["ot-domain", "ot-schedule"]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
     // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the
@@ -80,6 +81,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-agents",
             "ot-git",
             "ot-textgen",
+            // The Screen Recording fix text its refusal shares with `ot doctor` (plan 01a26879).
+            "ot-permissions",
         ],
     ),
     // Chat turns (ADR-24): a sibling of ot-loop, never on it.
@@ -139,7 +142,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // `ot-mcp --browser` drives the browser over DevTools (plan 01a25310): the `cdp` client of ot-browser.
     // `check_visual` renders a visual in app-core's sandbox document, as the apps show it (plan 01a2344c).
     ("ot-mcp", &["ot-client", "ot-browser", "ot-app-core"]),
-    ("ot", &["ot-client", "ot-import"]),
+    // `ot doctor` names the same Screen Recording fix as the loop's refusal (plan 01a26879).
+    ("ot", &["ot-client", "ot-import", "ot-permissions"]),
     ("xtask", &["ot-design-tokens"]),
 ];
 

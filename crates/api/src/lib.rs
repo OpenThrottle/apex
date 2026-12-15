@@ -2357,7 +2357,8 @@ pub trait OtApi {
     /// plan): the setting held in otd (`setup`, `validation`, `final`, each absent or a list of
     /// `commands` with an optional `timeoutMinutes`), and the lists the committed
     /// `.openthrottle/ot-loop.json` of the primary checkout offers now, each with its hash and
-    /// whether the user approved exactly that text. A file that cannot be used is described in
+    /// whether the user approved exactly that text, and its `verify` block (`commands`, `about`,
+    /// `hash`, `approved`) when it has one. A file that cannot be used is described in
     /// `fileError`. Open to agents (read only). `NOT_FOUND` for a repository that does not exist.
     #[method(name = "loopCommands.get", param_kind = map)]
     async fn loop_commands_get(&self, repository_id: RepositoryId) -> RpcResult<LoopCommands>;
@@ -2406,6 +2407,26 @@ pub trait OtApi {
         &self,
         repository_id: RepositoryId,
         list: LoopListKind,
+    ) -> RpcResult<LoopCommands>;
+
+    /// Approve the committed file's `verify` block: its commands and `about` together. The file is
+    /// read again and the approval is stored only when the block now in it hashes to `hash`
+    /// (`INVALID` otherwise: it changed, review it again). The block comes from the file only.
+    /// Local clients only (never an agent). Returns what `loopCommands.get` would and records a
+    /// change event.
+    #[method(name = "loopCommands.approveVerify", param_kind = map)]
+    async fn loop_commands_approve_verify(
+        &self,
+        repository_id: RepositoryId,
+        hash: String,
+    ) -> RpcResult<LoopCommands>;
+
+    /// Withdraw the approval of the committed file's `verify` block. Local clients only (never an
+    /// agent). Returns what `loopCommands.get` would and records a change event.
+    #[method(name = "loopCommands.withdrawVerify", param_kind = map)]
+    async fn loop_commands_withdraw_verify(
+        &self,
+        repository_id: RepositoryId,
     ) -> RpcResult<LoopCommands>;
 
     /// A scoped setting (typed keys with built-in defaults; see `SettingKey`): `isSet` says

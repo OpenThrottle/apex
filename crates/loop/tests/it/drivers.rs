@@ -39,6 +39,8 @@ pub(crate) struct Fake {
     mcp: bool,
     /// Shell run in the worktree during each turn, before it reports.
     during: &'static str,
+    /// Whether it takes shell-command allow rules.
+    allowed_commands: bool,
     requests: Mutex<Vec<RunRequest>>,
     /// The sessions it was told to forget, in order.
     forgotten: Mutex<Vec<String>>,
@@ -51,6 +53,7 @@ impl Fake {
             reported_model,
             mcp: false,
             during: "",
+            allowed_commands: false,
             requests: Mutex::new(Vec::new()),
             forgotten: Mutex::new(Vec::new()),
         })
@@ -63,6 +66,20 @@ impl Fake {
             reported_model: None,
             mcp: true,
             during,
+            allowed_commands: false,
+            requests: Mutex::new(Vec::new()),
+            forgotten: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A `claude` that takes allow rules and runs `during` in each turn.
+    fn with_rules(during: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            id: "claude",
+            reported_model: None,
+            mcp: false,
+            during,
+            allowed_commands: true,
             requests: Mutex::new(Vec::new()),
             forgotten: Mutex::new(Vec::new()),
         })
@@ -95,7 +112,7 @@ impl AgentDriver for Fake {
             fork: false,
             permission_prompts: false,
             native_compact: false,
-            allowed_commands: false,
+            allowed_commands: self.allowed_commands,
             hide_skills: false,
             no_tools: false,
             mcp: self.mcp,
@@ -497,6 +514,7 @@ async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
         reported_model: None,
         mcp: false,
         during: "echo changed >> spec.md",
+        allowed_commands: false,
         requests: Mutex::new(Vec::new()),
         forgotten: Mutex::new(Vec::new()),
     });
@@ -2777,5 +2795,229 @@ async fn a_plan_without_a_screenshot_task_never_asks_for_screen_recording() -> a
     let run = run_with_permission(&fx, plan, Fake::new("codex", None), screen.clone()).await?;
     assert_eq!(run.status, RunStatus::Completed, "{run:?}");
     assert_eq!(*screen.asks.lock().expect("asks"), 0);
+    Ok(())
+}
+
+// ---- Verify commands and the task's screenshot folder (plan 01a26879) ----
+
+/// The first turn writes an image, a text file and an oversize image; the fix turn (once the
+/// validation below has failed once) writes the image again with other bytes.
+const SHOOTS: &str = r#"if [ -f .validated ]; then
+  { printf '\211PNG\r\n\032\n'; printf second; } > "$OT_SCREENSHOT_DIR/shot.png"
+else
+  { printf '\211PNG\r\n\032\n'; printf first; } > "$OT_SCREENSHOT_DIR/shot.png"
+  echo notes > "$OT_SCREENSHOT_DIR/notes.txt"
+  { printf '\211PNG\r\n\032\n'; head -c 10485761 /dev/zero; } > "$OT_SCREENSHOT_DIR/big.png"
+fi"#;
+
+/// Red once, so the task gets a fix turn.
+const RED_ONCE: &str = "test -f .validated || { touch .validated; false; }";
+
+impl Fixture {
+    /// Commit a `verify` block in the primary checkout's `ot-loop.json` and, with `approve`,
+    /// approve it.
+    async fn verify_file(&self, approve: bool) -> anyhow::Result<()> {
+        let repo = self.root.join("repo");
+        std::fs::create_dir_all(repo.join(".openthrottle"))?;
+        std::fs::write(
+            repo.join(ot_git::loop_config::CONFIG_PATH),
+            json!({ "verify": { "commands": ["make shots"], "about": "See make shots list." } })
+                .to_string(),
+        )?;
+        git(&repo, &["add", "-A"])?;
+        git(&repo, &["commit", "-q", "-m", "chore: verify"])?;
+        if approve {
+            let repository = self.store.list_repositories(false).await?;
+            let repository = repository.first().context("no repository")?.id;
+            let commands = vec!["make shots".to_owned()];
+            self.store
+                .approve_loop_verify(
+                    repository,
+                    &ot_git::loop_config::verify_hash(&commands, "See make shots list."),
+                    "make shots",
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Run the plan on `driver` as `claude`, with Screen Recording `granted` or not.
+    async fn run_verify(
+        &self,
+        plan: PlanId,
+        driver: Arc<Fake>,
+        granted: bool,
+    ) -> anyhow::Result<ot_store::domain::PlanRun> {
+        let run = PlanRuns::new(self.store.clone(), self.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("claude".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = self.jobs.claim("test").await?.context("nothing to claim")?;
+        let _ = PlanRunner::new(
+            self.store.clone(),
+            RunnerConfig::new(self.worktrees()),
+            Drivers::default().with("claude", driver),
+            Arc::new(ForgeRegistry::fake(self.store.clone(), None)),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )))
+        .with_driver_check(Arc::new(Fixed(Ok(()))))
+        .with_permission_check(Arc::new(Screen {
+            granted,
+            asks: Mutex::new(0),
+        }))
+        .handle(lease.job, CancellationToken::new())
+        .await;
+        self.store.get_run(run.id).await?.context("run gone")
+    }
+
+    /// Every path any commit in the repository touches.
+    fn committed_paths(&self) -> anyhow::Result<String> {
+        git_out(
+            &self.root.join("repo"),
+            &["log", "--all", "--name-only", "--format="],
+        )
+    }
+}
+
+#[tokio::test]
+async fn images_a_task_leaves_in_its_folder_are_recorded_and_a_fix_turn_replaces_one()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.verify_file(true).await?;
+    let plan = fx
+        .plan(
+            "implementation",
+            Some(json!({ "run": { "validationCommands": [RED_ONCE] } })),
+        )
+        .await?;
+    let driver = Fake::with_rules(SHOOTS);
+    let run = fx.run_verify(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let task = fx.store.list_tasks(plan).await?.pop().context("no task")?;
+
+    // Recorded by the runner: the fake never calls `record_artifact`.
+    let shots = fx.store.list_task_artifacts(task.id).await?;
+    assert_eq!(shots.len(), 1, "{shots:?}");
+    let shot = shots.first().context("no screenshot")?;
+    assert_eq!(shot.kind, ot_store::domain::ArtifactKind::Screenshot);
+    assert_eq!(shot.run_id, Some(run.id));
+    let path = PathBuf::from(shot.path.clone().unwrap_or_default());
+    assert_eq!(
+        path,
+        fx.root
+            .join("runs")
+            .join(run.id.to_string())
+            .join(format!("{}-shot.png", task.id))
+    );
+    let bytes = std::fs::read(&path)?;
+    assert!(
+        bytes.ends_with(b"second"),
+        "the fix turn's image replaced the first"
+    );
+
+    let output = fx.output_text(plan).await?;
+    assert!(
+        output.contains(
+            "[loop] screenshot folder: skipped notes.txt: is not a PNG, JPEG, GIF or WebP image"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("[loop] screenshot folder: skipped big.png: is larger than 10 MiB"),
+        "{output}"
+    );
+    assert_eq!(
+        output.matches("skipped notes.txt").count(),
+        1,
+        "a skipped file is reported once"
+    );
+    assert!(
+        output.contains("[loop] screenshots: 1 recorded (shot.png)"),
+        "{output}"
+    );
+
+    // Both turns were allowed the verify commands.
+    let requests = driver.requests();
+    assert_eq!(requests.len(), 2, "the task's turn and its fix turn");
+    for request in &requests {
+        assert_eq!(request.allowed_commands, ["make shots *"]);
+    }
+
+    // The folder never reached a commit, and the exclude line is the repository's.
+    let committed = fx.committed_paths()?;
+    assert!(committed.contains("work.txt"), "{committed}");
+    assert!(!committed.contains("screenshots"), "{committed}");
+    let exclude = std::fs::read_to_string(fx.root.join("repo/.git/info/exclude"))?;
+    assert_eq!(
+        exclude.matches(ot_loop::screenshots::EXCLUDE_LINE).count(),
+        1,
+        "{exclude}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_verify_block_a_turn_has_no_rules_and_no_folder() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("implementation", None).await?;
+    let driver = Fake::with_rules(r#"test -z "$OT_SCREENSHOT_DIR" || touch has-folder"#);
+    let run = fx.run_verify(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let requests = driver.requests();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|r| r.allowed_commands.is_empty()));
+    let committed = fx.committed_paths()?;
+    assert!(!committed.contains("has-folder"), "{committed}");
+    assert!(!fx.output_text(plan).await?.contains("screenshots:"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unapproved_verify_block_refuses_the_run() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.verify_file(false).await?;
+    let plan = fx.plan("implementation", None).await?;
+    let driver = Fake::with_rules("");
+    let run = fx.run_verify(plan, Arc::clone(&driver), true).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("the verify commands in .openthrottle/ot-loop.json have not been approved")
+            && reason.contains("Loop validation"),
+        "{reason}"
+    );
+    assert!(driver.requests().is_empty(), "no agent turn");
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_screen_recording_the_commands_are_not_allowed_but_images_are_recorded()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.verify_file(true).await?;
+    let plan = fx.plan("implementation", None).await?;
+    let driver = Fake::with_rules(SHOOTS);
+    let run = fx.run_verify(plan, Arc::clone(&driver), false).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert!(
+        driver
+            .requests()
+            .iter()
+            .all(|r| r.allowed_commands.is_empty())
+    );
+    let task = fx.store.list_tasks(plan).await?.pop().context("no task")?;
+    assert_eq!(fx.store.list_task_artifacts(task.id).await?.len(), 1);
+    let output = fx.output_text(plan).await?;
+    assert!(
+        output.contains("Screen Recording is not granted to otd"),
+        "{output}"
+    );
     Ok(())
 }

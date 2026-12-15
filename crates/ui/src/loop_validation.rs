@@ -1,13 +1,15 @@
 //! A repository page's Loop validation section (decision 12 of the per-repository loop commands
 //! plan): for each list a loop runs, the commands in effect and where they come from, Approve and
 //! Withdraw for a list from `.openthrottle/ot-loop.json`, and the editor for the repository's setting.
+//! Below them, the file's `verify` block (plan 01a26879): its commands, what the agent is told, and
+//! Approve and Withdraw.
 //! Every string and `can_*` flag arrives in the [`LoopValidationView`]; this file only draws and
 //! sends [`Intent::LoopValidation`].
 
 use dioxus::prelude::*;
 use ot_app_core::{
     Intent, LoopFileView, LoopListView, LoopSettingView, LoopValidationInput, LoopValidationView,
-    Tone,
+    LoopVerifyView, Tone,
 };
 
 use crate::common::{Banner, Icon, Pill, send};
@@ -50,6 +52,60 @@ pub fn LoopValidationBlock(view: LoopValidationView) -> Element {
                     key: "{list.kind}",
                     repository_id: view.repository_id.clone(),
                     list: list.clone(),
+                }
+            }
+            if let Some(verify) = &view.verify {
+                VerifyBlock { repository_id: view.repository_id.clone(), verify: verify.clone() }
+            }
+        }
+    }
+}
+
+/// The file's `verify` block: what the agent may run to see the UI, and its approval.
+#[component]
+fn VerifyBlock(repository_id: String, verify: LoopVerifyView) -> Element {
+    let (approve_repo, withdraw_repo) = (repository_id.clone(), repository_id);
+    let approval = verify.approval.clone();
+    let hash = approval.hash.clone();
+    rsx! {
+        div { class: "pg-card-body loop-list", aria_label: "{verify.title}",
+            div { class: "pg-card-row",
+                h3 { class: "row-title loop-list-title", "{verify.title}" }
+                Pill { label: approval.status_label.clone(), tone: approval.tone }
+                span { class: "caption loop-source", "{verify.source_label}" }
+            }
+            div { class: "caption", "{verify.description}" }
+            for (at , command) in verify.commands.iter().enumerate() {
+                pre { key: "{at}", class: "code", aria_label: "{verify.title} command {at + 1}", "{command}" }
+            }
+            if let Some(about) = &verify.about {
+                div { class: "form-field",
+                    span { class: "field-label", "{verify.about_label}" }
+                    div { class: "pg-card-text", "{about}" }
+                }
+            }
+            if let Some(notice) = &approval.notice {
+                Banner { text: notice.clone(), tone: Tone::Warning }
+            }
+            div { class: "pg-card-row",
+                if approval.approved {
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        disabled: !approval.can_withdraw,
+                        aria_label: "Withdraw approval of the {verify.title} commands",
+                        onclick: move |_| loop_input(&withdraw_repo, LoopValidationInput::WithdrawVerify),
+                        "{approval.withdraw_label}"
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "btn primary",
+                        disabled: !approval.can_approve,
+                        aria_label: "Approve the {verify.title} commands",
+                        onclick: move |_| loop_input(&approve_repo, LoopValidationInput::ApproveVerify { hash: hash.clone() }),
+                        "{approval.approve_label}"
+                    }
                 }
             }
         }

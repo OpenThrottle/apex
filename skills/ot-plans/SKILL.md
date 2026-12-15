@@ -70,6 +70,13 @@ the app, and lists the task as not verified in the PR if none was recorded. Only
 the loop never guesses a screenshot from the task's text, so "check it in the app" in a description
 asks for nothing.
 
+A repository that can run its own app declares how in `.openthrottle/ot-loop.json`:
+`"verify": { "commands": ["cargo xtask verify-app"], "about": "…" }` (each command a prefix the
+agent may run with more arguments; `about` goes into the prompt as written). Once the user approves
+it in the app (changing either field asks again), a `screenshot` task is told to run one, and every
+image it leaves in `$OT_SCREENSHOT_DIR` is recorded on the task with no `record_artifact` call.
+Without a `verify` block, write the task so the agent can reach the app some other way.
+
 ## Task wave (concurrency layer) — set it while you author
 
 `wave` is a nullable integer, `>= 1`, that groups a contiguous `sortOrder` run as the plan's claim

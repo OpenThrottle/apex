@@ -208,6 +208,27 @@ pub struct ResolvedLoopCommands {
     pub skip_validation_before_final: bool,
 }
 
+/// The `kind` an approval of the file's `verify` block has in `worktree_command_approvals`.
+pub const LOOP_VERIFY_APPROVAL_KIND: &str = "loopVerify";
+
+/// The `verify` block of the repository's `.openthrottle/ot-loop.json`, as it reads now (plan
+/// 01a26879): the commands a loop run's agent may run to see the UI, and what its prompt says
+/// about them. It comes from the file only: there is no setting or run config for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopVerifyFile {
+    /// In order, at least one; each a prefix the agent may run with further arguments.
+    pub commands: Vec<String>,
+    /// Short text the prompt carries as written; empty when the file gives none.
+    #[serde(default)]
+    pub about: String,
+    /// Lower-case hex SHA-256 of `commands` and `about` together
+    /// (`ot_git::loop_config::verify_hash`); what an approval is keyed on.
+    pub hash: String,
+    /// Whether the user has approved exactly these commands and this `about` for this repository.
+    pub approved: bool,
+}
+
 /// A repository's loop commands: what the setting holds, and what its committed file offers with
 /// each list's approval.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +238,10 @@ pub struct LoopCommands {
     pub setting: LoopCommandsSetting,
     /// The lists the file has with at least one command, in `setup`, `validation`, `final` order.
     pub file: Vec<LoopFileList>,
-    /// Why the file could not be used (unreadable, malformed, too big); `file` is empty then.
+    /// Why the file could not be used (unreadable, malformed, too big); `file` is empty and
+    /// `verify` absent then.
     pub file_error: Option<String>,
+    /// The file's `verify` block with its approval; `None` when the file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<LoopVerifyFile>,
 }
