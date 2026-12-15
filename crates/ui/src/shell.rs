@@ -11,6 +11,7 @@ use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tip, send};
 use crate::drawer::{Drawer, DrawerSheet};
+use crate::open_in_tab::tab_attr;
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
 use crate::tooltip::{Tooltip, use_tip_host};
@@ -632,10 +633,13 @@ pub fn Shell(view: AppView) -> Element {
                 crate::settings_nav::SettingsSidebar { groups: settings.groups.clone() }
             }
             div { class: "main",
+                crate::window_tabs::WindowTabStrip { view: view.open_tabs.clone() }
                 Header {
                     sidebar_hidden: view.sidebar_hidden,
                     title: view.title.clone(),
                     can_go_back: view.can_go_back,
+                    can_go_history_back: view.can_go_history_back,
+                    can_go_forward: view.can_go_forward,
                     connection: view.connection.clone(),
                     drawer: can_drawer.then_some(drawer_open),
                     inspector,
@@ -644,6 +648,7 @@ pub fn Shell(view: AppView) -> Element {
                     terminal_in_switch,
                     toolbar,
                     toolbar_extra,
+                    open_tabs: view.open_tabs.clone(),
                 }
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}", "data-pan": "",
@@ -700,6 +705,7 @@ pub fn Shell(view: AppView) -> Element {
             if let Some(view) = commander {
                 commander::Commander { view }
             }
+            crate::open_in_tab::RowMenuHost {}
             crate::toasts::Toasts { toasts: toasts, overflow: toast_overflow, dock_key }
             crate::tooltip::TipLayer {}
         }
@@ -710,7 +716,11 @@ pub fn Shell(view: AppView) -> Element {
 fn Header(
     sidebar_hidden: bool,
     title: String,
+    /// The stack has a page under this one (`Intent::Back`).
     can_go_back: bool,
+    /// The active tab's history has somewhere to go back or forward to.
+    can_go_history_back: bool,
+    can_go_forward: bool,
     connection: ConnectionView,
     drawer: Option<bool>,
     inspector: Option<bool>,
@@ -723,7 +733,10 @@ fn Header(
     toolbar: Option<RouteToolbarView>,
     // A menu the screen draws in the toolbar, after its menus and before the primary action.
     toolbar_extra: Option<Element>,
+    /// The window's tabs: a narrow window, which draws no strip, shows their count here.
+    open_tabs: ot_app_core::OpenTabsView,
 ) -> Element {
+    let Wide(wide) = use_context::<Wide>();
     let sidebar = if sidebar_hidden {
         Control::ShowSidebar
     } else {
@@ -752,13 +765,33 @@ fn Header(
                     Icon { d: ICON_SIDEBAR }
                 }
             }
-            if can_go_back {
-                button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
+            // Back and forward through the active tab's history. Back falls back to the page under
+            // this one when the history is empty (a tab just opened on a plan goes up to Plans).
+            if can_go_back || can_go_history_back || can_go_forward {
+                button {
+                    class: "back",
+                    aria_label: "Back",
+                    "data-tip": "Back ({crate::shortcuts::tab_key_hint(\"[\")})",
+                    disabled: !(can_go_back || can_go_history_back),
+                    onclick: move |_| send(if can_go_history_back { Intent::HistoryBack } else { Intent::Back }),
+                    "‹"
+                }
+                button {
+                    class: "back forward",
+                    aria_label: "Forward",
+                    "data-tip": "Forward ({crate::shortcuts::tab_key_hint(\"]\")})",
+                    disabled: !can_go_forward,
+                    onclick: move |_| send(Intent::HistoryForward),
+                    "›"
+                }
             }
             if let Some(toolbar) = toolbar {
                 RouteToolbar { toolbar, title, extra: toolbar_extra }
             } else {
                 h1 { class: "title", "{title}" }
+            }
+            if !wide() {
+                crate::window_tabs::NarrowTabsButton { view: open_tabs }
             }
             if let Some(open) = drawer {
                 Tooltip { tip: control_tip(details),
@@ -832,6 +865,7 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
                         li { key: "{at}",
                             button {
                                 class: "crumb",
+                                "data-tab": tab_attr(&crumb.intent),
                                 onclick: {
                                     let intent = crumb.intent.clone();
                                     move |_| send(intent.clone())
@@ -1329,6 +1363,7 @@ fn MoreTab(selected: Tab, tabs: Vec<TabEntry>) -> Element {
                             button {
                                 key: "{tab_label(tab)}",
                                 class: "{row}",
+                                "data-tab": tab_attr(&Intent::OpenTab { tab }),
                                 aria_current: if tab == selected { "page" } else { "false" },
                                 onclick: move |_| {
                                     open.set(false);
@@ -1373,10 +1408,21 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
         String::new()
     };
     let selected = if plan.selected { " selected" } else { "" };
+    let tab = tab_attr(&if opens_run {
+        Intent::OpenRun {
+            plan_id: id.clone(),
+            run_id: None,
+        }
+    } else {
+        Intent::OpenPlan {
+            plan_id: id.clone(),
+        }
+    });
     rsx! {
         button {
             class: "live-plan two-line {tone_class}{selected}",
             "data-tip": "{plan.title}: {plan.detail}",
+            "data-tab": "{tab}",
             aria_current: if plan.selected { "page" } else { "false" },
             onclick: move |_| {
                 if opens_run {
@@ -1420,6 +1466,7 @@ fn LiveThreadButton(thread: LiveThreadView) -> Element {
         button {
             class: "{class}",
             "data-tip": "{thread.title}: {thread.detail}",
+            "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(id.clone()) }),
             aria_current: if thread.selected { "page" } else { "false" },
             onclick: move |_| send(Intent::OpenChat { chat_id: Some(id.clone()) }),
             Dot { tone: thread.tone, active: false }
@@ -1446,7 +1493,7 @@ const fn tab_label(tab: Tab) -> &'static str {
 }
 
 /// One 24-unit stroke path per tab. The Threads bubble spans x 4..20, as Plans does.
-const fn tab_icon(tab: Tab) -> &'static str {
+pub(crate) const fn tab_icon(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "M4 6h16M4 12h16M4 18h10",
         Tab::Chats => {
@@ -1492,7 +1539,10 @@ fn TabButton(
         format!("tab{slot}")
     };
     rsx! {
-        button { class: "{class}", onclick: move |_| send(Intent::OpenTab { tab }),
+        button {
+            class: "{class}",
+            "data-tab": tab_attr(&Intent::OpenTab { tab }),
+            onclick: move |_| send(Intent::OpenTab { tab }),
             svg {
                 class: "tab-icon",
                 view_box: "0 0 24 24",

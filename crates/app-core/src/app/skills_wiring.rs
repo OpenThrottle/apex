@@ -46,12 +46,12 @@ impl App {
 
     /// An intent for the Skills list or a skill's page.
     pub(super) fn skill_library_intent(&mut self, input: SkillLibraryInput) -> Vec<Effect> {
-        match (self.stack.last(), input) {
+        match (self.tab.stack.last(), input) {
             (Some(Route::Skills), SkillLibraryInput::Open { name }) => {
                 if !self.skill_library.knows(&name) {
                     return Vec::new();
                 }
-                self.stack.push(Route::SkillPage(name));
+                self.tab.stack.push(Route::SkillPage(name));
                 self.enter()
             }
             (Some(Route::SkillPage(name)), SkillLibraryInput::Step { direction }) => {
@@ -67,7 +67,7 @@ impl App {
                 let Some(next) = next else {
                     return Vec::new();
                 };
-                if let Some(top) = self.stack.last_mut() {
+                if let Some(top) = self.tab.stack.last_mut() {
                     *top = Route::SkillPage(next);
                 }
                 self.enter()
@@ -86,7 +86,7 @@ impl App {
     /// Hiding or showing a skill failed: Settings shows it in its own block, a Skills screen in a
     /// toast.
     pub(super) fn skill_write_failed(&self, failure: &ClientFailure) -> Vec<Effect> {
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Skills | Route::SkillPage(_)) => vec![Effect::Toast(Toast::error_from(
                 "Could not change the skill",
                 failure,

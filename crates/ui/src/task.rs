@@ -17,6 +17,7 @@ use crate::common::{Banner, Dot, Progress, Wide, date_time, send, tone};
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
+use crate::open_in_tab::tab_attr;
 use crate::popover_list::UnderlineTabs;
 use crate::properties::Properties;
 use crate::run::Line;
@@ -32,6 +33,13 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
     // upright iPad Pro or a window under 1100px keeps the sheet), as on the issue and skill screens.
     let roomy_context = try_use_context::<crate::common::Roomy>();
     let inline = wide.0() && roomy_context.is_none_or(|roomy| roomy.0());
+    let tab_plan = view.plan_id.clone();
+    let task_tab = use_callback(move |task_id: String| {
+        tab_attr(&Intent::OpenTask {
+            plan_id: tab_plan.clone(),
+            task_id,
+        })
+    });
     let open_task = use_callback(move |task_id: String| {
         send(Intent::OpenTask {
             plan_id: plan_id.clone(),
@@ -63,6 +71,7 @@ pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
                     open: view.rail_open,
                     onclose: move |()| send(Intent::SetTaskRailOpen { open: false }),
                     onselect: move |id: String| open_task.call(id),
+                    tab_of: task_tab,
                     head: progress_head,
                 }
             },
@@ -161,6 +170,7 @@ fn Panel(plan_id: String, panel: TaskPanelView) -> Element {
                 }
                 button {
                     class: "link",
+                    "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: None }),
                     onclick: move |_| send(Intent::OpenRun {
                         plan_id: plan_id.clone(),
                         run_id: None,

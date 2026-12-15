@@ -23,6 +23,7 @@ use crate::chat_list::ChoiceButton;
 use crate::common::{Dot, Empty, KeyHints, Pill, Wide, send, tone};
 use crate::inspector::DetailLayout;
 use crate::issues::FilterBox;
+use crate::open_in_tab::tab_attr;
 use crate::page::{ListGroup, ListKeys};
 use crate::popover_list::UnderlineTabs;
 use crate::properties::Properties;
@@ -357,6 +358,7 @@ fn SkillRow(row: SkillLibraryRowView) -> Element {
             tabindex: "0",
             "data-id": "{row.name}",
             "data-row-keys": "ho",
+            "data-tab": tab_attr(&Intent::SkillLibrary { input: SkillLibraryInput::Open { name: name.clone() } }),
             onclick: move |_| input(SkillLibraryInput::Open { name: name.clone() }),
             onkeydown: move |event| {
                 if event.key() == Key::Enter {
@@ -559,6 +561,7 @@ fn ListInspector(view: SkillLibraryInspectorView) -> Element {
                                         r#type: "button",
                                         role: "link",
                                         class: "skl-look",
+                                        "data-tab": tab_attr(&Intent::SkillLibrary { input: SkillLibraryInput::Open { name: name.clone() } }),
                                         onclick: move |_| input(SkillLibraryInput::Open { name: name.clone() }),
                                         span { class: "skill-name", "{entry.name}" }
                                         span { class: "skl-look-reason {tone(entry.tone)}", "{entry.reason}" }

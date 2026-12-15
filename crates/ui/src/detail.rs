@@ -13,6 +13,7 @@ use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::loops::LoopRow;
 use crate::markdown::Markdown;
+use crate::open_in_tab::tab_attr;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
 
@@ -182,6 +183,7 @@ fn TasksTab(view: PlanDetailView) -> Element {
                         }
                         button {
                             class: "btn toolbar-btn",
+                            "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: run_id.clone() }),
                             onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: run_id.clone() }),
                             "{banner.action_label}"
                         }
@@ -208,6 +210,7 @@ fn TasksTab(view: PlanDetailView) -> Element {
                                     button {
                                         key: "{task.id}",
                                         class: if task.stalled { "task-row stalled" } else { "task-row" },
+                                        "data-tab": tab_attr(&Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
                                         onclick: move |_| send(Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
                                         Dot { tone: task.tone, active: task.is_active }
                                         span { class: "task-num", "{task.number}" }
@@ -278,6 +281,7 @@ fn RunsTab(view: PlanDetailView, loops: LoopsView) -> Element {
                             li { key: "{run.id}",
                                 button {
                                     class: "row",
+                                    "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                     onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                     Dot { tone: run.tone, active: run.is_active }
                                     div { class: "row-main",
@@ -320,6 +324,7 @@ fn OutputTab(view: PlanDetailView) -> Element {
                         div { class: "actions",
                             button {
                                 class: "btn",
+                                "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                 onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                                 "Open output"
                             }
@@ -350,6 +355,7 @@ fn Inspector(view: PlanDetailView) -> Element {
                     h3 { class: "section", "Latest run" }
                     button {
                         class: "card pad run-card",
+                        "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                         onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                         span { class: "run-card-head",
                             Dot { tone: run.tone, active: run.is_active }

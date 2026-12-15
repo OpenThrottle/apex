@@ -100,6 +100,7 @@ use crate::toasts::ToastView;
 use crate::usage::{
     self, UsageBreakdown, UsageHoverStep, UsageMetric, UsageScreen, UsageScreenView,
 };
+use crate::window_tabs_file::SavedWindows;
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
@@ -108,11 +109,19 @@ mod context_wiring;
 mod dock;
 mod issues_wiring;
 mod loop_wiring;
+mod open_tabs;
+mod saved_tabs;
 mod schedules;
 mod skills_wiring;
+mod tab_targets;
 pub(crate) mod toasts;
 mod watch;
+mod window_tabs;
+pub use open_tabs::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView};
+pub use tab_targets::TabTarget;
 use toasts::{copy_text_effects, sample_toasts};
+pub use window_tabs::WindowTabInput;
+use window_tabs::{WindowTab, WindowTabs};
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
 /// on screen.
@@ -256,12 +265,18 @@ pub enum Intent {
     /// history, so [`Intent::HistoryBack`] after it returns to the screen it left.
     Back,
     /// Go back through the navigation history, like a browser (⌘← / ⌘[): restore the screens as
-    /// they were before the last navigation, across tabs. The view's `can_go_history_back` says
+    /// they were before the last navigation, across sidebar sections. It moves the active window
+    /// tab only: every other tab keeps its own history. The view's `can_go_history_back` says
     /// whether it would do anything; it is ignored otherwise.
     HistoryBack,
     /// Undo a [`Intent::HistoryBack`] (⌘→ / ⌘]). Any other navigation clears what it could
     /// return to; the view's `can_go_forward` says whether it would do anything.
     HistoryForward,
+    /// The window's tabs (plan 01a2785b): open, close, select, reopen and move one. Each tab
+    /// keeps its own stack, history and scroll; see [`WindowTabInput`].
+    WindowTab {
+        input: WindowTabInput,
+    },
     /// The page on show is scrolled `offset` pixels from its start, as the UI measures its main
     /// scroll column. Kept with the screen in the history, so [`Intent::HistoryBack`] can put
     /// the page back where it was (see [`PageScrollView`]). A UI sends it when scrolling settles,
@@ -1255,8 +1270,17 @@ pub enum Intent {
     ActivateCommanderRow {
         row_id: String,
     },
-    /// Activate the selected row (the return key).
+    /// Activate the selected row (the return key). A row whose page another tab already shows
+    /// (`CommanderRowView::open_tab`) selects that tab instead.
     ActivateCommanderSelection,
+    /// Activate a row in a new tab (⌘-click on it): what it opens goes in a background tab right
+    /// after the active one, even when another tab shows it. A row that opens no page (a command
+    /// such as Start run) does what it says, as `ActivateCommanderRow` does.
+    ActivateCommanderRowInNewTab {
+        row_id: String,
+    },
+    /// Activate the selected row in a new tab (⌘↵), as `ActivateCommanderRowInNewTab` does.
+    ActivateCommanderSelectionInNewTab,
 
     // ----- toasts (plan f0d67eeb) -----
     /// A toast's button, by the `ToastView` and `ToastActionView` ids.
@@ -1683,6 +1707,9 @@ pub struct AppConfig {
     /// Where the terminals' bytes are kept for the UI to read (`Controller::terminal_bytes`). The
     /// driver shares it with the controller; a default config makes its own.
     pub terminal_buffers: std::sync::Arc<TerminalBuffers>,
+    /// The tabs open when the app last quit, read by the driver at startup; `None` opens one tab
+    /// on Plans.
+    pub window_tabs: Option<SavedWindows>,
 }
 
 impl Default for AppConfig {
@@ -1708,8 +1735,39 @@ impl Default for AppConfig {
             same_host: true,
             starting_grace: crate::connection::STARTING_GRACE,
             terminal_buffers: TerminalBuffers::new(),
+            window_tabs: None,
         }
     }
+}
+
+/// What a commander result (a plan, a task, a thread, a context item's project) opens, for the
+/// "already open in a tab" rule. Commands are not results: they always run here.
+fn commander_result_target(target: &RowTarget) -> Option<TabTarget> {
+    let RowTarget::Entity {
+        kind,
+        id,
+        plan_id,
+        project_id,
+    } = target
+    else {
+        return None;
+    };
+    Some(match kind {
+        EntityKind::Plan => TabTarget::Plan {
+            plan_id: id.clone(),
+        },
+        EntityKind::Task => TabTarget::Task {
+            plan_id: plan_id.clone()?,
+            task_id: id.clone(),
+        },
+        EntityKind::Chat => TabTarget::Thread {
+            chat_id: Some(id.clone()),
+        },
+        EntityKind::Context => TabTarget::Project {
+            project_id: project_id.clone()?,
+        },
+        EntityKind::Note => return None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1940,6 +1998,9 @@ pub struct AppView {
     pub sidebar_tab: Tab,
     /// The tabs to list, in display order.
     pub tabs: Vec<TabEntry>,
+    /// The window's open tabs, for the tab strip and the narrow window's tabs button (plan
+    /// 01a2785b). Not to be confused with `tabs`, the sidebar's sections.
+    pub open_tabs: OpenTabsView,
     /// The plans to list under Plans in the sidebar: up to [`crate::LIVE_PLANS_SHOWN`] that are
     /// running, blocked or out of contact, plans that need you first.
     pub live_plans: Vec<LivePlanView>,
@@ -2006,11 +2067,15 @@ pub struct App {
     /// The local time zone as seconds east of UTC (`Intent::SetUtcOffset`).
     utc_offset_secs: i32,
     link: Connection,
-    stack: Vec<Route>,
-    /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
-    history: History,
-    /// Where the page on show is scrolled, as the UI last said (`Intent::SetPageScroll`).
-    scroll_offset: i32,
+    /// The active tab of the window: its stack, history and scroll (plan 01a2785b). The screens
+    /// below are single: they show this tab's stack, and selecting another tab enters its stack.
+    tab: WindowTab,
+    /// The window's other tabs, in order, and the ones closed lately.
+    window_tabs: WindowTabs,
+    /// The tabs as last handed to the driver to save, and a change not yet taken
+    /// ([`App::take_tabs_to_save`]).
+    tabs_saved: SavedWindows,
+    tabs_to_save: Option<SavedWindows>,
     /// Where the UI was last told to scroll the page.
     page_scroll: PageScrollView,
     plans: PlansScreen,
@@ -2093,8 +2158,6 @@ pub struct App {
     inspector_folded: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
     sidebar_hidden: bool,
-    /// The stack Settings was opened from, for `Intent::LeaveSettings`; empty outside Settings.
-    settings_return: Vec<Route>,
     /// Bumped each time a new thread is asked for; see `ChatView::focus_composer`.
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
@@ -2163,10 +2226,10 @@ impl App {
     /// Show `page` of Settings. From another page of Settings it replaces the one on show and
     /// is no step in the history; from anywhere else it is opening the tab on that page.
     fn open_settings_page(&mut self, page: SettingsPage) -> Vec<Effect> {
-        if matches!(self.stack.as_slice(), [Route::Settings(_)]) {
-            self.history.replace_current();
+        if matches!(self.tab.stack.as_slice(), [Route::Settings(_)]) {
+            self.tab.history.replace_current();
         }
-        self.stack = vec![Route::Settings(page)];
+        self.tab.stack = vec![Route::Settings(page)];
         self.enter()
     }
 
@@ -2181,7 +2244,8 @@ impl App {
     /// A new app, optionally restoring the offline `cache`. It starts connecting: the driver
     /// reports the connection.
     #[must_use]
-    pub fn new(config: AppConfig, cache: Option<CacheData>, now_ms: i64) -> Self {
+    pub fn new(mut config: AppConfig, cache: Option<CacheData>, now_ms: i64) -> Self {
+        let saved_tabs = config.window_tabs.take();
         let restored = cache.is_some();
         let cache = cache.unwrap_or(CacheData {
             version: cache::VERSION,
@@ -2221,7 +2285,7 @@ impl App {
         ));
         let (config_same_host, config_debounce) = (config.same_host, config.debounce);
         let config_starting_grace = config.starting_grace;
-        Self {
+        let mut app = Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
             issues: {
@@ -2261,7 +2325,6 @@ impl App {
             width: WidthClass::default(),
             inspector_folded: false,
             sidebar_hidden: false,
-            settings_return: Vec::new(),
             composer_focus: 0,
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
@@ -2276,9 +2339,10 @@ impl App {
             config,
             utc_offset_secs: 0,
             link: Connection::new(config_starting_grace, restored),
-            stack: vec![Route::Plans],
-            history: History::default(),
-            scroll_offset: 0,
+            tab: WindowTab::first(),
+            window_tabs: WindowTabs::default(),
+            tabs_saved: SavedWindows::default(),
+            tabs_to_save: None,
             page_scroll: PageScrollView::default(),
             plans,
             live_plans: LivePlans::default(),
@@ -2306,7 +2370,12 @@ impl App {
             avatars: HashSet::new(),
             avatars_asked: HashSet::new(),
             cache,
+        };
+        if let Some(saved) = saved_tabs {
+            app.restore_tabs(saved);
         }
+        app.tabs_saved = app.saved_tabs();
+        app
     }
 
     /// The offline cache as it should be written now.
@@ -2414,13 +2483,16 @@ impl App {
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         // Every stack change, wherever it comes from (an intent, a palette row, a started run, a
         // saved project, a delete), is one step in the history, except a history move itself.
-        let before = self.stack.clone();
-        let scroll_before = self.scroll_offset;
+        let before = self.tab.stack.clone();
+        let scroll_before = self.tab.scroll_offset;
+        let tab_before = self.tab.id;
         let deleted = deleted_route(&event);
-        self.history.moved = false;
-        self.history.restored_scroll = None;
+        self.tab.history.moved = false;
+        self.tab.history.restored_scroll = None;
         let mut effects = self.apply(event);
         let (gone, left) = self.leave_gone_stacks();
+        effects.extend(left);
+        let (fell_back, left) = self.leave_missing_restored();
         effects.extend(left);
         effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
@@ -2430,36 +2502,50 @@ impl App {
         effects.extend(self.loop_validation_sync());
         effects.extend(self.repository_browser_sync());
         effects.extend(self.new_thread_sync());
-        if !self.history.moved && self.stack != before {
-            self.history.record(before.clone(), scroll_before);
+        // Another tab was selected: its stack is no step in this one's history, and its page goes
+        // back to where it was left.
+        let switched = self.tab.id != tab_before;
+        if switched {
+            self.tab.history.moved = false;
+            self.tab.history.restored_scroll = None;
+        } else if !self.tab.history.moved && self.tab.stack != before {
+            self.tab.history.record(before.clone(), scroll_before);
         }
-        if self.stack != before {
+        if !switched && !fell_back && self.tab.stack != before {
+            // Moved on from where the launch put it: no longer a restored place.
+            self.tab.restored = false;
+        }
+        if switched || self.tab.stack != before {
             // Another page: where it was left when the history went back to it, else its top.
-            self.scroll_offset = self.history.restored_scroll.take().unwrap_or(0);
+            if !switched {
+                self.tab.scroll_offset = self.tab.history.restored_scroll.take().unwrap_or(0);
+            }
             self.page_scroll = PageScrollView {
                 seq: self.page_scroll.seq + 1,
-                offset: self.scroll_offset,
+                offset: self.tab.scroll_offset,
             };
         }
         let was_in_settings = matches!(before.last(), Some(Route::Settings(_)));
-        if !was_in_settings && matches!(self.stack.last(), Some(Route::Settings(_))) {
+        let in_settings = matches!(self.tab.stack.last(), Some(Route::Settings(_)));
+        if !switched && !was_in_settings && in_settings {
             // Arriving at Settings remembers where from, for "Back to app".
-            self.settings_return = before;
+            self.tab.settings_return = before;
         }
-        if was_in_settings && !matches!(self.stack.last(), Some(Route::Settings(_))) {
-            self.settings_return.clear();
+        if was_in_settings && !in_settings {
+            if !switched {
+                self.tab.settings_return.clear();
+            }
             // Nothing on screen watches for a new device any more.
             self.settings.update(settings::Event::Left);
         }
         if let Some(route) = deleted {
-            if self.settings_return.contains(&route) {
-                self.settings_return.clear();
-            }
-            self.history.forget(&route);
+            self.forget_in_every_tab(&route);
         }
         for route in &gone {
-            self.history.forget(route);
+            self.forget_in_every_tab(route);
         }
+        self.watch_open_tabs();
+        self.note_tabs_changed();
         effects
     }
 
@@ -2469,7 +2555,7 @@ impl App {
         let Some(id) = self.resume else {
             return Vec::new();
         };
-        let on_top = matches!(self.stack.last(), Some(Route::Detail(top)) if *top == id);
+        let on_top = matches!(self.tab.stack.last(), Some(Route::Detail(top)) if *top == id);
         let Some(screen) = self.detail.as_mut().filter(|d| on_top && d.plan_id() == id) else {
             self.resume = None;
             return Vec::new();
@@ -2548,7 +2634,10 @@ impl App {
             Event::Usage(event) => {
                 // A rescan asked for on Usage can finish after the user moved on to Skills.
                 let scanned = matches!(event, usage::Event::Loaded { .. })
-                    && matches!(self.stack.last(), Some(Route::Skills | Route::SkillPage(_)));
+                    && matches!(
+                        self.tab.stack.last(),
+                        Some(Route::Skills | Route::SkillPage(_))
+                    );
                 let mut effects = self.usage.update(event);
                 if scanned {
                     effects.extend(self.skill_library_event(skill_library::Event::Scanned));
@@ -2645,9 +2734,9 @@ impl App {
                 // A deleted issue's screen has nothing left to show: back to the list.
                 if was_open
                     && self.issues.open_issue().is_none()
-                    && matches!(self.stack.last(), Some(Route::Issue { .. }))
+                    && matches!(self.tab.stack.last(), Some(Route::Issue { .. }))
                 {
-                    self.stack.pop();
+                    self.tab.stack.pop();
                     effects.extend(self.enter());
                 }
                 effects
@@ -2684,7 +2773,7 @@ impl App {
                 // So does an open project page's Threads tab.
                 let project = self.project.as_mut().filter(|p| {
                     in_stack(
-                        &self.stack,
+                        &self.tab.stack,
                         |route| matches!(route, Route::Project(id) if *id == p.project_id()),
                     )
                 });
@@ -2978,8 +3067,8 @@ impl App {
             self.catalog.put_repository(repository);
             effects.extend(self.catalog_changed());
         }
-        if self.stack.last() == Some(&Route::Repositories) {
-            self.stack.push(Route::Repository(arrival.id));
+        if self.tab.stack.last() == Some(&Route::Repositories) {
+            self.tab.stack.push(Route::Repository(arrival.id));
             effects.extend(self.enter());
         } else {
             effects.push(Effect::LoadCatalog);
@@ -3016,7 +3105,7 @@ impl App {
             ));
         }
         if moved
-            && let Some(top) = self.stack.last_mut()
+            && let Some(top) = self.tab.stack.last_mut()
             && matches!(top, Route::Repository(_))
         {
             *top = Route::Repository(kept);
@@ -3029,7 +3118,7 @@ impl App {
     /// wide layout. Looking at an unread chat reads it.
     fn open_chat_id(&self) -> Option<ChatId> {
         let chat_id = self.selected_chat()?;
-        let showing = match self.stack.last() {
+        let showing = match self.tab.stack.last() {
             Some(Route::Chat) => true,
             Some(Route::Chats) => self.width == WidthClass::Wide,
             // An expanded dock shows its plan's chat.
@@ -3050,7 +3139,7 @@ impl App {
             // The repository page's Plans tab lists plans too.
             if let Some(screen) = self.repository.as_mut().filter(|r| {
                 in_stack(
-                    &self.stack,
+                    &self.tab.stack,
                     |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
                 )
             }) {
@@ -3064,7 +3153,7 @@ impl App {
     fn repository_on_stack(&mut self, event: repositories::Event) -> Vec<Effect> {
         let Some(screen) = self.repository.as_mut().filter(|r| {
             in_stack(
-                &self.stack,
+                &self.tab.stack,
                 |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
             )
         }) else {
@@ -3118,19 +3207,19 @@ impl App {
         if let Some(detail) = self
             .detail
             .as_mut()
-            .filter(|d| in_stack(&self.stack, |r| r.detail_plan() == Some(d.plan_id())))
+            .filter(|d| in_stack(&self.tab.stack, |r| r.detail_plan() == Some(d.plan_id())))
         {
             effects.extend(detail.update(detail::Event::Refresh));
         }
         if let Some(run) = self.run.as_mut().filter(|r| {
             in_stack(
-                &self.stack,
+                &self.tab.stack,
                 |route| matches!(route, Route::Run { plan_id, .. } if *plan_id == r.plan_id()),
             )
         }) {
             effects.extend(run.update(run_screen::Event::Refresh));
         }
-        if in_stack(&self.stack, |r| {
+        if in_stack(&self.tab.stack, |r| {
             matches!(r, Route::Task { task_id, .. }
                 if self.task_panel.task().is_some_and(|(_, on)| on == *task_id))
         }) {
@@ -3139,7 +3228,7 @@ impl App {
         effects.push(Effect::LoadCatalog);
         if let Some(repository) = self.repository.as_mut().filter(|r| {
             in_stack(
-                &self.stack,
+                &self.tab.stack,
                 |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
             )
         }) {
@@ -3161,7 +3250,7 @@ impl App {
         }
         if let Some(project) = self.project.as_mut().filter(|p| {
             in_stack(
-                &self.stack,
+                &self.tab.stack,
                 |route| matches!(route, Route::Project(id) if *id == p.project_id()),
             )
         }) {
@@ -3182,13 +3271,13 @@ impl App {
         effects.extend(self.scheduled.follow());
         if let Some(schedule) = self.schedule.as_mut().filter(|s| {
             in_stack(
-                &self.stack,
+                &self.tab.stack,
                 |route| matches!(route, Route::Schedule(id) if *id == s.schedule_id()),
             )
         }) {
             effects.extend(schedule.update(schedule_detail::Event::Refresh));
         }
-        if self.stack.last() == Some(&Route::ScheduleEditor)
+        if self.tab.stack.last() == Some(&Route::ScheduleEditor)
             && let Some(editor) = self.schedule_editor.as_mut()
         {
             if let Some(id) = editor.schedule_id().filter(|_| editor.needs_schedule()) {
@@ -3197,20 +3286,20 @@ impl App {
             effects.extend(editor.refresh());
         }
         if matches!(
-            self.stack.last(),
+            self.tab.stack.last(),
             Some(Route::Schedule(_) | Route::ScheduleEditor)
         ) {
             effects.push(Effect::LoadScheduleSetup);
         }
         effects.extend(self.search.update(search::Event::Refresh));
-        if in_stack(&self.stack, |route| *route == Route::Usage) {
+        if in_stack(&self.tab.stack, |route| *route == Route::Usage) {
             effects.extend(self.usage.update(usage::Event::Refresh));
         }
         // Wherever the user is: the sidebar counts the skills worth a look.
         effects.extend(self.skill_library_event(skill_library::Event::Refresh));
         effects.extend(self.commander_event(commander::Event::Refresh));
         effects.extend(self.model.reload());
-        if matches!(self.stack.last(), Some(Route::Settings(_))) {
+        if matches!(self.tab.stack.last(), Some(Route::Settings(_))) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
         let dock = self.dock_reload();
@@ -3222,10 +3311,13 @@ impl App {
             effects.extend(self.chat_list.follow());
         }
         // An issue's "Link to chat" menu reads the checkouts too.
-        if matches!(self.stack.last(), Some(Route::Issues | Route::Issue { .. })) {
+        if matches!(
+            self.tab.stack.last(),
+            Some(Route::Issues | Route::Issue { .. })
+        ) {
             effects.extend(self.issues.reconnected());
         }
-        let issue_open = matches!(self.stack.last(), Some(Route::Issue { .. }));
+        let issue_open = matches!(self.tab.stack.last(), Some(Route::Issue { .. }));
         if chats_open || dock.drives_conversation || issue_open {
             effects.extend(self.composer.update(composer::Event::ReloadSetup));
         }
@@ -3425,6 +3517,7 @@ impl App {
         if let Some(dock) = &mut self.dock {
             dock.forget(chat_id);
         }
+        self.forget_thread_in_tabs(chat_id);
         if self.selected_chat() == Some(chat_id) {
             self.parked_chat = ParkedChat::Nothing;
             let plan = self.conversation_plan;
@@ -3442,14 +3535,16 @@ impl App {
             Err(_) => return Vec::new(),
         };
         let mut effects = self.show_conversation(chat_id);
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Chat) => {}
-            Some(Route::Chats) if push => self.stack.push(Route::Chat),
+            Some(Route::Chats) if push => self.tab.stack.push(Route::Chat),
             // A row of the Project page's Threads tab: back returns to the page, on that tab.
-            Some(Route::Project(_)) if push && chat_id.is_some() => self.stack.push(Route::Chat),
+            Some(Route::Project(_)) if push && chat_id.is_some() => {
+                self.tab.stack.push(Route::Chat)
+            }
             Some(Route::Chats) => {}
             _ => {
-                self.stack = if push {
+                self.tab.stack = if push {
                     vec![Route::Chats, Route::Chat]
                 } else {
                     vec![Route::Chats]
@@ -3466,7 +3561,7 @@ impl App {
         let Some(&Route::Task {
             plan_id,
             task_id: shown,
-        }) = self.stack.last()
+        }) = self.tab.stack.last()
         else {
             return Vec::new();
         };
@@ -3503,12 +3598,14 @@ impl App {
         });
         // The Loops view's running loops and chain entries show their task position. No other
         // screen does, and opening Loops reads it again.
-        let queue_effects =
-            if matches!(self.stack.last(), Some(Route::Loops | Route::LoopDetail(_))) {
-                self.loops.update(loops::Event::RunMoved)
-            } else {
-                Vec::new()
-            };
+        let queue_effects = if matches!(
+            self.tab.stack.last(),
+            Some(Route::Loops | Route::LoopDetail(_))
+        ) {
+            self.loops.update(loops::Event::RunMoved)
+        } else {
+            Vec::new()
+        };
         // The sidebar's live plans follow every task, whichever screen is open.
         let mut effects = self.live_plans.update(sidebar::Event::TaskStatus {
             plan_id: change.plan_id,
@@ -3783,7 +3880,8 @@ impl App {
                 // The open schedule's detail follows its own changes and its runs'. (The list has
                 // its own stream.)
                 if let Some(screen) = self.schedule.as_mut().filter(|s| {
-                    s.schedule_id() == id && in_stack(&self.stack, |r| *r == Route::Schedule(id))
+                    s.schedule_id() == id
+                        && in_stack(&self.tab.stack, |r| *r == Route::Schedule(id))
                 }) {
                     effects.extend(screen.update(schedule_detail::Event::Refresh));
                 }
@@ -3792,7 +3890,7 @@ impl App {
         };
         if let Some(id) = project_id
             && let Some(screen) = self.project.as_mut().filter(|p| {
-                p.project_id() == id && in_stack(&self.stack, |r| *r == Route::Project(id))
+                p.project_id() == id && in_stack(&self.tab.stack, |r| *r == Route::Project(id))
             })
         {
             let exists = self.catalog.project(id).is_some();
@@ -3800,7 +3898,8 @@ impl App {
         }
         if let Some(id) = repository_id
             && let Some(screen) = self.repository.as_mut().filter(|r| {
-                r.repository_id() == id && in_stack(&self.stack, |r| *r == Route::Repository(id))
+                r.repository_id() == id
+                    && in_stack(&self.tab.stack, |r| *r == Route::Repository(id))
             })
         {
             let known = self.catalog.repository(id);
@@ -3809,7 +3908,7 @@ impl App {
         // The open plan may have moved to another project, or lost its repository.
         let repository_text = repository_id.map(|id| id.to_string());
         if let Some(detail) = self.detail.as_mut().filter(|d| {
-            in_stack(&self.stack, |r| r.detail_plan() == Some(d.plan_id()))
+            in_stack(&self.tab.stack, |r| r.detail_plan() == Some(d.plan_id()))
                 && d.plan().is_some_and(|plan| {
                     project_id.is_some_and(|id| plan.project_id == Some(id))
                         || repository_text
@@ -3837,8 +3936,8 @@ impl App {
             Ok(None) => {
                 self.catalog.remove_repository(id);
                 effects.extend(self.catalog_changed());
-                if self.stack.last() == Some(&Route::Repository(id)) {
-                    self.stack.pop();
+                if self.tab.stack.last() == Some(&Route::Repository(id)) {
+                    self.tab.stack.pop();
                     effects.extend(self.enter());
                 }
                 self.repository = None;
@@ -3870,8 +3969,8 @@ impl App {
                 effects.extend(self.catalog_changed());
                 // Its plans stay, unlinked from it.
                 effects.push(Effect::ReloadPlans);
-                if self.stack.last() == Some(&Route::Project(id)) {
-                    self.stack.pop();
+                if self.tab.stack.last() == Some(&Route::Project(id)) {
+                    self.tab.stack.pop();
                     effects.extend(self.enter());
                 }
                 self.project = None;
@@ -3906,14 +4005,14 @@ impl App {
             let id = summary.project.id;
             self.catalog.put_project(summary);
             effects.extend(self.catalog_changed());
-            if clean && self.stack.last() == Some(&Route::ProjectEditor) {
+            if clean && self.tab.stack.last() == Some(&Route::ProjectEditor) {
                 if created {
                     // A new project opens on its own detail, with Back to the list.
-                    if let Some(top) = self.stack.last_mut() {
+                    if let Some(top) = self.tab.stack.last_mut() {
                         *top = Route::Project(id);
                     }
                 } else {
-                    self.stack.pop();
+                    self.tab.stack.pop();
                 }
                 effects.extend(self.enter());
             }
@@ -3923,7 +4022,7 @@ impl App {
 
     /// An intent for the project editor, when it is on top.
     fn editor_intent(&mut self, event: project_editor::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.editor.as_mut()) {
+        match (self.tab.stack.last(), self.editor.as_mut()) {
             (Some(Route::ProjectEditor), Some(editor)) => editor.update(event),
             _ => Vec::new(),
         }
@@ -3954,7 +4053,7 @@ impl App {
 
     /// An intent for the Skills tab or a skill's screen.
     fn skills_intent(&mut self, input: RepositorySkillsInput) -> Vec<Effect> {
-        let (id, on_skill) = match self.stack.last() {
+        let (id, on_skill) = match self.tab.stack.last() {
             Some(Route::Repository(id)) => (*id, false),
             Some(Route::Skill { repository_id, .. }) => (*repository_id, true),
             _ => return Vec::new(),
@@ -3990,7 +4089,7 @@ impl App {
                 if !known {
                     return Vec::new();
                 }
-                self.stack.push(Route::Skill {
+                self.tab.stack.push(Route::Skill {
                     repository_id: id,
                     path,
                 });
@@ -4017,7 +4116,7 @@ impl App {
                 }) else {
                     return Vec::new();
                 };
-                if let Some(top) = self.stack.last_mut() {
+                if let Some(top) = self.tab.stack.last_mut() {
                     *top = Route::Skill {
                         repository_id: id,
                         path: next,
@@ -4061,7 +4160,7 @@ impl App {
                 } else {
                     repositories::RepositoryTab::AgentSetup
                 };
-                self.stack.pop();
+                self.tab.stack.pop();
                 let mut effects = self.enter();
                 if let Some(screen) = self.repository.as_mut().filter(|r| r.repository_id() == id) {
                     effects.extend(screen.set_tab(tab));
@@ -4073,7 +4172,7 @@ impl App {
 
     /// An intent for a repository's detail, when it is on top.
     fn repository_intent(&mut self, event: repositories::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.repository.as_mut()) {
+        match (self.tab.stack.last(), self.repository.as_mut()) {
             (Some(Route::Repository(id)), Some(screen)) if screen.repository_id() == *id => {
                 let known = self.catalog.repository(*id);
                 screen.update(event, known)
@@ -4110,7 +4209,7 @@ impl App {
     /// Replace the repository page on top with the previous or next repository in the list's
     /// order.
     fn step_repository(&mut self, direction: StepDirection) -> Vec<Effect> {
-        let Some(Route::Repository(id)) = self.stack.last().cloned() else {
+        let Some(Route::Repository(id)) = self.tab.stack.last().cloned() else {
             return Vec::new();
         };
         let ids = repositories::ordered_ids(&self.catalog, self.repositories.list());
@@ -4128,7 +4227,7 @@ impl App {
         let Some(next) = target.and_then(|t| t.parse().ok()) else {
             return Vec::new();
         };
-        if let Some(top) = self.stack.last_mut() {
+        if let Some(top) = self.tab.stack.last_mut() {
             *top = Route::Repository(next);
         }
         // The next repository opens on the same tab, its own list read afresh.
@@ -4150,24 +4249,24 @@ impl App {
                     return Vec::new();
                 };
                 let route = Route::LoopDetail(key);
-                if self.stack.last() == Some(&route) {
+                if self.tab.stack.last() == Some(&route) {
                     return Vec::new();
                 }
-                self.stack.push(route);
+                self.tab.stack.push(route);
                 self.enter()
             }
             LoopsInput::CloseStack => {
-                if !matches!(self.stack.last(), Some(Route::LoopDetail(_))) {
+                if !matches!(self.tab.stack.last(), Some(Route::LoopDetail(_))) {
                     return Vec::new();
                 }
-                self.stack.pop();
-                if self.stack.is_empty() {
-                    self.stack.push(Route::Loops);
+                self.tab.stack.pop();
+                if self.tab.stack.is_empty() {
+                    self.tab.stack.push(Route::Loops);
                 }
                 self.enter()
             }
             LoopsInput::StepStack { delta } => {
-                let Some(Route::LoopDetail(key)) = self.stack.last_mut() else {
+                let Some(Route::LoopDetail(key)) = self.tab.stack.last_mut() else {
                     return Vec::new();
                 };
                 let Some(next) = self.loops.step_stack(*key, delta) else {
@@ -4186,8 +4285,9 @@ impl App {
         if self.loops.overview().is_none() {
             return (Vec::new(), Vec::new());
         }
-        let top = self.stack.last().cloned();
+        let top = self.tab.stack.last().cloned();
         let gone: Vec<Route> = self
+            .tab
             .stack
             .iter()
             .filter(
@@ -4198,11 +4298,11 @@ impl App {
         if gone.is_empty() {
             return (gone, Vec::new());
         }
-        self.stack.retain(|route| !gone.contains(route));
-        if self.stack.is_empty() {
-            self.stack.push(Route::Loops);
+        self.tab.stack.retain(|route| !gone.contains(route));
+        if self.tab.stack.is_empty() {
+            self.tab.stack.push(Route::Loops);
         }
-        let effects = if self.stack.last() == top.as_ref() {
+        let effects = if self.tab.stack.last() == top.as_ref() {
             Vec::new()
         } else {
             self.enter()
@@ -4212,7 +4312,7 @@ impl App {
 
     /// Replace the project page on top with the previous or next project in the list's order.
     fn step_project(&mut self, direction: StepDirection) -> Vec<Effect> {
-        let Some(Route::Project(id)) = self.stack.last().cloned() else {
+        let Some(Route::Project(id)) = self.tab.stack.last().cloned() else {
             return Vec::new();
         };
         let ids = projects::ordered_ids(&self.catalog, &self.projects_list);
@@ -4230,7 +4330,7 @@ impl App {
         let Some(next) = target.and_then(|t| t.parse().ok()) else {
             return Vec::new();
         };
-        if let Some(top) = self.stack.last_mut() {
+        if let Some(top) = self.tab.stack.last_mut() {
             *top = Route::Project(next);
         }
         self.enter()
@@ -4238,7 +4338,7 @@ impl App {
 
     /// An intent for a project's detail, when it is on top.
     fn project_intent(&mut self, event: projects::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.project.as_mut()) {
+        match (self.tab.stack.last(), self.project.as_mut()) {
             (Some(Route::Project(id)), Some(screen)) if screen.project_id() == *id => {
                 let exists = self.catalog.project(*id).is_some();
                 screen.update(event, exists)
@@ -4250,7 +4350,7 @@ impl App {
     /// An intent for the plan's detail (its project picker), when it is on top.
     /// The run screen, while it is the screen on top.
     fn run_on_top(&self) -> Option<&RunScreen> {
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Run { plan_id, .. }) => {
                 self.run.as_ref().filter(|r| r.plan_id() == *plan_id)
             }
@@ -4259,7 +4359,7 @@ impl App {
     }
 
     fn run_event(&mut self, event: run_screen::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.run.as_mut()) {
+        match (self.tab.stack.last(), self.run.as_mut()) {
             (Some(Route::Run { plan_id, .. }), Some(screen)) if screen.plan_id() == *plan_id => {
                 screen.update(event)
             }
@@ -4278,7 +4378,7 @@ impl App {
     }
 
     fn detail_intent(&mut self, event: detail::Event) -> Vec<Effect> {
-        match (self.stack.last(), self.detail.as_mut()) {
+        match (self.tab.stack.last(), self.detail.as_mut()) {
             (Some(Route::Detail(id)), Some(screen)) if screen.plan_id() == *id => {
                 screen.update(event)
             }
@@ -4287,7 +4387,8 @@ impl App {
     }
 
     fn run_started(&mut self, plan_id: PlanId, run: PlanRun) -> Vec<Effect> {
-        let from_detail = matches!(self.stack.last(), Some(Route::Detail(id)) if *id == plan_id);
+        let from_detail =
+            matches!(self.tab.stack.last(), Some(Route::Detail(id)) if *id == plan_id);
         let mut effects = self.for_plan(
             plan_id,
             |d| d.update(detail::Event::RunStarted { run: run.clone() }),
@@ -4295,7 +4396,7 @@ impl App {
         );
         if from_detail {
             // Starting from the detail takes you to the live run.
-            self.stack.push(Route::Run {
+            self.tab.stack.push(Route::Run {
                 plan_id,
                 run_id: Some(run.id),
             });
@@ -4310,19 +4411,7 @@ impl App {
     fn intent(&mut self, intent: Intent) -> Vec<Effect> {
         match intent {
             Intent::OpenTab { tab } => {
-                self.stack = vec![match tab {
-                    Tab::Plans => Route::Plans,
-                    Tab::Projects => Route::Projects,
-                    Tab::Repositories => Route::Repositories,
-                    Tab::Skills => Route::Skills,
-                    Tab::Issues => Route::Issues,
-                    Tab::Search => Route::Search,
-                    Tab::Usage => Route::Usage,
-                    Tab::Loops => Route::Loops,
-                    Tab::Settings => Route::Settings(SettingsPage::General),
-                    Tab::Chats => Route::Chats,
-                    Tab::Scheduled => Route::Scheduled,
-                }];
+                self.tab.stack = vec![tab.root()];
                 self.enter()
             }
             Intent::ToastAction {
@@ -4368,7 +4457,7 @@ impl App {
             )),
             Intent::OpenPlan { plan_id } => match plan_id.parse() {
                 Ok(plan_id) => {
-                    self.stack.push(Route::Detail(plan_id));
+                    self.tab.stack.push(Route::Detail(plan_id));
                     let mut effects = self.enter();
                     effects.extend(self.remember_plan(plan_id, None));
                     effects
@@ -4380,16 +4469,16 @@ impl App {
                     return Vec::new();
                 };
                 let route = Route::Task { plan_id, task_id };
-                let mut effects = match self.stack.last() {
+                let mut effects = match self.tab.stack.last() {
                     Some(Route::Task { plan_id: on, .. }) if *on == plan_id => {
                         // Stepping along the plan: no reload, the plan is already on hand.
-                        if let Some(top) = self.stack.last_mut() {
+                        if let Some(top) = self.tab.stack.last_mut() {
                             *top = route;
                         }
                         self.task_panel.open(plan_id, task_id)
                     }
                     _ => {
-                        self.stack.push(route);
+                        self.tab.stack.push(route);
                         self.enter()
                     }
                 };
@@ -4397,7 +4486,7 @@ impl App {
                 effects
             }
             Intent::StepTask { direction } => {
-                let Some(&Route::Task { plan_id, task_id }) = self.stack.last() else {
+                let Some(&Route::Task { plan_id, task_id }) = self.tab.stack.last() else {
                     return Vec::new();
                 };
                 let target = self
@@ -4435,7 +4524,7 @@ impl App {
                     return Vec::new();
                 };
                 let run_id = run_id.and_then(|id| id.parse().ok());
-                self.stack.push(Route::Run { plan_id, run_id });
+                self.tab.stack.push(Route::Run { plan_id, run_id });
                 self.enter()
             }
             Intent::Projects { input } => {
@@ -4467,14 +4556,14 @@ impl App {
             },
             Intent::OpenProject { project_id } => match project_id.parse() {
                 Ok(id) => {
-                    self.stack.push(Route::Project(id));
+                    self.tab.stack.push(Route::Project(id));
                     self.enter()
                 }
                 Err(_) => Vec::new(),
             },
             Intent::OpenRepository { repository_id } => match repository_id.parse() {
                 Ok(id) => {
-                    self.stack.push(Route::Repository(id));
+                    self.tab.stack.push(Route::Repository(id));
                     self.enter()
                 }
                 Err(_) => Vec::new(),
@@ -4503,37 +4592,46 @@ impl App {
                 };
                 editor.set_online(self.online());
                 self.editor = Some(editor);
-                self.stack.push(Route::ProjectEditor);
+                self.tab.stack.push(Route::ProjectEditor);
                 self.enter()
             }
             Intent::Back => {
-                if self.stack.len() > 1 {
-                    self.stack.pop();
+                if self.tab.stack.len() > 1 {
+                    self.tab.stack.pop();
                     self.enter()
                 } else {
                     Vec::new()
                 }
             }
-            Intent::HistoryBack => match self.history.back(&self.stack, self.scroll_offset) {
+            Intent::HistoryBack => match self
+                .tab
+                .history
+                .back(&self.tab.stack, self.tab.scroll_offset)
+            {
                 Some(stack) => {
-                    self.stack = stack;
+                    self.tab.stack = stack;
                     self.enter()
                 }
                 None => Vec::new(),
             },
+            Intent::WindowTab { input } => self.window_tab_intent(input),
             Intent::SetPageScroll { offset } => {
-                self.scroll_offset = offset;
+                self.tab.scroll_offset = offset;
                 Vec::new()
             }
-            Intent::HistoryForward => match self.history.forward(&self.stack, self.scroll_offset) {
+            Intent::HistoryForward => match self
+                .tab
+                .history
+                .forward(&self.tab.stack, self.tab.scroll_offset)
+            {
                 Some(stack) => {
-                    self.stack = stack;
+                    self.tab.stack = stack;
                     self.enter()
                 }
                 None => Vec::new(),
             },
             Intent::RetryConnection => self.link.retry(),
-            Intent::Refresh => match self.stack.last().cloned() {
+            Intent::Refresh => match self.tab.stack.last().cloned() {
                 Some(Route::Skill { .. }) => self.skills_intent(RepositorySkillsInput::Rescan),
                 Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
                 Some(Route::Detail(_) | Route::Task { .. }) => self
@@ -4647,7 +4745,7 @@ impl App {
             Intent::Repositories { input } => self.repositories_intent(input),
             Intent::RepositoryDetail { input } => match input {
                 RepositoryDetailInput::SetTab { tab } => {
-                    match (self.stack.last(), self.repository.as_mut()) {
+                    match (self.tab.stack.last(), self.repository.as_mut()) {
                         (Some(Route::Repository(id)), Some(screen))
                             if screen.repository_id() == *id =>
                         {
@@ -4694,7 +4792,7 @@ impl App {
                 // A flow opens over the repositories list or the projects list only.
                 if matches!(input, AddRepositoryInput::Open { .. })
                     && !matches!(
-                        self.stack.last(),
+                        self.tab.stack.last(),
                         Some(Route::Repositories | Route::Projects)
                     )
                 {
@@ -4702,7 +4800,7 @@ impl App {
                 }
                 self.add.input(input)
             }
-            Intent::Publish { input } => match (self.stack.last(), self.repository.as_mut()) {
+            Intent::Publish { input } => match (self.tab.stack.last(), self.repository.as_mut()) {
                 (Some(Route::Repository(id)), Some(screen)) if screen.repository_id() == *id => {
                     let known = self.catalog.repository(*id);
                     screen.publish_input(input, known)
@@ -4774,7 +4872,7 @@ impl App {
             }
             Intent::SavePlanProject => self.detail_intent(detail::Event::SaveProjectTapped),
             Intent::CancelPlanProject => self.detail_intent(detail::Event::CancelProjectEdit),
-            Intent::StartRun => match self.stack.last() {
+            Intent::StartRun => match self.tab.stack.last() {
                 Some(Route::Detail(_)) => self
                     .detail
                     .as_mut()
@@ -4785,7 +4883,7 @@ impl App {
                     .map_or_else(Vec::new, |r| r.update(run_screen::Event::StartTapped)),
                 _ => Vec::new(),
             },
-            Intent::CancelRun => match self.stack.last() {
+            Intent::CancelRun => match self.tab.stack.last() {
                 Some(Route::Detail(_)) => self
                     .detail
                     .as_mut()
@@ -5499,17 +5597,27 @@ impl App {
             Intent::ActivateCommanderRow { row_id } => {
                 let (screen, commands) = self.screen_and_commands();
                 let activated = self.commander.activate(&row_id, &commands);
-                self.commander_activated(activated, &screen)
+                self.commander_activated(activated, &screen, false)
             }
             Intent::ActivateCommanderSelection => {
                 let (screen, commands) = self.screen_and_commands();
                 let activated = self.commander.activate_selection(&commands);
-                self.commander_activated(activated, &screen)
+                self.commander_activated(activated, &screen, false)
+            }
+            Intent::ActivateCommanderRowInNewTab { row_id } => {
+                let (screen, commands) = self.screen_and_commands();
+                let activated = self.commander.activate(&row_id, &commands);
+                self.commander_activated(activated, &screen, true)
+            }
+            Intent::ActivateCommanderSelectionInNewTab => {
+                let (screen, commands) = self.screen_and_commands();
+                let activated = self.commander.activate_selection(&commands);
+                self.commander_activated(activated, &screen, true)
             }
             // ⌘I comes from the menu too, on any screen: only a thread on screen has a drawer to
             // toggle, so anywhere else it must not flip the remembered choice behind the user.
             Intent::ToggleChatDrawer
-                if !matches!(self.stack.last(), Some(Route::Chats | Route::Chat))
+                if !matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat))
                     || self.conversation.is_none() =>
             {
                 Vec::new()
@@ -5536,11 +5644,11 @@ impl App {
                 Vec::new()
             }
             Intent::LeaveSettings => {
-                if !matches!(self.stack.last(), Some(Route::Settings(_))) {
+                if !matches!(self.tab.stack.last(), Some(Route::Settings(_))) {
                     return Vec::new();
                 }
-                let back = std::mem::take(&mut self.settings_return);
-                self.stack = if back.is_empty() {
+                let back = std::mem::take(&mut self.tab.settings_return);
+                self.tab.stack = if back.is_empty() {
                     vec![Route::Plans]
                 } else {
                     back
@@ -5615,8 +5723,8 @@ impl App {
         };
         commander::catalogue(&commander::Context {
             screen,
-            can_go_back: self.history.can_go_back(),
-            can_go_forward: self.history.can_go_forward(),
+            can_go_back: self.tab.history.can_go_back(),
+            can_go_forward: self.tab.history.can_go_forward(),
             online: self.online(),
             pair,
             wide: self.width == WidthClass::Wide,
@@ -5634,15 +5742,18 @@ impl App {
         self.commander.update(event, &commands)
     }
 
-    /// The palette closed on `activated`: send what it stands for.
+    /// The palette closed on `activated`: send what it stands for, in a new tab when `new_tab`
+    /// asks for one. A result another tab already shows selects that tab instead.
     fn commander_activated(
         &mut self,
         activated: Option<Activated>,
         screen: &ScreenView,
+        new_tab: bool,
     ) -> Vec<Effect> {
         let Some(Activated { row, query }) = activated else {
             return Vec::new();
         };
+        let result = commander_result_target(&row.target);
         let mut effects = Vec::new();
         // The row's titles are the freshest known: remembered after the intents, so they win.
         let mut remember: Option<RecentEntity> = None;
@@ -5655,7 +5766,7 @@ impl App {
                     }]
                 } else {
                     commander::Action::parse(&id.0).map_or_else(Vec::new, |action| {
-                        commander::intents(action, screen, self.stack == [Route::Plans])
+                        commander::intents(action, screen, self.tab.stack == [Route::Plans])
                     })
                 }
             }
@@ -5713,8 +5824,27 @@ impl App {
             RowTarget::Entity { .. } => commander::search_intents(&query),
             RowTarget::SearchFallback { query } => commander::search_intents(&query),
         };
-        for intent in intents {
-            effects.extend(self.intent(intent));
+        let target = match (result, intents.as_slice()) {
+            (Some(target), _) => Some(target),
+            (None, [only]) if new_tab => only.tab_target(),
+            _ => None,
+        };
+        let open_tab = target.as_ref().and_then(|t| self.tab_showing(t));
+        let input = match (target, open_tab) {
+            (Some(target), _) if new_tab => Some(WindowTabInput::Open {
+                target,
+                background: true,
+            }),
+            (Some(_), Some((_, id))) => Some(WindowTabInput::Select { id: id.to_string() }),
+            _ => None,
+        };
+        match input {
+            Some(input) => effects.extend(self.window_tab_intent(input)),
+            None => {
+                for intent in intents {
+                    effects.extend(self.intent(intent));
+                }
+            }
         }
         if let Some(mut entity) = remember {
             if entity.plan_title.is_none() {
@@ -5935,7 +6065,7 @@ impl App {
     /// The screen on top of the stack came into view: build it if needed and let it refresh.
     fn enter(&mut self) -> Vec<Effect> {
         let within_plan = std::mem::take(&mut self.detail_entered);
-        match self.stack.last().cloned() {
+        match self.tab.stack.last().cloned() {
             Some(Route::Plans) => {
                 let mut effects = self.plans.update(plans::Event::Opened);
                 effects.extend(self.loops.update(loops::Event::Refresh));
@@ -6198,7 +6328,7 @@ impl App {
 
     /// The plan on show: its detail, one of its tasks or one of its runs, on top of the stack.
     fn open_plan(&self) -> Option<PlanId> {
-        match self.stack.last()? {
+        match self.tab.stack.last()? {
             Route::Detail(plan_id) | Route::Task { plan_id, .. } | Route::Run { plan_id, .. } => {
                 Some(*plan_id)
             }
@@ -6376,7 +6506,7 @@ impl App {
     /// Threads tab (the plan dock has its own).
     fn on_new_thread(&self) -> bool {
         self.conversation_plan.is_none()
-            && matches!(self.stack.last(), Some(Route::Chats | Route::Chat))
+            && matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat))
             && self
                 .conversation
                 .as_ref()
@@ -6492,13 +6622,20 @@ impl App {
         let connection = self.connection_view();
         let (screen, title) = self.screen_view(&connection);
         let commander = self.commander.is_open().then(|| {
-            let mut view = self
-                .commander
-                .view(&self.commands_for(&screen, &connection));
+            let mut view =
+                self.commander
+                    .view_with_tabs(&self.commands_for(&screen, &connection), |target| {
+                        let target = commander_result_target(target)?;
+                        let (position, id) = self.tab_showing(&target)?;
+                        Some(commander::CommanderOpenTabView {
+                            tab_id: id.to_string(),
+                            label: format!("Tab {position} · switch"),
+                        })
+                    });
             view.model_download = self.model_offer(view.search_mode_note.is_some());
             view
         });
-        let tab = self.stack.first().map_or(Tab::Plans, Route::tab);
+        let tab = self.tab.stack.first().map_or(Tab::Plans, Route::tab);
         let problem = self.screen_problem();
         let (toasts, toast_overflow) = self.toast_views();
         AppView {
@@ -6508,7 +6645,10 @@ impl App {
             live_threads: self.live_threads.view(self.selected_chat()),
             loops: {
                 let mut view = self.loops.view();
-                if matches!(self.stack.last(), Some(Route::Loops | Route::LoopDetail(_))) {
+                if matches!(
+                    self.tab.stack.last(),
+                    Some(Route::Loops | Route::LoopDetail(_))
+                ) {
                     let mut plans = self.plans.view();
                     self.loops.decorate(&mut plans);
                     view.plan_choices = LoopsModel::plan_choices(&plans.rows);
@@ -6518,7 +6658,7 @@ impl App {
             screen,
             title,
             tab,
-            sidebar_tab: self.stack.last().map_or(tab, Route::tab),
+            sidebar_tab: self.tab.stack.last().map_or(tab, Route::tab),
             tabs: Tab::ORDER
                 .into_iter()
                 .map(|tab| TabEntry {
@@ -6532,9 +6672,10 @@ impl App {
                     },
                 })
                 .collect(),
-            can_go_back: self.stack.len() > 1,
-            can_go_history_back: self.history.can_go_back(),
-            can_go_forward: self.history.can_go_forward(),
+            open_tabs: self.open_tabs_view(),
+            can_go_back: self.tab.stack.len() > 1,
+            can_go_history_back: self.tab.history.can_go_back(),
+            can_go_forward: self.tab.history.can_go_forward(),
             page_scroll: self.page_scroll,
             connection,
             problem,
@@ -6591,7 +6732,7 @@ impl App {
         {
             tab.count = screen.count();
         }
-        if matches!(self.stack.last(), Some(Route::Skill { repository_id, .. }) if *repository_id == id)
+        if matches!(self.tab.stack.last(), Some(Route::Skill { repository_id, .. }) if *repository_id == id)
         {
             view.skill = screen.detail_view(visibility, block.as_deref(), &view.name, now);
             if let Some(skill) = &view.skill {
@@ -6602,7 +6743,7 @@ impl App {
 
     /// [`AppView::toolbar`]: the plan detail's or the run's, while it is on top.
     fn toolbar_view(&self) -> Option<RouteToolbarView> {
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Detail(id)) => self
                 .detail
                 .as_ref()
@@ -6643,7 +6784,7 @@ impl App {
 
     /// [`AppView::problem`]: what the screen on top failed to refresh, with the reason.
     fn screen_problem(&self) -> Option<ScreenProblem> {
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Plans) | None => self.plans.error().map(ScreenProblem::refresh_failed),
             _ => None,
         }
@@ -6672,7 +6813,7 @@ impl App {
 
     /// The screen on top, and its title.
     fn screen_view(&self, connection: &ConnectionView) -> (ScreenView, String) {
-        let route = self.stack.last().cloned().unwrap_or(Route::Plans);
+        let route = self.tab.stack.last().cloned().unwrap_or(Route::Plans);
         match &route {
             Route::Plans => (
                 ScreenView::Plans {
@@ -6859,10 +7000,11 @@ impl App {
                     ),
                 };
                 let below = self
+                    .tab
                     .stack
                     .len()
                     .checked_sub(2)
-                    .and_then(|i| self.stack.get(i));
+                    .and_then(|i| self.tab.stack.get(i));
                 let detail = match below {
                     Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id)),
                     _ => None,
@@ -7443,7 +7585,7 @@ mod tests {
         assert!(view.can_go_back);
         // Opening it again is no second step.
         press(&mut app, select(&chains[0]));
-        assert_eq!(app.stack, [Route::Loops, on(0)]);
+        assert_eq!(app.tab.stack, [Route::Loops, on(0)]);
 
         // J and K swap the stack on show, and leaving returns to the list from either.
         let rows: Vec<String> = app.view().loops.groups[0]
@@ -7457,25 +7599,31 @@ mod tests {
             -1
         };
         press(&mut app, LoopsInput::StepStack { delta });
-        assert_eq!(app.stack, [Route::Loops, on(1)]);
+        assert_eq!(app.tab.stack, [Route::Loops, on(1)]);
         press(&mut app, LoopsInput::StepStack { delta });
-        assert_eq!(app.stack, [Route::Loops, on(1)], "the list's end");
+        assert_eq!(app.tab.stack, [Route::Loops, on(1)], "the list's end");
         press(&mut app, LoopsInput::CloseStack);
-        assert_eq!(app.stack, [Route::Loops]);
+        assert_eq!(app.tab.stack, [Route::Loops]);
         assert!(app.view().loops.groups[0].rows.iter().any(|r| r.selected));
         // On the list there is none to leave or step.
         press(&mut app, LoopsInput::CloseStack);
         press(&mut app, LoopsInput::StepStack { delta });
-        assert_eq!(app.stack, [Route::Loops]);
+        assert_eq!(app.tab.stack, [Route::Loops]);
 
         // Deleted under the user: back to the list, with no step back to it.
         press(&mut app, select(&chains[1]));
         answer(&mut app, pending, &chains[..1]);
-        assert_eq!(app.stack, [Route::Loops]);
-        assert!(app.history.back.iter().all(|e| !e.stack.contains(&on(1))));
+        assert_eq!(app.tab.stack, [Route::Loops]);
+        assert!(
+            app.tab
+                .history
+                .back
+                .iter()
+                .all(|e| !e.stack.contains(&on(1)))
+        );
         // One the daemon does not have opens nothing.
         press(&mut app, select(&chains[1]));
-        assert_eq!(app.stack, [Route::Loops]);
+        assert_eq!(app.tab.stack, [Route::Loops]);
     }
 
     #[test]
@@ -9429,14 +9577,14 @@ mod tests {
     fn deleting_the_open_thread_removes_its_row_and_opens_a_new_thread_by_either_path() {
         for menu in [true, false] {
             let (mut app, open, other) = chats_with_open_thread();
-            let before = app.stack.clone();
+            let before = app.tab.stack.clone();
             let effects = delete_by(&mut app, open.id, menu);
             assert!(effects.contains(&Effect::DeleteChat { chat_id: open.id }));
             assert!(app.chat_list.chat(open.id).is_none(), "menu: {menu}");
             assert!(app.chat_list.chat(other.id).is_some());
             assert!(app.conversation.is_some(), "a new thread is showing");
             assert_eq!(app.selected_chat(), None, "menu: {menu}");
-            assert_eq!(app.stack, before);
+            assert_eq!(app.tab.stack, before);
             assert!(
                 app.cache.conversations.iter().all(|s| s.chat.id != open.id),
                 "the deleted thread is not cached for a later open"
@@ -10377,7 +10525,7 @@ mod tests {
             "the repository's primary checkout"
         );
         assert_eq!(
-            app.stack.last(),
+            app.tab.stack.last(),
             Some(&Route::Chat),
             "the new thread is open"
         );
@@ -10429,13 +10577,13 @@ mod tests {
             },
         );
         assert_eq!(
-            app.stack,
+            app.tab.stack,
             [Route::Projects, Route::Project(id), Route::Chat],
             "the thread opens over the Project page"
         );
         assert_eq!(screen_name(&app), "chat");
         intent(&mut app, Intent::Back);
-        assert_eq!(app.stack, [Route::Projects, Route::Project(id)]);
+        assert_eq!(app.tab.stack, [Route::Projects, Route::Project(id)]);
         assert_eq!(
             app.project.as_ref().map(ProjectDetailScreen::tab),
             Some(projects::ProjectTab::Threads),
@@ -10726,9 +10874,9 @@ mod tests {
     #[test]
     fn leaving_settings_with_nowhere_to_return_opens_plans() {
         let mut app = app();
-        app.stack = vec![Route::Settings(SettingsPage::General)];
+        app.tab.stack = vec![Route::Settings(SettingsPage::General)];
         intent(&mut app, Intent::LeaveSettings);
-        assert_eq!(app.stack, vec![Route::Plans]);
+        assert_eq!(app.tab.stack, vec![Route::Plans]);
     }
 
     #[test]
@@ -11397,14 +11545,14 @@ mod tests {
             },
         );
         assert_eq!(
-            app.stack.last(),
+            app.tab.stack.last(),
             Some(&Route::Task {
                 plan_id: other.id,
                 task_id: step.id
             })
         );
         intent(&mut app, Intent::HistoryBack);
-        assert_eq!(app.stack.last(), Some(&Route::Detail(p.id)));
+        assert_eq!(app.tab.stack.last(), Some(&Route::Detail(p.id)));
 
         arrive(&mut app);
         intent(
@@ -11413,9 +11561,9 @@ mod tests {
                 id: other.id.to_string(),
             },
         );
-        assert_eq!(app.stack.last(), Some(&Route::Detail(other.id)));
+        assert_eq!(app.tab.stack.last(), Some(&Route::Detail(other.id)));
         intent(&mut app, Intent::HistoryBack);
-        assert_eq!(app.stack.last(), Some(&Route::Detail(p.id)));
+        assert_eq!(app.tab.stack.last(), Some(&Route::Detail(p.id)));
     }
 
     #[test]
@@ -11435,7 +11583,7 @@ mod tests {
         intent(&mut app, Intent::HistoryBack);
         assert_eq!((screen_name(&app), app.view().tab), ("task", Tab::Plans));
         assert_eq!(
-            app.stack,
+            app.tab.stack,
             [
                 Route::Plans,
                 Route::Detail(plan_id),
@@ -11555,7 +11703,7 @@ mod tests {
         open_tab(&mut app, Tab::Search);
         open_tab(&mut app, Tab::Plans);
         open_tab(&mut app, Tab::Search);
-        assert_eq!(app.history.back.len(), 3);
+        assert_eq!(app.tab.history.back.len(), 3);
         intent(&mut app, Intent::HistoryBack);
         intent(&mut app, Intent::HistoryBack);
         intent(&mut app, Intent::HistoryBack);
@@ -11594,15 +11742,15 @@ mod tests {
             intent(&mut app, open);
             assert_eq!(screen_name(&app), screen);
             assert_eq!(app.view().tab, Tab::Plans, "{screen} sits under Plans");
-            let back = app.history.back.len();
+            let back = app.tab.history.back.len();
 
             open_tab(&mut app, Tab::Plans);
             assert_eq!(screen_name(&app), "plans", "from the {screen}");
-            assert_eq!(app.history.back.len(), back + 1, "one step for the pop");
+            assert_eq!(app.tab.history.back.len(), back + 1, "one step for the pop");
 
             open_tab(&mut app, Tab::Plans);
             assert_eq!(
-                app.history.back.len(),
+                app.tab.history.back.len(),
                 back + 1,
                 "re-clicking Plans on the list adds nothing"
             );
@@ -11666,14 +11814,18 @@ mod tests {
         });
         assert_eq!(screen_name(&app), "repositories");
         assert!(
-            app.history
+            app.tab
+                .history
                 .back
                 .iter()
                 .all(|entry| !entry.stack.contains(&Route::Repository(gone)))
         );
         // The list it fell back to is where it already is: back goes to the kept repository.
         intent(&mut app, Intent::HistoryBack);
-        assert_eq!(app.stack, [Route::Repositories, Route::Repository(kept)]);
+        assert_eq!(
+            app.tab.stack,
+            [Route::Repositories, Route::Repository(kept)]
+        );
 
         // Deleted elsewhere: the event stream says so.
         let project = ProjectId::new_v7();
@@ -11691,7 +11843,8 @@ mod tests {
             at: ot_client::domain::UnixMillis(0),
         }));
         assert!(
-            app.history
+            app.tab
+                .history
                 .back
                 .iter()
                 .all(|entry| !entry.stack.contains(&Route::Project(project)))
@@ -11704,7 +11857,7 @@ mod tests {
         for n in 0..(HISTORY_CAP + 20) {
             open_tab(&mut app, if n % 2 == 0 { Tab::Search } else { Tab::Plans });
         }
-        assert_eq!(app.history.back.len(), HISTORY_CAP);
+        assert_eq!(app.tab.history.back.len(), HISTORY_CAP);
     }
 
     #[test]

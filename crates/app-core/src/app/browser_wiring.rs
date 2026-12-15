@@ -14,7 +14,7 @@ impl App {
     /// The block follows the repository page on top, and is read again each time that page is
     /// come back to: the file and the global Allowed sites list change without telling.
     pub(super) fn repository_browser_sync(&mut self) -> Vec<Effect> {
-        let Some(Route::Repository(id)) = self.stack.last().cloned() else {
+        let Some(Route::Repository(id)) = self.tab.stack.last().cloned() else {
             self.repository_browser_shown = false;
             if let Some(model) = self.repository_browser.as_mut() {
                 model.left();
@@ -41,8 +41,8 @@ impl App {
     /// Open `id`'s page, on the tab with the block, and scroll to it.
     pub(super) fn open_browser_sites(&mut self, id: RepositoryId) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if !matches!(self.stack.last(), Some(Route::Repository(top)) if *top == id) {
-            self.stack.push(Route::Repository(id));
+        if !matches!(self.tab.stack.last(), Some(Route::Repository(top)) if *top == id) {
+            self.tab.stack.push(Route::Repository(id));
             effects.extend(self.enter());
         }
         if let Some(screen) = self

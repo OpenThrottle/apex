@@ -173,6 +173,152 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
   padding-top: max(var(--ot-space-md), env(safe-area-inset-top));
   border-bottom: 1px solid var(--ot-color-border);
 }
+/* The window's tab strip (window_tabs.rs, plan 01a2785b): over the page header, beside the
+   sidebar. The active tab is joined to the page (its colour, bordered on three sides, over the
+   strip's bottom border); the others sit on the raised colour in muted text. */
+.wtabs {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--ot-space-xxs);
+  box-sizing: border-box;
+  min-height: var(--ot-layout-window-tab-strip);
+  padding: 0 var(--ot-space-sm);
+  padding-top: env(safe-area-inset-top);
+  background: var(--ot-color-surface-raised);
+  border-bottom: 1px solid var(--ot-color-border);
+}
+.wtabs + .header { padding-top: var(--ot-space-md); }
+.wtab-list { flex: 0 1 auto; min-width: 0; display: flex; align-items: flex-end; gap: var(--ot-space-xxs); }
+.wtab {
+  position: relative;
+  flex: 0 1 var(--ot-layout-window-tab-max);
+  min-width: var(--ot-layout-window-tab-min);
+  height: var(--ot-layout-window-tab);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--ot-space-xs);
+  padding: 0 var(--ot-space-xs) 0 var(--ot-space-sm);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--ot-radius-sm) var(--ot-radius-sm) 0 0;
+  color: var(--ot-color-text-muted);
+  font-size: var(--ot-font-size-body);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+.wtab:hover { color: var(--ot-color-text); background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-wash) * 100%), transparent); }
+.wtab.active {
+  height: calc(var(--ot-layout-window-tab) + 1px);
+  margin-bottom: -1px;
+  border-color: var(--ot-color-border);
+  background: var(--ot-color-surface);
+  color: var(--ot-color-text);
+}
+.wtab:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.wtab.drop-over { box-shadow: inset 2px 0 0 var(--ot-color-tone-active); }
+.wtab-icon { flex: none; width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
+.wtab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Running: the active tone with a halo. */
+.wtab-dot.running { box-shadow: 0 0 0 calc(3px * var(--ot-text-scale)) color-mix(in srgb, var(--tone) 30%, transparent); }
+.wtab-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--ot-layout-window-tab) * 0.6);
+  height: calc(var(--ot-layout-window-tab) * 0.6);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ot-radius-sm);
+  background: none;
+  color: inherit;
+  visibility: hidden;
+}
+.wtab-close .wtab-icon { width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); }
+.wtab-close:hover { background: var(--ot-color-border); color: var(--ot-color-text); }
+/* The active tab always shows its close button; the others on hover (always on touch). */
+.wtab.active .wtab-close, .wtab:hover .wtab-close { visibility: visible; }
+@media (hover: none) { .wtab-close { visibility: visible; } }
+.wtab-new {
+  flex: none;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--ot-layout-window-tab) * 0.85);
+  height: calc(var(--ot-layout-window-tab) * 0.85);
+  padding: 0;
+  border: 0;
+  border-radius: var(--ot-radius-sm);
+  background: none;
+  color: var(--ot-color-text-muted);
+}
+.wtab-new:hover { background: var(--ot-color-border); color: var(--ot-color-text); }
+.wtab-new:focus-visible, .wtab-more:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.wtab-fill { flex: 1; min-width: 0; }
+.wtab-more-wrap { position: relative; flex: none; align-self: center; }
+.wtab-more {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ot-space-xxs);
+  box-sizing: border-box;
+  min-width: var(--ot-layout-window-tab-more);
+  height: calc(var(--ot-layout-window-tab) * 0.85);
+  padding: 0 var(--ot-space-sm);
+  border: 1px solid var(--ot-color-border);
+  border-radius: var(--ot-radius-sm);
+  background: var(--ot-color-surface);
+  color: var(--ot-color-text-muted);
+  font-size: var(--ot-font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+.wtab-more:hover { color: var(--ot-color-text); }
+.wtab-more-dot { position: absolute; top: calc(-1 * var(--ot-space-xxs)); right: calc(-1 * var(--ot-space-xxs)); }
+/* The overflow button's list of every tab, with its filter. */
+.menu.wtab-all { top: calc(100% + var(--ot-space-xs)); right: 0; width: calc(300px * var(--ot-text-scale)); max-height: 60vh; gap: var(--ot-space-xs); }
+.wtab-all-filter { flex: none; }
+.wtab-all-list { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.wtab-all-row { display: flex; align-items: center; gap: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); }
+.wtab-all-row.active { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); }
+.menu .wtab-all-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--ot-space-sm); color: inherit; font: inherit; }
+.wtab-all-row .wtab-close { visibility: visible; color: var(--ot-color-text-muted); }
+/* A narrow window's tabs button in the page header (board 06): the count in a rounded box, with
+   the amber dot when a tab needs the user, and its list of the tabs with New tab at the foot. */
+/* The list hangs from the header, not the button, so it stays inside a narrow window. */
+.header:has(> .wtab-count-wrap) { position: relative; }
+.wtab-count-wrap { flex: none; display: flex; }
+.wtab-count {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: calc(var(--ot-layout-window-tab) * 0.85);
+  height: calc(var(--ot-layout-window-tab) * 0.85);
+  padding: 0 var(--ot-space-xs);
+  border: 1.5px solid currentColor;
+  border-radius: var(--ot-radius-sm);
+  background: none;
+  color: var(--ot-color-text-muted);
+  font-size: var(--ot-font-size-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wtab-count:hover, .wtab-count.pressed { color: var(--ot-color-text); }
+.wtab-count:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.menu.wtab-narrow-list { top: calc(100% - var(--ot-space-xs)); right: var(--ot-space-md); width: min(calc(300px * var(--ot-text-scale)), calc(100% - 2 * var(--ot-space-md))); }
+.menu .wtab-all-new { display: flex; justify-content: flex-start; align-items: center; gap: var(--ot-space-sm); color: inherit; font: inherit; }
+/* What the page measures to know how many tabs fit: never seen. */
+.wtab-probes { position: absolute; left: 0; top: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; display: flex; }
+.wtab-probe-min { flex: none; width: var(--ot-layout-window-tab-min); }
+.back:disabled { opacity: var(--ot-opacity-disabled); cursor: default; }
 .title { flex: 1; min-width: 0; margin: 0; font-size: var(--ot-font-size-title); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .back, .icon-btn {
   border: 0;
@@ -200,6 +346,8 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
    WIDE_LISTENER matches the opposite of this query. */
 @media (max-width: 700px), (max-width: 1023px) and (pointer: coarse) {
   .icon-btn.sidebar-toggle { display: none; }
+  /* A narrow window draws no tab strip. */
+  .wtabs { display: none; }
   .app { flex-direction: column; }
   .tabs {
     order: 2;
@@ -499,6 +647,10 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .menu button:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
 .menu button.danger { color: var(--ot-color-tone-danger); }
 .menu hr { border: 0; border-top: 1px solid var(--ot-color-border); margin: var(--ot-space-xs) 0; width: 100%; }
+/* A row's right-click menu (plan 01a2785b): at the pointer, kept in the window by `open_in_tab.rs`. */
+.menu.context-menu { position: fixed; right: auto; bottom: auto; z-index: 21; }
+.menu-backdrop:has(+ .context-menu) { z-index: 20; }
+.context-menu button:focus { outline: none; background: var(--ot-color-border); }
 
 .toast { position: absolute; left: var(--ot-space-md); right: var(--ot-space-md); bottom: var(--ot-space-md); z-index: 12; display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); box-shadow: 0 4px 16px color-mix(in srgb, black calc(var(--ot-opacity-shadow) * 100%), transparent); }
 .toast-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1047,6 +1199,10 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .model-notice { display: flex; flex-direction: column; gap: var(--ot-space-xs); margin-top: var(--ot-space-xs); }
 .model-notice-line { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .cmd-footer { padding: var(--ot-space-sm) var(--ot-space-lg); border-top: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.cmd-keys { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs) var(--ot-space-lg); }
+.cmd-kbd { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-caption); color: var(--ot-color-text); }
+.cmd-open-tab { flex: none; border: 1px solid var(--ot-color-border); border-radius: 999px; padding: var(--ot-space-xxs) var(--ot-space-sm); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); white-space: nowrap; }
+.cmd-row.selected .cmd-open-tab { border-color: var(--ot-color-tone-active); color: var(--ot-color-tone-active); }
 /* Session drawer (OT plan 180bae08) */
 .chats.wide > .drawer, .detail-layout.wide > .drawer:not(.sheet) { flex: none; width: calc(300px * var(--ot-text-scale)); border-left: 1px solid var(--ot-color-border); }
 .drawer { display: flex; flex-direction: column; min-height: 0; background: var(--ot-color-surface); }

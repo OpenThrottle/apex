@@ -15,6 +15,7 @@ use crate::badge::{Badge, BadgeSize};
 use crate::chat_list::ChoiceButton;
 use crate::common::{Icon, KeyHints, Modal, Pill, send, tone};
 use crate::issues::FilterBox;
+use crate::open_in_tab::tab_attr;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
 use crate::popover_list::UnderlineTabs;
 use crate::repository_sheets::{AddSheet, EmptyActions, PublishButton};
@@ -257,6 +258,7 @@ fn RepositoryRow(row: RepositoryRowView, view: RepositoriesView) -> Element {
             class: "{class}",
             role: "link",
             tabindex: "0",
+            "data-tab": tab_attr(&Intent::OpenRepository { repository_id: id.clone() }),
             onclick: move |_| send(Intent::OpenRepository { repository_id: id.clone() }),
             onkeydown: move |event| {
                 if event.key() == Key::Enter {
@@ -748,6 +750,7 @@ fn RepositoryRail(view: RepositoryDetailView) -> Element {
                                 key: "{project.id}",
                                 r#type: "button",
                                 class: "pg-rail-ref",
+                                "data-tab": tab_attr(&Intent::OpenProject { project_id: id.clone() }),
                                 onclick: move |_| send(Intent::OpenProject { project_id: id.clone() }),
                                 Badge { badge: project.badge.clone(), size: BadgeSize::Small }
                                 span { class: "pg-rail-name", "{project.name}" }

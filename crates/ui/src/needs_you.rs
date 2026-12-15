@@ -13,6 +13,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Icon, send};
+use crate::open_in_tab::tab_attr;
 
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
@@ -66,6 +67,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                     button {
                         class: "link ny-title",
                         "data-tip": "Open this thread",
+                        "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(open_title.clone()) }),
                         onclick: move |_| send(Intent::OpenChat { chat_id: Some(open_title.clone()) }),
                         "{panel.thread_title}"
                     }
@@ -115,6 +117,7 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 div { class: "ny-actions",
                     button {
                         class: "btn",
+                        "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(chat_id.clone()) }),
                         onclick: move |_| send(Intent::OpenChat { chat_id: Some(chat_id.clone()) }),
                         "{panel.open_label}"
                     }

@@ -95,6 +95,26 @@ pub struct CommanderRowView {
     /// A disabled row can be selected (its reason shows) but activating it does nothing.
     pub enabled: bool,
     pub disabled_reason: Option<String>,
+    /// What the row opens is already the page of another tab: activating it selects that tab
+    /// instead of opening it again (activating it in a new tab still opens a new one).
+    pub open_tab: Option<CommanderOpenTabView>,
+}
+
+/// A row's "Tab 2 · switch" pill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommanderOpenTabView {
+    /// The tab's id, as `WindowTabInput::Select` takes it.
+    pub tab_id: String,
+    /// "Tab 2 · switch".
+    pub label: String,
+}
+
+/// One key hint of the palette's footer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommanderHintView {
+    /// The keys, as on macOS ("⌘↵"); a UI off macOS shows Ctrl for ⌘.
+    pub keys: String,
+    pub label: String,
 }
 
 /// A titled run of rows.
@@ -125,6 +145,20 @@ pub struct CommanderView {
     pub model_download: Option<ModelDownloadView>,
     /// The daemon is unreachable: commands work, lookups are skipped.
     pub stale: bool,
+    /// The footer's key hints, in order: ↵ opens here, ⌘↵ in a new tab
+    /// (`Intent::ActivateCommanderSelectionInNewTab`).
+    pub hints: Vec<CommanderHintView>,
+}
+
+/// The footer's key hints.
+fn footer_hints() -> Vec<CommanderHintView> {
+    [("↵", "Open here"), ("⌘↵", "New tab")]
+        .into_iter()
+        .map(|(keys, label)| CommanderHintView {
+            keys: keys.to_owned(),
+            label: label.to_owned(),
+        })
+        .collect()
 }
 
 // ----- model -----
@@ -509,6 +543,15 @@ impl CommanderScreen {
     /// The palette as a UI should draw it, for the current catalogue.
     #[must_use]
     pub fn view(&self, commands: &[Command]) -> CommanderView {
+        self.view_with_tabs(commands, |_| None)
+    }
+
+    /// The palette, each row marked with the tab `open_tab` says already shows what it opens.
+    pub(crate) fn view_with_tabs(
+        &self,
+        commands: &[Command],
+        open_tab: impl Fn(&RowTarget) -> Option<CommanderOpenTabView>,
+    ) -> CommanderView {
         let groups = self.groups(commands);
         let selected = self.effective_selection(&groups);
         let search_mode_note = self
@@ -522,7 +565,15 @@ impl CommanderScreen {
                 .iter()
                 .map(|g| CommanderGroupView {
                     title: g.title.clone(),
-                    rows: g.rows.iter().map(|r| self.row_view(r)).collect(),
+                    rows: g
+                        .rows
+                        .iter()
+                        .map(|r| {
+                            let mut view = self.row_view(r);
+                            view.open_tab = open_tab(&r.target);
+                            view
+                        })
+                        .collect(),
                 })
                 .collect(),
             selected,
@@ -531,6 +582,7 @@ impl CommanderScreen {
             search_mode_note,
             model_download: None,
             stale: !self.online,
+            hints: footer_hints(),
         }
     }
 
@@ -572,6 +624,7 @@ impl CommanderScreen {
             id_highlight: row.id_span.map(Into::into),
             enabled: row.enabled.is_ok(),
             disabled_reason: row.enabled.clone().err(),
+            open_tab: None,
         }
     }
 }
@@ -695,7 +748,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
     }
 }
 
-const fn tab_title(tab: Tab) -> &'static str {
+pub(crate) const fn tab_title(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "Plans",
         Tab::Chats => "Threads",

@@ -1,0 +1,499 @@
+//! The tabs kept between launches (plan 01a2785b): turning the window's tabs into the file's
+//! shape ([`crate::window_tabs_file`]) and back, and sending a restored tab whose plan, thread,
+//! schedule, project or repository turns out gone back to the list it belonged to.
+
+use std::str::FromStr;
+
+use ot_client::domain::ChatId;
+
+use super::window_tabs::{WindowTab, WindowTabs};
+use super::{App, Route};
+use crate::effect::Effect;
+use crate::loops::StackKey;
+use crate::settings::SettingsPage;
+use crate::window_tabs_file::{
+    SavedRoute, SavedTab, SavedThread, SavedWindow, SavedWindows, VERSION,
+};
+
+/// `route` as saved; `None` for a screen that is never gone back to (the editors).
+fn save_route(route: &Route) -> Option<SavedRoute> {
+    Some(match route {
+        Route::Plans => SavedRoute::Plans,
+        Route::Detail(plan_id) => SavedRoute::Plan {
+            plan_id: plan_id.to_string(),
+        },
+        Route::Task { plan_id, task_id } => SavedRoute::Task {
+            plan_id: plan_id.to_string(),
+            task_id: task_id.to_string(),
+        },
+        Route::Run { plan_id, run_id } => SavedRoute::Run {
+            plan_id: plan_id.to_string(),
+            run_id: run_id.map(|id| id.to_string()),
+        },
+        Route::Projects => SavedRoute::Projects,
+        Route::Project(id) => SavedRoute::Project {
+            project_id: id.to_string(),
+        },
+        Route::Repositories => SavedRoute::Repositories,
+        Route::Repository(id) => SavedRoute::Repository {
+            repository_id: id.to_string(),
+        },
+        Route::Skill {
+            repository_id,
+            path,
+        } => SavedRoute::Skill {
+            repository_id: repository_id.to_string(),
+            path: path.clone(),
+        },
+        Route::Skills => SavedRoute::Skills,
+        Route::SkillPage(name) => SavedRoute::SkillPage { name: name.clone() },
+        Route::Issues => SavedRoute::Issues,
+        Route::Issue { repository_id, key } => SavedRoute::Issue {
+            repository_id: repository_id.to_string(),
+            key: key.clone(),
+        },
+        Route::Search => SavedRoute::Search,
+        Route::Usage => SavedRoute::Usage,
+        Route::Loops => SavedRoute::Loops,
+        Route::LoopDetail(key) => SavedRoute::LoopDetail { stack_id: key.id() },
+        Route::Settings(page) => SavedRoute::Settings {
+            page: page.id().to_owned(),
+        },
+        Route::Chats => SavedRoute::Threads,
+        Route::Chat => SavedRoute::Thread,
+        Route::Scheduled => SavedRoute::Scheduled,
+        Route::Schedule(id) => SavedRoute::Schedule {
+            schedule_id: id.to_string(),
+        },
+        Route::ProjectEditor | Route::ScheduleEditor => return None,
+    })
+}
+
+fn parse<T: FromStr>(text: &str) -> Option<T> {
+    text.parse().ok()
+}
+
+/// The route `saved` names; `None` when an id in it does not parse.
+fn load_route(saved: &SavedRoute) -> Option<Route> {
+    Some(match saved {
+        SavedRoute::Plans => Route::Plans,
+        SavedRoute::Plan { plan_id } => Route::Detail(parse(plan_id)?),
+        SavedRoute::Task { plan_id, task_id } => Route::Task {
+            plan_id: parse(plan_id)?,
+            task_id: parse(task_id)?,
+        },
+        SavedRoute::Run { plan_id, run_id } => Route::Run {
+            plan_id: parse(plan_id)?,
+            run_id: match run_id {
+                Some(id) => Some(parse(id)?),
+                None => None,
+            },
+        },
+        SavedRoute::Projects => Route::Projects,
+        SavedRoute::Project { project_id } => Route::Project(parse(project_id)?),
+        SavedRoute::Repositories => Route::Repositories,
+        SavedRoute::Repository { repository_id } => Route::Repository(parse(repository_id)?),
+        SavedRoute::Skill {
+            repository_id,
+            path,
+        } => Route::Skill {
+            repository_id: parse(repository_id)?,
+            path: path.clone(),
+        },
+        SavedRoute::Skills => Route::Skills,
+        SavedRoute::SkillPage { name } => Route::SkillPage(name.clone()),
+        SavedRoute::Issues => Route::Issues,
+        SavedRoute::Issue { repository_id, key } => Route::Issue {
+            repository_id: parse(repository_id)?,
+            key: key.clone(),
+        },
+        SavedRoute::Search => Route::Search,
+        SavedRoute::Usage => Route::Usage,
+        SavedRoute::Loops => Route::Loops,
+        SavedRoute::LoopDetail { stack_id } => Route::LoopDetail(StackKey::parse(stack_id)?),
+        SavedRoute::Settings { page } => Route::Settings(
+            SettingsPage::ALL
+                .into_iter()
+                .find(|p| p.id() == page)
+                .unwrap_or_default(),
+        ),
+        SavedRoute::Threads => Route::Chats,
+        SavedRoute::Thread => Route::Chat,
+        SavedRoute::Scheduled => Route::Scheduled,
+        SavedRoute::Schedule { schedule_id } => Route::Schedule(parse(schedule_id)?),
+    })
+}
+
+/// A stack as saved: the editors left out, so a tab on one is saved as the screen under it. A
+/// stack of nothing but an editor is saved as its section's list.
+fn save_stack(stack: &[Route]) -> Vec<SavedRoute> {
+    let saved: Vec<SavedRoute> = stack.iter().filter_map(save_route).collect();
+    if saved.is_empty()
+        && let Some(root) = stack.first().and_then(|r| save_route(&r.tab().root()))
+    {
+        return vec![root];
+    }
+    saved
+}
+
+/// A saved stack, up to the first route that no longer parses. One left empty is Plans.
+fn load_stack(saved: &[SavedRoute]) -> Vec<Route> {
+    let mut stack: Vec<Route> = saved.iter().map_while(load_route).collect();
+    if stack.is_empty() {
+        stack.push(Route::Plans);
+    }
+    stack
+}
+
+const fn on_threads(stack: &[Route]) -> bool {
+    matches!(stack.last(), Some(Route::Chats | Route::Chat))
+}
+
+fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
+    let on_settings = matches!(tab.stack.last(), Some(Route::Settings(_)));
+    SavedTab {
+        stack: save_stack(&tab.stack),
+        thread: thread
+            .filter(|_| on_threads(&tab.stack))
+            .map(|chat_id| SavedThread {
+                chat_id: chat_id.map(|id| id.to_string()),
+            }),
+        settings_return: if on_settings {
+            tab.settings_return.iter().filter_map(save_route).collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
+    let mut tab = WindowTab::on(id, load_stack(&saved.stack));
+    tab.restored = true;
+    if on_threads(&tab.stack) {
+        tab.thread = saved
+            .thread
+            .as_ref()
+            .map(|t| t.chat_id.as_deref().and_then(parse::<ChatId>));
+    }
+    if matches!(tab.stack.last(), Some(Route::Settings(_))) {
+        tab.settings_return = saved.settings_return.iter().map_while(load_route).collect();
+    }
+    tab
+}
+
+impl App {
+    /// The window's tabs as the file keeps them.
+    pub(super) fn saved_tabs(&self) -> SavedWindows {
+        let mut tabs: Vec<SavedTab> = self
+            .window_tabs
+            .others()
+            .map(|tab| save_tab(tab, tab.thread))
+            .collect();
+        let active = self.window_tabs.active_index();
+        tabs.insert(active, save_tab(&self.tab, self.thread_on_show()));
+        SavedWindows {
+            version: VERSION,
+            windows: vec![SavedWindow { tabs, active }],
+        }
+    }
+
+    /// The tabs changed since they were last handed out to be saved: keep the change for
+    /// [`App::take_tabs_to_save`].
+    pub(super) fn note_tabs_changed(&mut self) {
+        let saved = self.saved_tabs();
+        if saved != self.tabs_saved {
+            self.tabs_saved = saved.clone();
+            self.tabs_to_save = Some(saved);
+        }
+    }
+
+    /// The tabs to write, when they changed since this was last asked. The driver saves them
+    /// (debounced) in the cache folder.
+    pub fn take_tabs_to_save(&mut self) -> Option<SavedWindows> {
+        self.tabs_to_save.take()
+    }
+
+    /// Bring back the first window's tabs from the last launch, before anything is loaded: the
+    /// active tab's screen is built from the cache, and loads once the daemon answers.
+    pub(super) fn restore_tabs(&mut self, saved: SavedWindows) {
+        let Some(window) = saved.windows.into_iter().next() else {
+            return;
+        };
+        let mut tabs: Vec<WindowTab> = (1..)
+            .zip(&window.tabs)
+            .map(|(id, saved)| load_tab(id, saved))
+            .collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let next_id = u64::try_from(tabs.len()).map_or(u64::MAX, |n| n + 1);
+        let active = window.active.min(tabs.len() - 1);
+        self.tab = tabs.remove(active);
+        self.window_tabs = WindowTabs::restored(tabs, active, next_id);
+        if self.tab.stack == [Route::Plans] {
+            // Where a launch starts anyway.
+            return;
+        }
+        // Offline here: this only builds the screens, and the reload once connected loads them.
+        if let Some(thread) = self.tab.thread.filter(|_| on_threads(&self.tab.stack)) {
+            let _ = self.show_conversation(thread);
+        }
+        let _ = self.enter();
+    }
+
+    /// The active tab was restored and something on it turned out gone: drop that screen and
+    /// those above it (a stack left empty is the section's list), or show a new thread in place
+    /// of a deleted one. Returns whether the stack moved, and the effects of entering it.
+    pub(super) fn leave_missing_restored(&mut self) -> (bool, Vec<Effect>) {
+        if !self.tab.restored {
+            return (false, Vec::new());
+        }
+        if let Some(at) = self.tab.stack.iter().position(|r| self.is_gone(r)) {
+            let fallback = self.tab.stack[at].tab().root();
+            self.tab.stack.truncate(at);
+            if self.tab.stack.is_empty() {
+                self.tab.stack.push(fallback);
+            }
+            // The gone screen is no step to go back to.
+            self.tab.history.moved = true;
+            return (true, self.enter());
+        }
+        let thread_gone = on_threads(&self.tab.stack)
+            && self.conversation_plan.is_none()
+            && self
+                .conversation
+                .as_ref()
+                .is_some_and(|c| c.chat_id().is_some() && c.is_not_found());
+        if thread_gone {
+            self.tab.thread = Some(None);
+            return (false, self.show_conversation(None));
+        }
+        (false, Vec::new())
+    }
+
+    /// The daemon said what `route` shows does not exist.
+    fn is_gone(&self, route: &Route) -> bool {
+        let catalog_says = !self.catalog.is_stale();
+        match route {
+            Route::Detail(id)
+            | Route::Task { plan_id: id, .. }
+            | Route::Run { plan_id: id, .. } => self
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.plan_id() == *id && d.is_not_found()),
+            Route::Project(id) => catalog_says && self.catalog.project(*id).is_none(),
+            Route::Repository(id)
+            | Route::Skill {
+                repository_id: id, ..
+            }
+            | Route::Issue {
+                repository_id: id, ..
+            } => catalog_says && self.catalog.repository(*id).is_none(),
+            Route::Schedule(id) => self
+                .schedule
+                .as_ref()
+                .is_some_and(|s| s.schedule_id() == *id && s.is_not_found()),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{PlanId, TaskId};
+
+    use super::super::WindowTabInput as Input;
+    use crate::app::{App, AppConfig, Event, Intent, Route, Tab};
+    use crate::connection::ConnectionEvent;
+    use crate::detail;
+    use crate::window_tabs_file::{SavedRoute, SavedTab, SavedWindow, SavedWindows, VERSION};
+
+    fn launch(saved: Option<SavedWindows>) -> App {
+        let config = AppConfig {
+            window_tabs: saved,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app
+    }
+
+    fn intent(app: &mut App, intent: Intent) {
+        app.update(Event::Intent(intent));
+    }
+
+    fn tabs(app: &mut App, input: Input) {
+        intent(app, Intent::WindowTab { input });
+    }
+
+    /// Every tab's stack in order, and where the active one is.
+    fn stacks(app: &App) -> (Vec<Vec<Route>>, usize) {
+        let active = app.window_tabs.active_index();
+        let mut all: Vec<Vec<Route>> = app.window_tabs.others().map(|t| t.stack.clone()).collect();
+        all.insert(active, app.tab.stack.clone());
+        (all, active)
+    }
+
+    fn one_tab(stack: Vec<SavedRoute>) -> SavedWindows {
+        SavedWindows {
+            version: VERSION,
+            windows: vec![SavedWindow {
+                tabs: vec![SavedTab {
+                    stack,
+                    ..SavedTab::default()
+                }],
+                active: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn three_tabs_come_back_in_order_with_the_same_one_active_and_no_history() {
+        let mut app = launch(None);
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        intent(
+            &mut app,
+            Intent::OpenTask {
+                plan_id: plan_id.to_string(),
+                task_id: task_id.to_string(),
+            },
+        );
+        tabs(&mut app, Input::New);
+        intent(
+            &mut app,
+            Intent::OpenTab {
+                tab: Tab::Repositories,
+            },
+        );
+        tabs(&mut app, Input::New);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Search });
+        tabs(&mut app, Input::Select { id: "2".to_owned() });
+        let before = stacks(&app);
+        assert_eq!(before.0.len(), 3);
+        assert_eq!(before.1, 1);
+
+        let saved = app.take_tabs_to_save().expect("the tabs changed");
+        assert_eq!(app.take_tabs_to_save(), None, "taken once");
+        let json = serde_json::to_vec(&saved).expect("serialises");
+        let read: SavedWindows = serde_json::from_slice(&json).expect("reads back");
+
+        let mut again = launch(Some(read));
+        assert_eq!(stacks(&again), before);
+        assert_eq!(again.view().sidebar_tab, Tab::Repositories);
+        assert!(!again.view().can_go_history_back, "history is not kept");
+        assert_eq!(
+            again.take_tabs_to_save(),
+            None,
+            "launching changes nothing to write"
+        );
+        tabs(&mut again, Input::New);
+        let ids = again.window_tabs.ids(again.tab.id);
+        assert_eq!(ids.len(), 4);
+        assert!(
+            ids.iter().collect::<std::collections::HashSet<_>>().len() == 4,
+            "a new tab takes an id of its own: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn a_tab_on_a_deleted_plan_opens_on_plans() {
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let mut app = launch(Some(one_tab(vec![
+            SavedRoute::Plans,
+            SavedRoute::Plan {
+                plan_id: plan_id.to_string(),
+            },
+            SavedRoute::Task {
+                plan_id: plan_id.to_string(),
+                task_id: task_id.to_string(),
+            },
+        ])));
+        assert_eq!(
+            app.tab.stack,
+            [
+                Route::Plans,
+                Route::Detail(plan_id),
+                Route::Task { plan_id, task_id }
+            ]
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id,
+            plan: None,
+            tasks: Vec::new(),
+            runs: Vec::new(),
+        }));
+        assert_eq!(app.tab.stack, [Route::Plans]);
+        assert!(
+            !app.view().can_go_history_back,
+            "the gone plan is no step back"
+        );
+    }
+
+    #[test]
+    fn a_tab_moved_on_from_where_it_was_restored_keeps_its_not_found_page() {
+        let plan_id = PlanId::new_v7();
+        let other = PlanId::new_v7();
+        let mut app = launch(Some(one_tab(vec![SavedRoute::Plans])));
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: other.to_string(),
+            },
+        );
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id,
+            plan: None,
+            tasks: Vec::new(),
+            runs: Vec::new(),
+        }));
+        assert_eq!(app.tab.stack.last(), Some(&Route::Detail(plan_id)));
+    }
+
+    #[test]
+    fn an_editor_is_saved_as_the_screen_under_it_and_a_bad_id_cuts_the_stack() {
+        let stack = [Route::Projects, Route::ProjectEditor];
+        assert_eq!(super::save_stack(&stack), [SavedRoute::Projects]);
+        assert_eq!(
+            super::save_stack(&[Route::ScheduleEditor]),
+            [SavedRoute::Scheduled]
+        );
+        let loaded = super::load_stack(&[
+            SavedRoute::Projects,
+            SavedRoute::Project {
+                project_id: "not an id".to_owned(),
+            },
+        ]);
+        assert_eq!(loaded, [Route::Projects]);
+        assert_eq!(
+            super::load_stack(&[SavedRoute::Plan {
+                plan_id: "x".to_owned()
+            }]),
+            [Route::Plans]
+        );
+    }
+
+    #[test]
+    fn no_saved_tabs_is_one_tab_on_plans() {
+        let mut app = launch(None);
+        assert_eq!(stacks(&app), (vec![vec![Route::Plans]], 0));
+        assert_eq!(app.take_tabs_to_save(), None, "nothing changed yet");
+        let empty = SavedWindows {
+            version: VERSION,
+            windows: Vec::new(),
+        };
+        let app = launch(Some(empty));
+        assert_eq!(stacks(&app), (vec![vec![Route::Plans]], 0));
+    }
+}

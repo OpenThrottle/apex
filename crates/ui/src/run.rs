@@ -9,6 +9,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Dot, Modal, Pill, Wide, send};
+use crate::open_in_tab::tab_attr;
 use crate::shell::ScreenBanner;
 use crate::task_rail::TaskRail;
 
@@ -321,6 +322,7 @@ fn RacePanel(races: RacesView, plan_id: String) -> Element {
                                 if let Some(task_id) = task_id {
                                     button {
                                         class: "run-block-title",
+                                        "data-tab": tab_attr(&Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
                                         onclick: move |_| send(Intent::OpenTask {
                                             plan_id: plan_id.clone(),
                                             task_id: task_id.clone(),
@@ -375,6 +377,7 @@ fn Block(plan_id: String, block: OutputBlockView) -> Element {
                         rsx! {
                             button {
                                 class: "run-block-title",
+                                "data-tab": tab_attr(&Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
                                 onclick: move |_| send(Intent::OpenTask {
                                     plan_id: plan_id.clone(),
                                     task_id: task_id.clone(),

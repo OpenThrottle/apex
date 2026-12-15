@@ -22,7 +22,7 @@ impl App {
     ) -> Vec<Effect> {
         let Some(screen) = self.project.as_mut().filter(|p| {
             p.project_id() == project_id
-                && in_stack(&self.stack, |r| *r == Route::Project(project_id))
+                && in_stack(&self.tab.stack, |r| *r == Route::Project(project_id))
         }) else {
             return Vec::new();
         };
@@ -35,7 +35,7 @@ impl App {
         let Some(screen) = self
             .detail
             .as_mut()
-            .filter(|d| in_stack(&self.stack, |r| r.detail_plan() == Some(d.plan_id())))
+            .filter(|d| in_stack(&self.tab.stack, |r| r.detail_plan() == Some(d.plan_id())))
         else {
             return Vec::new();
         };

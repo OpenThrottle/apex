@@ -40,6 +40,11 @@
   --ot-layout-toast-accent: calc(3px * var(--ot-text-scale));
   --ot-layout-toast-bar: calc(2px * var(--ot-text-scale));
   --ot-layout-toast-width: calc(340px * var(--ot-text-scale));
+  --ot-layout-window-tab: calc(30px * var(--ot-text-scale));
+  --ot-layout-window-tab-max: calc(190px * var(--ot-text-scale));
+  --ot-layout-window-tab-min: calc(96px * var(--ot-text-scale));
+  --ot-layout-window-tab-more: calc(44px * var(--ot-text-scale));
+  --ot-layout-window-tab-strip: calc(36px * var(--ot-text-scale));
   --ot-font-size-body: calc(13px * var(--ot-text-scale));
   --ot-font-size-caption: calc(11px * var(--ot-text-scale));
   --ot-font-size-headline: calc(15px * var(--ot-text-scale));

@@ -187,6 +187,7 @@ pub mod thread_repositories;
 pub mod toasts;
 pub mod tooltip;
 pub mod usage;
+pub mod window_tabs_file;
 pub mod window_title;
 pub mod worktree_settings;
 
@@ -205,7 +206,10 @@ pub use agent_clients_settings::{
     AgentSetupView, AgentTestView, IssuedTokenView,
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
-pub use app::{App, AppConfig, AppView, Event, Intent, PageScrollView, ScreenView, Tab, TabEntry};
+pub use app::{
+    App, AppConfig, AppView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView,
+    PageScrollView, ScreenView, Tab, TabEntry, TabTarget, WindowTabInput,
+};
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
@@ -235,8 +239,8 @@ pub use chat_list::{
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};
 pub use commander::{
-    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderScreen, CommanderView,
-    HighlightRange,
+    CommanderGroupView, CommanderHintView, CommanderOpenTabView, CommanderRowKind,
+    CommanderRowView, CommanderScreen, CommanderView, HighlightRange,
 };
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};

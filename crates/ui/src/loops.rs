@@ -30,6 +30,7 @@ use crate::common::{
 };
 use crate::composer::Picker;
 use crate::issues::FilterBox;
+use crate::open_in_tab::tab_attr;
 use crate::page::{ICON_CHEVRON, ListKeys, PageKey, PageKeys};
 use crate::settings_rows::Chevron;
 
@@ -423,6 +424,7 @@ fn StackRow(row: StackRowView) -> Element {
             class,
             tabindex: "0",
             "data-id": "{row.stack_id}",
+            "data-tab": tab_attr(&Intent::Loops { input: LoopsInput::SelectStack { stack_id: row.stack_id.clone() } }),
             aria_current: if row.selected { "true" } else { "false" },
             aria_keyshortcuts: "Enter",
             aria_label: "{row.name}, {row.status}",
@@ -942,6 +944,7 @@ fn StackCard(node: StackNodeView, stack_id: String, chain_id: Option<String>) ->
                         r#type: "button",
                         class: "stack-card-title",
                         "data-tip": "Open {title}",
+                        "data-tab": tab_attr(&Intent::OpenPlan { plan_id: plan_id.clone() }),
                         onclick: {
                             let plan_id = plan_id.clone();
                             move |_| send(Intent::OpenPlan { plan_id: plan_id.clone() })
@@ -1108,6 +1111,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
                 r#type: "button",
                 class: "btn toolbar-btn",
                 aria_label: "Open {title}",
+                "data-tab": tab_attr(&Intent::Loops { input: LoopsInput::SelectStack { stack_id: open.clone() } }),
                 onclick: move |_| loops(LoopsInput::SelectStack { stack_id: open.clone() }),
                 "Open"
             }
@@ -1121,6 +1125,7 @@ fn card_action(node: &StackNodeView, stack_id: &str, chain_id: Option<&str>) -> 
                 r#type: "button",
                 class: "link",
                 aria_label: "View the run of {title}",
+                "data-tab": tab_attr(&Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                 onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
                 "View run"
             }
@@ -1314,6 +1319,7 @@ pub(crate) fn LoopRow(
                     } else {
                         button {
                             class: "loop-row-title",
+                            "data-tab": tab_attr(&Intent::OpenPlan { plan_id: row.plan_id.clone() }),
                             onclick: {
                                 let plan_id = row.plan_id.clone();
                                 move |_| send(Intent::OpenPlan { plan_id: plan_id.clone() })
@@ -1349,6 +1355,7 @@ pub(crate) fn LoopRow(
                 if let Some(run_id) = row.run_id.clone() {
                     button {
                         class: "btn toolbar-btn",
+                        "data-tab": tab_attr(&Intent::OpenRun { plan_id: row.plan_id.clone(), run_id: Some(run_id.clone()) }),
                         onclick: {
                             let plan_id = row.plan_id.clone();
                             move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) })

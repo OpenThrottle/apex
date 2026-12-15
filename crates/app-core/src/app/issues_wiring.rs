@@ -35,7 +35,7 @@ impl App {
             Some(Err(_)) => return Vec::new(),
             None => None,
         };
-        self.stack = vec![Route::Issues];
+        self.tab.stack = vec![Route::Issues];
         let mut effects = self.load_catalog();
         effects.extend(match id {
             Some(id) => self.issues.open_repository(id),
@@ -53,9 +53,9 @@ impl App {
             },
             IssuesInput::StartThreadForFocused => self.start_thread_for_focused(),
             // Esc: the issue's screen closes and the list shows again, on the row it came from.
-            IssuesInput::CloseDetail => match self.stack.last() {
-                Some(Route::Issue { .. }) if self.stack.len() > 1 => {
-                    self.stack.pop();
+            IssuesInput::CloseDetail => match self.tab.stack.last() {
+                Some(Route::Issue { .. }) if self.tab.stack.len() > 1 => {
+                    self.tab.stack.pop();
                     self.enter()
                 }
                 _ => Vec::new(),
@@ -83,19 +83,19 @@ impl App {
                         key: key.clone(),
                     }));
                 let route = Route::Issue { repository_id, key };
-                match self.stack.last() {
+                match self.tab.stack.last() {
                     Some(top) if *top == route => return Vec::new(),
                     // From another issue it replaces that one, so Back returns to the list.
                     Some(Route::Issue { .. }) => {
-                        if let Some(top) = self.stack.last_mut() {
+                        if let Some(top) = self.tab.stack.last_mut() {
                             *top = route;
                         }
                     }
                     _ => {
-                        if !matches!(self.stack.last(), Some(Route::Issues)) {
-                            self.stack = vec![Route::Issues];
+                        if !matches!(self.tab.stack.last(), Some(Route::Issues)) {
+                            self.tab.stack = vec![Route::Issues];
                         }
-                        self.stack.push(route);
+                        self.tab.stack.push(route);
                     }
                 }
                 self.enter()
@@ -112,7 +112,7 @@ impl App {
                 let Some(repository_id) = self.issues.repository_id() else {
                     return Vec::new();
                 };
-                self.stack.push(Route::Repository(repository_id));
+                self.tab.stack.push(Route::Repository(repository_id));
                 self.enter()
             }
             IssuesInput::LinkToChat { chat_id } => self.link_issue_to_chat(&chat_id),
@@ -309,7 +309,7 @@ impl App {
         let Ok(repository_id) = repository_id.parse::<RepositoryId>() else {
             return Vec::new();
         };
-        self.stack = vec![Route::Issues, Route::Issue { repository_id, key }];
+        self.tab.stack = vec![Route::Issues, Route::Issue { repository_id, key }];
         self.enter()
     }
 }

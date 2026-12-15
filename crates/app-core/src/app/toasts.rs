@@ -202,7 +202,7 @@ impl App {
 
     /// Whether the screen a Retry belongs to is the one on top.
     fn retry_target_open(&self, target: &RetryTarget) -> bool {
-        let top = self.stack.last();
+        let top = self.tab.stack.last();
         match *target {
             RetryTarget::Plan(id) => matches!(top, Some(Route::Detail(on)) if *on == id),
             RetryTarget::Run(id) => {

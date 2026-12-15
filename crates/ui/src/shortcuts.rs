@@ -23,6 +23,12 @@
 //! macOS, where Ctrl+F belongs to the shell) opens the terminal's find bar while the panel has the
 //! focus, ahead of the chat filter's Cmd+F.
 //!
+//! The window's tabs (plan 01a2785b): Cmd+T opens a copy of the active tab, Cmd+W closes it
+//! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
+//! one closed, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab step
+//! to the next and previous. Off macOS Ctrl stands for Cmd, and a focused terminal keeps those
+//! Ctrl keys for its shell, as it keeps Ctrl+K.
+//!
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, an option is its
 //! number), and stays out of text fields and the terminal.
@@ -35,7 +41,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
-use ot_app_core::Intent;
+use ot_app_core::{Intent, WindowTabInput};
 
 use crate::commander::send_outside;
 
@@ -126,10 +132,34 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  // The window's tabs (plan 01a2785b). Off macOS a focused terminal keeps its Ctrl keys for the
+  // shell (Ctrl+T, Ctrl+1…); on macOS Cmd is never the shell's.
+  const shellKeys = !mac && within('.term-host');
+  if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === 'Tab' && !shellKeys) {
+    claim(event, event.shiftKey ? 'tab-previous' : 'tab-next');
+    return;
+  }
   if (cmd && !ctrl && !event.altKey) {
     const code = event.code || '';
     if (!event.shiftKey && code === 'KeyW' && within('.term-host')) {
       if (!event.repeat) claim(event, 'close-terminal');
+      return;
+    }
+    // Cmd+W anywhere else closes the tab, a text field and the rest of the terminal panel
+    // included, and types nothing; not while a busy shell's close asks (that dialog has it).
+    if (!event.shiftKey && code === 'KeyW') {
+      if (document.querySelector('.term-close-terminate')) event.preventDefault();
+      else if (!event.repeat) claim(event, 'tab-close');
+      else event.preventDefault();
+      return;
+    }
+    if (code === 'KeyT' && !shellKeys) {
+      if (!event.repeat) claim(event, event.shiftKey ? 'tab-reopen' : 'tab-new');
+      else event.preventDefault();
+      return;
+    }
+    if (!event.shiftKey && /^Digit[1-9]$/.test(code) && !shellKeys) {
+      claim(event, 'tab-select:' + code.slice(5));
       return;
     }
     if (event.shiftKey && (code === 'BracketLeft' || code === 'BracketRight') && within('#term-panel')) {
@@ -249,6 +279,69 @@ pub fn close_focused_terminal() {
     send_once("close-terminal", Intent::CloseFocusedTerminal);
 }
 
+fn window_tab(shortcut: &'static str, input: WindowTabInput) {
+    send_once(shortcut, Intent::WindowTab { input });
+}
+
+/// Opens a tab on the route the active one is on (Cmd+T), right after it. Safe to call twice for
+/// one press, like [`toggle_sidebar`].
+pub fn new_window_tab() {
+    window_tab("tab-new", WindowTabInput::New);
+}
+
+/// Closes the active tab (Cmd+W); app-core keeps the last one. Safe to call twice for one press,
+/// like [`toggle_sidebar`].
+pub fn close_window_tab() {
+    window_tab("tab-close", WindowTabInput::Close { id: None });
+}
+
+/// Brings back the tab closed last (Shift+Cmd+T). Safe to call twice for one press.
+pub fn reopen_window_tab() {
+    window_tab("tab-reopen", WindowTabInput::Reopen);
+}
+
+/// Selects the next tab, wrapping round (Ctrl+Tab). A held Ctrl+Tab steps once per press: the
+/// debounce only drops the menu's copy of the same press.
+pub fn next_window_tab() {
+    window_tab("tab-next", WindowTabInput::Next);
+}
+
+/// Selects the previous tab, wrapping round (Ctrl+Shift+Tab). Safe to call twice for one press.
+pub fn previous_window_tab() {
+    window_tab("tab-previous", WindowTabInput::Previous);
+}
+
+/// Selects the tab at `position`, 1 to 9 (Cmd+1…Cmd+9; 9 is the last).
+fn select_window_tab_at(position: u32) {
+    const KEYS: [&str; 9] = [
+        "tab-select-1",
+        "tab-select-2",
+        "tab-select-3",
+        "tab-select-4",
+        "tab-select-5",
+        "tab-select-6",
+        "tab-select-7",
+        "tab-select-8",
+        "tab-select-9",
+    ];
+    let Some(key) = position
+        .checked_sub(1)
+        .and_then(|at| KEYS.get(usize::try_from(at).ok()?))
+    else {
+        return;
+    };
+    window_tab(key, WindowTabInput::SelectAt { position });
+}
+
+/// A Cmd chord as the page's tooltips show it: `⌘T` on macOS, `Ctrl+T` elsewhere.
+pub(crate) fn tab_key_hint(key: &str) -> String {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        format!("\u{2318}{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
 /// Whether a terminal widget has the keyboard, so Cmd+W closes its tab rather than the window.
 pub async fn terminal_has_focus() -> bool {
     let mut ask = document::eval(
@@ -302,6 +395,11 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "toggle-activity" => toggle_activity_groups(),
                 "needs-you-next" => next_needs_you(),
                 "close-terminal" => close_focused_terminal(),
+                "tab-close" => close_window_tab(),
+                "tab-new" => new_window_tab(),
+                "tab-reopen" => reopen_window_tab(),
+                "tab-next" => next_window_tab(),
+                "tab-previous" => previous_window_tab(),
                 "terminal-find" => send_outside(Intent::OpenTerminalSearch),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,
@@ -310,7 +408,12 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                     direction: ot_app_core::StepDirection::Next,
                 }),
                 _ => {
-                    if let Some(chord) = key.strip_prefix("chord:") {
+                    if let Some(position) = key
+                        .strip_prefix("tab-select:")
+                        .and_then(|digit| digit.parse::<u32>().ok())
+                    {
+                        select_window_tab_at(position);
+                    } else if let Some(chord) = key.strip_prefix("chord:") {
                         send_outside(Intent::RunActionShortcut {
                             chord: chord.to_owned(),
                         });

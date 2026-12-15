@@ -11,13 +11,22 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 use ot_app_core::driver::Controller;
-use ot_app_core::script::{Edge, Next, PageStep, Script};
+use ot_app_core::script::{Edge, Gesture, Next, PageStep, Script};
 use tokio::sync::{Notify, oneshot};
 
 use crate::runtime;
 
 /// The exit status of a failed script.
 const FAILED: i32 = 3;
+
+/// What resizes the window for a `window:<w>x<h>` step, in points: the launcher's.
+static WINDOW_SIZER: std::sync::OnceLock<fn(f64, f64)> = std::sync::OnceLock::new();
+
+/// Register how the launcher resizes its window, for the script's `window` step; the first call
+/// wins.
+pub fn set_window_sizer(resize: fn(f64, f64)) {
+    let _ = WINDOW_SIZER.set(resize);
+}
 
 /// Start running `script` on the UI's executor. `changed` is notified each time `view` changes.
 pub(crate) fn start(
@@ -70,6 +79,15 @@ pub(crate) fn start(
                 }
                 Next::Page(PageStep::Upload(path)) => {
                     script.page_done(upload_design(&path, &controller));
+                }
+                Next::Page(PageStep::WindowSize { width, height }) => {
+                    script.page_done(match WINDOW_SIZER.get() {
+                        Some(resize) => {
+                            resize(f64::from(width), f64::from(height));
+                            Ok(())
+                        }
+                        None => Err("this launcher cannot resize its window".to_owned()),
+                    });
                 }
                 Next::Page(step) => script.page_done(run_page(&step).await),
                 Next::Sleep(_) => {}
@@ -210,8 +228,56 @@ fn page_code(step: &PageStep) -> String {
                  else {{ el.click(); dioxus.send(''); }}"
             )
         }
+        PageStep::Gesture {
+            selector,
+            nth,
+            gesture,
+        } => {
+            let act = match gesture {
+                Gesture::Click => "el.click();",
+                Gesture::NewTabClick => {
+                    "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, metaKey: mac, ctrlKey: !mac }));"
+                }
+                Gesture::MiddleClick => {
+                    "el.dispatchEvent(new MouseEvent('mousedown', { ...at, button: 1, buttons: 4 }));
+                     el.dispatchEvent(new PointerEvent('auxclick', { ...at, button: 1 }));"
+                }
+                Gesture::RightClick => {
+                    "el.dispatchEvent(new MouseEvent('contextmenu', { ...at, button: 2 }));"
+                }
+                Gesture::MenuKey => {
+                    "const focusable = el.matches('button, [tabindex]') ? el : el.querySelector('button, [tabindex]');
+                     (focusable || el).focus();
+                     document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'F10', code: 'F10', shiftKey: true }));"
+                }
+                Gesture::Escape => {
+                    "(document.activeElement || el).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', code: 'Escape' }));"
+                }
+                Gesture::Enter { new_tab: false } => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));"
+                }
+                Gesture::Enter { new_tab: true } => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
+                }
+            };
+            let selector = quote(selector);
+            format!(
+                "const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+                 const el = document.querySelectorAll({selector})[{index}];
+                 if (!el) dioxus.send('no element {nth} of ' + {selector} + ' on the page');
+                 else {{
+                   const r = el.getBoundingClientRect();
+                   const at = {{ bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }};
+                   {act}
+                   dioxus.send('');
+                 }}",
+                index = nth.saturating_sub(1),
+            )
+        }
         // Done in Rust by `upload_design`, never sent to the page.
         PageStep::Upload(_) => "dioxus.send('an upload is not a page step');".to_owned(),
+        // Done in Rust by the launcher's sizer, never sent to the page.
+        PageStep::WindowSize { .. } => "dioxus.send('a window size is not a page step');".to_owned(),
         // What the panel's drag handle sets.
         PageStep::PanelHeight(px) => format!(
             "if (!document.getElementById('term-panel')) dioxus.send('no terminal panel on the page');

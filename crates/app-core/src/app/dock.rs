@@ -26,7 +26,7 @@ pub(super) struct DockReload {
 impl App {
     /// What the screen on top is about: the plan on a plan screen, and the task on a task screen.
     fn dock_subject_on_screen(&self) -> Option<ChatSubject> {
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(&Route::Detail(plan_id)) => Some(ChatSubject {
                 plan_id,
                 task_id: None,
@@ -92,7 +92,7 @@ impl App {
             return Vec::new();
         };
         let plan_id = dock.plan_id();
-        if self.stack.last().and_then(Route::detail_plan) != Some(plan_id) {
+        if self.tab.stack.last().and_then(Route::detail_plan) != Some(plan_id) {
             return Vec::new();
         }
         let chat_id = match dock.chat() {
@@ -218,7 +218,7 @@ impl App {
         let Some(plan_id) = self.dock.as_ref().map(Dock::plan_id) else {
             return Vec::new();
         };
-        let on_screen = in_stack(&self.stack, |r| r.detail_plan() == Some(plan_id));
+        let on_screen = in_stack(&self.tab.stack, |r| r.detail_plan() == Some(plan_id));
         match self.detail.as_mut().filter(|d| d.plan_id() == plan_id) {
             Some(detail) if on_screen => detail.update(detail::Event::Refresh),
             _ => Vec::new(),

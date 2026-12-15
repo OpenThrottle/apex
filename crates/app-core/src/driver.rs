@@ -45,6 +45,7 @@ use crate::scheduled;
 use crate::search;
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 use crate::toasts::Platform;
+use crate::window_tabs_file;
 
 /// The longest a new state waits before the UI sees it.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -58,6 +59,9 @@ pub const STREAM_FRAME: Duration = Duration::from_millis(100);
 /// How long typing pauses before a view whose only change is the typed text is pushed (plan
 /// f7745a8b). The field shows the text already; the push only brings the UI's copy up to date.
 pub const ECHO_QUIET: Duration = Duration::from_millis(400);
+/// How long the tabs stay unchanged before they are written: opening, closing and switching
+/// come in bursts (⌃Tab held down), and only where they end up matters at the next launch.
+pub const TABS_SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Receives each new view. Called from the driver's task, never concurrently.
 pub trait ViewSink: Send + Sync + 'static {
@@ -1183,6 +1187,7 @@ async fn run<K: Connector>(
         config.issues_prefs = issues_prefs::load(dir);
         config.notify_prefs = notifications::load(dir);
         config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
+        config.window_tabs = window_tabs_file::load(dir);
     }
     let mut app = App::new(config, cached, now_ms());
     // The avatar images the cache directory already holds: badges show them at once, stale.
@@ -1239,6 +1244,11 @@ async fn run<K: Connector>(
     let mut last_pushed: Option<AppView> = None;
     // When to push a view whose only change is echoed typing (see `adopt_echo`).
     let mut echo_due: Option<tokio::time::Instant> = None;
+    // The newest tabs not yet written, when to write them, and the lock that keeps writes in
+    // order (see `save_tabs`).
+    let tabs_pending: Arc<Mutex<Option<window_tabs_file::SavedWindows>>> = Arc::default();
+    let tabs_write: Arc<Mutex<()>> = Arc::default();
+    let mut tabs_due: Option<tokio::time::Instant> = None;
     loop {
         let ready_at = ready.deadline();
         tokio::select! {
@@ -1262,6 +1272,12 @@ async fn run<K: Connector>(
                     } else {
                         shared.perform(effect);
                     }
+                }
+                if let Some(tabs) = app.take_tabs_to_save()
+                    && cache_dir.is_some()
+                {
+                    *lock(&tabs_pending) = Some(tabs);
+                    tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
                 }
                 if let Some((_, hop)) = timed {
                     tracing::debug!(target: "ot_timing", hop, "driver event applied");
@@ -1325,6 +1341,13 @@ async fn run<K: Connector>(
                 last_pushed = Some(view);
                 rendered = tokio::time::Instant::now();
             }
+            () = tokio::time::sleep_until(tabs_due.unwrap_or(rendered)), if tabs_due.is_some() => {
+                tabs_due = None;
+                if let Some(dir) = cache_dir.clone() {
+                    let (pending, write) = (Arc::clone(&tabs_pending), Arc::clone(&tabs_write));
+                    tokio::task::spawn_blocking(move || save_tabs(&dir, &pending, &write));
+                }
+            }
             _ = persist.tick(), if persist_pending => {
                 persist_pending = false;
                 if let Some(dir) = cache_dir.clone() {
@@ -1338,8 +1361,26 @@ async fn run<K: Connector>(
         }
     }
     shared.stop_subscription();
+    if let Some(dir) = cache_dir.as_deref() {
+        // Quitting inside the wait still keeps the tabs as they were left.
+        save_tabs(dir, &tabs_pending, &tabs_write);
+    }
     if persist_pending && let Some(dir) = cache_dir {
         let _ = cache::save(&dir, &app.snapshot(now_ms()));
+    }
+}
+
+/// Write the newest tabs waiting in `pending`, if any. Each write takes the newest under `write`,
+/// so an older one never lands last.
+fn save_tabs(
+    dir: &std::path::Path,
+    pending: &Mutex<Option<window_tabs_file::SavedWindows>>,
+    write: &Mutex<()>,
+) {
+    let _writing = lock(write);
+    if let Some(tabs) = lock(pending).take() {
+        // Tabs that cannot be written only cost the next launch its tabs.
+        let _ = window_tabs_file::save(dir, &tabs);
     }
 }
 

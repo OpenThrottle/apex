@@ -670,6 +670,11 @@ fn main() {
             });
         }
     }
+    // A script's `window:<w>x<h>` step (verify-app: a window widened past the narrow breakpoint).
+    #[cfg(feature = "desktop")]
+    ot_ui::set_window_sizer(|width, height| {
+        dioxus::desktop::window().set_inner_size(dioxus::desktop::LogicalSize::new(width, height));
+    });
     let pair = needs_pairing();
     let launch = Launch {
         // Replaced by the paired daemon once the pairing screen is done.
@@ -772,10 +777,12 @@ fn Root() -> Element {
                 ot_ui::toggle_terminal();
             } else if menu::is_new_terminal(event) {
                 ot_ui::new_terminal();
-            } else if menu::is_close(event) {
+            } else if let Some(action) = menu::tab_action(event) {
+                action();
+            } else if menu::is_close_tab(event) {
                 // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
-                // window (hidden on macOS: the app stays in the menu bar). Nothing while a busy
-                // shell's close asks.
+                // window's active tab (app-core keeps the last one). Nothing while a busy shell's
+                // close asks.
                 spawn(async move {
                     if ot_ui::terminal_close_confirm_open().await {
                         return;
@@ -783,9 +790,12 @@ fn Root() -> Element {
                     if ot_ui::terminal_has_focus().await {
                         ot_ui::close_focused_terminal();
                     } else {
-                        dioxus::desktop::window().close();
+                        ot_ui::close_window_tab();
                     }
                 });
+            } else if menu::is_close(event) {
+                // Shift+Cmd+W: the window (hidden on macOS: the app stays in the menu bar).
+                dioxus::desktop::window().close();
             }
         });
         dioxus::desktop::use_wry_event_handler(|event, _| {

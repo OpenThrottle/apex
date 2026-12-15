@@ -22,6 +22,7 @@ use crate::common::{Banner, Disclosure, Dot, Icon, KeyHints, Modal, Wide, copy, 
 use crate::inspector::DetailLayout;
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::markdown::Markdown;
+use crate::open_in_tab::tab_attr;
 use crate::picker::{PickerShell, ViewRow};
 use crate::popover_list::UnderlineTabs;
 use crate::properties::Properties;
@@ -695,6 +696,7 @@ fn IssueRow(row: IssueRowView) -> Element {
             class: "{class}",
             aria_current: if row.selected { "true" } else { "false" },
             "data-tip": "{row.state_label}",
+            "data-tab": tab_attr(&Intent::Issues { input: IssuesInput::OpenIssue { key: key.clone() } }),
             onclick: move |_| {
                 input(IssuesInput::FocusRow { key: key.clone() });
                 input(IssuesInput::OpenIssue { key: key.clone() });
@@ -757,6 +759,11 @@ fn KeyStrip(view: IssuesView) -> Element {
 /// properties are sheets, opened from the bar over the issue.
 #[component]
 fn DetailScreen(detail: IssueDetailView, picker: Option<IssueChoicePickerView>) -> Element {
+    let issue_tab = use_callback(|key: String| {
+        tab_attr(&Intent::Issues {
+            input: IssuesInput::OpenIssue { key },
+        })
+    });
     let wide: Wide = use_context();
     let wide = wide.0();
     // The rail is a column only with room left for the issue beside it and the properties.
@@ -786,6 +793,7 @@ fn DetailScreen(detail: IssueDetailView, picker: Option<IssueChoicePickerView>) 
                     inline: roomy,
                     onclose: move |()| rail_open.set(false),
                     onselect: move |key: String| input(IssuesInput::OpenIssue { key }),
+                    tab_of: issue_tab,
                     head: rsx! {
                         div { class: "task-rail-head",
                             div { class: "task-rail-head-row",

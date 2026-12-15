@@ -415,6 +415,11 @@ impl ScheduleDetailScreen {
         self.schedule_id
     }
 
+    /// The daemon says the schedule does not exist (or was deleted).
+    pub(crate) const fn is_not_found(&self) -> bool {
+        self.not_found
+    }
+
     pub(crate) fn item(&self) -> Option<&ScheduleListItem> {
         self.item.as_ref()
     }

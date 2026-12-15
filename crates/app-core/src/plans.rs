@@ -516,6 +516,11 @@ impl PlansScreen {
             .map(|r| (done(r), r.tasks.len()))
     }
 
+    /// A loaded plan row.
+    pub(crate) fn row(&self, plan_id: PlanId) -> Option<&PlanSnapshot> {
+        self.rows.iter().find(|r| r.plan.id == plan_id)
+    }
+
     /// The title of a loaded plan row.
     pub(crate) fn plan_title(&self, plan_id: PlanId) -> Option<&str> {
         self.rows

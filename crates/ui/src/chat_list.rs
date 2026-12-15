@@ -24,6 +24,7 @@ use ot_app_core::{CopyActionView, RowAction, RowActionView};
 use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Modal, Wide, control_tip, send, tone};
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::needs_you::NeedsYouPanel;
+use crate::open_in_tab::{ContextMenu, OpenItemsFor, tab_attr};
 use crate::popover_list::UnderlineTabs;
 use crate::tooltip::Tooltip;
 use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView, Tip};
@@ -1108,6 +1109,12 @@ fn ChatRow(
 ) -> Element {
     let id = row.id.clone();
     let menu_open = menu.read().as_deref() == Some(row.id.as_str());
+    // Where a right-click opened the menu; `None` when the ⋯ button did, which anchors it to the row.
+    let mut menu_at = use_signal(|| None::<(f64, f64)>);
+    let pointer_menu = if menu_open { menu_at() } else { None };
+    let open_intent = Intent::OpenChat {
+        chat_id: Some(id.clone()),
+    };
     let mut class = String::from("chat-row pickable");
     if row.selected {
         class.push_str(" selected");
@@ -1118,8 +1125,8 @@ fn ChatRow(
     if menu_open {
         class.push_str(" menu-open");
     }
-    use_effect(use_reactive!(|menu_open| {
-        if menu_open {
+    use_effect(use_reactive!(|menu_open, pointer_menu| {
+        if menu_open && pointer_menu.is_none() {
             document::eval(FIT_MENU);
         }
     }));
@@ -1127,6 +1134,8 @@ fn ChatRow(
         li {
             class: "{class}",
             draggable: draggable && !renaming,
+            "data-tab": if renaming { String::new() } else { tab_attr(&open_intent) },
+            "data-tab-menu": "own",
             ondragstart: {
                 let id = id.clone();
                 move |_| drag.set(Some(Drag::Chat(id.clone())))
@@ -1151,8 +1160,10 @@ fn ChatRow(
             },
             oncontextmenu: {
                 let id = id.clone();
-                move |event| {
+                move |event: MouseEvent| {
                     event.prevent_default();
+                    let at = event.client_coordinates();
+                    menu_at.set(Some((at.x, at.y)));
                     menu.set(Some(id.clone()));
                 }
             },
@@ -1198,6 +1209,7 @@ fn ChatRow(
                             let id = id.clone();
                             move |event: MouseEvent| {
                                 event.stop_propagation();
+                                menu_at.set(None);
                                 menu.set(Some(id.clone()));
                             }
                         },
@@ -1205,7 +1217,23 @@ fn ChatRow(
                     }
                 }
             }
-            if menu_open {
+            if let Some((x, y)) = pointer_menu {
+                ContextMenu {
+                    x,
+                    y,
+                    on_close: move |()| menu.set(None),
+                    OpenItemsFor { intent: open_intent.clone(), on_done: move |()| menu.set(None) }
+                    for action in row.actions.iter().cloned() {
+                        MenuItem { key: "{action.label}", chat_id: id.clone(), action, menu }
+                    }
+                    if !row.copy_actions.is_empty() {
+                        hr {}
+                        for copy in row.copy_actions.iter().cloned() {
+                            CopyItem { key: "{copy.label}", copy, menu }
+                        }
+                    }
+                }
+            } else if menu_open {
                 div {
                     class: "menu-backdrop",
                     onclick: move |event: MouseEvent| {

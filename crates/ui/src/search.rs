@@ -5,6 +5,7 @@ use ot_app_core::{Intent, SearchView, Tone};
 
 use crate::common::{Banner, Empty, send};
 use crate::model_download::ModelDownloadNotice;
+use crate::open_in_tab::tab_attr;
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -55,12 +56,22 @@ pub fn SearchScreen(view: SearchView) -> Element {
                                 let chat_id = hit.chat_id.clone();
                                 let project_id = hit.project_id.clone();
                                 let open = hit.can_open;
+                                let tab = if let Some(plan_id) = plan_id.clone() {
+                                    tab_attr(&Intent::OpenPlan { plan_id })
+                                } else if let Some(chat_id) = chat_id.clone() {
+                                    tab_attr(&Intent::OpenChat { chat_id: Some(chat_id) })
+                                } else if let Some(project_id) = project_id.clone() {
+                                    tab_attr(&Intent::OpenProject { project_id })
+                                } else {
+                                    String::new()
+                                };
                                 let class = if open { "row" } else { "row static" };
                                 rsx! {
                                     li { key: "{hit.id}",
                                         button {
                                             class: "{class}",
                                             disabled: !open,
+                                            "data-tab": "{tab}",
                                             onclick: move |_| {
                                                 if let Some(plan_id) = plan_id.clone() {
                                                     send(Intent::OpenPlan { plan_id });

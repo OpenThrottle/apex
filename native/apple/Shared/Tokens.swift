@@ -316,6 +316,11 @@ public enum Tokens {
         public static let toastAccent: CGFloat = 3
         public static let toastBar: CGFloat = 2
         public static let toastWidth: CGFloat = 340
+        public static let windowTab: CGFloat = 30
+        public static let windowTabMax: CGFloat = 190
+        public static let windowTabMin: CGFloat = 96
+        public static let windowTabMore: CGFloat = 44
+        public static let windowTabStrip: CGFloat = 36
     }
 
     public enum FontSize {

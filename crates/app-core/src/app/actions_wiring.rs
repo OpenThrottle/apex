@@ -27,7 +27,7 @@ impl App {
         if self.conversation.is_none() {
             return false;
         }
-        match self.stack.last() {
+        match self.tab.stack.last() {
             Some(Route::Chat) => true,
             Some(Route::Chats) => self.width == WidthClass::Wide,
             Some(Route::Detail(_) | Route::Task { .. }) => self.conversation_plan.is_some(),
@@ -66,7 +66,7 @@ impl App {
     /// sidebar (its screen is open), else none.
     pub(super) fn actions_repository(&self) -> Option<RepositoryId> {
         self.thread_repository()
-            .or_else(|| match self.stack.last() {
+            .or_else(|| match self.tab.stack.last() {
                 Some(Route::Repository(id)) => Some(*id),
                 _ => None,
             })
@@ -86,7 +86,7 @@ impl App {
     /// repositories of the terminals a shown panel names.
     pub(super) fn actions_sync(&mut self) -> Vec<Effect> {
         let needs_checkouts = self.thread_on_screen()
-            || matches!(self.stack.last(), Some(Route::Repository(_)))
+            || matches!(self.tab.stack.last(), Some(Route::Repository(_)))
             || self.actions_settings.is_some()
             || self.terminals.is_open();
         let mut effects = if needs_checkouts {

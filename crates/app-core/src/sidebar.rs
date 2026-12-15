@@ -103,6 +103,8 @@ pub struct LivePlans {
     /// A [`Event::RefreshDue`] is on its way.
     refresh_due: bool,
     online: bool,
+    /// A read has answered: a plan missing from `rows` is not in progress.
+    loaded: bool,
 }
 
 impl LivePlans {
@@ -138,6 +140,7 @@ impl LivePlans {
                     return Vec::new();
                 }
                 self.rows = page.page.items;
+                self.loaded = true;
                 self.loading = false;
                 if std::mem::take(&mut self.dirty) {
                     return self.request();
@@ -192,6 +195,16 @@ impl LivePlans {
         running
             && status != WorkStatus::Blocked
             && row.tasks.iter().any(|(_, status)| !status.is_resolved())
+    }
+
+    /// The in-progress plan `plan_id`'s row; `None` also before the first read answered.
+    pub(crate) fn row(&self, plan_id: PlanId) -> Option<&PlanSnapshot> {
+        self.rows.iter().find(|r| r.plan.id == plan_id)
+    }
+
+    /// A read has answered, so a plan [`Self::row`] does not hold is not in progress.
+    pub(crate) const fn loaded(&self) -> bool {
+        self.loaded
     }
 
     /// The plans to list: those out of contact first, then the running ones, each
@@ -413,6 +426,11 @@ impl LiveThreads {
                 }
             }
         }
+    }
+
+    /// The live thread `id`'s row, while it needs the user or works.
+    pub(crate) fn row(&self, id: ChatId) -> Option<&ChatListItem> {
+        self.rows.iter().find(|r| r.chat.id == id)
     }
 
     /// "N need you" while any thread does: it replaces the Threads row's count.
