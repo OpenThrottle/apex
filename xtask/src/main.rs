@@ -192,7 +192,12 @@ enum Command {
     /// sandbox daemon, and write one window-only PNG per `shot` step to `--out` (`list` lists the
     /// scenarios). Fails, naming the step, when one fails or Screen Recording is not allowed.
     VerifyApp {
-        scenario: String,
+        #[arg(required_unless_present = "check_access")]
+        scenario: Option<String>,
+        /// Only check Screen Recording access for the process this runs under, then exit: no
+        /// scenario, build or sandbox. Passes off macOS, where the check does not apply.
+        #[arg(long, conflicts_with_all = ["scenario", "out", "no_build", "script"])]
+        check_access: bool,
         /// Where the screenshots go: `<n>-<name>.png`.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -395,14 +400,19 @@ fn main() -> anyhow::Result<()> {
             },
         ),
         Command::VerifyApp {
+            check_access: true, ..
+        } => verify_app::check_access(&root),
+        Command::VerifyApp {
             scenario,
             out,
             no_build,
             script,
+            check_access: false,
         } => verify_app::run(
             &root,
             &verify_app::Options {
-                scenario,
+                // Clap requires it without --check-access.
+                scenario: scenario.unwrap_or_default(),
                 out,
                 no_build,
                 script,
@@ -416,5 +426,45 @@ fn main() -> anyhow::Result<()> {
         }
         Command::InstallHooks => workspace::install_hooks(&root),
         Command::AgentConfig { check } => agent_config::run(&root, Mode::from_check(check)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verify_app(args: &[&str]) -> Result<Command, clap::Error> {
+        let argv = ["xtask", "verify-app"].iter().chain(args);
+        Cli::try_parse_from(argv).map(|cli| cli.command)
+    }
+
+    #[test]
+    fn check_access_needs_no_scenario() {
+        assert!(matches!(
+            verify_app(&["--check-access"]),
+            Ok(Command::VerifyApp {
+                check_access: true,
+                scenario: None,
+                out: None,
+                no_build: false,
+                script: None,
+            })
+        ));
+    }
+
+    #[test]
+    fn a_scenario_run_still_needs_a_scenario() {
+        assert!(verify_app(&[]).is_err());
+        assert!(matches!(
+            verify_app(&["list"]),
+            Ok(Command::VerifyApp { check_access: false, scenario: Some(s), .. }) if s == "list"
+        ));
+    }
+
+    #[test]
+    fn check_access_takes_no_run_options() {
+        assert!(verify_app(&["--check-access", "list"]).is_err());
+        assert!(verify_app(&["--check-access", "--out", "shots"]).is_err());
+        assert!(verify_app(&["--check-access", "--no-build"]).is_err());
     }
 }

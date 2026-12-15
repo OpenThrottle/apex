@@ -9,6 +9,9 @@
 //! non-zero naming it. Without Screen Recording access a capture is a blank image, so access is
 //! checked first and the error names the process that needs the grant.
 //!
+//! `cargo xtask verify-app --check-access` runs only that check and exits, so a loop can stop before
+//! it makes a worktree (OT plan 01a272e4). Off macOS it passes: there is no such permission.
+//!
 //! The window and the access check need CoreGraphics, so a small Swift helper is compiled once
 //! with `swiftc` into `target/verify-app/` (macOS only): not the sandbox, which each run clears.
 
@@ -300,6 +303,24 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `--check-access` prints where Screen Recording does not exist.
+const CHECK_NOT_APPLICABLE: &str = "verify-app --check-access: no Screen Recording permission off macOS, so the check does not apply";
+
+/// `--check-access`: build the window helper and check Screen Recording for the process this runs
+/// under. Needs no scenario, workspace build or sandbox. Passes off macOS.
+pub(crate) fn check_access(root: &Path) -> anyhow::Result<()> {
+    if !cfg!(target_os = "macos") {
+        println!("{CHECK_NOT_APPLICABLE}");
+        return Ok(());
+    }
+    let helper_dir = target_dir(root)?.join("verify-app");
+    fs::create_dir_all(&helper_dir)?;
+    let helper = build_helper(&helper_dir)?;
+    check_screen_recording(&helper)?;
+    println!("Screen Recording is allowed for {}", grant_process());
+    Ok(())
+}
+
 fn build_helper(dir: &Path) -> anyhow::Result<PathBuf> {
     let source = dir.join("window.swift");
     let binary = dir.join("window-helper");
@@ -538,6 +559,13 @@ mod tests {
             "ot-app script: shot fixed ",
         ];
         assert_eq!(shot_names(&lines), ["diff", "fixed"]);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn check_access_passes_off_macos() {
+        // Off macOS it returns before touching the root.
+        assert!(check_access(Path::new("/nonexistent")).is_ok());
     }
 
     #[test]
