@@ -560,6 +560,12 @@ pub enum Effect {
         kind: crate::issues::IssueCandidateKind,
         refresh: bool,
     },
+    /// File feedback on apex itself (`feedback.file`); answered with
+    /// `feedback::FeedbackEvent::Filed`.
+    FileFeedback {
+        token: u64,
+        feedback: ot_client::domain::NewFeedback,
+    },
     CreateIssue {
         token: u64,
         repository_id: RepositoryId,

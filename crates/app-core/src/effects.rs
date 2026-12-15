@@ -2888,6 +2888,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::TransitionIssue { .. }
         | Effect::LoadIssueCandidates { .. }
         | Effect::CreateIssue { .. }
+        | Effect::FileFeedback { .. }
         | Effect::WriteIssue { .. }
         | Effect::LoadIssueCounts { .. }
         | Effect::LoadIssueLinkedWork { .. }

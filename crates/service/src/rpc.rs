@@ -12,26 +12,26 @@ use ot_api::domain::{
     ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId,
     Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator,
     ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device,
-    DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue,
-    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, HideReason, IdQuery,
+    Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
     IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
     JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
     LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField,
     McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewContextItem, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands,
-    ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
-    SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
-    SkillUsageFilter, SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject,
+    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
@@ -4548,6 +4548,10 @@ impl OtApiServer for Service {
         issue: NewIssue,
     ) -> RpcResult<IssueSummary> {
         Self::issues_create(self, repository_id, &issue).await
+    }
+
+    async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback> {
+        Self::feedback_file(self, feedback).await
     }
 
     async fn issues_status(&self, repository_id: Option<RepositoryId>) -> RpcResult<IssuesStatus> {

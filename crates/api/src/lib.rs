@@ -62,17 +62,17 @@ use ot_domain::{
     ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk,
-    PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, HideReason, Issue, IssueComment,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
+    LoopListKind, McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout,
+    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
     ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
     SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
@@ -2748,6 +2748,15 @@ pub trait OtApi {
         repository_id: RepositoryId,
         issue: NewIssue,
     ) -> RpcResult<IssueSummary>;
+
+    /// File a bug report or feature request against apex's own repository (`FEEDBACK_REPO`),
+    /// through the signed-in `gh`, whatever repositories are registered. Bug carries the label
+    /// `bug`, Feature `enhancement`; a label GitHub refuses is dropped and the filing retried
+    /// once. With `includeDiagnostics` the body gains the app version, OS and build commit,
+    /// nothing else. An empty title is `INVALID`; so is `gh` missing or signed out, with the
+    /// message to show. Local clients only.
+    #[method(name = "feedback.file", param_kind = map)]
+    async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback>;
 
     /// The issue settings resolved for a scope (`issues.tracker`, `issues.linear.team`), whether
     /// the scope's tracker logins are saved (masked), and at a repository's scope the tracker its

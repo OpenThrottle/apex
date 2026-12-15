@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use ot_client::IdMatch;
-use ot_client::domain::{IdQuery, SearchHit, SearchMode, SearchResults, SearchSource};
+use ot_client::domain::{
+    FeedbackKind, IdQuery, SearchHit, SearchMode, SearchResults, SearchSource,
+};
 use ot_commander::{
     Command, CommandId, EntityKind, Group, IdHit, Input, Recent, RecentKind, Row, RowTarget,
     Section, Shortcut, Span, first_selectable, rank,
@@ -21,6 +23,7 @@ use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::control_tip::Control;
 use crate::effect::Effect;
+use crate::feedback::FeedbackInput;
 use crate::model_fetch::ModelDownloadView;
 use crate::plans::PlanFilter;
 use crate::search::lexical_notice;
@@ -749,6 +752,10 @@ pub(crate) enum Action {
     PairPhone,
     /// Open the login shell in a new terminal (plan 74423800).
     NewTerminal,
+    /// Open the feedback sheet for a bug report.
+    ReportBug,
+    /// Open the feedback sheet for a feature request.
+    RequestFeature,
 }
 
 const fn tab_slug(tab: Tab) -> &'static str {
@@ -841,6 +848,8 @@ impl Action {
             Self::ToggleSidebar,
             Self::PairPhone,
             Self::NewTerminal,
+            Self::ReportBug,
+            Self::RequestFeature,
         ]);
         all
     }
@@ -863,6 +872,8 @@ impl Action {
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::PairPhone => "pair-phone".to_owned(),
             Self::NewTerminal => "new-terminal".to_owned(),
+            Self::ReportBug => "report-bug".to_owned(),
+            Self::RequestFeature => "request-feature".to_owned(),
         }
     }
 
@@ -1125,6 +1136,22 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Err(OFFLINE_REASON.to_owned())
         },
     );
+    add(
+        Action::ReportBug,
+        "Report a bug".to_owned(),
+        &["bug", "issue", "report", "problem", "feedback", "github"],
+        Section::Help,
+        Ok(()),
+    );
+    add(
+        Action::RequestFeature,
+        "Request a feature".to_owned(),
+        &[
+            "feature", "request", "idea", "suggest", "feedback", "github",
+        ],
+        Section::Help,
+        Ok(()),
+    );
     for action in &ctx.actions {
         out.push(Command {
             id: CommandId(format!("{RUN_ACTION_PREFIX}{}", action.action_id)),
@@ -1203,6 +1230,16 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::NewTerminal => vec![Intent::NewTerminal],
+        Action::ReportBug => vec![Intent::Feedback {
+            input: FeedbackInput::Open {
+                kind: FeedbackKind::Bug,
+            },
+        }],
+        Action::RequestFeature => vec![Intent::Feedback {
+            input: FeedbackInput::Open {
+                kind: FeedbackKind::Feature,
+            },
+        }],
         Action::PairPhone => vec![
             Intent::OpenSettingsPage {
                 page: SettingsPage::Devices,
@@ -1284,6 +1321,65 @@ mod tests {
         let offline = commands(false);
         let row = offline.iter().find(|c| c.id.0 == "new-terminal");
         assert!(row.is_some_and(|c| c.enabled.is_err()));
+    }
+
+    #[test]
+    fn report_a_bug_and_request_a_feature_open_the_feedback_sheet() {
+        for (id, title, kind, action) in [
+            (
+                "report-bug",
+                "Report a bug",
+                FeedbackKind::Bug,
+                Action::ReportBug,
+            ),
+            (
+                "request-feature",
+                "Request a feature",
+                FeedbackKind::Feature,
+                Action::RequestFeature,
+            ),
+        ] {
+            for online in [true, false] {
+                let rows = commands(online);
+                let row = rows.iter().find(|c| c.id.0 == id).expect("listed");
+                assert_eq!(row.title, title);
+                assert_eq!(row.section, Section::Help);
+                assert!(row.enabled.is_ok());
+                assert_eq!(
+                    intents(action, &plans_screen(), online),
+                    [Intent::Feedback {
+                        input: FeedbackInput::Open { kind }
+                    }]
+                );
+            }
+            assert_eq!(Action::parse(id), Some(action));
+        }
+    }
+
+    #[test]
+    fn bug_feedback_and_feature_queries_rank_the_matching_command_first_or_second() {
+        let commands = commands(true);
+        for (query, key) in [
+            ("bug", "cmd:report-bug"),
+            ("feedback", "cmd:report-bug"),
+            ("feedback", "cmd:request-feature"),
+            ("feature", "cmd:request-feature"),
+        ] {
+            let groups = ot_commander::rank(&ot_commander::Input {
+                query,
+                commands: &commands,
+                id_hits: &[],
+                search_hits: &[],
+                recents: &[],
+            });
+            let rows: Vec<&str> = groups
+                .iter()
+                .flat_map(|g| g.rows.iter())
+                .map(|r| r.key.as_str())
+                .take(2)
+                .collect();
+            assert!(rows.contains(&key), "{query}: {rows:?}");
+        }
     }
 
     #[test]

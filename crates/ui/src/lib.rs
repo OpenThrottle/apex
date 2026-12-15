@@ -24,6 +24,7 @@ mod detail;
 mod dock;
 mod drawer;
 mod drop_zone;
+mod feedback;
 mod file_icon;
 mod history;
 mod inspector;

@@ -23,6 +23,8 @@
 //! is Return) and `panel:<px>` sets the terminal panel's height; `query:<text>` searches; `sched`
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
+//! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
+//! `feedbackbrowser` drive the open "Report a bug" sheet (open it with `palettetype:`);
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row.
 //!
@@ -285,6 +287,12 @@ enum Step {
     /// Pick the project in the attach dialog whose name starts with this (the first when empty).
     CtxAttachPick(String),
     CtxAttachConfirm,
+    /// Do this on the open feedback sheet (`feedbacktitle`, `feedbackbody`, `feedbacksubmit`,
+    /// `feedbackbrowser`); `waits` has submit wait for the answer.
+    Feedback {
+        input: crate::feedback::FeedbackInput,
+        waits: bool,
+    },
     /// The field's text reached the view: the typing really went through.
     Echo(Field, String),
     Earlier,
@@ -369,6 +377,8 @@ enum Check {
     AttachOpen,
     AttachPicked(String),
     AttachClosed,
+    /// A submit was answered: the sheet closed, or it shows why it failed.
+    FeedbackAnswered,
 }
 
 /// What a step does on the view it is given.
@@ -770,6 +780,17 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
         "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
         "ctxattachconfirm" => one(Step::CtxAttachConfirm),
+        "feedbacktitle" | "feedbackbody" | "feedbacksubmit" | "feedbackbrowser" => {
+            use crate::feedback::FeedbackInput as F;
+            let text = arg.to_owned();
+            let (input, waits) = match verb {
+                "feedbacktitle" => (F::SetTitle { text }, false),
+                "feedbackbody" => (F::SetBody { text }, false),
+                "feedbacksubmit" => (F::Submit, true),
+                _ => (F::OpenInBrowser, false),
+            };
+            one(Step::Feedback { input, waits })
+        }
         "scroll" => match arg {
             "top" => one(Step::Scroll(Edge::Top)),
             "bottom" => one(Step::Scroll(Edge::Bottom)),
@@ -1369,6 +1390,15 @@ impl Step {
                 ),
                 None => not_yet("the attach dialog is not open"),
             },
+            Self::Feedback { input, waits } => match &view.feedback {
+                Some(_) => Act::Send(
+                    vec![Intent::Feedback {
+                        input: input.clone(),
+                    }],
+                    waits.then_some(Check::FeedbackAnswered),
+                ),
+                None => not_yet("the feedback sheet is not open"),
+            },
             Self::Earlier => match open_chat(view) {
                 Some(chat) if chat.can_load_earlier && !chat.loading_earlier => Act::Send(
                     vec![Intent::LoadEarlierTurns],
@@ -1791,6 +1821,10 @@ impl Check {
                 .as_ref()
                 .is_some_and(|d| d.projects.iter().any(|p| p.id == *id && p.selected)),
             Self::AttachClosed => view.context_attach.is_none(),
+            Self::FeedbackAnswered => view
+                .feedback
+                .as_ref()
+                .is_none_or(|sheet| !sheet.submitting && sheet.error.is_some()),
         };
         (!met).then(|| format!("waiting to see {self:?}"))
     }

@@ -28,11 +28,13 @@ pub enum Section {
     Actions,
     Settings,
     View,
+    /// Report a bug, request a feature.
+    Help,
 }
 
 impl Section {
     /// Every section, in display order.
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Section::Navigate,
         Section::Plan,
         Section::Run,
@@ -40,6 +42,7 @@ impl Section {
         Section::Actions,
         Section::Settings,
         Section::View,
+        Section::Help,
     ];
 
     /// The heading shown for the section.
@@ -53,6 +56,7 @@ impl Section {
             Section::Actions => "Actions",
             Section::Settings => "Settings",
             Section::View => "View",
+            Section::Help => "Help",
         }
     }
 }
@@ -891,7 +895,7 @@ mod tests {
         assert_eq!(
             titles,
             vec![
-                "Go to", "Plan", "Run", "Thread", "Actions", "Settings", "View"
+                "Go to", "Plan", "Run", "Thread", "Actions", "Settings", "View", "Help"
             ]
         );
     }

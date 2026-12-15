@@ -15,6 +15,7 @@ mod clone;
 mod cron;
 mod data_dir;
 mod device;
+mod feedback;
 mod forge;
 mod id_query;
 mod ids;
@@ -98,6 +99,7 @@ pub use clone::{
 pub use cron::{CronError, CronFields};
 pub use data_dir::{DATA_DIR_RELATIVE, data_dir};
 pub use device::Device;
+pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{

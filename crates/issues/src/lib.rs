@@ -6,6 +6,7 @@
 
 mod credentials;
 mod fake;
+mod feedback;
 mod forge;
 mod http;
 mod jira;
@@ -27,6 +28,7 @@ pub use credentials::{
     TrackerCredential, credential_ref, read as read_credential, read_exact as read_exact_credential,
 };
 pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall, all_capabilities, all_permissions};
+pub use feedback::file_feedback;
 pub use forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 pub use jira::JiraTracker;
 pub use linear::{LINEAR_API_URL, LinearTracker};

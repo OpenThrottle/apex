@@ -3388,3 +3388,5 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .view-chevron { display: inline-flex; flex: none; color: var(--ot-color-text-muted); }
 .view-back { font-weight: 600; }
 .view-reset { margin-top: var(--ot-space-xs); border-top: 1px solid var(--ot-color-border); border-radius: 0 0 var(--ot-radius-md) var(--ot-radius-md); color: var(--ot-color-tone-active); }
+.feedback-disclosure { display: inline-flex; align-items: center; gap: var(--ot-space-xs); align-self: flex-start; padding: var(--ot-space-xs) var(--ot-space-sm); border: none; background: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.feedback-details { margin: 0; padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); color: var(--ot-color-text-muted); font-family: var(--ot-font-mono, monospace); font-size: var(--ot-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }

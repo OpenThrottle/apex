@@ -19,10 +19,11 @@ use ot_app_core::charts::{
     TimeSeriesChart, TooltipSide, XLabel,
 };
 use ot_app_core::domain::{
-    ChatAccess, ChatSort, Destination, HideReason, IntervalUnit, IssuePriorityRank, IssueSort,
-    IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort, UsageRange, Weekday,
+    ChatAccess, ChatSort, Destination, FeedbackKind, HideReason, IntervalUnit, IssuePriorityRank,
+    IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort, UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
+use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
 };
@@ -1293,6 +1294,9 @@ pub enum Intent {
     },
     OpenIssues {
         repository_id: Option<String>,
+    },
+    Feedback {
+        input: FeedbackInput,
     },
     Issues {
         input: IssuesInput,
@@ -5530,6 +5534,21 @@ pub struct ContextAttachProjectView {
 }
 
 #[uniffi::remote(Record)]
+pub struct FeedbackSheetView {
+    pub kind: FeedbackKind,
+    pub heading: String,
+    pub title: String,
+    pub title_placeholder: String,
+    pub body: String,
+    pub body_placeholder: String,
+    pub include_diagnostics: bool,
+    pub diagnostics_preview: String,
+    pub submitting: bool,
+    pub can_submit: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct ContextAttachView {
     pub heading: String,
     pub message: String,
@@ -8904,6 +8923,25 @@ pub struct DuplicatePromptView {
     pub submitting: bool,
 }
 
+/// What a feedback sheet's controls do: see `ot_app_core::feedback::FeedbackInput`.
+#[uniffi::remote(Enum)]
+pub enum FeedbackInput {
+    Open { kind: FeedbackKind },
+    SetTitle { text: String },
+    SetBody { text: String },
+    ToggleDiagnostics,
+    Submit,
+    OpenInBrowser,
+    Close,
+}
+
+/// Bug report or feature request: see `ot_app_core::domain::FeedbackKind`.
+#[uniffi::remote(Enum)]
+pub enum FeedbackKind {
+    Bug,
+    Feature,
+}
+
 /// Why a comment is hidden: see `ot_app_core::domain::HideReason`.
 #[uniffi::remote(Enum)]
 pub enum HideReason {
@@ -10195,6 +10233,7 @@ pub struct AppView {
     pub toast_overflow: u32,
     pub toolbar: Option<RouteToolbarView>,
     pub context_attach: Option<ContextAttachView>,
+    pub feedback: Option<FeedbackSheetView>,
 }
 
 /// What a toast is about: see `ot_app_core::ToastTone`.

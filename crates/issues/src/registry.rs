@@ -90,6 +90,16 @@ impl TrackerRegistry {
         self.fake.as_ref()
     }
 
+    /// The tracker for `owner/name` on github.com, with no registered repository behind it: where
+    /// apex's own feedback is filed. The test override's fake answers instead when set.
+    #[must_use]
+    pub fn github_tracker_for(&self, repo: &str) -> Arc<dyn IssueTracker> {
+        match &self.fake {
+            Some(fake) => fake.clone(),
+            None => Arc::new(GhTracker::new(std::env::temp_dir(), None).with_repo(repo)),
+        }
+    }
+
     /// The secret store tracker logins are kept in.
     #[must_use]
     pub fn secrets(&self) -> &Arc<dyn SecretStore> {
