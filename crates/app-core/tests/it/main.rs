@@ -8,6 +8,7 @@ mod commander;
 mod common;
 mod dictation;
 mod driver;
+mod feedback;
 mod file_mentions;
 mod ids;
 mod issue_links;

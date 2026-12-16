@@ -60,10 +60,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     use_effect(use_reactive!(|open_link| {
         if let Some(link) = open_link
             && *opened.peek() != Some(link.token)
-            && let Ok(url) = serde_json::to_string(&link.url)
         {
             opened.set(Some(link.token));
-            document::eval(&format!("window.open({url}, '_blank', 'noopener');"));
+            crate::common::open_url(&link.url);
         }
     }));
     // The header's switch: the chat, the changes on their own, or the changes beside the chat

@@ -1388,6 +1388,11 @@ pub enum Intent {
     /// Raise a fixed set of sample toasts, one of each kind plus one waiting behind them
     /// (`OT_APP_TOASTS=sample`, for screenshots of both apps).
     ShowSampleToasts,
+    /// The platform could not hand a link to the system browser: show an error toast with the
+    /// reason (and Copy). Sent by a UI whose opener failed.
+    LinkNotOpened {
+        reason: String,
+    },
 
     // ----- scheduled runs (plan 9be2c046) -----
     /// Push a schedule's detail.
@@ -4517,6 +4522,9 @@ impl App {
             }
             Intent::CopyText { text, label } => copy_text_effects(text, &label),
             Intent::ShowSampleToasts => sample_toasts(),
+            Intent::LinkNotOpened { reason } => vec![Effect::Toast(
+                crate::Toast::error("Link not opened", reason).with_key("link-not-opened"),
+            )],
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
             Intent::Feedback { input } => self.feedback.input(input),
             Intent::Issues { input } => self.issues_intent(input),
