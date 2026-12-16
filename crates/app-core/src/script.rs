@@ -24,7 +24,7 @@
 //! opens the first schedule and `schedit` its editor; `startrun` starts a run of the open plan
 //! and waits for its run screen (`profile-app` sets that plan's driver to `stub` first);
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
-//! `feedbackbrowser` drive the open "Report a bug" sheet (open it with `palettetype:`);
+//! `feedbackbrowser` and `feedbackdiagnostics` (the app-details checkbox) drive the open "Report a bug" sheet (open it with `palettetype:`);
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
@@ -925,13 +925,18 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
         "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
         "ctxattachconfirm" => one(Step::CtxAttachConfirm),
-        "feedbacktitle" | "feedbackbody" | "feedbacksubmit" | "feedbackbrowser" => {
+        "feedbacktitle"
+        | "feedbackbody"
+        | "feedbacksubmit"
+        | "feedbackbrowser"
+        | "feedbackdiagnostics" => {
             use crate::feedback::FeedbackInput as F;
             let text = arg.to_owned();
             let (input, waits) = match verb {
                 "feedbacktitle" => (F::SetTitle { text }, false),
                 "feedbackbody" => (F::SetBody { text }, false),
                 "feedbacksubmit" => (F::Submit, true),
+                "feedbackdiagnostics" => (F::ToggleDiagnostics, false),
                 _ => (F::OpenInBrowser, false),
             };
             one(Step::Feedback { input, waits })

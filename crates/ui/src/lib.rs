@@ -293,6 +293,19 @@ impl ot_app_core::Platform for ChannelPlatform {
     }
 }
 
+/// Carries out one request from the driver; links go to `opener` (the system browser in the app,
+/// a stand-in in tests) and a failure to `failed`.
+fn perform(
+    request: PlatformRequest,
+    opener: common::Opener,
+    failed: impl FnOnce(String) + Send + 'static,
+) {
+    match request {
+        PlatformRequest::Copy(text) => common::copy_text(&text),
+        PlatformRequest::Open(url) => common::open_with(&url, opener, failed),
+    }
+}
+
 /// The root component.
 #[component]
 pub fn App(launch: Launch) -> Element {
@@ -365,10 +378,10 @@ pub fn App(launch: Launch) -> Element {
         // talk to: the driver's calls arrive here.
         spawn(async move {
             while let Some(request) = platform_rx.recv().await {
-                match request {
-                    PlatformRequest::Copy(text) => common::copy_text(&text),
-                    PlatformRequest::Open(url) => common::open_url(&url),
-                }
+                let controller: Controller = consume_context();
+                perform(request, common::native_open, move |reason| {
+                    controller.intent(Intent::LinkNotOpened { reason });
+                });
             }
         });
         let script_changed = view_changed.clone();
@@ -437,5 +450,53 @@ pub fn App(launch: Launch) -> Element {
             },
             None => rsx! { div { class: "boot", "Connecting…" } },
         }
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::{PlatformRequest, perform};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn record(url: &str) -> Result<(), String> {
+        SEEN.lock().map_err(|e| e.to_string())?.push(url.to_owned());
+        Ok(())
+    }
+
+    fn refuse(_: &str) -> Result<(), String> {
+        Err("no browser".to_owned())
+    }
+
+    #[test]
+    fn an_open_request_reaches_the_opener_with_the_url_unchanged() {
+        let url = "https://github.com/openthrottle/apex/issues/new?title=a%20b&labels=bug";
+        perform(PlatformRequest::Open(url.to_owned()), record, |_| {});
+        // The opener runs on its own thread.
+        for _ in 0..500 {
+            if !SEEN.lock().expect("lock").is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*SEEN.lock().expect("lock"), vec![url.to_owned()]);
+    }
+
+    #[test]
+    fn a_failed_open_is_reported() {
+        let (tx, rx) = mpsc::channel();
+        perform(
+            PlatformRequest::Open("https://x.test/".to_owned()),
+            refuse,
+            move |r| {
+                let _ = tx.send(r);
+            },
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).as_deref(),
+            Ok("no browser")
+        );
     }
 }

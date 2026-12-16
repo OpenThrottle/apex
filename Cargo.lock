@@ -5064,6 +5064,7 @@ dependencies = [
  "qrcode",
  "serde_json",
  "tokio",
+ "webbrowser",
 ]
 
 [[package]]

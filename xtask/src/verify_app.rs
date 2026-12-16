@@ -182,6 +182,21 @@ const SCENARIOS: &[Scenario] = &[
                  feedbacksubmit,sleep:800,shot:bug-signed-out",
     },
     Scenario {
+        name: "feedback-browser",
+        about: "Open in browser on both feedback forms, app details on and off, then a toast-free OpenUrl caller is checked by hand (opens real browser tabs)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:plans,sleep:1500,palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,\
+                 feedbacktitle:The sidebar flickers,feedbackbody:Resize quickly.,sleep:500,shot:bug-diagnostics-on,\
+                 feedbackbrowser,sleep:2500,shot:bug-after-open-on,\
+                 feedbackdiagnostics,sleep:500,feedbackbrowser,sleep:2500,shot:bug-after-open-off,\
+                 palettetype:Request a feature,sleep:800,palettekey:enter,sleep:800,\
+                 feedbacktitle:Export a plan,feedbackbody:Share it as Markdown.,sleep:500,feedbackbrowser,sleep:2500,shot:feature-after-open-on,\
+                 feedbackdiagnostics,sleep:500,feedbackbrowser,sleep:2500,shot:feature-after-open-off",
+    },
+    Scenario {
         name: "feedback-feature",
         about: "⌘K Request a feature: the sheet, empty and filled",
         open_task: false,

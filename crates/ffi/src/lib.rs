@@ -2019,6 +2019,9 @@ pub enum Intent {
         url: String,
     },
     ShowSampleToasts,
+    LinkNotOpened {
+        reason: String,
+    },
     OpenSchedule {
         schedule_id: String,
     },

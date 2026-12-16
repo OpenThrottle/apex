@@ -122,6 +122,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }
 tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
+webbrowser = "1.2.8"
 tract-linalg = { version = "0.23.11", features = ["multithread-mm"] }
 tract-onnx = "0.23.11"
 tracing-appender = "0.2.5"

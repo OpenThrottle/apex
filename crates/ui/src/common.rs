@@ -39,11 +39,37 @@ pub(crate) fn copy_text(text: &str) {
     document::eval(&format!("navigator.clipboard.writeText({json});"));
 }
 
+/// Hands a link to the system browser; `Err` carries the reason it could not.
+pub(crate) type Opener = fn(&str) -> Result<(), String>;
+
+/// The system browser. The webview drops `window.open` (wry gives it no new-window handler), so a
+/// link is opened natively; `webbrowser::open` can block briefly, so callers run it off the UI
+/// thread. Asserts the scheme again: app-core only supplies web and mail links.
+pub(crate) fn native_open(url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
+        return Err(format!("not a web or mail link: {url}"));
+    }
+    webbrowser::open(url).map_err(|error| error.to_string())
+}
+
+/// Opens `url` with `opener` on a thread of its own; a failure is logged and passed to `failed`.
+pub(crate) fn open_with(url: &str, opener: Opener, failed: impl FnOnce(String) + Send + 'static) {
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        if let Err(reason) = opener(&url) {
+            eprintln!("could not open {url}: {reason}");
+            failed(reason);
+        }
+    });
+}
+
 /// Opens `url` in the default browser, the way a chat's links do. Only for a link app-core
-/// supplied (https).
+/// supplied (https). A failure shows an error toast. Call it on the UI thread.
 pub(crate) fn open_url(url: &str) {
-    let json = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_owned());
-    document::eval(&format!("window.open({json}, '_blank', 'noopener');"));
+    let controller: Controller = consume_context();
+    open_with(url, native_open, move |reason| {
+        controller.intent(Intent::LinkNotOpened { reason });
+    });
 }
 
 /// The CSS class that colours something by tone.
