@@ -34,6 +34,7 @@ mod notes;
 mod pairing;
 mod phone_access;
 mod planning;
+mod preview_tunnel;
 mod project_context;
 mod project_folders;
 mod projects;

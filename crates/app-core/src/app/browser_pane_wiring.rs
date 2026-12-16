@@ -27,6 +27,21 @@ impl App {
         input: BrowserPaneInput,
     ) -> Vec<Effect> {
         let mut commands = Vec::new();
+        // The page defaults are read the first time a pane shows, if Settings has not yet.
+        let mut extra = Vec::new();
+        if matches!(input, BrowserPaneInput::Show { .. })
+            && !self.browser_pane.visible()
+            && self.settings.browser_page_defaults().is_none()
+        {
+            extra.push(Effect::LoadBrowserPages);
+        }
+        // Where pages may be drawn holds for every thread's pane.
+        if matches!(
+            input,
+            BrowserPaneInput::NativeEngine { .. } | BrowserPaneInput::TunnelEngine { .. }
+        ) {
+            return effects(self.browser_pane.update(BrowserPaneEvent::Input(input)));
+        }
         if let Some(text) = chat_id {
             let Ok(chat_id) = text.parse::<ChatId>() else {
                 return Vec::new();
@@ -42,7 +57,9 @@ impl App {
             return Vec::new();
         }
         commands.extend(self.browser_pane.update(BrowserPaneEvent::Input(input)));
-        effects(commands)
+        let mut effects = effects(commands);
+        effects.extend(extra);
+        effects
     }
 
     /// `Intent::OpenInBrowserPane`: show the Browser pane of the thread on screen (beside the

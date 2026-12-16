@@ -39,6 +39,9 @@ struct Scenario {
     open_plan: bool,
     /// The window's size (`OT_APP_WINDOW_SIZE`, `980x700`); `None` is the default size.
     window: Option<&'static str>,
+    /// The app is a paired client of the sandbox daemon over TCP+TLS (`OT_SOURCE=remote`), as a
+    /// phone is, instead of a local one on its socket: it pairs first with `ot pair`.
+    remote: bool,
     script: &'static str,
 }
 
@@ -49,6 +52,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: true,
         open_plan: false,
         window: None,
+        remote: false,
         script: "sleep:1500,shot:changes-tab",
     },
     Scenario {
@@ -57,6 +61,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,modelpicker,sleep:800,shot:model-picker",
     },
     Scenario {
@@ -65,6 +70,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,shot:threads-list",
     },
     Scenario {
@@ -73,6 +79,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,shot:before,pick:1,pickrange:3,sleep:500,shot:bulk-bar",
     },
     Scenario {
@@ -81,6 +88,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,shot:threads,rowtab:1,sleep:800,shot:cmd-click,\
                  rowmenu:1,sleep:500,shot:row-menu,menuescape,sleep:400,shot:menu-escaped,\
                  rowmenukey:1,sleep:500,shot:menu-key,menuoutside,sleep:400,shot:menu-outside,\
@@ -95,6 +103,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:plans,sleep:1500,shot:plans,planmenu:1,sleep:500,shot:row-menu,menuescape,sleep:300,\
                  planwindow:1,inwindow:2,sleep:6000,window:600x480,sleep:1500,shot:new-window,\
                  inwindow:1,window:1100x780,sleep:1000,shot:first-window,\
@@ -107,6 +116,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: Some("1100x760"),
+        remote: false,
         script: "sleep:1500,newwindow,inwindow:2,sleep:2500,tab:chats,sleep:1500,shot:threads-window,\
                  inwindow:1,sleep:1000,shot:plan-window",
     },
@@ -116,6 +126,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: None,
+        remote: false,
         script: "sleep:1500,shot:docked,docksend:Split the last task in two,sleep:3000,\
                  shot:sent-from-dock,plantab:chat,sleep:1000,shot:chat-tab",
     },
@@ -125,6 +136,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
     },
     Scenario {
@@ -133,6 +145,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: Some("520x760"),
+        remote: false,
         script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
     },
     Scenario {
@@ -141,6 +154,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: None,
+        remote: false,
         script: "sleep:1500,shot:one-tab,newtab,tab:chats,sleep:1500,shot:two-tabs,\
                  opentab:1,sleep:800,shot:three-tabs,selecttab:1,sleep:1200,shot:back-on-plan,\
                  closetab:3,sleep:600,shot:closed-one",
@@ -151,6 +165,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: None,
+        remote: false,
         script: "sleep:1500,newtab,tab:chats,sleep:1200,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
                  shot:tab-menu,menuitem:1,inwindow:2,sleep:2500,shot:moved-window",
     },
@@ -160,6 +175,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:plans,sleep:1500,palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,\
                  shot:bug-empty,feedbacktitle:The sidebar flickers on resize,\
                  feedbackbody:Resize the window quickly.,sleep:500,shot:bug-filled,\
@@ -171,6 +187,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:plans,sleep:1500,palettetype:Request a feature,sleep:800,palettekey:enter,sleep:800,\
                  shot:feature-empty,feedbacktitle:Export a plan as Markdown,\
                  feedbackbody:I want to share a plan outside the app.,sleep:500,shot:feature-filled",
@@ -181,6 +198,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: Some("520x760"),
+        remote: false,
         script: "tab:chats,sleep:1500,rowtab:1,sleep:600,palettetype:Review the fixture,sleep:1500,\
                  palettekey:cmdenter,sleep:800,shot:tabs-button,\
                  tabsbutton,sleep:500,shot:tab-list,tabsclose:3,sleep:600,shot:closed-one,\
@@ -192,6 +210,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: Some("390x800"),
+        remote: false,
         script: "tab:plans,sleep:1500,shot:plans-phone,viewsheet,sleep:600,shot:plans-sheet,\
                  viewrow:2,sleep:600,shot:plans-sort-choices,\
                  tab:chats,sleep:1500,shot:threads-phone,viewsheet,sleep:600,shot:threads-sheet,\
@@ -203,6 +222,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: Some("600x800"),
+        remote: false,
         script: "tab:plans,sleep:1500,shot:plans-narrow,viewsheet,sleep:600,shot:plans-narrow-sheet,\
                  tab:chats,sleep:1500,shot:threads-narrow",
     },
@@ -212,6 +232,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: true,
         window: None,
+        remote: false,
         script: "sleep:1500,plantab:output,sleep:1500,shot:race-panel",
     },
     Scenario {
@@ -220,6 +241,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,ctxattach:Fixture thread,sleep:500,shot:attach-dialog,\
                  ctxattachpick:Verification,sleep:300,shot:attach-picked,ctxattachconfirm,\
                  tab:projects,sleep:1000,ctxopen:Verification,sleep:800,shot:context,\
@@ -234,9 +256,71 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  shot:browser-empty,browseropen:{page},sleep:6000,shot:browser-page,\
                  pane:browsersplit,sleep:2500,shot:browser-split",
+    },
+    Scenario {
+        name: "browser-native",
+        about: "a local page in the fixture thread's Browser pane, drawn by the app's own webview: alone, beside the chat, hidden under ⌘K, then sent to the streamed profile",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:4000,shot:native-tab,pane:browsersplit,sleep:2500,\
+                 shot:native-split,palettetype:fixture,sleep:1500,shot:native-under-commander",
+    },
+    Scenario {
+        name: "browser-streamed",
+        about: "the local page in the Browser pane sent from the app's own webview to the streamed profile, as when a webview cannot be made",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:4000,shot:native,browserstreamed,sleep:12000,shot:streamed",
+    },
+    Scenario {
+        name: "browser-tunnel",
+        about: "the app as a paired client of the daemon, as a phone is: a local page in the fixture thread's Browser pane drawn by the app's own webview through otd's preview tunnel, alone and beside the chat",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: true,
+        script: "tab:chats,sleep:2500,chat:Fixture thread,sleep:1500,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:5000,shot:tunnel-tab,pane:browsersplit,sleep:2500,\
+                 shot:tunnel-split",
+    },
+    Scenario {
+        name: "browser-viewport",
+        about: "viewport presets in the Browser pane: the menu, a phone preset and rotated on a native tab, then the same tab streamed and a freeform size with its handles",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:4000,viewportmenu,sleep:800,shot:viewport-menu,\
+                 viewportmenu,viewport:iphone-se,sleep:2000,shot:native-phone,viewportrotate,\
+                 sleep:2000,shot:native-landscape,browserstreamed,sleep:10000,\
+                 shot:streamed-landscape,viewport:freeform,sleep:1500,viewportsize:720x480,sleep:4000,\
+                 shot:streamed-freeform",
+    },
+    Scenario {
+        name: "browser-pages",
+        about: "Settings › Browser › Pages: the defaults, then dark pages at 125%, and a local page opening at that zoom in the dark, zoomed once more with ⌘+, drawn natively and then streamed",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-pages,sleep:500,\
+                 shot:pages-defaults,\
+                 pagedefault:scheme:dark,sleep:800,pagedefault:zoom:125,sleep:800,\
+                 pagedefault:search:custom,sleep:800,shot:pages-changed,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:4000,shot:native-dark-zoomed,browserzoom:in,sleep:1500,\
+                 shot:native-zoomed-in,browserstreamed,sleep:10000,shot:streamed-dark-zoomed",
     },
     Scenario {
         name: "dev-servers",
@@ -244,6 +328,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: Some("1400x1000"),
+        remote: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:6000,panel:180,\
                  termsend:python3 -m http.server 47613 --bind 0.0.0.0\\n,sleep:6000,\
                  shot:dev-servers,devserver:1,sleep:10000,shot:dev-server-open",
@@ -254,8 +339,10 @@ const SCENARIOS: &[Scenario] = &[
         open_task: false,
         open_plan: false,
         window: None,
+        remote: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
-                 browseropen:{page},sleep:6000,browserfind,sleep:500,findtype:frame,sleep:1500,\
+                 browseropen:{page},sleep:3000,browserstreamed,sleep:6000,browserfind,sleep:500,\
+                 findtype:frame,sleep:1500,\
                  shot:find-first,findnext,sleep:1500,shot:find-in-frame,findtype:framez,sleep:1500,\
                  shot:find-none",
     },
@@ -265,6 +352,7 @@ const SCENARIOS: &[Scenario] = &[
         open_task: true,
         open_plan: false,
         window: None,
+        remote: false,
         script: "sleep:1500,shot:diff,comment:scripted.txt:1:Please say more here.,\
                  shot:comment,sendreview,reviewwait:requested,shot:requested,\
                  reviewwait:addressed,reviewwait:awaiting,shot:fixed,approve,shot:approved",
@@ -366,7 +454,18 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
 
     // Each run starts from the seed: a scenario may approve the task.
     let sandbox = verify_sandbox::start(&binaries, true)?;
-    let result = drive(root, &sandbox, &app, &helper, scenario, options, &out);
+    let result = remote_pairing(&binaries, &sandbox, scenario).and_then(|pairing| {
+        drive(
+            root,
+            &sandbox,
+            &app,
+            &helper,
+            scenario,
+            options,
+            pairing.as_deref(),
+            &out,
+        )
+    });
     sandbox.stop();
     let shots = result?;
     for shot in &shots {
@@ -480,9 +579,10 @@ const PAGE: &str = "<!doctype html><html><head><meta charset=utf-8><title>Fixtur
 <style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;margin:0;color:#1f2933;background:#f5f7fa}\
 header{background:#3b5bdb;color:#fff;padding:24px 32px}main{padding:24px 32px}\
 .card{background:#fff;border-radius:8px;padding:16px 20px;margin:0 0 16px;box-shadow:0 1px 3px #0002}\
-button{font:inherit;padding:8px 16px;border-radius:6px;border:0;background:#3b5bdb;color:#fff}</style></head>\
+button{font:inherit;padding:8px 16px;border-radius:6px;border:0;background:#3b5bdb;color:#fff}\
+@media (prefers-color-scheme:dark){body{color:#e4e7eb;background:#111827}.card{background:#1f2937}header{background:#1e3a8a}}</style></head>\
 <body><header><h1>Fixture dev server</h1><p>Served on this machine for cargo xtask verify-app.</p></header>\
-<main><div class=card><h2>It works</h2><p>This page is streamed from the dedicated browser profile.</p>\
+<main><div class=card><h2>It works</h2><p>This page is served on this machine.</p>\
 <button>A button</button></div><div class=card><label>Type here <input placeholder=Text></label></div>\
 <div class=card><h2>A frame</h2><iframe title=Frame style='width:100%;height:120px;border:1px solid #d0d7de;border-radius:6px' \
 srcdoc='<body style=\"font:16px system-ui;margin:12px\"><p>This card is inside a same-origin frame.</p></body>'></iframe></div></main>\
@@ -508,6 +608,35 @@ fn serve_page() -> anyhow::Result<String> {
     Ok(address)
 }
 
+/// For a [`Scenario::remote`] scenario, a pairing code for the app, from `ot pair` on the sandbox
+/// daemon (which serves TCP+TLS on a loopback port).
+fn remote_pairing(
+    binaries: &verify_sandbox::Binaries,
+    sandbox: &Sandbox,
+    scenario: &Scenario,
+) -> anyhow::Result<Option<String>> {
+    if !scenario.remote {
+        return Ok(None);
+    }
+    let output = Command::new(&binaries.ot)
+        .args(["pair", "--payload-only", "--socket"])
+        .arg(&sandbox.socket)
+        .output()
+        .with_context(|| format!("running {}", binaries.ot.display()))?;
+    if !output.status.success() {
+        bail!(
+            "ot pair failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let payload = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if payload.is_empty() {
+        bail!("ot pair printed no pairing code");
+    }
+    Ok(Some(payload))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn drive(
     root: &Path,
     sandbox: &Sandbox,
@@ -515,6 +644,7 @@ fn drive(
     helper: &Path,
     scenario: &Scenario,
     options: &Options,
+    pairing: Option<&str>,
     out: &Path,
 ) -> anyhow::Result<Vec<PathBuf>> {
     let markers = sandbox.dir.join("shots");
@@ -547,6 +677,18 @@ fn drive(
         .stderr(log);
     if let Some(size) = scenario.window {
         launch.env("OT_APP_WINDOW_SIZE", size);
+    }
+    // A paired client: it pairs with the code, saves its credentials in the sandbox, and reaches
+    // the daemon over TCP+TLS only.
+    if let Some(payload) = pairing {
+        let credentials = sandbox.dir.join("remote.json");
+        let _ = fs::remove_file(&credentials);
+        launch
+            .env("OT_SOURCE", "remote")
+            .env("OT_PAIRING_PAYLOAD", payload)
+            .env("OT_REMOTE_CREDENTIALS", &credentials)
+            .env("OT_DEVICE_NAME", "Verify client")
+            .env_remove("OTD_SOCKET");
     }
     if scenario.open_plan {
         launch.env("OT_APP_OPEN_PLAN", plan);

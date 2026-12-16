@@ -391,6 +391,15 @@ pub enum Effect {
     },
     /// Read the browser profile's state (plan 01a25310).
     LoadBrowser,
+    /// Read the Browser pane's page defaults (`crate::browser_pages::PAGE_KEYS`, global):
+    /// answered as `browser_settings::Event::PagesLoaded` or `PagesLoadFailed`.
+    LoadBrowserPages,
+    /// Save one page default globally: answered as `browser_settings::Event::PageWritten` or
+    /// `PageWriteFailed`.
+    WriteBrowserPageSetting {
+        key: SettingKey,
+        value: serde_json::Value,
+    },
     /// Save the browser's allowed sites (`browser.allowedSites`), empty clearing the list: answered
     /// as `browser_settings::Event::SitesSaved` or `SitesSaveFailed`.
     SaveBrowserSites {

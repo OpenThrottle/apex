@@ -201,6 +201,21 @@ async fn connection(stream: tokio::net::TcpStream, seen: Log) {
                 }
                 json!({})
             }),
+            "Emulation.setEmulatedMedia" => pages.contains_key(&on).then(|| json!({})),
+            // A test's stand-in for a page that opens a window: `T1` opens `P<n>` at `url`.
+            "Test.popup" => {
+                let popup = params["target"].as_str().unwrap_or_default();
+                for url in params["urls"].as_array().into_iter().flatten() {
+                    events.push(event(
+                        "Target.targetInfoChanged",
+                        None,
+                        json!({ "targetInfo": {
+                            "targetId": popup, "openerId": "T1", "type": "page", "url": url,
+                        } }),
+                    ));
+                }
+                Some(json!({}))
+            }
             "Page.stopScreencast" => pages.get_mut(&on).map(|page| {
                 page.frames_left = 0;
                 json!({})
@@ -337,11 +352,15 @@ const PHONE: Viewport = Viewport {
     width: 400.0,
     height: 300.0,
     scale: 3.0,
+    mobile: false,
+    dark: None,
 };
 const DESKTOP: Viewport = Viewport {
     width: 800.0,
     height: 600.0,
     scale: 2.0,
+    mobile: false,
+    dark: None,
 };
 
 #[tokio::test]
@@ -503,6 +522,8 @@ async fn a_resized_viewer_relays_out_the_page() -> TestResult {
         width: 500.0,
         height: 400.0,
         scale: 2.0,
+        mobile: false,
+        dark: None,
     });
     let started = until_called(&log, "Page.startScreencast", 2).await;
     assert_eq!(started[1].params["maxWidth"], 1000);
@@ -511,6 +532,92 @@ async fn a_resized_viewer_relays_out_the_page() -> TestResult {
         layout.last().map(|call| call.params["width"].clone()),
         Some(json!(500.0))
     );
+    assert_eq!(
+        layout.last().map(|call| call.params["mobile"].clone()),
+        Some(json!(false))
+    );
+
+    // A phone preset: laid out as a phone, at its own scale.
+    viewer.resize(Viewport {
+        width: 375.0,
+        height: 667.0,
+        scale: 3.0,
+        mobile: true,
+        dark: None,
+    });
+    until_called(&log, "Page.startScreencast", 3).await;
+    let layout = calls(&log, "Emulation.setDeviceMetricsOverride");
+    let last = layout
+        .last()
+        .map(|call| call.params.clone())
+        .unwrap_or_default();
+    assert_eq!(last["width"], 375.0);
+    assert_eq!(last["deviceScaleFactor"], 3.0);
+    assert_eq!(last["mobile"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_viewer_s_colour_scheme_is_emulated_once_and_cleared() -> TestResult {
+    let (tabs, log) = session().await?;
+    let id = tabs.open("https://a.test/").await?;
+    let mut viewer = tabs.subscribe(
+        &id,
+        Viewport {
+            dark: Some(true),
+            ..DESKTOP
+        },
+    )?;
+    let media = until_called(&log, "Emulation.setEmulatedMedia", 1).await;
+    assert_eq!(media[0].session.as_deref(), Some("S-T1"));
+    assert_eq!(
+        media[0].params["features"],
+        json!([{ "name": "prefers-color-scheme", "value": "dark" }])
+    );
+    // A resize to the same scheme does not set it again.
+    viewer.resize(Viewport {
+        width: 640.0,
+        dark: Some(true),
+        ..DESKTOP
+    });
+    until_called(&log, "Page.startScreencast", 2).await;
+    assert_eq!(calls(&log, "Emulation.setEmulatedMedia").len(), 1);
+    // Back to the browser's own: the emulation is cleared.
+    viewer.resize(DESKTOP);
+    let media = until_called(&log, "Emulation.setEmulatedMedia", 2).await;
+    assert_eq!(media[1].params["features"][0]["value"], "");
+    reads_nothing_private(&log);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_s_new_window_is_closed_and_its_address_kept() -> TestResult {
+    let (url, log) = serve().await?;
+    let cdp = Arc::new(Cdp::connect(&url).await?);
+    let tabs = TabSession::new(Arc::clone(&cdp)).await?;
+    let id = tabs.open("https://a.test/").await?;
+    let mut state = tabs.state(&id)?;
+    until_state(&mut state, |s| !s.loading && !s.title.is_empty()).await;
+    // A blank window first, then its address, reported twice: caught once, at its address.
+    cdp.send(
+        None,
+        "Test.popup",
+        json!({ "target": "P1", "urls": ["about:blank", "https://b.test/x", "https://b.test/x"] }),
+    )
+    .await?;
+    let caught = until_state(&mut state, |s| s.popup_count == 1).await;
+    assert_eq!(caught.popups, ["https://b.test/x"]);
+    let closed = until_called(&log, "Target.closeTarget", 1).await;
+    assert_eq!(closed[0].params["targetId"], "P1");
+    // Another tab's window is not this tab's.
+    cdp.send(
+        None,
+        "Test.popup",
+        json!({ "target": "T1", "urls": ["https://c.test/"] }),
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(tabs.state(&id)?.borrow().popup_count, 1);
     Ok(())
 }
 

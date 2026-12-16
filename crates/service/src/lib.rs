@@ -43,6 +43,7 @@ mod permissions;
 mod phone;
 mod power;
 mod pr_watch;
+mod preview_tunnel;
 mod project_context;
 mod publish;
 mod review_watch;

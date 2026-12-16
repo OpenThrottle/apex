@@ -25,11 +25,57 @@
 //!
 //! **Bot checks.** A page that lands on a bot check (Cloudflare's "Just a moment...") loops forever
 //! in this browser, so the pane says so and offers **Open in sign-in window** (`browser.open`).
+//!
+//! **Native tabs** (plan 01a27bad, [`crate::browser_engine`]). Once the UI says it can draw pages
+//! itself ([`BrowserPaneInput::NativeEngine`]), a tab on a local address is drawn by the app's own
+//! webview instead of being streamed: the model does not stream it, and the UI keeps a webview per
+//! native tab ([`BrowserTabView::native`]) over the page's area. Each tab's engine is chosen when
+//! the pane first sees it and changes only when an address is typed into it, so a streamed page
+//! that redirects to `localhost` (a sign-in's callback) stays streamed. The webview reports its
+//! page ([`BrowserPaneInput::NativeState`]), which the model shows and records with the daemon
+//! (`browser.tabs.navigate` on a tab that is not open there only keeps the address); Back,
+//! Forward, Reload, Stop and a typed address become [`BrowserNativeRequest`]s the UI performs once
+//! each, in order of `seq`. A webview that cannot be made ([`BrowserPaneInput::NativeFailed`])
+//! sends its tab to the streamed engine for good, and a link from a native page to a public site
+//! opens in a new, streamed tab ([`BrowserPaneInput::OpenUrl`]).
+//!
+//! **Through the preview tunnel** (plan 01a27bad). A paired client that can draw pages itself
+//! ([`BrowserPaneInput::TunnelEngine`]) draws a tab on the host's local plain-http address
+//! natively too, loading it through otd: the model asks for a tunnel per native tab and port
+//! ([`BrowserPaneCommand::OpenTunnel`]), and once it is open ([`BrowserPaneEvent::TunnelOpened`])
+//! the tab's webview loads the tunnel's loopback origin in place of the host's
+//! ([`BrowserTabView::native_url`]). Addresses the webview reports are mapped back, so the tab and
+//! the address bar keep the host's address; one on another port asks for a new tunnel. A tunnel
+//! that cannot open streams its tab instead. A client on otd's machine never tunnels.
+//!
+//! **Viewport** ([`crate::browser_viewport`]). Each tab has its own: Fill (the pane's size, the
+//! default), a freeform size or a phone or tablet preset, rotated or not. A tab first seen takes
+//! the thread's last choice. A streamed tab's page is laid out to it ([`BrowserPaneCommand::Stream`]
+//! and `Resize` carry it, with a preset's scale and the mobile flag) and its frame is drawn where
+//! [`BrowserPaneView::device`] says, input there mapped back to the page's points; a native tab's
+//! webview is put there and zoomed out by the same fit.
+//!
+//! **Page defaults** ([`crate::browser_pages`], set with [`BrowserPaneModel::set_page_defaults`]).
+//! A tab opens at the default zoom, and ⌘+, ⌘- and ⌘0 change that tab's alone. A streamed page is
+//! zoomed the way a browser does it: laid out to the viewport shrunk by the zoom, at a device
+//! scale grown by as much, so its frames keep their size and input is mapped back; a native
+//! tab's webview is given the zoom. Pages see the colour scheme the setting says, the app's own
+//! (what the UI's [`BrowserViewport::color_scheme`] carries) unless it names light or dark.
+//! Address-bar text that is not an address is searched for with the chosen engine.
+
+use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{BrowserTabId, ChatId};
 use ot_client::{BrowserFound, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs};
+
+use crate::browser_engine::{BrowserEngine, EngineHost};
+use crate::browser_pages::{self, PageDefaults};
+pub use crate::browser_viewport::BrowserViewportChoice;
+use crate::browser_viewport::{self, DevicePlace, ViewportMode};
+use ot_client::domain::{DEFAULT_PAGE_ZOOM, NewWindowTarget, PageColorScheme};
 pub use ot_client::{
-    BrowserInput, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserViewport,
+    BrowserColorScheme, BrowserInput, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind,
+    BrowserViewport,
 };
 
 /// What the user can do in the Browser pane.
@@ -60,6 +106,12 @@ pub enum BrowserPaneInput {
     NewTab,
     /// Open `url` in a new tab (a running dev server's Open, a link). Not an address: nothing.
     OpenUrl {
+        url: String,
+    },
+    /// A native tab's page opened a new window (`target=_blank`, `window.open`) at `url`: a new
+    /// tab, or that tab itself, as the page defaults say.
+    NewWindow {
+        tab_id: String,
         url: String,
     },
     /// A tab by its id (`BrowserTabView::id`); one that does not parse is ignored.
@@ -95,6 +147,51 @@ pub enum BrowserPaneInput {
     OpenSignInWindow,
     /// Close the error banner.
     DismissError,
+    /// Whether the UI can draw local pages in its own webview: a desktop app on the daemon's
+    /// machine, named `host_name`. Sent before `Show`; a change chooses every tab's engine again.
+    NativeEngine {
+        available: bool,
+        host_name: Option<String>,
+    },
+    /// Whether the UI, paired with otd over the network, can draw the host's local pages in its
+    /// own webview through otd's preview tunnel. Sent before `Show`, instead of `NativeEngine`.
+    TunnelEngine {
+        available: bool,
+    },
+    /// A native tab's webview reports its page.
+    NativeState {
+        tab_id: String,
+        url: String,
+        title: String,
+        loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    /// A native tab's webview could not be made: the tab is streamed from now on.
+    NativeFailed {
+        tab_id: String,
+        message: String,
+    },
+    /// Draw the selected tab from the signed-in profile instead of the app's own webview.
+    StreamSelected,
+    /// The viewport menu: lay the selected tab's page out to the pane, a freeform size or a
+    /// preset. The thread's new tabs start on it too.
+    SetViewport {
+        choice: BrowserViewportChoice,
+    },
+    /// Rotate the selected tab's sized viewport: its width and height swap.
+    RotateViewport,
+    /// A freeform viewport's handle dragged it to `width` × `height`, in the page's points.
+    ResizeViewport {
+        width: f64,
+        height: f64,
+    },
+    /// ⌘+: zoom the selected tab in a step.
+    ZoomIn,
+    /// ⌘-: zoom the selected tab out a step.
+    ZoomOut,
+    /// ⌘0, or the toolbar's zoom: the selected tab back to the default zoom.
+    ResetZoom,
 }
 
 // `Intent` and `Effect` are `Eq`; the floats here are sizes and points, never NaN.
@@ -127,6 +224,19 @@ pub enum BrowserPaneEvent {
     },
     /// A call failed: the banner says so.
     Failed {
+        message: String,
+    },
+    /// The tunnel asked for with [`BrowserPaneCommand::OpenTunnel`] is open: a webview loads
+    /// `origin` (`http://127.0.0.1:61234`) for the host's port `port`.
+    TunnelOpened {
+        tab_id: BrowserTabId,
+        port: u16,
+        origin: String,
+    },
+    /// That tunnel could not open: the tab is streamed instead.
+    TunnelFailed {
+        tab_id: BrowserTabId,
+        port: u16,
         message: String,
     },
 }
@@ -195,7 +305,40 @@ pub enum BrowserPaneCommand {
     },
     /// `browser.open`: the profile in a visible window, where a bot check can be passed.
     OpenSignInWindow,
+    /// Open a preview tunnel to `port` on the host for native tab `tab_id`; the answer comes back
+    /// as [`BrowserPaneEvent::TunnelOpened`] or [`BrowserPaneEvent::TunnelFailed`].
+    OpenTunnel {
+        tab_id: BrowserTabId,
+        port: u16,
+    },
+    /// Close that tunnel: its tab went, moved to the profile or to another port.
+    CloseTunnel {
+        tab_id: BrowserTabId,
+        port: u16,
+    },
 }
+
+/// What a native tab's webview is asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserNativeAction {
+    Load { url: String },
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+/// A request to one native tab's webview. The UI performs each once, in order of `seq`, and only
+/// those newer than its webview (a webview made later already opens at the tab's address).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserNativeRequest {
+    pub seq: u64,
+    pub tab_id: String,
+    pub action: BrowserNativeAction,
+}
+
+/// How many native requests the view keeps: more than can pile up between two views.
+const NATIVE_REQUESTS_KEPT: usize = 16;
 
 /// One screencast frame: a base64 JPEG of a page whose viewport is `page_width` × `page_height`
 /// CSS pixels.
@@ -215,6 +358,11 @@ pub struct BrowserTabView {
     pub url: String,
     pub selected: bool,
     pub loading: bool,
+    /// Drawn by the app's own webview rather than streamed: the UI keeps one for this tab.
+    pub native: bool,
+    /// What a native tab's webview loads: the tab's address, or through the preview tunnel its
+    /// loopback stand-in. `None` while the tunnel opens, and for a streamed tab.
+    pub native_url: Option<String>,
 }
 
 /// The banner over a page that is a bot check.
@@ -267,6 +415,70 @@ pub struct BrowserPaneView {
     /// No tabs yet: what to do.
     pub empty_message: Option<String>,
     pub error: Option<String>,
+    /// The selected tab is drawn by the app's own webview: no frame comes for it.
+    pub native: bool,
+    /// The selected tab's engine, for the mark in the address bar ("Local", "Signed-in profile"),
+    /// and what it means for the page; `None` without a selected tab.
+    pub engine_label: Option<String>,
+    pub engine_detail: Option<String>,
+    /// What native tabs' webviews are asked to do, oldest first.
+    pub native_requests: Vec<BrowserNativeRequest>,
+    /// The toolbar's viewport menu, for the selected tab.
+    pub viewport: BrowserViewportView,
+    /// Where the selected tab's page is drawn in the page area when it is sized (not Fill).
+    pub device: Option<BrowserDeviceView>,
+    /// The address bar's hint: "Search Google or type an address".
+    pub address_placeholder: String,
+    /// The selected tab's zoom when it is not 100%: "125%", a button that resets it.
+    pub zoom_label: Option<String>,
+    /// What the zoom button does: "Reset zoom (⌘0)".
+    pub zoom_reset_label: String,
+    /// The selected tab's page zoom, 1 at 100%: a native webview's zoom is this times the fit.
+    pub page_zoom: f64,
+    /// The colour scheme native pages see: dark, light, or `None` for the system's.
+    pub page_dark: Option<bool>,
+}
+
+/// The toolbar's viewport menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserViewportView {
+    /// The button: "Fill", "Freeform" or the preset's name.
+    pub label: String,
+    /// The page's size when it is not the pane's: "375 × 667".
+    pub size_label: Option<String>,
+    pub options: Vec<BrowserViewportOption>,
+    /// A sized viewport can turn: its width and height swap.
+    pub can_rotate: bool,
+    pub rotate_label: String,
+    /// There is a selected tab to size.
+    pub enabled: bool,
+}
+
+/// One choice in the viewport menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserViewportOption {
+    pub choice: BrowserViewportChoice,
+    pub label: String,
+    /// A preset's size, in portrait: "375 × 667".
+    pub detail: Option<String>,
+    pub selected: bool,
+    /// The first of a group (phones, tablets): a rule above it.
+    pub group_start: bool,
+}
+
+/// Where a sized viewport's page is drawn: in the page area's points from its top-left corner,
+/// shrunk by `zoom` (at most 1) to fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserDeviceView {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub zoom: f64,
+    /// The page's size, in its own points: "375 × 667".
+    pub size_label: String,
+    /// Freeform: the handles around it drag its size.
+    pub resizable: bool,
 }
 
 /// The stream of the selected tab.
@@ -307,6 +519,36 @@ pub struct BrowserPaneModel {
     error: Option<String>,
     find: Option<Finding>,
     focus_find: u64,
+    /// Where pages may be drawn natively; remote (everything streamed) until the UI says.
+    engine_host: EngineHost,
+    /// Each tab's engine, chosen when it was first seen or an address was typed into it.
+    engines: HashMap<BrowserTabId, BrowserEngine>,
+    /// Tabs whose native webview could not be made, or that the user sent to the profile.
+    streamed_only: HashSet<BrowserTabId>,
+    /// What native tabs' webviews last reported: their state and title.
+    native_live: HashMap<BrowserTabId, (BrowserTabLive, String)>,
+    native_seq: u64,
+    native_requests: Vec<BrowserNativeRequest>,
+    /// Each native tab's preview tunnel, on a client that loads them through one.
+    tunnels: HashMap<BrowserTabId, Tunnel>,
+    /// Each tab's viewport, from its thread's last choice when it was first seen.
+    viewports: HashMap<BrowserTabId, ViewportMode>,
+    /// Each thread's last viewport choice: its new tabs start on it.
+    thread_viewports: HashMap<ChatId, ViewportMode>,
+    /// The page defaults: zoom, colour scheme, new windows and search.
+    defaults: PageDefaults,
+    /// Each tab's zoom, in percent, once ⌘+ or ⌘- changed it; others are at the default.
+    zooms: HashMap<BrowserTabId, u16>,
+}
+
+/// A native tab's preview tunnel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tunnel {
+    port: u16,
+    /// The host's origin it stands for, as the tab's address writes it (`http://localhost:5173`).
+    host_origin: String,
+    /// The loopback origin a webview loads, once open.
+    origin: Option<String>,
 }
 
 /// The label of a bot check's way out.
@@ -335,13 +577,32 @@ impl BrowserPaneModel {
         if chat_id == self.chat_id {
             return Vec::new();
         }
-        let commands = self.hide();
+        let mut commands = self.hide();
+        commands.extend(self.close_tunnels());
         *self = Self {
             chat_id,
             generation: self.generation,
+            engine_host: std::mem::take(&mut self.engine_host),
+            engines: std::mem::take(&mut self.engines),
+            streamed_only: std::mem::take(&mut self.streamed_only),
+            native_seq: self.native_seq,
+            viewports: std::mem::take(&mut self.viewports),
+            thread_viewports: std::mem::take(&mut self.thread_viewports),
+            defaults: std::mem::take(&mut self.defaults),
+            zooms: std::mem::take(&mut self.zooms),
             ..Self::default()
         };
         commands
+    }
+
+    /// The page defaults changed (Settings › Browser): a tab not zoomed by hand takes the new
+    /// zoom, and every page the new colour scheme.
+    pub fn set_page_defaults(&mut self, defaults: PageDefaults) -> Vec<BrowserPaneCommand> {
+        if self.defaults == defaults {
+            return Vec::new();
+        }
+        self.defaults = defaults;
+        self.resize_stream()
     }
 
     /// The pane shows.
@@ -358,8 +619,149 @@ impl BrowserPaneModel {
         self.selected().map(|tab| tab.id)
     }
 
+    /// The engine that draws `tab`: streamed on a client that cannot draw natively, for a tab
+    /// sent to the profile, and for one never seen with a local address.
+    fn engine(&self, tab: &BrowserTab) -> BrowserEngine {
+        if !self.engine_host.draws_natively() || self.streamed_only.contains(&tab.id) {
+            return BrowserEngine::Streamed;
+        }
+        self.engines
+            .get(&tab.id)
+            .copied()
+            .unwrap_or_else(|| self.engine_host.engine_for(&tab.url))
+    }
+
+    /// Choose the engine of each tab not seen before, from its address now, and its viewport,
+    /// the thread's last.
+    fn pin_engines(&mut self) {
+        let last = self
+            .chat_id
+            .and_then(|chat_id| self.thread_viewports.get(&chat_id).copied())
+            .unwrap_or_default();
+        for tab in &self.tabs {
+            self.engines
+                .entry(tab.id)
+                .or_insert_with(|| self.engine_host.engine_for(&tab.url));
+            self.viewports.entry(tab.id).or_insert(last);
+        }
+        let known: HashSet<BrowserTabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        self.native_live.retain(|id, _| known.contains(id));
+    }
+
+    /// The selected tab, when it is drawn natively.
+    fn native_selected(&self) -> Option<BrowserTabId> {
+        self.selected()
+            .filter(|tab| self.engine(tab) == BrowserEngine::Native)
+            .map(|tab| tab.id)
+    }
+
+    /// Ask the native webview of `tab_id` to do `action`.
+    fn request_native(&mut self, tab_id: BrowserTabId, action: BrowserNativeAction) {
+        self.native_seq += 1;
+        self.native_requests.push(BrowserNativeRequest {
+            seq: self.native_seq,
+            tab_id: tab_id.to_string(),
+            action,
+        });
+        let extra = self
+            .native_requests
+            .len()
+            .saturating_sub(NATIVE_REQUESTS_KEPT);
+        self.native_requests.drain(..extra);
+    }
+
+    /// Back, Forward, Reload or Stop: the native webview's when the selected tab is native, else
+    /// the daemon's.
+    fn on_page(
+        &mut self,
+        action: BrowserNativeAction,
+        command: impl FnOnce(BrowserTabId) -> BrowserPaneCommand,
+    ) -> Vec<BrowserPaneCommand> {
+        if let Some(tab_id) = self.native_selected() {
+            self.request_native(tab_id, action);
+            return Vec::new();
+        }
+        self.on_selected(command)
+    }
+
     /// Apply an input or an answer; what to call, in order.
     pub fn update(&mut self, event: BrowserPaneEvent) -> Vec<BrowserPaneCommand> {
+        let mut commands = self.apply(event);
+        commands.extend(self.sync_tunnels());
+        commands
+    }
+
+    /// Close every tunnel.
+    fn close_tunnels(&mut self) -> Vec<BrowserPaneCommand> {
+        self.tunnels
+            .drain()
+            .map(|(tab_id, tunnel)| BrowserPaneCommand::CloseTunnel {
+                tab_id,
+                port: tunnel.port,
+            })
+            .collect()
+    }
+
+    /// On a client that tunnels, a tunnel for each native tab, to its address's port: open the
+    /// missing ones and close those of tabs that went, left the native engine or changed port.
+    fn sync_tunnels(&mut self) -> Vec<BrowserPaneCommand> {
+        if !self.engine_host.via_tunnel() {
+            return self.close_tunnels();
+        }
+        let wanted: HashMap<BrowserTabId, (u16, String)> = self
+            .tabs
+            .iter()
+            .filter(|tab| self.engine(tab) == BrowserEngine::Native)
+            .filter_map(|tab| {
+                let (_, port) = ot_client::http_host_port(&tab.url)?;
+                Some((tab.id, (port, origin_of(&tab.url)?.to_owned())))
+            })
+            .collect();
+        let mut commands = Vec::new();
+        self.tunnels.retain(|tab_id, tunnel| {
+            let keep = wanted
+                .get(tab_id)
+                .is_some_and(|(port, _)| *port == tunnel.port);
+            if !keep {
+                commands.push(BrowserPaneCommand::CloseTunnel {
+                    tab_id: *tab_id,
+                    port: tunnel.port,
+                });
+            }
+            keep
+        });
+        for (tab_id, (port, host_origin)) in wanted {
+            match self.tunnels.get_mut(&tab_id) {
+                Some(tunnel) => tunnel.host_origin = host_origin,
+                None => {
+                    self.tunnels.insert(
+                        tab_id,
+                        Tunnel {
+                            port,
+                            host_origin,
+                            origin: None,
+                        },
+                    );
+                    commands.push(BrowserPaneCommand::OpenTunnel { tab_id, port });
+                }
+            }
+        }
+        commands
+    }
+
+    /// What a native tab's webview loads for `url`: `url` itself, or through the tab's open
+    /// tunnel its loopback stand-in. `None` while the tunnel is not open for `url`'s port.
+    fn native_url(&self, tab_id: BrowserTabId, url: &str) -> Option<String> {
+        if !self.engine_host.via_tunnel() {
+            return Some(url.to_owned());
+        }
+        let tunnel = self.tunnels.get(&tab_id)?;
+        let origin = tunnel.origin.as_deref()?;
+        let (_, port) = ot_client::http_host_port(url)?;
+        (port == tunnel.port).then(|| with_origin(url, origin))
+    }
+
+    fn apply(&mut self, event: BrowserPaneEvent) -> Vec<BrowserPaneCommand> {
         match event {
             BrowserPaneEvent::Input(input) => self.input(input),
             BrowserPaneEvent::Tabs(tabs) => {
@@ -367,6 +769,7 @@ impl BrowserPaneModel {
                     return Vec::new();
                 }
                 self.tabs = tabs.tabs;
+                self.pin_engines();
                 self.follow_selected()
             }
             BrowserPaneEvent::TabOpened(tab) => {
@@ -385,6 +788,7 @@ impl BrowserPaneModel {
                     Some(known) => *known = tab,
                     None => self.tabs.push(tab),
                 }
+                self.pin_engines();
                 self.follow_selected()
             }
             BrowserPaneEvent::Found {
@@ -415,6 +819,41 @@ impl BrowserPaneModel {
             BrowserPaneEvent::Failed { message } => {
                 self.error = Some(message);
                 Vec::new()
+            }
+            BrowserPaneEvent::TunnelOpened {
+                tab_id,
+                port,
+                origin,
+            } => {
+                if let Some(tunnel) = self
+                    .tunnels
+                    .get_mut(&tab_id)
+                    .filter(|tunnel| tunnel.port == port)
+                {
+                    tunnel.origin = Some(origin);
+                }
+                Vec::new()
+            }
+            BrowserPaneEvent::TunnelFailed {
+                tab_id,
+                port,
+                message,
+            } => {
+                if self
+                    .tunnels
+                    .get(&tab_id)
+                    .is_none_or(|tunnel| tunnel.port != port)
+                {
+                    return Vec::new();
+                }
+                self.tunnels.remove(&tab_id);
+                self.streamed_only.insert(tab_id);
+                self.native_live.remove(&tab_id);
+                self.error = Some(format!(
+                    "The page could not be loaded from the host through its preview tunnel, so it \
+                     is streamed from the browser profile instead: {message}"
+                ));
+                self.follow_selected()
             }
         }
     }
@@ -462,6 +901,7 @@ impl BrowserPaneModel {
                 }
                 (None, Ok(_)) => Vec::new(),
             },
+            BrowserPaneInput::NewWindow { tab_id, url } => self.new_window(&tab_id, &url),
             BrowserPaneInput::SelectTab { tab_id } => match tab_id.parse() {
                 Ok(tab_id) => self.select(tab_id),
                 Err(_) => Vec::new(),
@@ -474,27 +914,31 @@ impl BrowserPaneModel {
                 Some(tab_id) => self.close(tab_id),
                 None => Vec::new(),
             },
-            BrowserPaneInput::Back => {
-                self.on_selected(|tab_id| BrowserPaneCommand::Back { tab_id })
-            }
-            BrowserPaneInput::Forward => {
-                self.on_selected(|tab_id| BrowserPaneCommand::Forward { tab_id })
-            }
+            BrowserPaneInput::Back => self.on_page(BrowserNativeAction::Back, |tab_id| {
+                BrowserPaneCommand::Back { tab_id }
+            }),
+            BrowserPaneInput::Forward => self.on_page(BrowserNativeAction::Forward, |tab_id| {
+                BrowserPaneCommand::Forward { tab_id }
+            }),
             BrowserPaneInput::Reload => {
-                let mut commands = self.on_selected(|tab_id| BrowserPaneCommand::Reload { tab_id });
+                let mut commands = self.on_page(BrowserNativeAction::Reload, |tab_id| {
+                    BrowserPaneCommand::Reload { tab_id }
+                });
                 // A tab the browser closed opens again when it is streamed again.
                 if self.stream.is_none() {
                     commands.extend(self.follow_selected());
                 }
                 commands
             }
-            BrowserPaneInput::Stop => {
-                self.on_selected(|tab_id| BrowserPaneCommand::Stop { tab_id })
-            }
+            BrowserPaneInput::Stop => self.on_page(BrowserNativeAction::Stop, |tab_id| {
+                BrowserPaneCommand::Stop { tab_id }
+            }),
             BrowserPaneInput::Page { input } => {
-                // Input needs the tab open in the browser: a stream that is attached.
-                match (self.stream, self.viewport) {
+                // Input needs the tab open in the browser: a stream that is attached. On a sized
+                // viewport it is in the page's points, from the page's corner.
+                match (self.stream, self.page_viewport()) {
                     (Some(stream), Some(viewport)) if stream.viewer.is_some() => {
+                        let input = on_page(input, self.device_place(), self.zoom_factor());
                         vec![BrowserPaneCommand::Input {
                             tab_id: stream.tab_id,
                             viewport,
@@ -544,7 +988,343 @@ impl BrowserPaneModel {
                 self.error = None;
                 Vec::new()
             }
+            BrowserPaneInput::NativeEngine {
+                available,
+                host_name,
+            } => {
+                let host = if available {
+                    EngineHost::local(host_name)
+                } else {
+                    EngineHost::remote()
+                };
+                if host == self.engine_host {
+                    return Vec::new();
+                }
+                self.engine_host = host;
+                self.engines.clear();
+                self.pin_engines();
+                self.follow_selected()
+            }
+            BrowserPaneInput::TunnelEngine { available } => {
+                let host = if available {
+                    EngineHost::tunneled()
+                } else {
+                    EngineHost::remote()
+                };
+                if host == self.engine_host {
+                    return Vec::new();
+                }
+                self.engine_host = host;
+                self.engines.clear();
+                self.pin_engines();
+                self.follow_selected()
+            }
+            BrowserPaneInput::NativeState {
+                tab_id,
+                url,
+                title,
+                loading,
+                can_go_back,
+                can_go_forward,
+            } => self.native_state(
+                &tab_id,
+                url,
+                title,
+                BrowserTabLive {
+                    loading,
+                    can_go_back,
+                    can_go_forward,
+                    bot_check: false,
+                },
+            ),
+            BrowserPaneInput::NativeFailed { tab_id, message } => {
+                let Ok(tab_id) = tab_id.parse::<BrowserTabId>() else {
+                    return Vec::new();
+                };
+                if !self.streamed_only.insert(tab_id) {
+                    return Vec::new();
+                }
+                self.native_live.remove(&tab_id);
+                self.error = Some(format!(
+                    "This app could not draw the page itself, so it is streamed from the browser \
+                     profile instead: {message}"
+                ));
+                self.follow_selected()
+            }
+            BrowserPaneInput::StreamSelected => match self.native_selected() {
+                Some(tab_id) => {
+                    self.streamed_only.insert(tab_id);
+                    self.native_live.remove(&tab_id);
+                    self.follow_selected()
+                }
+                None => Vec::new(),
+            },
+            BrowserPaneInput::SetViewport { choice } => self.set_viewport(&choice),
+            BrowserPaneInput::RotateViewport => match self.selected_id() {
+                Some(tab_id) => {
+                    let mode = self.viewport_mode(tab_id).rotated();
+                    self.use_viewport(tab_id, mode)
+                }
+                None => Vec::new(),
+            },
+            BrowserPaneInput::ResizeViewport { width, height } => match self.selected_id() {
+                Some(tab_id)
+                    if matches!(self.viewport_mode(tab_id), ViewportMode::Freeform { .. }) =>
+                {
+                    self.use_viewport(tab_id, ViewportMode::freeform(width, height))
+                }
+                _ => Vec::new(),
+            },
+            BrowserPaneInput::ZoomIn => self.zoom(|zoom| browser_pages::step_zoom(zoom, true)),
+            BrowserPaneInput::ZoomOut => self.zoom(|zoom| browser_pages::step_zoom(zoom, false)),
+            BrowserPaneInput::ResetZoom => {
+                let Some(tab_id) = self.selected_id() else {
+                    return Vec::new();
+                };
+                self.zooms.remove(&tab_id);
+                self.resize_stream()
+            }
         }
+    }
+
+    /// Tab `tab_id`'s zoom, in percent.
+    fn zoom_of(&self, tab_id: BrowserTabId) -> u16 {
+        self.zooms
+            .get(&tab_id)
+            .copied()
+            .unwrap_or(self.defaults.zoom)
+    }
+
+    /// The selected tab's zoom as a factor, 1 at 100%.
+    fn zoom_factor(&self) -> f64 {
+        self.selected_id()
+            .map_or(1.0, |tab_id| f64::from(self.zoom_of(tab_id)) / 100.0)
+    }
+
+    /// Zoom the selected tab to what `change` makes of its zoom now.
+    fn zoom(&mut self, change: impl FnOnce(u16) -> u16) -> Vec<BrowserPaneCommand> {
+        let Some(tab_id) = self.selected_id() else {
+            return Vec::new();
+        };
+        let zoom = change(self.zoom_of(tab_id));
+        if zoom == self.defaults.zoom {
+            self.zooms.remove(&tab_id);
+        } else {
+            self.zooms.insert(tab_id, zoom);
+        }
+        self.resize_stream()
+    }
+
+    /// The colour scheme pages see: the setting's, or the app's own as the UI reports it.
+    fn color_scheme(&self) -> Option<BrowserColorScheme> {
+        match self.defaults.color_scheme {
+            PageColorScheme::App => self.viewport.and_then(|pane| pane.color_scheme),
+            PageColorScheme::Light => Some(BrowserColorScheme::Light),
+            PageColorScheme::Dark => Some(BrowserColorScheme::Dark),
+        }
+    }
+
+    /// The viewport of tab `tab_id`.
+    fn viewport_mode(&self, tab_id: BrowserTabId) -> ViewportMode {
+        self.viewports.get(&tab_id).copied().unwrap_or_default()
+    }
+
+    /// The viewport menu's choice, for the selected tab. Freeform starts at the size the page
+    /// has now; a preset keeps the orientation of the one before.
+    fn set_viewport(&mut self, choice: &BrowserViewportChoice) -> Vec<BrowserPaneCommand> {
+        let Some(tab_id) = self.selected_id() else {
+            return Vec::new();
+        };
+        let now = self.viewport_mode(tab_id);
+        let mode = match choice {
+            BrowserViewportChoice::Fill => ViewportMode::Fill,
+            BrowserViewportChoice::Freeform => match (now, now.size(), self.viewport) {
+                (ViewportMode::Freeform { .. }, _, _) => now,
+                (_, Some(size), _) => ViewportMode::Freeform {
+                    width: size.width,
+                    height: size.height,
+                },
+                (_, None, Some(pane)) => ViewportMode::freeform(
+                    pane.width - 2.0 * browser_viewport::MARGIN,
+                    pane.height - 2.0 * browser_viewport::MARGIN,
+                ),
+                (_, None, None) => ViewportMode::Freeform {
+                    width: 1024,
+                    height: 768,
+                },
+            },
+            BrowserViewportChoice::Preset { id } => {
+                let Some(preset) = browser_viewport::preset(id) else {
+                    return Vec::new();
+                };
+                ViewportMode::Preset {
+                    id: preset.id,
+                    rotated: matches!(now, ViewportMode::Preset { rotated: true, .. }),
+                }
+            }
+        };
+        self.use_viewport(tab_id, mode)
+    }
+
+    /// Lay tab `tab_id` out to `mode`, and remember it for the thread's new tabs.
+    fn use_viewport(
+        &mut self,
+        tab_id: BrowserTabId,
+        mode: ViewportMode,
+    ) -> Vec<BrowserPaneCommand> {
+        self.viewports.insert(tab_id, mode);
+        if let Some(chat_id) = self.chat_id {
+            self.thread_viewports.insert(chat_id, mode);
+        }
+        self.resize_stream()
+    }
+
+    /// The viewport the selected tab's page is laid out to: the pane's, or a sized one's at a
+    /// preset's scale (the screen's otherwise). `None` while the pane does not show.
+    ///
+    /// Zoomed, the page is laid out to that size shrunk by the zoom, at a device scale grown by
+    /// as much: what a browser's own zoom does to a page.
+    fn page_viewport(&self) -> Option<BrowserViewport> {
+        let pane = self.viewport?;
+        let zoom = self.zoom_factor();
+        let (width, height, scale, mobile) = match self
+            .selected_id()
+            .and_then(|tab_id| self.viewport_mode(tab_id).size())
+        {
+            Some(size) => (
+                f64::from(size.width),
+                f64::from(size.height),
+                size.scale.unwrap_or(pane.scale),
+                size.mobile,
+            ),
+            None => (pane.width, pane.height, pane.scale, pane.mobile),
+        };
+        Some(BrowserViewport {
+            width: width / zoom,
+            height: height / zoom,
+            scale: scale * zoom,
+            mobile,
+            color_scheme: self.color_scheme(),
+        })
+    }
+
+    /// Where the selected tab's sized page is drawn in the pane; `None` on Fill.
+    fn device_place(&self) -> Option<DevicePlace> {
+        let pane = self.viewport?;
+        let size = self.viewport_mode(self.selected_id()?).size()?;
+        Some(browser_viewport::place(
+            size.width,
+            size.height,
+            pane.width,
+            pane.height,
+        ))
+    }
+
+    fn viewport_view(&self) -> BrowserViewportView {
+        let selected = self.selected_id();
+        let mode = selected
+            .map(|tab_id| self.viewport_mode(tab_id))
+            .unwrap_or_default();
+        let current = match mode {
+            ViewportMode::Fill => BrowserViewportChoice::Fill,
+            ViewportMode::Freeform { .. } => BrowserViewportChoice::Freeform,
+            ViewportMode::Preset { id, .. } => BrowserViewportChoice::Preset { id: id.to_owned() },
+        };
+        let mut options = vec![
+            BrowserViewportOption {
+                choice: BrowserViewportChoice::Fill,
+                label: "Fill".to_owned(),
+                detail: Some("Fit the pane".to_owned()),
+                selected: false,
+                group_start: false,
+            },
+            BrowserViewportOption {
+                choice: BrowserViewportChoice::Freeform,
+                label: "Freeform".to_owned(),
+                detail: Some("Drag to size".to_owned()),
+                selected: false,
+                group_start: false,
+            },
+        ];
+        let mut kind = None;
+        for preset in browser_viewport::PRESETS {
+            options.push(BrowserViewportOption {
+                choice: BrowserViewportChoice::Preset {
+                    id: preset.id.to_owned(),
+                },
+                label: preset.name.to_owned(),
+                detail: Some(size_label(preset.width, preset.height)),
+                selected: false,
+                group_start: kind != Some(preset.kind),
+            });
+            kind = Some(preset.kind);
+        }
+        for option in &mut options {
+            option.selected = option.choice == current;
+        }
+        BrowserViewportView {
+            label: mode.label(),
+            size_label: mode.size().map(|size| size_label(size.width, size.height)),
+            options,
+            can_rotate: selected.is_some() && mode != ViewportMode::Fill,
+            rotate_label: "Rotate".to_owned(),
+            enabled: selected.is_some(),
+        }
+    }
+
+    fn device_view(&self) -> Option<BrowserDeviceView> {
+        let place = self.device_place()?;
+        let mode = self.viewport_mode(self.selected_id()?);
+        let size = mode.size()?;
+        Some(BrowserDeviceView {
+            x: place.x,
+            y: place.y,
+            width: place.width,
+            height: place.height,
+            zoom: place.zoom,
+            size_label: size_label(size.width, size.height),
+            resizable: matches!(mode, ViewportMode::Freeform { .. }),
+        })
+    }
+
+    /// A native webview's report: show it, and keep a new address with the daemon so the tab
+    /// opens there again.
+    fn native_state(
+        &mut self,
+        tab_id: &str,
+        url: String,
+        title: String,
+        live: BrowserTabLive,
+    ) -> Vec<BrowserPaneCommand> {
+        let Ok(tab_id) = tab_id.parse::<BrowserTabId>() else {
+            return Vec::new();
+        };
+        let native = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| self.engine(tab) == BrowserEngine::Native);
+        if !native {
+            return Vec::new();
+        }
+        self.native_live.insert(tab_id, (live, title));
+        // Through a tunnel the webview is on its loopback stand-in: the tab keeps the host's.
+        let url = match self.tunnels.get(&tab_id) {
+            Some(Tunnel {
+                origin: Some(origin),
+                host_origin,
+                ..
+            }) if origin_of(&url) == Some(origin.as_str()) => with_origin(&url, host_origin),
+            _ => url,
+        };
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+            return Vec::new();
+        };
+        if url.is_empty() || tab.url == url || normalize_address(&url).is_err() {
+            return Vec::new();
+        }
+        tab.url.clone_from(&url);
+        vec![BrowserPaneCommand::Navigate { tab_id, url }]
     }
 
     /// The next or previous match of the open find, wrapping; before any answer, the first.
@@ -628,9 +1408,10 @@ impl BrowserPaneModel {
         self.resize_stream()
     }
 
-    /// Tell an attached stream the pane's size when the daemon lays the page out to another.
+    /// Tell an attached stream the page's size when the daemon lays the page out to another.
     fn resize_stream(&mut self) -> Vec<BrowserPaneCommand> {
-        let (Some(stream), Some(viewport)) = (self.stream.as_mut(), self.viewport) else {
+        let viewport = self.page_viewport();
+        let (Some(stream), Some(viewport)) = (self.stream.as_mut(), viewport) else {
             return Vec::new();
         };
         let Some(viewer) = stream.viewer else {
@@ -650,11 +1431,15 @@ impl BrowserPaneModel {
 
     /// Stream the selected tab while the pane shows: start, switch or stop the stream.
     fn follow_selected(&mut self) -> Vec<BrowserPaneCommand> {
-        let selected = self.selected_id();
-        let Some(viewport) = self.viewport else {
+        // A native tab is drawn by the UI: nothing to stream.
+        let selected = self
+            .selected()
+            .filter(|tab| self.engine(tab) == BrowserEngine::Streamed)
+            .map(|tab| tab.id);
+        let Some(viewport) = self.page_viewport() else {
             return Vec::new();
         };
-        if self.stream.is_some() && self.stream.map(|s| s.tab_id) == selected {
+        if self.stream.map(|s| s.tab_id) == selected {
             return Vec::new();
         }
         self.frame = None;
@@ -729,7 +1514,7 @@ impl BrowserPaneModel {
                 .map(|tab| tab.url.clone())
                 .unwrap_or_default()
         });
-        let url = match normalize_address(&text) {
+        let url = match browser_pages::address_or_search(&text, &self.defaults.search) {
             Ok(url) => url,
             Err(message) => {
                 self.address_error = Some(message);
@@ -739,18 +1524,67 @@ impl BrowserPaneModel {
         self.typed = None;
         self.address_error = None;
         match self.selected_id().filter(|_| !self.new_tab) {
-            Some(tab_id) => {
-                // The bar shows the address at once; the page's own follows from the stream.
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                    tab.url.clone_from(&url);
-                }
-                vec![BrowserPaneCommand::Navigate { tab_id, url }]
-            }
+            Some(tab_id) => self.navigate_tab(tab_id, url),
             None => {
                 self.new_tab = false;
                 vec![BrowserPaneCommand::Open { chat_id, url }]
             }
         }
+    }
+
+    /// Load `url` in tab `tab_id`, choosing its engine again: a public address moves a native tab
+    /// to the profile, a local one brings it back.
+    fn navigate_tab(&mut self, tab_id: BrowserTabId, url: String) -> Vec<BrowserPaneCommand> {
+        let is_native = |model: &Self| {
+            model
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .is_some_and(|tab| model.engine(tab) == BrowserEngine::Native)
+        };
+        // The bar shows the address at once; the page's own follows from the stream.
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.url.clone_from(&url);
+        }
+        let was = is_native(self);
+        if !self.streamed_only.contains(&tab_id) {
+            self.engines
+                .insert(tab_id, self.engine_host.engine_for(&url));
+        }
+        let native = is_native(self);
+        if native {
+            self.request_native(tab_id, BrowserNativeAction::Load { url: url.clone() });
+        }
+        let mut commands = vec![BrowserPaneCommand::Navigate { tab_id, url }];
+        if was != native {
+            self.native_live.remove(&tab_id);
+            commands.extend(self.follow_selected());
+        }
+        commands
+    }
+
+    /// A native page's new window at `url`: in its own tab with "Same tab", else a new one.
+    /// Through a tunnel the address is the tunnel's stand-in: the host's is opened.
+    fn new_window(&mut self, tab_id: &str, url: &str) -> Vec<BrowserPaneCommand> {
+        let (Some(chat_id), Ok(tab_id)) = (self.chat_id, tab_id.parse::<BrowserTabId>()) else {
+            return Vec::new();
+        };
+        let url = match self.tunnels.get(&tab_id) {
+            Some(Tunnel {
+                origin: Some(origin),
+                host_origin,
+                ..
+            }) if origin_of(url) == Some(origin.as_str()) => with_origin(url, host_origin),
+            _ => url.to_owned(),
+        };
+        let Ok(url) = normalize_address(&url) else {
+            return Vec::new();
+        };
+        let known = self.tabs.iter().any(|tab| tab.id == tab_id);
+        if known && self.defaults.new_window == NewWindowTarget::SameTab {
+            return self.navigate_tab(tab_id, url);
+        }
+        vec![BrowserPaneCommand::Open { chat_id, url }]
     }
 
     fn stream_item(&mut self, generation: u64, item: BrowserTabStream) -> Vec<BrowserPaneCommand> {
@@ -811,15 +1645,25 @@ impl BrowserPaneModel {
     #[must_use]
     pub fn view(&self) -> BrowserPaneView {
         let selected = self.selected();
-        let live = selected.and_then(|tab| tab.live).unwrap_or_default();
+        let engine = selected.map(|tab| self.engine(tab));
+        let native = engine == Some(BrowserEngine::Native);
+        let native_live = selected
+            .filter(|_| native)
+            .and_then(|tab| self.native_live.get(&tab.id));
+        let live = match native_live {
+            Some((live, _)) => *live,
+            None if native => BrowserTabLive::default(),
+            None => selected.and_then(|tab| tab.live).unwrap_or_default(),
+        };
         let address = match (&self.typed, selected) {
             (Some(typed), _) => typed.clone(),
             (None, Some(tab)) if !self.new_tab => tab.url.clone(),
             _ => String::new(),
         };
-        let waiting = self.stream.is_some() && self.frame.is_none();
+        let waiting = (self.stream.is_some() && self.frame.is_none())
+            || selected.is_some_and(|tab| native && self.native_url(tab.id, &tab.url).is_none());
         BrowserPaneView {
-            tabs: self.tabs.iter().map(tab_view).collect(),
+            tabs: self.tabs.iter().map(|tab| self.tab_view(tab)).collect(),
             selected: selected.map(|tab| tab.id.to_string()),
             address,
             address_error: self.address_error.clone(),
@@ -839,6 +1683,25 @@ impl BrowserPaneModel {
             empty_message: (self.chat_id.is_some() && self.tabs.is_empty())
                 .then(|| "Type an address above to open a page beside this thread.".to_owned()),
             error: self.error.clone(),
+            native,
+            engine_label: engine.map(|engine| engine.label().to_owned()),
+            engine_detail: engine.map(|engine| self.engine_host.detail(engine).to_owned()),
+            native_requests: self.native_view_requests(),
+            viewport: self.viewport_view(),
+            device: self.device_view(),
+            address_placeholder: format!(
+                "Search {} or type an address",
+                self.defaults.search.name()
+            ),
+            zoom_label: selected
+                .map(|tab| self.zoom_of(tab.id))
+                .filter(|zoom| *zoom != DEFAULT_PAGE_ZOOM)
+                .map(browser_pages::zoom_label),
+            zoom_reset_label: "Reset zoom (\u{2318}0)".to_owned(),
+            page_zoom: self.zoom_factor(),
+            page_dark: self
+                .color_scheme()
+                .map(|scheme| scheme == BrowserColorScheme::Dark),
         }
     }
 }
@@ -868,6 +1731,112 @@ impl BrowserPaneModel {
     }
 }
 
+impl BrowserPaneModel {
+    fn tab_view(&self, tab: &BrowserTab) -> BrowserTabView {
+        let native = self.engine(tab) == BrowserEngine::Native;
+        let native_live = self.native_live.get(&tab.id).filter(|_| native);
+        let tab = match native_live {
+            Some((live, title)) => &BrowserTab {
+                title: title.clone(),
+                live: Some(*live),
+                ..tab.clone()
+            },
+            None => tab,
+        };
+        BrowserTabView {
+            native,
+            native_url: native.then(|| self.native_url(tab.id, &tab.url)).flatten(),
+            ..tab_view(tab)
+        }
+    }
+
+    /// The native requests as the webviews take them: an address to load is the tunnel's stand-in
+    /// for it. A load the tunnel cannot carry yet (another port) is left out: the tab's webview is
+    /// made again at its new address once that tunnel opens.
+    fn native_view_requests(&self) -> Vec<BrowserNativeRequest> {
+        self.native_requests
+            .iter()
+            .filter_map(|request| {
+                let BrowserNativeAction::Load { url } = &request.action else {
+                    return Some(request.clone());
+                };
+                let tab_id = request.tab_id.parse().ok()?;
+                let url = self.native_url(tab_id, url)?;
+                Some(BrowserNativeRequest {
+                    action: BrowserNativeAction::Load { url },
+                    ..request.clone()
+                })
+            })
+            .collect()
+    }
+}
+
+/// "375 × 667".
+fn size_label(width: u32, height: u32) -> String {
+    format!("{width} \u{d7} {height}")
+}
+
+/// Mouse and wheel input in the pane's points as the page's own: from a sized page's corner, and
+/// shrunk by the page's zoom.
+fn on_page(input: BrowserInput, place: Option<DevicePlace>, zoom: f64) -> BrowserInput {
+    let to_page = |x: f64, y: f64| {
+        let (x, y) = place.map_or((x, y), |place| place.to_page(x, y));
+        (x / zoom, y / zoom)
+    };
+    match input {
+        BrowserInput::Mouse {
+            event,
+            x,
+            y,
+            button,
+            click_count,
+            modifiers,
+        } => {
+            let (x, y) = to_page(x, y);
+            BrowserInput::Mouse {
+                event,
+                x,
+                y,
+                button,
+                click_count,
+                modifiers,
+            }
+        }
+        BrowserInput::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            modifiers,
+        } => {
+            let (x, y) = to_page(x, y);
+            BrowserInput::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+            }
+        }
+        other => other,
+    }
+}
+
+/// The scheme and authority of an absolute address (`http://localhost:5173`).
+fn origin_of(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    (!scheme.is_empty() && end > 0).then(|| &url[..scheme.len() + 3 + end])
+}
+
+/// `url` with its scheme and authority replaced by `origin`.
+fn with_origin(url: &str, origin: &str) -> String {
+    match origin_of(url) {
+        Some(own) => format!("{origin}{}", &url[own.len()..]),
+        None => url.to_owned(),
+    }
+}
+
 fn tab_view(tab: &BrowserTab) -> BrowserTabView {
     let title = if !tab.title.trim().is_empty() {
         tab.title.trim().to_owned()
@@ -882,6 +1851,8 @@ fn tab_view(tab: &BrowserTab) -> BrowserTabView {
         url: tab.url.clone(),
         selected: tab.selected,
         loading: tab.live.is_some_and(|live: BrowserTabLive| live.loading),
+        native: false,
+        native_url: None,
     }
 }
 
@@ -914,10 +1885,12 @@ pub(crate) fn is_local(host: &str) -> bool {
         || host == "[::1]"
 }
 
+/// Why an address with another scheme (`file:`, `javascript:`) does not open.
+pub(crate) const ONLY_WEB: &str = "Only http and https addresses open here";
+
 /// What the address bar opens for `text`: an http or https address as typed, or a bare host with
 /// `https://` (`http://` for a local one, such as `localhost:3000`). Anything else, a reason.
 pub fn normalize_address(text: &str) -> Result<String, String> {
-    const ONLY_WEB: &str = "Only http and https addresses open here";
     let text = text.trim();
     if text.is_empty() {
         return Err("Type an address".to_owned());

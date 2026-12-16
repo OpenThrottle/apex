@@ -896,6 +896,34 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
         }
+        Effect::LoadBrowserPages => {
+            let mut entries = Vec::new();
+            let mut failed = None;
+            for key in crate::browser_pages::PAGE_KEYS {
+                match client.get_setting(SettingsScope::Global, key).await {
+                    Ok(entry) => entries.push(entry),
+                    Err(failure) => {
+                        failed = Some(failure);
+                        break;
+                    }
+                }
+            }
+            let event = match failed {
+                None => browser_settings::Event::PagesLoaded(entries),
+                Some(failure) => browser_settings::Event::PagesLoadFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::WriteBrowserPageSetting { key, value } => {
+            let event = match client.set_setting(SettingsScope::Global, key, value).await {
+                Ok(entry) => browser_settings::Event::PageWritten(entry),
+                Err(failure) => {
+                    out.failed(&failure);
+                    browser_settings::Event::PageWriteFailed { key, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
         Effect::SaveBrowserLocation { value } => {
             let scope = SettingsScope::Global;
             let key = SettingKey::BrowserLocation;

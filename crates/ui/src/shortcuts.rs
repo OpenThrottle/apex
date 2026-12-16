@@ -343,6 +343,24 @@ pub fn new_browser_tab() {
     );
 }
 
+/// Zooms the selected page of the Browser pane that has the keyboard (Cmd+, Cmd-, Cmd 0 there)
+/// instead of the app's text. Safe to call twice for one press, like [`toggle_sidebar`].
+pub(crate) fn zoom_browser_page(step: crate::TextZoom) {
+    use ot_app_core::browser_pane::BrowserPaneInput;
+    let (key, input) = match step {
+        crate::TextZoom::Increase => ("browser-zoom-in", BrowserPaneInput::ZoomIn),
+        crate::TextZoom::Decrease => ("browser-zoom-out", BrowserPaneInput::ZoomOut),
+        crate::TextZoom::Reset => ("browser-zoom-reset", BrowserPaneInput::ResetZoom),
+    };
+    send_once(
+        key,
+        Intent::BrowserPane {
+            chat_id: None,
+            input,
+        },
+    );
+}
+
 /// Closes the selected tab of the Browser pane that has the keyboard (Cmd+W there). Safe to call
 /// twice for one press, like [`toggle_sidebar`].
 pub fn close_browser_tab() {

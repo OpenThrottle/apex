@@ -148,10 +148,11 @@ split button beside the switch to show it beside the chat. A narrow window shows
   `http://`) and press Enter. **+** or ⌘T, while the keyboard is in the pane, opens another tab;
   the bar has Back, Forward and Reload (Stop while a page loads). Click, scroll and type in the page
   as in any browser.
-- **The same signed-in profile.** Your tabs open in the browser agents use, on the same profile, so
-  every site you signed in to there is signed in here too, and a sign-in you make in a tab is one
-  agents get as well. Each tab sits in a window of its own behind yours; `otd` streams it to the
-  app (plan 01a27bad).
+- **The same signed-in profile, for public sites.** A tab on a public site opens in the browser
+  agents use, on the same profile, so every site you signed in to there is signed in here too, and
+  a sign-in you make in a tab is one agents get as well. Each such tab sits in a window of its own
+  behind yours; `otd` streams it to the app. A tab on your own machine is drawn by the app instead:
+  see [Local tabs are drawn natively](#local-tabs-are-drawn-natively).
 - **Any site.** [Allowed sites](#allowed-sites) and a repository's site list limit agents, not
   you: any `http` or `https` address opens in the pane.
 - **Kept with the thread.** A tab's address, title, place and whether it is selected are kept,
@@ -167,11 +168,12 @@ split button beside the switch to show it beside the chat. A narrow window shows
   on such a check says so and offers **Open in sign-in window**, the same window as
   [Sign in once](#sign-in-once): pass the check there, quit it, and reload the tab. There is no
   workaround beyond that.
-- **On a paired phone.** The iPhone app shows the same tabs, streamed over the paired connection.
+- **On a paired phone.** The iPhone app shows the same tabs, streamed over the paired connection,
+  except a dev server's, which it draws itself through the [preview tunnel](#the-preview-tunnel).
   Tap to click, drag to scroll and long-press to right-click; the keyboard button in the address bar
   brings up the on-screen keyboard. The phone may open, use and close tabs, as your own device;
   signing in, clearing the profile and the browser settings stay with the computer running `otd`.
-- **Only while looked at.** A tab is streamed only while some client shows it, sized to the largest
+- **Only while looked at.** A streamed tab is streamed only while some client shows it, sized to the largest
   pane showing it. Hiding the pane, switching thread or closing the window stops it.
 
 How `otd` does it: it holds its own DevTools connection to the browser for your tabs, speaking only
@@ -190,3 +192,92 @@ column, for as long as the terminal runs. **Open** shows the URL in the thread's
 `0.0.0.0` opened as `localhost`. The same URLs are links in the terminal panel; a click opens them
 in the pane, and a link to another site opens in your usual browser. otd finds them on each
 terminal's parsed screen (`crates/terminal/src/links.rs`), so colours inside a URL do not matter.
+
+### Local tabs are drawn natively
+
+A dev server should feel like a real browser: crisp, with no lag between your input and the page.
+So a tab whose address is on your own machine is **native**: the app draws it in the system's own
+webview (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux), over the pane. Every other
+tab is **streamed** from the signed-in profile, as above. The address bar marks each tab **Local**
+or **Signed-in profile**, and the mark's tooltip says what it means.
+
+A tab is native when both hold:
+
+- its host is local: `localhost`, a `*.localhost` name, a loopback address (`127.0.0.0/8`, `::1`),
+  `0.0.0.0` or `::`, or the machine's own name (with or without `.local`); and
+- the app runs on the same machine as `otd`. A paired client goes through the
+  [preview tunnel](#the-preview-tunnel) instead.
+
+**Native tabs do not carry the profile's sign-ins.** The system webview is not the Chromium browser
+the profile belongs to, so none of its cookies or sign-ins are there, and a sign-in made in a
+native tab stays in the app's webview, out of agents' reach. That is fine for a dev server; a page
+that needs one of your sign-ins belongs on the streamed profile.
+
+**The engine follows the address you type.** Typing a public address into a native tab moves it to
+the streamed engine, and typing a local one into a streamed tab moves it back. A page navigating by
+itself does not move its tab: a streamed sign-in that redirects to `localhost` (an OAuth callback)
+stays streamed, and a link from a native page to a public site opens in a new, streamed tab. A
+webview that cannot be made sends its tab to the streamed engine.
+
+Agents' tabs are always on the streamed profile.
+
+### The preview tunnel
+
+A paired phone (or an app on another machine reaching this `otd`) cannot open the host's
+`localhost`: there, `localhost` is the phone. Through the preview tunnel it still draws the host's
+dev servers in its own webview, natively, instead of as a stream:
+
+- **What goes through.** `otd` proxies HTTP and WebSocket (so hot reload works) from the paired
+  device to `127.0.0.1:<port>` on the host, falling back to `[::1]`. It sets `Host` to the address
+  you opened (`localhost:5173`, `app.localhost:1355`) and moves `Origin` and `Referer` to it, so a
+  dev server that checks them sees what a browser on the host would send. A redirect to that
+  address comes back as a path. On the device, the address bar keeps the host's address.
+- **Which ports.** Only a port the tab's thread may reach: one a running terminal in the thread's
+  checkouts printed (its [Running dev servers](#running-dev-servers)), or one in the address of one
+  of the thread's own tabs (an address you typed or opened in its pane, or that a page there went
+  to). Any other port is refused with a 403 that says why, and nothing on it is contacted, so a
+  phone cannot reach an arbitrary service on the host. A link to another allowed port opens a
+  tunnel of its own.
+- **Who may use it.** The tunnel shares the phone connection's listener and is authenticated with
+  the paired device's token; an unknown token gets a 401. There is no separate switch for it.
+- **Plain `http://` only.** The tunnel speaks plain HTTP to the dev server, so an `https://` dev
+  server stays streamed on a paired device. A tunnel that cannot open streams its tab instead.
+
+The app on the same machine as `otd` never uses the tunnel; it loads `localhost` directly.
+
+### Viewport presets
+
+The address bar's **Viewport** menu lays a tab's page out to a size other than the pane's, in both
+engines:
+
+- **Fill**, the default: the pane's own size.
+- **Freeform**: a size you drag with the handles on the page's right and bottom edges and its
+  corner (120 to 4096 CSS pixels a side).
+- **A phone or tablet preset**: iPhone SE, iPhone 16, iPhone 16 Pro Max, Pixel 9, Galaxy S24, iPad
+  mini, iPad Air 11″, iPad Pro 13″ and Galaxy Tab S9, at the device's size and pixel scale, laid
+  out as a mobile page.
+
+**Rotate** swaps the width and the height: a preset between portrait and landscape, a freeform
+size turned a quarter. A sized page is centred in the pane and shrunk to fit when the pane is
+smaller, never enlarged; clicks and scrolling are mapped back to the page's own points.
+
+Each tab has its own viewport. A tab you open takes the one you last chose in that thread. A
+streamed tab is laid out with `Emulation.setDeviceMetricsOverride`; a native tab's webview is sized
+and centred, and zoomed out by the same fit.
+
+### Page defaults
+
+**Settings › Browser › Pages** holds four global defaults, which apply to native and streamed tabs
+alike:
+
+| Setting | Choices | Notes |
+| --- | --- | --- |
+| **Default zoom** | 25 % to 500 %, the usual browser steps; 100 % by default | The zoom a tab opens at. ⌘+, ⌘- and ⌘0 change one tab only, and the address bar shows that tab's zoom when it is not 100 % (a click resets it). Changing the default moves every tab not zoomed by hand. |
+| **Page appearance** | Follow the app (default), Light, Dark | The colour scheme pages see (`prefers-color-scheme`). Streamed tabs get it with `Emulation.setEmulatedMedia`; native tabs through the webview's own appearance on macOS and WebView2's preferred scheme on Windows. WebKitGTK has no setting for it, so on Linux a native page follows the system. |
+| **Links that open a new window** | New tab (default), Same tab | Where a link with `target=_blank`, or a page's `window.open`, goes: a new tab in the thread's pane, selected, or the tab it came from. |
+| **Search engine** | Google (default), DuckDuckGo, Bing, Kagi, Brave Search, Custom | Used when what you type in the address bar is not an address. A custom engine is an `http` or `https` address with `%s` where the search goes. |
+
+The address bar treats text as an address when it is an `http` or `https` URL, a host with a dot
+(`example.com/docs`) or a local host (`localhost:5173`). Text with a space, a single word or text
+after a leading `?` is searched for. Another scheme (`file:`, `javascript:`) is refused, never
+searched for.

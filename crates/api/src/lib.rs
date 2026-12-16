@@ -30,6 +30,7 @@ mod pairing;
 mod path;
 mod permissions;
 mod phone;
+mod preview_tunnel;
 mod project;
 mod project_context;
 mod run;
@@ -48,9 +49,10 @@ mod wake;
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
 pub use browser::{
-    BROWSER_GRANT_ENV, BrowserEndpoint, BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind,
-    BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserStatus,
-    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, browser_modifiers,
+    BROWSER_GRANT_ENV, BrowserColorScheme, BrowserEndpoint, BrowserFound, BrowserInput,
+    BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind,
+    BrowserOpened, BrowserStatus, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs,
+    BrowserViewport, browser_modifiers,
 };
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -149,6 +151,9 @@ pub use path::{
 };
 pub use permissions::{Permission, PermissionState, PermissionStatus};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
+pub use preview_tunnel::{
+    TUNNEL_PATH, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER, http_host_port,
+};
 pub use project::{
     Base64Bytes, PlanActivity, ProjectAvatar, ProjectSummary, RepositoryActivity, RunTarget,
     RunTargetSource,

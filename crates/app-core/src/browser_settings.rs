@@ -9,9 +9,21 @@
 //! "Clear profile" asks first ([`BrowserConfirmView`]), since it signs the user out everywhere in the
 //! profile; the daemon refuses it while the browser runs, and so does this model's `can_clear`.
 //! No installed browser is a normal state (`installed` is none), shown with what to install.
+//!
+//! **Pages** (plan 01a27bad): the Browser pane's page defaults, the global settings
+//! `browser.pageZoom`, `browser.pageColorScheme`, `browser.newWindowTarget` and
+//! `browser.searchEngine` ([`crate::browser_pages`]). Each row is a choice saved as soon as it is
+//! picked; a custom search engine is typed and saved with "Save", and the daemon's reason for
+//! refusing it is shown under the row.
 
-use ot_client::{BrowserOpened, BrowserStatus};
+use ot_client::domain::{
+    NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS, SearchEngine, SettingKey,
+    check_search_template,
+};
+use ot_client::{BrowserOpened, BrowserStatus, SettingEntry};
+use serde_json::Value;
 
+use crate::browser_pages::{PageDefaults, zoom_label};
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
@@ -53,7 +65,37 @@ pub enum BrowserInput {
     SiteAdded { text: String },
     /// A site was taken off the allowed-sites list.
     SiteRemoved { site: String },
+    /// A page default was picked: `id` is the option's ([`BrowserChoiceView::id`]). The search
+    /// row's `custom` shows the address field, saved with [`BrowserInput::SaveCustomSearch`].
+    ChoosePageOption { row: BrowserPageRow, id: String },
+    /// The custom search engine's field changed.
+    SetCustomSearch { text: String },
+    /// Save the typed custom search engine.
+    SaveCustomSearch,
 }
+
+/// A row of the Pages group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BrowserPageRow {
+    Zoom,
+    ColorScheme,
+    NewWindow,
+    Search,
+}
+
+impl BrowserPageRow {
+    const fn key(self) -> SettingKey {
+        match self {
+            Self::Zoom => SettingKey::BrowserPageZoom,
+            Self::ColorScheme => SettingKey::BrowserPageColorScheme,
+            Self::NewWindow => SettingKey::BrowserNewWindowTarget,
+            Self::Search => SettingKey::BrowserSearchEngine,
+        }
+    }
+}
+
+/// The search row's option that shows the custom address field.
+pub const CUSTOM_SEARCH: &str = "custom";
 
 /// What can happen to the section.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +117,67 @@ pub enum Event {
     /// The allowed sites were saved; this is how the browser stands now.
     SitesSaved(BrowserStatus),
     SitesSaveFailed(ClientFailure),
+    /// The page defaults were read, one entry per key of [`crate::browser_pages::PAGE_KEYS`].
+    PagesLoaded(Vec<SettingEntry>),
+    PagesLoadFailed(ClientFailure),
+    /// A page default was saved.
+    PageWritten(SettingEntry),
+    PageWriteFailed {
+        key: SettingKey,
+        failure: ClientFailure,
+    },
+}
+
+/// One option of a Pages row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// A row of the Pages group: a label, what it does, and its options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserChoiceRowView {
+    pub row: BrowserPageRow,
+    pub label: String,
+    pub help: String,
+    pub options: Vec<BrowserChoiceView>,
+    /// This row is being saved.
+    pub busy: bool,
+    /// Why the daemon refused the last change.
+    pub error: Option<String>,
+}
+
+/// The custom search engine's field, while Custom is picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserCustomSearchView {
+    pub text: String,
+    pub placeholder: String,
+    pub help: String,
+    pub save_label: String,
+    /// The text is an http or https address with `%s` that is not the one saved.
+    pub can_save: bool,
+    /// Why the text cannot be saved, once typed.
+    pub problem: Option<String>,
+}
+
+/// The Pages group: the Browser pane's page defaults. Every string is final copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserPagesView {
+    pub title: String,
+    pub explanation: String,
+    /// The settings have been read.
+    pub loaded: bool,
+    pub zoom: BrowserChoiceRowView,
+    pub color_scheme: BrowserChoiceRowView,
+    pub new_window: BrowserChoiceRowView,
+    pub search: BrowserChoiceRowView,
+    pub custom_search: Option<BrowserCustomSearchView>,
+    /// The rows can be changed: online, read and nothing is saving.
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
 }
 
 /// The "clear the profile?" question.
@@ -121,6 +224,8 @@ pub struct BrowserSettingsView {
     pub location: WorktreeTextView,
     /// The sites an agent's browser may open.
     pub sites: BrowserSitesView,
+    /// The Browser pane's page defaults.
+    pub pages: BrowserPagesView,
     /// The folder on disk (`~` expanded), once known: "where the profile lives".
     pub folder: Option<String>,
     /// A Chromium-family browser is installed.
@@ -158,6 +263,17 @@ pub struct BrowserSettings {
     sites_error: Option<String>,
     notice: Option<String>,
     error: Option<String>,
+    /// The page defaults, once read.
+    pages: Option<PageDefaults>,
+    /// The page default being saved.
+    page_writing: Option<SettingKey>,
+    /// The daemon's reason for refusing a page default, by its key.
+    page_error: Option<(SettingKey, String)>,
+    /// Reading the page defaults failed.
+    pages_error: Option<String>,
+    /// Custom is picked in the search row: its field shows.
+    custom_search: bool,
+    custom_search_text: String,
 }
 
 impl BrowserSettings {
@@ -171,6 +287,70 @@ impl BrowserSettings {
         if !online {
             self.busy = false;
             self.confirming = false;
+            self.page_writing = None;
+        }
+    }
+
+    /// The page defaults as read, or the built-in ones before.
+    #[must_use]
+    pub fn page_defaults(&self) -> Option<&PageDefaults> {
+        self.pages.as_ref()
+    }
+
+    fn can_change_pages(&self) -> bool {
+        self.online && self.pages.is_some() && self.page_writing.is_none()
+    }
+
+    fn write_page(&mut self, key: SettingKey, value: Value) -> Vec<Effect> {
+        if !self.can_change_pages() {
+            return Vec::new();
+        }
+        self.page_writing = Some(key);
+        self.page_error = None;
+        vec![Effect::WriteBrowserPageSetting { key, value }]
+    }
+
+    fn choose_page_option(&mut self, row: BrowserPageRow, id: &str) -> Vec<Effect> {
+        let value = match row {
+            BrowserPageRow::Zoom => match id.parse::<u16>() {
+                Ok(zoom) if PAGE_ZOOM_LEVELS.contains(&zoom) => Value::from(zoom),
+                _ => return Vec::new(),
+            },
+            BrowserPageRow::ColorScheme => match PageColorScheme::parse(id) {
+                Some(scheme) => Value::String(scheme.as_str().to_owned()),
+                None => return Vec::new(),
+            },
+            BrowserPageRow::NewWindow => match NewWindowTarget::parse(id) {
+                Some(target) => Value::String(target.as_str().to_owned()),
+                None => return Vec::new(),
+            },
+            BrowserPageRow::Search if id == CUSTOM_SEARCH => {
+                self.custom_search = true;
+                return Vec::new();
+            }
+            BrowserPageRow::Search => match SEARCH_PRESETS.iter().find(|p| p.id == id) {
+                Some(preset) => {
+                    self.custom_search = false;
+                    Value::String(preset.id.to_owned())
+                }
+                None => return Vec::new(),
+            },
+        };
+        self.write_page(row.key(), value)
+    }
+
+    /// Take a page default the daemon answered with.
+    fn adopt_page(&mut self, entry: &SettingEntry) {
+        let pages = self.pages.get_or_insert_with(PageDefaults::default);
+        pages.apply(entry);
+        if entry.key == SettingKey::BrowserSearchEngine {
+            match &pages.search {
+                SearchEngine::Custom(template) => {
+                    self.custom_search = true;
+                    self.custom_search_text.clone_from(template);
+                }
+                SearchEngine::Preset(_) => self.custom_search = false,
+            }
         }
     }
 
@@ -199,7 +379,33 @@ impl BrowserSettings {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Shown => vec![Effect::LoadBrowser],
+            Event::Shown => vec![Effect::LoadBrowser, Effect::LoadBrowserPages],
+            Event::PagesLoaded(entries) => {
+                self.pages_error = None;
+                for entry in &entries {
+                    self.adopt_page(entry);
+                }
+                Vec::new()
+            }
+            Event::PagesLoadFailed(failure) => {
+                if !failure.is_unreachable() {
+                    self.pages_error = Some(failure.message);
+                }
+                Vec::new()
+            }
+            Event::PageWritten(entry) => {
+                self.page_writing = None;
+                self.page_error = None;
+                self.adopt_page(&entry);
+                Vec::new()
+            }
+            Event::PageWriteFailed { key, failure } => {
+                self.page_writing = None;
+                if !failure.is_unreachable() {
+                    self.page_error = Some((key, failure.message));
+                }
+                Vec::new()
+            }
             Event::Loaded(status) => {
                 self.adopt(status);
                 Vec::new()
@@ -371,6 +577,25 @@ impl BrowserSettings {
                 sites.retain(|kept| *kept != site);
                 self.save_sites(sites)
             }
+            BrowserInput::ChoosePageOption { row, id } => self.choose_page_option(row, &id),
+            BrowserInput::SetCustomSearch { text } => {
+                self.custom_search_text = text;
+                if self
+                    .page_error
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key == SettingKey::BrowserSearchEngine)
+                {
+                    self.page_error = None;
+                }
+                Vec::new()
+            }
+            BrowserInput::SaveCustomSearch => {
+                let text = self.custom_search_text.trim().to_owned();
+                if check_search_template(&text).is_err() {
+                    return Vec::new();
+                }
+                self.write_page(SettingKey::BrowserSearchEngine, Value::String(text))
+            }
             BrowserInput::ConfirmClear => {
                 if !self.confirming || !self.can_act() || self.running() {
                     self.confirming = false;
@@ -471,6 +696,7 @@ impl BrowserSettings {
             loaded: status.is_some(),
             location,
             sites,
+            pages: self.pages_view(),
             confirm_clear: self.confirming.then(|| BrowserConfirmView {
                 heading: "Clear the browser profile?".to_owned(),
                 message: format!(
@@ -500,9 +726,121 @@ impl BrowserSettings {
     }
 }
 
+impl BrowserSettings {
+    fn pages_view(&self) -> BrowserPagesView {
+        let pages = self.pages.clone().unwrap_or_default();
+        let can_change = self.can_change_pages();
+        let row = |row: BrowserPageRow,
+                   label: &str,
+                   help: &str,
+                   options: Vec<(String, String)>,
+                   selected: &str| BrowserChoiceRowView {
+            row,
+            label: label.to_owned(),
+            help: help.to_owned(),
+            options: options
+                .into_iter()
+                .map(|(id, label)| BrowserChoiceView {
+                    selected: id == selected,
+                    id,
+                    label,
+                })
+                .collect(),
+            busy: self.page_writing == Some(row.key()),
+            error: self
+                .page_error
+                .as_ref()
+                .filter(|(key, _)| *key == row.key())
+                .map(|(_, message)| message.clone()),
+        };
+        let owned = |id: &str, label: &str| (id.to_owned(), label.to_owned());
+        let zoom = row(
+            BrowserPageRow::Zoom,
+            "Default zoom",
+            "The zoom a tab opens at. \u{2318}+, \u{2318}- and \u{2318}0 change one tab.",
+            PAGE_ZOOM_LEVELS
+                .iter()
+                .map(|zoom| (zoom.to_string(), zoom_label(*zoom)))
+                .collect(),
+            &pages.zoom.to_string(),
+        );
+        let color_scheme = row(
+            BrowserPageRow::ColorScheme,
+            "Page appearance",
+            "The colour scheme pages are shown in, for sites that have a light and a dark one.",
+            vec![
+                owned(PageColorScheme::App.as_str(), "Follow the app"),
+                owned(PageColorScheme::Light.as_str(), "Light"),
+                owned(PageColorScheme::Dark.as_str(), "Dark"),
+            ],
+            pages.color_scheme.as_str(),
+        );
+        let new_window = row(
+            BrowserPageRow::NewWindow,
+            "Links that open a new window",
+            "Where a link opens when a page asks for a new window.",
+            vec![
+                owned(NewWindowTarget::NewTab.as_str(), "New tab"),
+                owned(NewWindowTarget::SameTab.as_str(), "Same tab"),
+            ],
+            pages.new_window.as_str(),
+        );
+        let search_selected = if self.custom_search {
+            CUSTOM_SEARCH
+        } else {
+            pages.search.as_str()
+        };
+        let mut search_options: Vec<(String, String)> = SEARCH_PRESETS
+            .iter()
+            .map(|preset| owned(preset.id, preset.name))
+            .collect();
+        search_options.push(owned(CUSTOM_SEARCH, "Custom"));
+        let search = row(
+            BrowserPageRow::Search,
+            "Search engine",
+            "Used when what you type in the address bar is not an address.",
+            search_options,
+            search_selected,
+        );
+        let custom_search = self.custom_search.then(|| {
+            let text = self.custom_search_text.trim();
+            let problem = (!text.is_empty())
+                .then(|| check_search_template(text).err())
+                .flatten()
+                .map(|why| format!("The address {why}."));
+            BrowserCustomSearchView {
+                text: self.custom_search_text.clone(),
+                placeholder: "https://search.example/?q=%s".to_owned(),
+                help: "An http or https address, with %s where the search goes.".to_owned(),
+                save_label: "Save".to_owned(),
+                can_save: can_change
+                    && !text.is_empty()
+                    && problem.is_none()
+                    && pages.search.as_str() != text,
+                problem,
+            }
+        });
+        BrowserPagesView {
+            title: "Pages".to_owned(),
+            explanation: "How pages open in a thread's Browser pane, drawn here or streamed from the profile.".to_owned(),
+            loaded: self.pages.is_some(),
+            zoom,
+            color_scheme,
+            new_window,
+            search,
+            custom_search,
+            can_change,
+            disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            error: self.pages_error.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use ot_client::domain::SettingsScope;
     use ot_client::{BrowserInstall, BrowserLocation};
+    use serde_json::json;
 
     use super::*;
     use crate::client::FailureKind;
@@ -543,7 +881,10 @@ mod tests {
     fn showing_the_section_reads_the_daemon() {
         let mut model = BrowserSettings::new();
         model.set_online(true);
-        assert_eq!(model.update(Event::Shown), [Effect::LoadBrowser]);
+        assert_eq!(
+            model.update(Event::Shown),
+            [Effect::LoadBrowser, Effect::LoadBrowserPages]
+        );
         let view = model.view();
         assert!(!view.loaded);
         assert_eq!(view.status_label, "Checking…");
@@ -915,5 +1256,179 @@ mod tests {
             ),
             []
         );
+    }
+
+    fn page(key: SettingKey, value: serde_json::Value) -> SettingEntry {
+        SettingEntry {
+            scope: SettingsScope::Global,
+            key,
+            is_set: true,
+            value,
+        }
+    }
+
+    fn with_pages() -> BrowserSettings {
+        let mut model = ready(status(true, false, None));
+        model.update(Event::PagesLoaded(
+            crate::browser_pages::PAGE_KEYS
+                .into_iter()
+                .map(|key| SettingEntry {
+                    scope: SettingsScope::Global,
+                    key,
+                    is_set: false,
+                    value: key.default_value(),
+                })
+                .collect(),
+        ));
+        model
+    }
+
+    fn selected(row: &BrowserChoiceRowView) -> Vec<&str> {
+        row.options
+            .iter()
+            .filter(|option| option.selected)
+            .map(|option| option.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_pages_rows_show_the_defaults_and_save_a_pick_at_once() {
+        let mut model = with_pages();
+        let view = model.view().pages;
+        assert!(view.loaded && view.can_change);
+        assert_eq!(selected(&view.zoom), ["100%"]);
+        assert_eq!(selected(&view.color_scheme), ["Follow the app"]);
+        assert_eq!(selected(&view.new_window), ["New tab"]);
+        assert_eq!(selected(&view.search), ["Google"]);
+        assert!(view.custom_search.is_none());
+
+        let effects = input(
+            &mut model,
+            BrowserInput::ChoosePageOption {
+                row: BrowserPageRow::Zoom,
+                id: "125".to_owned(),
+            },
+        );
+        assert_eq!(
+            effects,
+            [Effect::WriteBrowserPageSetting {
+                key: SettingKey::BrowserPageZoom,
+                value: json!(125),
+            }]
+        );
+        let view = model.view().pages;
+        assert!(view.zoom.busy && !view.can_change);
+        model.update(Event::PageWritten(page(
+            SettingKey::BrowserPageZoom,
+            json!(125),
+        )));
+        assert_eq!(selected(&model.view().pages.zoom), ["125%"]);
+        assert_eq!(model.page_defaults().map(|p| p.zoom), Some(125));
+
+        // An option that is not one is ignored.
+        assert!(
+            input(
+                &mut model,
+                BrowserInput::ChoosePageOption {
+                    row: BrowserPageRow::ColorScheme,
+                    id: "sepia".to_owned(),
+                },
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_custom_search_engine_is_typed_checked_and_saved() {
+        let mut model = with_pages();
+        assert!(
+            input(
+                &mut model,
+                BrowserInput::ChoosePageOption {
+                    row: BrowserPageRow::Search,
+                    id: CUSTOM_SEARCH.to_owned(),
+                },
+            )
+            .is_empty()
+        );
+        let view = model.view().pages;
+        assert_eq!(selected(&view.search), ["Custom"]);
+        let custom = view.custom_search.expect("the field");
+        assert!(!custom.can_save && custom.problem.is_none());
+
+        input(
+            &mut model,
+            BrowserInput::SetCustomSearch {
+                text: "https://s.example/?q=".to_owned(),
+            },
+        );
+        let custom = model.view().pages.custom_search.expect("the field");
+        assert_eq!(
+            custom.problem.as_deref(),
+            Some("The address must contain %s where the search goes.")
+        );
+        assert!(input(&mut model, BrowserInput::SaveCustomSearch).is_empty());
+
+        input(
+            &mut model,
+            BrowserInput::SetCustomSearch {
+                text: "https://s.example/?q=%s".to_owned(),
+            },
+        );
+        assert!(model.view().pages.custom_search.is_some_and(|c| c.can_save));
+        assert_eq!(
+            input(&mut model, BrowserInput::SaveCustomSearch),
+            [Effect::WriteBrowserPageSetting {
+                key: SettingKey::BrowserSearchEngine,
+                value: json!("https://s.example/?q=%s"),
+            }]
+        );
+        model.update(Event::PageWritten(page(
+            SettingKey::BrowserSearchEngine,
+            json!("https://s.example/?q=%s"),
+        )));
+        let view = model.view().pages;
+        assert_eq!(selected(&view.search), ["Custom"]);
+        assert!(view.custom_search.is_some_and(|c| !c.can_save));
+
+        // A preset again hides the field.
+        input(
+            &mut model,
+            BrowserInput::ChoosePageOption {
+                row: BrowserPageRow::Search,
+                id: "kagi".to_owned(),
+            },
+        );
+        model.update(Event::PageWritten(page(
+            SettingKey::BrowserSearchEngine,
+            json!("kagi"),
+        )));
+        let view = model.view().pages;
+        assert_eq!(selected(&view.search), ["Kagi"]);
+        assert!(view.custom_search.is_none());
+    }
+
+    #[test]
+    fn a_refused_page_default_says_why_under_its_row() {
+        let mut model = with_pages();
+        input(
+            &mut model,
+            BrowserInput::ChoosePageOption {
+                row: BrowserPageRow::NewWindow,
+                id: "sameTab".to_owned(),
+            },
+        );
+        model.update(Event::PageWriteFailed {
+            key: SettingKey::BrowserNewWindowTarget,
+            failure: failure("settings cannot be changed from a phone"),
+        });
+        let view = model.view().pages;
+        assert!(view.can_change);
+        assert_eq!(
+            view.new_window.error.as_deref(),
+            Some("settings cannot be changed from a phone")
+        );
+        assert_eq!(selected(&view.new_window), ["New tab"]);
+        assert!(view.zoom.error.is_none());
     }
 }

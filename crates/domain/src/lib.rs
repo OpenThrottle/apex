@@ -7,6 +7,7 @@ mod activity;
 mod agent;
 mod agent_client;
 mod attachment;
+mod browser_pages;
 mod browser_sites;
 mod chain;
 mod chat;
@@ -72,6 +73,11 @@ pub use attachment::{
     ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime, AttachmentMimeError,
     DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS,
     MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
+};
+pub use browser_pages::{
+    DEFAULT_PAGE_ZOOM, NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS,
+    SearchEngine, SearchPreset, check_search_template, new_window_target, page_color_scheme,
+    page_zoom, search_engine,
 };
 pub use browser_sites::{BROWSER_SITES_APPROVAL_KIND, BrowserSiteList, BrowserSites};
 pub use chain::{

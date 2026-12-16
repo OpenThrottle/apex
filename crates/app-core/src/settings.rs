@@ -989,6 +989,11 @@ impl SettingsScreen {
     }
 
     /// Where new clones and projects go, once read (`Effect::LoadWorktreeSettings`).
+    /// The Browser pane's page defaults, once read (Settings › Browser, or the pane showing).
+    pub(crate) fn browser_page_defaults(&self) -> Option<&crate::browser_pages::PageDefaults> {
+        self.browser.page_defaults()
+    }
+
     pub(crate) fn repositories_root(&self) -> Option<String> {
         self.worktrees.repositories_root()
     }
@@ -1939,7 +1944,7 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Browser),
-            [Effect::LoadBrowser]
+            [Effect::LoadBrowser, Effect::LoadBrowserPages]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),

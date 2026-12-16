@@ -7,14 +7,14 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserInput, BrowserSettingsView,
-    BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
-    FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView,
-    NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
-    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
-    WorktreeInput, WorktreeSettingsView,
+    AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput,
+    BrowserPagesView, BrowserSettingsView, BrowserSitesView, DictationModelStatus,
+    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput,
+    LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView, PaletteSwatchView,
+    PermissionsView, PreviewLanguage, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage,
+    SettingsView, TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
+    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
+    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -28,8 +28,8 @@ use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
     AdvancedRow, Chevron, ChoiceRow, InactiveRow, PillRow, PlainRow, RowButton, RowButtonKind,
-    ScopeBar, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow, ToggleRow,
-    ValueRow,
+    ScopeBar, SegmentedRow, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow,
+    ToggleRow, ValueRow,
 };
 use crate::source_control::SourceControlSection;
 use crate::text_scale::{TextScale, TextZoom, zoom};
@@ -938,6 +938,127 @@ fn BrowserSites(view: BrowserSitesView) -> Element {
     }
 }
 
+/// A Pages row as a select: the zoom levels, the search engines.
+#[component]
+fn BrowserChoiceSelect(id: String, view: BrowserChoiceRowView, enabled: bool) -> Element {
+    let selected = view
+        .options
+        .iter()
+        .find(|option| option.selected)
+        .map(|option| option.id.clone())
+        .unwrap_or_default();
+    let row = view.row;
+    rsx! {
+        SelectRow {
+            id,
+            label: view.label.clone(),
+            description: view.help.clone(),
+            options: view
+                .options
+                .iter()
+                .map(|option| SelectOption::new(option.id.clone(), option.label.clone()))
+                .collect::<Vec<_>>(),
+            selected,
+            enabled: enabled && !view.busy,
+            onchange: move |id| browser(BrowserInput::ChoosePageOption { row, id }),
+        }
+        if let Some(error) = &view.error {
+            div { class: "composer-error", role: "alert", "{error}" }
+        }
+    }
+}
+
+/// A Pages row of a few choices, all in view: the colour scheme, where new windows go.
+#[component]
+fn BrowserChoiceSegments(id: String, view: BrowserChoiceRowView, enabled: bool) -> Element {
+    let row = view.row;
+    let ids: Vec<String> = view
+        .options
+        .iter()
+        .map(|option| option.id.clone())
+        .collect();
+    rsx! {
+        SegmentedRow {
+            id,
+            label: view.label.clone(),
+            description: view.help.clone(),
+            items: view
+                .options
+                .iter()
+                .map(|option| (option.label.clone(), option.selected))
+                .collect::<Vec<_>>(),
+            onpick: move |index: usize| {
+                if enabled && let Some(id) = ids.get(index) {
+                    browser(BrowserInput::ChoosePageOption { row, id: id.clone() });
+                }
+            },
+        }
+        if let Some(error) = &view.error {
+            div { class: "composer-error", role: "alert", "{error}" }
+        }
+    }
+}
+
+/// Settings › Browser › Pages (plan 01a27bad): the Browser pane's default zoom, page appearance,
+/// where new windows go and the search engine, with a custom engine's address under it.
+#[component]
+fn BrowserPages(view: BrowserPagesView) -> Element {
+    let enabled = view.can_change;
+    rsx! {
+        div { id: "browser-pages" }
+        SettingsSection { title: view.title.clone(),
+            div { class: "ws-note", "{view.explanation}" }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            BrowserChoiceSelect { id: "browser-page-zoom".to_owned(), view: view.zoom.clone(), enabled }
+            BrowserChoiceSegments {
+                id: "browser-page-scheme".to_owned(),
+                view: view.color_scheme.clone(),
+                enabled,
+            }
+            BrowserChoiceSegments {
+                id: "browser-new-window".to_owned(),
+                view: view.new_window.clone(),
+                enabled,
+            }
+            BrowserChoiceSelect { id: "browser-search".to_owned(), view: view.search.clone(), enabled }
+            if let Some(custom) = &view.custom_search {
+                PlainRow {
+                    id: "browser-search-custom".to_owned(),
+                    label: "Search address".to_owned(),
+                    description: custom.help.clone(),
+                    sub: true,
+                    div { class: "actions",
+                        input {
+                            class: "field",
+                            value: "{custom.text}",
+                            placeholder: "{custom.placeholder}",
+                            disabled: !enabled,
+                            oninput: move |event| browser(BrowserInput::SetCustomSearch { text: event.value() }),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter {
+                                    browser(BrowserInput::SaveCustomSearch);
+                                }
+                            },
+                        }
+                        ActionButton {
+                            label: custom.save_label.clone(),
+                            enabled: custom.can_save,
+                            reason: None,
+                            primary: false,
+                            onclick: |()| browser(BrowserInput::SaveCustomSearch),
+                        }
+                    }
+                }
+                if let Some(problem) = &custom.problem {
+                    div { class: "composer-error", role: "alert", "{problem}" }
+                }
+            }
+        }
+    }
+}
+
 /// The Browser section (plan 01a25310): the profile folder, in the style of the folder rows above it,
 /// the button that opens the profile in a visible window to sign in, and "Clear profile", which asks first.
 #[component]
@@ -987,6 +1108,7 @@ fn BrowserSection(view: BrowserSettingsView) -> Element {
                     }
                 }
             }
+            BrowserPages { view: view.pages.clone() }
             if let Some(notice) = &view.notice {
                 div { class: "subtitle", "{notice}" }
             }

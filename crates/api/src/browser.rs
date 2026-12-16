@@ -147,7 +147,9 @@ impl BrowserTabs {
 }
 
 /// The area a client shows a tab in, in its points, and its device scale (2 on a Retina screen).
-/// The page is laid out to it and frames come at its size.
+/// The page is laid out to it and frames come at its size. `mobile` lays it out as a phone or a
+/// tablet would (a viewport preset in the Browser pane: `meta viewport` honoured, overlay
+/// scrollbars), which `Emulation.setDeviceMetricsOverride` calls its mobile flag.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserViewport {
@@ -155,6 +157,20 @@ pub struct BrowserViewport {
     pub height: f64,
     #[serde(default = "one")]
     pub scale: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mobile: bool,
+    /// The colour scheme the page sees (`prefers-color-scheme`, by `Emulation.setEmulatedMedia`);
+    /// `None` leaves it to the browser, which follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<BrowserColorScheme>,
+}
+
+/// A colour scheme a streamed page is shown in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowserColorScheme {
+    Light,
+    Dark,
 }
 
 const fn one() -> f64 {

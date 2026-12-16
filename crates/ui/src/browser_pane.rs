@@ -24,15 +24,37 @@
 //! close one of its tabs while the keyboard is in the pane, and the window's tabs otherwise
 //! (`shortcuts.rs` and the app's menu ask [`browser_pane_has_focus`]). ⌘F while the keyboard is in
 //! the pane opens the find bar over the page ([`FindBar`]); elsewhere it keeps its meaning.
+//!
+//! **Native tabs.** With a launcher's [`NativeBrowserHost`](crate::native_browser) on the daemon's
+//! machine, a local page is drawn by the system webview over the page area instead
+//! (`native_browser`). The page script reports where that area is in the window every frame it
+//! moves (a resize, the split, scrolling) and whether a popover, sheet, menu or the commander is
+//! open, in which case the webview hides so it never draws over one. The address bar marks the
+//! selected tab's engine.
+//!
+//! **Viewport.** The bar's viewport menu ([`ViewportMenu`]) lays the selected tab's page out to
+//! the pane (Fill), a freeform size or a phone or tablet preset, and rotates a sized one.
+//! ⌘+, ⌘- and ⌘0 while the keyboard is in the pane zoom its selected page rather than the app's
+//! text (the menu and the ⌘+ listener ask [`browser_pane_has_focus`]); a page not at 100% shows
+//! its zoom in the bar, which resets it. The app's own light or dark scheme rides on the
+//! viewport the pane reports, for pages set to follow the app.
+//! A sized
+//! page is drawn where app-core places it ([`BrowserDeviceView`]): the frame there, or the native
+//! webview there, zoomed out by as much as it is shrunk. A freeform page has handles on its right
+//! and bottom edges and corner; dragging one resizes it about its centre, so a side moves by half
+//! the change, and the bar shows the size as it goes.
 
 use dioxus::prelude::*;
-use ot_app_core::Intent;
 use ot_app_core::browser_pane::{
-    BrowserFindView, BrowserInput, BrowserPaneInput, BrowserPaneView, BrowserViewport,
+    BrowserColorScheme, BrowserDeviceView, BrowserFindView, BrowserInput, BrowserNativeRequest,
+    BrowserPaneInput, BrowserPaneView, BrowserViewport, BrowserViewportView,
 };
 use ot_app_core::driver::Controller;
+use ot_app_core::{AppearanceScheme, Intent};
 
+use crate::appearance::AppearancePrefs;
 use crate::common::Icon;
+use crate::native_browser::{self, NativeEvents, NativePane, NativeRect, NativeTab, SameMachine};
 
 const ICON_BACK: &str = "M15 6l-6 6 6 6";
 const ICON_FORWARD: &str = "M9 6l6 6-6 6";
@@ -45,6 +67,12 @@ const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
 const ICON_KEYBOARD: &str = "M3 7h18v10H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
 const ICON_SHIELD: &str = "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6zM12 8v5M12 16h.01";
+const ICON_LAPTOP: &str = "M5 5h14v10H5zM3 19h18";
+const ICON_DEVICE: &str =
+    "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2";
+const ICON_ROTATE: &str = "M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M20 12a8 8 0 0 1-14 5.3M6 21v-4h4";
+const ICON_CHEVRON: &str = "M7 10l5 5 5-5";
+const ICON_PROFILE: &str = "M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM4 20c1.5-3.5 4.4-5 8-5s6.5 1.5 8 5";
 
 /// The id of the address bar: ⌘L focuses it.
 pub(crate) const ADDRESS_ID: &str = "browser-address";
@@ -82,8 +110,30 @@ new ResizeObserver(size).observe(view);
 matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', size);
 size();
 const input = (input) => send({ input });
+// Where the page area is in the window, and whether anything is open over the app, every frame
+// it changes: a native webview over the area follows it, and hides while it would cover a
+// popover, a sheet, a menu or the commander.
+const OVERLAYS = '[role=dialog],[role=alertdialog],[role=menu],.popover,.composer-popover,.cmd-overlay,'
+  + '.menu-backdrop,.drawer-backdrop,.modal-overlay,.modal-backdrop,.more-sheet,.view-sheet';
+let lastPlace = '';
+const place = () => {
+  if (!view.isConnected) return;
+  const r = view.getBoundingClientRect();
+  const x = Math.max(r.left, 0), y = Math.max(r.top, 0);
+  const width = Math.max(Math.min(r.right, innerWidth) - x, 0);
+  const height = Math.max(Math.min(r.bottom, innerHeight) - y, 0);
+  let covered = document.visibilityState === 'hidden';
+  for (const el of document.querySelectorAll(OVERLAYS)) {
+    if (el.getClientRects().length > 0) { covered = true; break; }
+  }
+  const rect = { x, y, width, height, covered };
+  const text = JSON.stringify(rect);
+  if (text !== lastPlace) { lastPlace = text; send({ rect }); }
+  requestAnimationFrame(place);
+};
+place();
 // The find bar sits over the frame: what happens in it is its own.
-const bar = (e) => !!(e.target && e.target.closest && e.target.closest('.bp-find'));
+const bar = (e) => !!(e.target && e.target.closest && e.target.closest('.bp-find, .bp-handle, .bp-drag'));
 view.addEventListener('mousedown', (e) => {
   if (e.target === keys || bar(e)) return;
   e.preventDefault();
@@ -222,6 +272,72 @@ keys.addEventListener('input', (e) => {
 await new Promise(() => {});
 ";
 
+/// The page area as the page script reports it: where it is, and whether something is open over
+/// the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    rect: NativeRect,
+    covered: bool,
+}
+
+fn place_of(value: &serde_json::Value) -> Option<Place> {
+    let number = |name: &str| value.get(name).and_then(serde_json::Value::as_f64);
+    Some(Place {
+        rect: NativeRect {
+            x: number("x")?,
+            y: number("y")?,
+            width: number("width")?,
+            height: number("height")?,
+        },
+        covered: value
+            .get("covered")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// What the native host needs of the view, compared to decide when to sync it again.
+#[derive(Clone, Debug, PartialEq)]
+struct NativeShape {
+    tabs: Vec<NativeTab>,
+    selected: Option<String>,
+    requests: Vec<BrowserNativeRequest>,
+    device: Option<BrowserDeviceView>,
+    page_zoom: f64,
+    page_dark: Option<bool>,
+}
+
+fn native_shape(view: &BrowserPaneView) -> NativeShape {
+    NativeShape {
+        tabs: view
+            .tabs
+            .iter()
+            .filter(|tab| tab.native)
+            // Through the preview tunnel a tab has no address to load until its tunnel opens.
+            .filter_map(|tab| {
+                Some(NativeTab {
+                    id: tab.id.clone(),
+                    url: tab.native_url.clone()?,
+                })
+            })
+            .collect(),
+        selected: view.selected.clone().filter(|_| view.native),
+        requests: view.native_requests.clone(),
+        device: view.device.clone().filter(|_| view.native),
+        page_zoom: view.page_zoom,
+        page_dark: view.page_dark,
+    }
+}
+
+/// The scheme the app draws in, as pages that follow it see it: `None` follows the system.
+fn app_color_scheme(prefs: Option<Signal<AppearancePrefs>>) -> Option<BrowserColorScheme> {
+    match prefs?().scheme {
+        AppearanceScheme::System => None,
+        AppearanceScheme::Light => Some(BrowserColorScheme::Light),
+        AppearanceScheme::Dark => Some(BrowserColorScheme::Dark),
+    }
+}
+
 fn pane(chat_id: Option<String>, input: BrowserPaneInput) {
     let controller: Controller = consume_context();
     controller.intent(Intent::BrowserPane { chat_id, input });
@@ -250,6 +366,51 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
         )
     });
     let (view_id, keys_id, keyboard_id) = ids.clone();
+    // The launcher's native webviews, on the daemon's machine only. Said before the pane shows,
+    // so its tabs' engines are chosen knowing it.
+    // A paired client's webviews load the host's local pages through otd's preview tunnel
+    // instead, and never treat this device's own name as the host's.
+    let (native_host, same_machine) = use_hook(|| {
+        let same_machine = try_consume_context::<SameMachine>().is_some_and(|same| same.0);
+        let host = native_browser::host();
+        let input = if same_machine || host.is_none() {
+            BrowserPaneInput::NativeEngine {
+                available: host.is_some(),
+                host_name: host.and_then(|host| (host.host_name)()),
+            }
+        } else {
+            BrowserPaneInput::TunnelEngine { available: true }
+        };
+        controller.intent(Intent::BrowserPane {
+            chat_id: Some(chat_id.clone()),
+            input,
+        });
+        (host, same_machine)
+    });
+    let mut place = use_signal(|| None::<Place>);
+    // The page area's size as the page script measured it; with the app's scheme, what the pane
+    // shows at.
+    let mut measured = use_signal(|| None::<BrowserViewport>);
+    {
+        let appearance = try_use_context::<Signal<AppearancePrefs>>();
+        let chat_id = chat_id.clone();
+        let shown = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        use_effect(move || {
+            let Some(viewport) = measured() else {
+                return;
+            };
+            let viewport = BrowserViewport {
+                color_scheme: app_color_scheme(appearance),
+                ..viewport
+            };
+            let input = if shown.replace(true) {
+                BrowserPaneInput::Resize { viewport }
+            } else {
+                BrowserPaneInput::Show { viewport }
+            };
+            pane(Some(chat_id.clone()), input);
+        });
+    }
     // The frame's size and the input on it, from the page script, until the pane goes.
     {
         let chat_id = chat_id.clone();
@@ -262,17 +423,19 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                 .replace("__KEYBOARD__", &keyboard_id);
             async move {
                 let mut listener = document::eval(&script);
-                let mut shown = false;
                 while let Ok(message) = listener.recv::<serde_json::Value>().await {
-                    let input = if let Some(viewport) = message.get("viewport") {
-                        let Some(viewport) = viewport_of(viewport) else {
-                            continue;
-                        };
-                        if std::mem::replace(&mut shown, true) {
-                            BrowserPaneInput::Resize { viewport }
-                        } else {
-                            BrowserPaneInput::Show { viewport }
+                    if let Some(rect) = message.get("rect") {
+                        let next = place_of(rect);
+                        if *place.peek() != next {
+                            place.set(next);
                         }
+                        continue;
+                    }
+                    let input = if let Some(viewport) = message.get("viewport") {
+                        if let Some(viewport) = viewport_of(viewport) {
+                            measured.set(Some(viewport));
+                        }
+                        continue;
                     } else if let Some(input) = message.get("input") {
                         match serde_json::from_value::<BrowserInput>(input.clone()) {
                             Ok(input) => BrowserPaneInput::Page { input },
@@ -285,6 +448,49 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                 }
             }
         });
+    }
+    // The native tabs' webviews follow the view and the page area, and hide while anything is
+    // open over the app.
+    if let Some(host) = native_host {
+        let shape = native_shape(&view);
+        let key = chat_id.clone();
+        let events: NativeEvents = use_hook(|| {
+            let controller = controller.clone();
+            let chat_id = chat_id.clone();
+            std::sync::Arc::new(move |input| {
+                controller.intent(Intent::BrowserPane {
+                    chat_id: Some(chat_id.clone()),
+                    input,
+                });
+            })
+        });
+        let host_name = use_hook(|| same_machine.then(|| (host.host_name)()).flatten());
+        let owner = use_hook(|| {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        });
+        use_effect(use_reactive!(|shape| {
+            let rect = place()
+                .filter(|place| !place.covered && place.rect.width > 0.0 && place.rect.height > 0.0)
+                .map(|place| device_rect(place.rect, shape.device.as_ref()));
+            let zoom = shape.device.as_ref().map_or(1.0, |device| device.zoom) * shape.page_zoom;
+            (host.sync)(
+                &NativePane {
+                    key: key.clone(),
+                    owner,
+                    tabs: shape.tabs,
+                    selected: shape.selected,
+                    rect,
+                    zoom,
+                    dark: shape.page_dark,
+                    requests: shape.requests,
+                    host_name: host_name.clone(),
+                },
+                &events,
+            );
+        }));
+        let key = chat_id.clone();
+        use_drop(move || (host.hide)(&key, owner));
     }
     // Gone from the screen: stop the tabs and the stream.
     {
@@ -314,7 +520,7 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
         .map(|frame| format!("data:image/jpeg;base64,{}", frame.data));
     let placeholder = if view.empty_message.is_some() {
         view.empty_message.clone()
-    } else if view.selected.is_some() && view.frame.is_none() {
+    } else if view.selected.is_some() && view.frame.is_none() && !view.native {
         Some("Loading\u{2026}".to_owned())
     } else {
         None
@@ -407,12 +613,21 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                     },
                     Icon { d: reload_or_stop.1 }
                 }
+                ViewportMenu { viewport: view.viewport.clone(), chat_id: chat_id.clone() }
+                if let Some(label) = view.engine_label.clone() {
+                    span {
+                        class: if view.native { "bp-engine native" } else { "bp-engine" },
+                        "data-tip": "{view.engine_detail.clone().unwrap_or_default()}",
+                        Icon { d: if view.native { ICON_LAPTOP } else { ICON_PROFILE } }
+                        span { class: "bp-engine-label", "{label}" }
+                    }
+                }
                 input {
                     id: ADDRESS_ID,
                     class: if view.address_error.is_some() { "field bp-address invalid" } else { "field bp-address" },
                     r#type: "text",
                     aria_label: "Address",
-                    placeholder: "Search or type an address",
+                    placeholder: "{view.address_placeholder}",
                     "data-tip": "Address ({crate::shortcuts::tab_key_hint(\"L\")})",
                     spellcheck: "false",
                     autocomplete: "off",
@@ -433,6 +648,18 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                             _ => {}
                         }
                     },
+                }
+                if let Some(zoom) = view.zoom_label.clone() {
+                    button {
+                        class: "btn bp-zoom",
+                        aria_label: "{view.zoom_reset_label}",
+                        "data-tip": "{view.zoom_reset_label}",
+                        onclick: {
+                            let send = send.clone();
+                            move |_| send(BrowserPaneInput::ResetZoom)
+                        },
+                        "{zoom}"
+                    }
                 }
                 // Touch only (CSS hides it for a fine pointer); the page script handles the tap.
                 button {
@@ -474,9 +701,21 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                     }
                 }
             }
-            div { id: "{view_id}", class: "bp-view",
-                if let Some(src) = frame_src {
-                    img { class: "bp-frame", src, alt: "", draggable: "false" }
+            div { id: "{view_id}", class: if view.device.is_some() { "bp-view sized" } else { "bp-view" },
+                match view.device.clone() {
+                    Some(device) => rsx! {
+                        Device {
+                            device,
+                            frame_src,
+                            native: view.native,
+                            chat_id: chat_id.clone(),
+                        }
+                    },
+                    None => rsx! {
+                        if let Some(src) = frame_src {
+                            img { class: "bp-frame", src, alt: "", draggable: "false" }
+                        }
+                    },
                 }
                 if let Some(text) = placeholder {
                     div { class: "bp-placeholder", "{text}" }
@@ -602,6 +841,218 @@ fn FindBar(find: BrowserFindView, chat_id: String, keys_id: String) -> Element {
     }
 }
 
+/// The page area `area` narrowed to where a sized page is drawn in it.
+fn device_rect(area: NativeRect, device: Option<&BrowserDeviceView>) -> NativeRect {
+    match device {
+        Some(device) => NativeRect {
+            x: area.x + device.x,
+            y: area.y + device.y,
+            width: device.width,
+            height: device.height,
+        },
+        None => area,
+    }
+}
+
+/// The bar's viewport menu: the selected tab's viewport and its size, the choices, and Rotate.
+#[component]
+fn ViewportMenu(viewport: BrowserViewportView, chat_id: String) -> Element {
+    let mut open = use_signal(|| false);
+    let send = move |input: BrowserPaneInput| pane(Some(chat_id.clone()), input);
+    let tip = match &viewport.size_label {
+        Some(size) => format!("Viewport: {} ({size})", viewport.label),
+        None => format!("Viewport: {}", viewport.label),
+    };
+    rsx! {
+        div { class: "bp-viewport",
+            button {
+                class: "bp-viewport-btn",
+                aria_label: "{tip}",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                "data-tip": "{tip}",
+                disabled: !viewport.enabled,
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_DEVICE }
+                span { class: "bp-viewport-label", "{viewport.label}" }
+                if let Some(size) = &viewport.size_label {
+                    span { class: "bp-viewport-size", "{size}" }
+                }
+                Icon { d: ICON_CHEVRON }
+            }
+            if viewport.can_rotate {
+                button {
+                    class: "icon-btn",
+                    aria_label: "{viewport.rotate_label}",
+                    "data-tip": "{viewport.rotate_label}",
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::RotateViewport)
+                    },
+                    Icon { d: ICON_ROTATE }
+                }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu bp-viewport-menu",
+                    role: "menu",
+                    aria_label: "Viewport",
+                    onkeydown: move |event: KeyboardEvent| {
+                        if event.key() == Key::Escape {
+                            open.set(false);
+                        }
+                    },
+                    for option in viewport.options.clone() {
+                        button {
+                            key: "{option.label}",
+                            class: if option.group_start { "menu-sep-above" } else { "" },
+                            role: "menuitemradio",
+                            aria_checked: "{option.selected}",
+                            onclick: {
+                                let send = send.clone();
+                                let choice = option.choice.clone();
+                                move |_| {
+                                    open.set(false);
+                                    send(BrowserPaneInput::SetViewport { choice: choice.clone() });
+                                }
+                            },
+                            span { class: "menu-check", if option.selected { "\u{2713}" } }
+                            span { class: "menu-label", "{option.label}" }
+                            if let Some(detail) = &option.detail {
+                                span { class: "bp-viewport-detail", "{detail}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "menu-sep-above",
+                        role: "menuitem",
+                        disabled: !viewport.can_rotate,
+                        onclick: {
+                            let send = send.clone();
+                            move |_| {
+                                open.set(false);
+                                send(BrowserPaneInput::RotateViewport);
+                            }
+                        },
+                        span { class: "menu-check",
+                            Icon { d: ICON_ROTATE }
+                        }
+                        span { class: "menu-label", "{viewport.rotate_label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which freeform handle is dragged: the right edge, the bottom edge or the corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    Right,
+    Bottom,
+    Corner,
+}
+
+/// A freeform drag: where it started, in client points, and the page's size then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    edge: Edge,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    zoom: f64,
+}
+
+/// A sized page in the page area: the frame where app-core places it (a native webview is put
+/// there by the host instead), with a freeform page's handles around it.
+#[component]
+fn Device(
+    device: BrowserDeviceView,
+    frame_src: Option<String>,
+    native: bool,
+    chat_id: String,
+) -> Element {
+    let mut drag = use_signal(|| None::<Drag>);
+    let style = format!(
+        "left: {}px; top: {}px; width: {}px; height: {}px;",
+        device.x, device.y, device.width, device.height
+    );
+    let (width, height, zoom) = (device.width, device.height, device.zoom);
+    let mut start = move |edge: Edge, event: MouseEvent| {
+        event.prevent_default();
+        event.stop_propagation();
+        let at = event.client_coordinates();
+        drag.set(Some(Drag {
+            edge,
+            x: at.x,
+            y: at.y,
+            width: width / zoom,
+            height: height / zoom,
+            zoom,
+        }));
+    };
+    let send = move |input: BrowserPaneInput| pane(Some(chat_id.clone()), input);
+    rsx! {
+        div {
+            class: if native { "bp-device native" } else { "bp-device" },
+            style: "{style}",
+            if let Some(src) = frame_src.filter(|_| !native) {
+                img { class: "bp-frame", src, alt: "", draggable: "false" }
+            }
+        }
+        if device.resizable {
+            div {
+                class: "bp-handle right",
+                style: "left: {device.x + device.width}px; top: {device.y}px; height: {device.height}px;",
+                aria_hidden: "true",
+                onmousedown: move |event| start(Edge::Right, event),
+            }
+            div {
+                class: "bp-handle bottom",
+                style: "left: {device.x}px; top: {device.y + device.height}px; width: {device.width}px;",
+                aria_hidden: "true",
+                onmousedown: move |event| start(Edge::Bottom, event),
+            }
+            div {
+                class: "bp-handle corner",
+                style: "left: {device.x + device.width}px; top: {device.y + device.height}px;",
+                aria_hidden: "true",
+                onmousedown: move |event| start(Edge::Corner, event),
+            }
+        }
+        if let Some(active) = drag() {
+            div {
+                class: match active.edge {
+                    Edge::Right => "bp-drag right",
+                    Edge::Bottom => "bp-drag bottom",
+                    Edge::Corner => "bp-drag corner",
+                },
+                onmousemove: {
+                    let send = send.clone();
+                    move |event: MouseEvent| {
+                        let at = event.client_coordinates();
+                        // Centred: each side moves by half the change.
+                        let grow = |delta: f64| 2.0 * delta / active.zoom;
+                        let width = match active.edge {
+                            Edge::Bottom => active.width,
+                            _ => active.width + grow(at.x - active.x),
+                        };
+                        let height = match active.edge {
+                            Edge::Right => active.height,
+                            _ => active.height + grow(at.y - active.y),
+                        };
+                        send(BrowserPaneInput::ResizeViewport { width, height });
+                    }
+                },
+                onmouseup: move |_| drag.set(None),
+                onmouseleave: move |_| drag.set(None),
+            }
+        }
+    }
+}
+
 /// A `{ width, height, scale }` the page script measured.
 fn viewport_of(value: &serde_json::Value) -> Option<BrowserViewport> {
     let number = |name: &str| value.get(name).and_then(serde_json::Value::as_f64);
@@ -609,5 +1060,7 @@ fn viewport_of(value: &serde_json::Value) -> Option<BrowserViewport> {
         width: number("width")?,
         height: number("height")?,
         scale: number("scale").unwrap_or(1.0),
+        mobile: false,
+        color_scheme: None,
     })
 }

@@ -15,7 +15,8 @@
 //!   spends a one-time secret for a device token (ADR-10);
 //! * anything else: must carry `Authorization: Bearer <token>`; the token is checked against the
 //!   `devices` table on every upgrade, and the connection is closed the moment its device is
-//!   revoked. Its methods are bound to that device (see [`Caller`]).
+//!   revoked. Its methods are bound to that device (see [`Caller`]). On [`TUNNEL_PATH`] it is a
+//!   preview tunnel instead of the API (`crate::preview_tunnel`).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
@@ -29,7 +30,7 @@ use jsonrpsee::server::{
     serve_with_graceful_shutdown, stop_channel,
 };
 use ot_api::domain::{AgentClientId, AgentTier, DeviceId};
-use ot_api::{AGENT_PATH, PAIR_PATH};
+use ot_api::{AGENT_PATH, PAIR_PATH, TUNNEL_PATH};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::broadcast;
@@ -541,6 +542,18 @@ impl TcpRouter {
                 self.ctx.service.clone(),
                 self.conn_handle.clone(),
             ));
+        }
+        // A preview tunnel (plan 01a27bad): the device's webview reaching a dev server here.
+        if let Caller::Device(device) = caller
+            && request.uri().path() == TUNNEL_PATH
+        {
+            return Ok(crate::preview_tunnel::upgrade(
+                &self.ctx.service,
+                device,
+                request,
+                self.conn_stop.clone(),
+            )
+            .await);
         }
         let methods = match self.ctx.service.methods_for(caller) {
             Ok(methods) => methods,
