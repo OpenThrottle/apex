@@ -73,6 +73,7 @@ mod settings_nav;
 mod settings_rows;
 mod shell;
 mod shortcuts;
+mod sign_in_import;
 mod skill_detail;
 mod skill_library;
 mod skills_tab;

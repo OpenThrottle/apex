@@ -1,8 +1,8 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatRule, ChatSubject, ChatTurn, ChatTurnId,
-    CheckoutId, CheckoutKind, PlanId, RepositoryId, TokenUsage, UnixMillis,
+    AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatId, ChatRule, ChatSubject,
+    ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, PlanId, RepositoryId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,11 @@ pub struct TurnSettings {
     /// it is refused.
     #[serde(default)]
     pub browser: Option<bool>,
+    /// The browser profile a new chat's browser uses (`chat.setBrowserProfile` picks it for an
+    /// existing one); absent, the default profile. Only `chat.send` with no `chatId` reads it,
+    /// and only the user sets it. `NOT_FOUND` for a profile that does not exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile_id: Option<BrowserProfileId>,
 }
 
 /// A new git worktree to start a chat in.

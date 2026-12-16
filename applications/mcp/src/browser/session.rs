@@ -478,7 +478,11 @@ impl Session {
                     Binding::Run(token) => (Some(token.clone()), true),
                     _ => (lock(&self.report).clone(), false),
                 };
-                let endpoint = shared.client().await?.browser_ensure(grant.clone()).await?;
+                let endpoint = shared
+                    .client()
+                    .await?
+                    .browser_ensure(grant.clone(), None)
+                    .await?;
                 // A grant `otd` holds to a run's sites is a run's, with or without `--run-grant`.
                 let run = run || endpoint.run_sites.is_some();
                 if run && let Some(token) = grant {

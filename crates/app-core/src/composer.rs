@@ -6,12 +6,13 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    AgentStatus, Attachment, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository,
-    RepositoryId, WorktreeRepository,
+    AgentStatus, Attachment, BrowserProfileId, Chat, ChatAccess, ChatId, ChatSubject, Checkout,
+    CheckoutId, CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId,
+    Repository, RepositoryId, WorktreeRepository,
 };
 use ot_client::{
-    BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry, TurnSettings,
+    BrowserProfile, BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry,
+    TurnSettings,
 };
 
 use crate::agents::{self, DriverChoiceView};
@@ -143,6 +144,19 @@ pub enum Event {
     BrowserToggled(bool),
     /// `browser.status` arrived: whether a browser is installed and a site could be signed in.
     BrowserStatusLoaded(BrowserStatus),
+    /// `browserProfiles.list` arrived: the profiles a thread may pick beside its Browser switch.
+    BrowserProfilesLoaded(Vec<BrowserProfile>),
+    /// A profile was picked beside the Browser switch (`None`: the default one). A new thread
+    /// keeps it until its first send; an existing one saves it (`chat.setBrowserProfile`), and it
+    /// applies from the thread's next turn.
+    BrowserProfileSelected(Option<BrowserProfileId>),
+    /// `chat.setBrowserProfile` went through; this is the chat as it stands.
+    BrowserProfileSaved(Chat),
+    /// `chat.setBrowserProfile` failed: the pick goes back to the chat's.
+    BrowserProfileSaveFailed {
+        chat_id: ChatId,
+        failure: ClientFailure,
+    },
     /// `chat.setBrowser` went through; this is the chat as it stands.
     BrowserSaved(Chat),
     /// `chat.setBrowser` failed: the toggle goes back to the chat's setting.
@@ -272,6 +286,29 @@ pub struct BrowserToggleView {
     pub disabled_reason: Option<String>,
     /// A note beside the toggle that does not disable it: no site is signed in yet.
     pub hint: Option<String>,
+}
+
+/// The browser profile picker beside the Browser switch (plan 01a27bad-f70c). Drawn only when
+/// there is more than one profile to pick from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserProfilePickerView {
+    pub visible: bool,
+    /// The profile the thread uses.
+    pub label: String,
+    /// For a tooltip: what the picker does and when a change applies.
+    pub description: String,
+    pub options: Vec<BrowserProfileChoiceView>,
+    pub can_change: bool,
+}
+
+/// One profile in the picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserProfileChoiceView {
+    pub id: String,
+    pub label: String,
+    /// "Default profile", or empty.
+    pub detail: String,
+    pub selected: bool,
 }
 
 /// One checkout the agent may work in.
@@ -420,6 +457,8 @@ pub struct ComposerView {
     pub access_modes: Vec<AccessChoiceView>,
     /// The thread's browser switch, beside access. Off for a new thread.
     pub browser: BrowserToggleView,
+    /// The browser profile the thread uses, beside the switch.
+    pub browser_profile: BrowserProfilePickerView,
     /// The target picker: checkouts grouped by repository.
     pub target_groups: Vec<TargetGroupView>,
     /// The search box's text.
@@ -790,6 +829,12 @@ pub struct ComposerScreen {
     browser: bool,
     /// The browser as `browser.status` last said; `None` until it has.
     browser_status: Option<BrowserStatus>,
+    /// The browser profiles, as `browserProfiles.list` last said.
+    browser_profiles: Vec<BrowserProfile>,
+    /// The profile the thread picked; `None` uses the default. Never remembered across threads.
+    browser_profile: Option<BrowserProfileId>,
+    /// The thread's pick as the daemon last said, to go back to when a change is refused.
+    browser_profile_saved: Option<BrowserProfileId>,
     targets: Vec<CheckoutId>,
     /// Where a new chat's targets came from while the user has not picked any (see
     /// [`Self::default_targets`]); `None` once they pick, and for an existing chat.
@@ -953,6 +998,9 @@ impl ComposerScreen {
             access: ChatAccess::Supervised,
             browser: false,
             browser_status: None,
+            browser_profiles: Vec::new(),
+            browser_profile: None,
+            browser_profile_saved: None,
             targets: Vec::new(),
             targets_default: None,
             remember: false,
@@ -1244,6 +1292,8 @@ impl ComposerScreen {
             chat.access
         };
         self.browser = chat.browser;
+        self.browser_profile = chat.browser_profile_id;
+        self.browser_profile_saved = chat.browser_profile_id;
         self.targets.clone_from(&chat.targets);
         self.targets_default = None;
         self.remember = remember;
@@ -1907,8 +1957,11 @@ impl ComposerScreen {
                         self.driver = self.default_driver();
                         self.apply_prefs();
                         self.synced = chat_id.is_none();
-                        // Never remembered: each new thread starts without the browser.
+                        // Never remembered: each new thread starts without the browser, on
+                        // the default profile.
                         self.browser = false;
+                        self.browser_profile = None;
+                        self.browser_profile_saved = None;
                     }
                 }
                 effects
@@ -1919,6 +1972,8 @@ impl ComposerScreen {
                     self.synced = true;
                 } else if Some(chat.id) == self.chat_id {
                     self.browser = chat.browser;
+                    self.browser_profile = chat.browser_profile_id;
+                    self.browser_profile_saved = chat.browser_profile_id;
                 }
                 Vec::new()
             }
@@ -2051,6 +2106,44 @@ impl ComposerScreen {
                 self.browser_status = Some(status);
                 Vec::new()
             }
+            Event::BrowserProfilesLoaded(profiles) => {
+                self.browser_profiles = profiles;
+                Vec::new()
+            }
+            Event::BrowserProfileSelected(profile) => {
+                if !self.online || self.read_only() {
+                    return Vec::new();
+                }
+                // Picking the default profile follows the default, should it change later.
+                let profile = profile.filter(|id| {
+                    self.browser_profiles
+                        .iter()
+                        .any(|p| p.id == *id && !p.is_default)
+                });
+                if profile == self.browser_profile {
+                    return Vec::new();
+                }
+                self.browser_profile = profile;
+                match self.chat_id {
+                    Some(chat_id) => vec![Effect::SetChatBrowserProfile { chat_id, profile }],
+                    None => Vec::new(),
+                }
+            }
+            Event::BrowserProfileSaved(chat) => {
+                if Some(chat.id) == self.chat_id {
+                    self.browser_profile = chat.browser_profile_id;
+                    self.browser_profile_saved = chat.browser_profile_id;
+                }
+                Vec::new()
+            }
+            Event::BrowserProfileSaveFailed { chat_id, failure } => {
+                if Some(chat_id) == self.chat_id {
+                    // The daemon kept the old pick.
+                    self.browser_profile = self.browser_profile_saved;
+                    self.error = failure.display();
+                }
+                Vec::new()
+            }
             Event::BrowserSaved(chat) => {
                 if Some(chat.id) == self.chat_id {
                     self.browser = chat.browser;
@@ -2133,6 +2226,9 @@ impl ComposerScreen {
                             && self.browser
                             && !self.browser_unsupported())
                         .then_some(true),
+                        browser_profile_id: self.browser_profile.filter(|_| {
+                            self.chat_id.is_none() && self.browser && !self.browser_unsupported()
+                        }),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
@@ -2844,6 +2940,7 @@ impl ComposerScreen {
             efforts: efforts.clone(),
             access_modes: access_modes.clone(),
             browser: self.browser_view(),
+            browser_profile: self.browser_profile_view(),
             target_groups: self.target_groups(max),
             target_filter: self.target_picker.query().to_owned(),
             target_summary: self.target_summary(),
@@ -2970,6 +3067,52 @@ impl ComposerScreen {
     /// the capabilities have loaded, and then not assumed.
     fn browser_unsupported(&self) -> bool {
         self.caps().is_some_and(|caps| !caps.mcp)
+    }
+
+    fn browser_profile_view(&self) -> BrowserProfilePickerView {
+        if self.browser_profiles.len() < 2 || self.browser_unsupported() {
+            return BrowserProfilePickerView::default();
+        }
+        let current = self
+            .browser_profile
+            .filter(|id| self.browser_profiles.iter().any(|p| p.id == *id))
+            .or_else(|| {
+                self.browser_profiles
+                    .iter()
+                    .find(|p| p.is_default)
+                    .map(|p| p.id)
+            });
+        let label = self
+            .browser_profiles
+            .iter()
+            .find(|p| Some(p.id) == current)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let description = if self.chat_id.is_some() {
+            "The browser profile whose sign-ins the agent uses. A change applies from the thread's next turn."
+        } else {
+            "The browser profile whose sign-ins the agent uses."
+        };
+        BrowserProfilePickerView {
+            visible: true,
+            label,
+            description: description.to_owned(),
+            options: self
+                .browser_profiles
+                .iter()
+                .map(|p| BrowserProfileChoiceView {
+                    id: p.id.to_string(),
+                    label: p.name.clone(),
+                    detail: if p.is_default {
+                        "Default profile".to_owned()
+                    } else {
+                        String::new()
+                    },
+                    selected: Some(p.id) == current,
+                })
+                .collect(),
+            can_change: self.online && !self.read_only(),
+        }
     }
 
     fn browser_view(&self) -> BrowserToggleView {
@@ -3854,6 +3997,7 @@ mod tests {
                     worktree: None,
                     plan_id: None,
                     browser: None,
+                    browser_profile_id: None,
                 },
                 attachments: Vec::new(),
             }]
@@ -4032,6 +4176,103 @@ mod tests {
             plan_id: None,
         });
         assert!(!screen.view(false).browser.enabled, "never remembered");
+    }
+
+    fn browser_profile(name: &str, is_default: bool) -> BrowserProfile {
+        let id = BrowserProfileId::new_v7();
+        BrowserProfile {
+            id,
+            name: name.to_owned(),
+            location: ot_client::BrowserLocation::new(None, format!("/Users/me/{id}")),
+            is_default,
+            original: is_default,
+        }
+    }
+
+    #[test]
+    fn the_profile_picker_shows_with_several_profiles_and_a_new_threads_pick_rides_its_send() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, true)));
+        let first = browser_profile("Default", true);
+        screen.update(Event::BrowserProfilesLoaded(vec![first.clone()]));
+        assert!(
+            !screen.view(false).browser_profile.visible,
+            "one profile: nothing to pick"
+        );
+
+        let work = browser_profile("Work", false);
+        screen.update(Event::BrowserProfilesLoaded(vec![
+            first.clone(),
+            work.clone(),
+        ]));
+        let picker = screen.view(false).browser_profile;
+        assert!(picker.visible && picker.can_change);
+        assert_eq!(picker.label, "Default");
+        assert_eq!(picker.options.len(), 2);
+        assert_eq!(picker.options[0].detail, "Default profile");
+        assert!(picker.options[0].selected && !picker.options[1].selected);
+
+        // A new thread keeps the pick until its first send, and sends it with the browser on.
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(work.id))),
+            []
+        );
+        assert_eq!(screen.view(false).browser_profile.label, "Work");
+        screen.update(Event::BrowserToggled(true));
+        screen.update(Event::DraftChanged("look it up".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.browser_profile_id, Some(work.id));
+    }
+
+    #[test]
+    fn an_existing_threads_profile_pick_saves_the_chat_and_a_refusal_goes_back() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        let first = browser_profile("Default", true);
+        let work = browser_profile("Work", false);
+        screen.update(Event::BrowserProfilesLoaded(vec![
+            first.clone(),
+            work.clone(),
+        ]));
+        let existing = chat("old", 1, false);
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing.clone()),
+            plan_id: None,
+        });
+        let picker = screen.view(false).browser_profile;
+        assert!(picker.description.contains("next turn"));
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(work.id))),
+            [Effect::SetChatBrowserProfile {
+                chat_id: existing.id,
+                profile: Some(work.id)
+            }]
+        );
+        screen.update(Event::BrowserProfileSaveFailed {
+            chat_id: existing.id,
+            failure: ClientFailure::new(
+                crate::client::FailureKind::NotFound,
+                "browser profile not found",
+            ),
+        });
+        assert_eq!(screen.view(false).browser_profile.label, "Default");
+
+        // Picking the default profile follows the default: it saves no profile.
+        let mut saved = existing.clone();
+        saved.browser_profile_id = Some(work.id);
+        screen.update(Event::BrowserProfileSaved(saved));
+        assert_eq!(screen.view(false).browser_profile.label, "Work");
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(first.id))),
+            [Effect::SetChatBrowserProfile {
+                chat_id: existing.id,
+                profile: None
+            }]
+        );
     }
 
     #[test]

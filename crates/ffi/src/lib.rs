@@ -48,8 +48,10 @@ use ot_app_core::{
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
     AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
     AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState, AvatarImage,
-    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserChoiceRowView, BrowserChoiceView,
-    BrowserConfirmView, BrowserCustomSearchView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
     BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
@@ -1906,6 +1908,9 @@ pub enum Intent {
     SetChatBrowser {
         enabled: bool,
     },
+    SetChatBrowserProfile {
+        profile_id: Option<String>,
+    },
     ToggleChatTarget {
         checkout_id: String,
     },
@@ -3618,6 +3623,23 @@ pub struct BrowserToggleView {
 }
 
 #[uniffi::remote(Record)]
+pub struct BrowserProfilePickerView {
+    pub visible: bool,
+    pub label: String,
+    pub description: String,
+    pub options: Vec<BrowserProfileChoiceView>,
+    pub can_change: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserProfileChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct TargetChoiceView {
     pub id: String,
     pub label: String,
@@ -3806,6 +3828,7 @@ pub struct ComposerView {
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
     pub browser: BrowserToggleView,
+    pub browser_profile: BrowserProfilePickerView,
     pub target_groups: Vec<TargetGroupView>,
     pub target_filter: String,
     pub target_summary: String,
@@ -10209,10 +10232,22 @@ pub enum BrowserInput {
     Refresh,
     LocationCommitted { text: String },
     ResetLocation,
-    Open,
-    RequestClear,
-    CancelClear,
-    ConfirmClear,
+    Open { id: String },
+    RequestClear { id: String },
+    RequestDelete { id: String },
+    CancelConfirm,
+    Confirm,
+    AddProfile { name: String },
+    StartRename { id: String },
+    CancelRename,
+    Rename { id: String, name: String },
+    MakeDefault { id: String },
+    OpenImport { id: String },
+    CloseImport,
+    ChooseImportSource { key: String },
+    SetImportSearch { text: String },
+    ToggleImportSite { host: String },
+    StartImport,
     SiteAdded { text: String },
     SiteRemoved { site: String },
     ChoosePageOption { row: BrowserPageRow, id: String },
@@ -10299,12 +10334,97 @@ pub struct BrowserConfirmView {
 }
 
 #[uniffi::remote(Record)]
+pub struct BrowserProfileRowView {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub is_default: bool,
+    pub default_badge: Option<String>,
+    pub running: bool,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub sign_in_label: String,
+    pub can_sign_in: bool,
+    pub sign_in_reason: Option<String>,
+    pub clear_label: String,
+    pub can_clear: bool,
+    pub clear_reason: Option<String>,
+    pub rename_label: String,
+    pub can_rename: bool,
+    pub renaming: bool,
+    pub delete_label: String,
+    pub can_delete: bool,
+    pub delete_reason: Option<String>,
+    pub make_default_label: Option<String>,
+    pub can_make_default: bool,
+    pub import_label: String,
+    pub can_import: bool,
+    pub import_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportSourceView {
+    pub key: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportSiteView {
+    pub host: String,
+    pub count_label: String,
+    pub ticked: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserAccessView {
+    pub heading: String,
+    pub steps: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportView {
+    pub heading: String,
+    pub explanation: String,
+    pub source_label: String,
+    pub sources: Vec<BrowserImportSourceView>,
+    pub sources_note: Option<String>,
+    pub search_placeholder: String,
+    pub search: String,
+    pub can_search: bool,
+    pub sites: Vec<BrowserImportSiteView>,
+    pub sites_note: Option<String>,
+    pub access: Option<BrowserAccessView>,
+    pub ticked_label: String,
+    pub import_label: String,
+    pub can_import: bool,
+    pub importing: bool,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub close_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserProfilesView {
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub rows: Vec<BrowserProfileRowView>,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_add: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct BrowserSettingsView {
     pub anchor: String,
     pub title: String,
     pub explanation: String,
     pub loaded: bool,
     pub location: WorktreeTextView,
+    pub profiles: BrowserProfilesView,
     pub sites: BrowserSitesView,
     pub pages: BrowserPagesView,
     pub folder: Option<String>,
@@ -10312,13 +10432,8 @@ pub struct BrowserSettingsView {
     pub status_label: String,
     pub status_tone: Tone,
     pub detail: String,
-    pub open_label: String,
-    pub can_open: bool,
-    pub open_disabled_reason: Option<String>,
-    pub clear_label: String,
-    pub can_clear: bool,
-    pub clear_disabled_reason: Option<String>,
-    pub confirm_clear: Option<BrowserConfirmView>,
+    pub confirm: Option<BrowserConfirmView>,
+    pub import: Option<BrowserImportView>,
     pub busy: bool,
     pub notice: Option<String>,
     pub error: Option<String>,

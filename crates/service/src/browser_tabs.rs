@@ -268,7 +268,9 @@ impl Service {
         if let Some(gone) = live.remove(&id) {
             gone.close().await;
         }
-        let session = self.browser_tabs().await?;
+        // The thread's profile, as its agent's browser uses (plan 01a27bad-f70c).
+        let profile = self.chat_browser_profile(kept.chat_id).await?;
+        let session = self.browser_tabs(profile).await?;
         let target = session.open(&kept.url).await.map_err(tab_error)?;
         let state = session.state(&target).map_err(tab_error)?;
         let watcher = tokio::spawn(watch_tab(

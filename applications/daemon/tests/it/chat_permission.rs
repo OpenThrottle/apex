@@ -57,6 +57,7 @@ fn supervised(target: CheckoutId) -> Option<TurnSettings> {
         worktree: None,
         plan_id: None,
         browser: None,
+        browser_profile_id: None,
     })
 }
 

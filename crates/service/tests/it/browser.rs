@@ -39,6 +39,8 @@ struct Fake {
     count: AtomicUsize,
     /// The DevTools port a launched browser reports (0: it writes none).
     port: AtomicUsize,
+    /// Added to `port` after each browser that reports one, so browsers get ports of their own.
+    port_step: AtomicUsize,
 }
 
 struct Running {
@@ -78,6 +80,9 @@ impl Launcher for Shared {
                 Path::new(folder).join("DevToolsActivePort"),
                 format!("{port}\n/devtools/browser/fake\n"),
             )?;
+            self.0
+                .port
+                .fetch_add(self.0.port_step.load(Ordering::SeqCst), Ordering::SeqCst);
         }
         Ok(Box::new(Running {
             quit: Arc::clone(&self.0.quit),
@@ -365,5 +370,242 @@ async fn a_runs_grant_brings_its_sites_until_it_is_dropped() -> anyhow::Result<(
     let why = refused.expect_err("an ended grant").to_string();
     assert!(why.contains("has ended"), "{why}");
     assert_eq!(live(other.token()).await?, json!(true));
+    Ok(())
+}
+
+/// Browser profiles (plan 01a27bad-f70c): the original folder is the Default profile, a new one
+/// lives under `browser-profiles`, the default is what the browser runs on, and deleting a
+/// profile quits its browser and removes its folder.
+#[tokio::test]
+async fn profiles_list_create_switch_the_default_and_delete_with_their_folder() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("signed-in");
+    let (module, fake) = open(dir.path(), Some(chrome())).await?;
+    set_location(&module, &original).await?;
+
+    let listed = call(&module, "browserProfiles.list", json!({})).await?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    assert_eq!(listed[0]["name"], "Default");
+    assert_eq!(listed[0]["isDefault"], true);
+    assert_eq!(listed[0]["original"], true);
+    assert_eq!(
+        listed[0]["location"]["folder"],
+        original.display().to_string()
+    );
+    assert_eq!(listed[0]["location"]["default"], "~/.openthrottle/browser");
+    let original_id = listed[0]["id"].clone();
+
+    let plain = call(
+        &module,
+        "browserProfiles.create",
+        json!({ "profile": { "name": "Personal" } }),
+    )
+    .await?;
+    assert_eq!(plain["location"]["stored"], Value::Null);
+    assert_eq!(
+        plain["location"]["effective"],
+        format!(
+            "~/.openthrottle/browser-profiles/{}",
+            plain["id"].as_str().unwrap_or_default()
+        )
+    );
+    let work_folder = dir.path().join("work");
+    let work = call(
+        &module,
+        "browserProfiles.create",
+        json!({ "profile": { "name": "Work", "folder": work_folder.display().to_string() } }),
+    )
+    .await?;
+    assert_eq!(
+        work["location"]["folder"],
+        work_folder.display().to_string()
+    );
+    let renamed = call(
+        &module,
+        "browserProfiles.rename",
+        json!({ "id": work["id"], "name": "Work account" }),
+    )
+    .await?;
+    assert_eq!(renamed["name"], "Work account");
+
+    // The default is the one the browser runs on.
+    call(
+        &module,
+        "browserProfiles.setDefault",
+        json!({ "id": work["id"] }),
+    )
+    .await?;
+    let status = call(&module, "browser.status", json!({})).await?;
+    assert_eq!(
+        status["profile"]["folder"],
+        work_folder.display().to_string()
+    );
+    let refused = call(
+        &module,
+        "browserProfiles.delete",
+        json!({ "id": work["id"] }),
+    )
+    .await;
+    let message = refused.expect_err("the default").to_string();
+    assert!(message.contains("default"), "{message}");
+
+    // A browser runs on the work profile; deleting it asks that browser to quit first.
+    call(&module, "browser.open", json!({})).await?;
+    assert_eq!(fake.count.load(Ordering::SeqCst), 1);
+    std::fs::write(work_folder.join("Local State"), "{}")?;
+    call(
+        &module,
+        "browserProfiles.setDefault",
+        json!({ "id": original_id }),
+    )
+    .await?;
+    let left = call(
+        &module,
+        "browserProfiles.delete",
+        json!({ "id": work["id"] }),
+    )
+    .await?;
+    assert!(!work_folder.exists());
+    let names: Vec<_> = left
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|profile| profile["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("Default"), json!("Personal")]);
+    Ok(())
+}
+
+/// One browser per profile (plan 01a27bad-f70c): two profiles run at once, each on its own folder
+/// with its own DevTools port, and a thread's grant reaches its thread's profile while a run's
+/// reaches the default.
+#[tokio::test]
+async fn two_profiles_run_at_once_with_their_own_devtools_ports() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fake = Arc::new(Fake::default());
+    fake.port.store(9300, Ordering::SeqCst);
+    fake.port_step.store(1, Ordering::SeqCst);
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        browser: BrowserHost::new(
+            Arc::new(Found(Some(chrome()))),
+            Arc::new(Shared(Arc::clone(&fake))),
+        )
+        .with_settle(Duration::ZERO),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config).await?;
+    let grants = service.browser_grants();
+    let module = service.clone().into_rpc();
+    let original = dir.path().join("signed-in");
+    set_location(&module, &original).await?;
+    let work_folder = dir.path().join("work");
+    let work = call(
+        &module,
+        "browserProfiles.create",
+        json!({ "profile": { "name": "Work", "folder": work_folder.display().to_string() } }),
+    )
+    .await?;
+
+    let default = call(&module, "browser.ensure", json!({})).await?;
+    let other = call(
+        &module,
+        "browser.ensure",
+        json!({ "profileId": work["id"] }),
+    )
+    .await?;
+    assert_eq!(default["port"], 9300);
+    assert_eq!(other["port"], 9301, "its own browser, not the default's");
+    assert_eq!(fake.count.load(Ordering::SeqCst), 2);
+
+    // Both still run: neither launch quit the other, and asking again starts nothing.
+    let status = call(&module, "browser.status", json!({})).await?;
+    let work_status = call(
+        &module,
+        "browser.status",
+        json!({ "profileId": work["id"] }),
+    )
+    .await?;
+    assert_eq!(status["running"], true);
+    assert_eq!(status["debuggingPort"], 9300);
+    assert_eq!(status["profile"]["folder"], original.display().to_string());
+    assert_eq!(work_status["running"], true);
+    assert_eq!(work_status["debuggingPort"], 9301);
+    assert_eq!(
+        work_status["profile"]["folder"],
+        work_folder.display().to_string()
+    );
+    assert_eq!(
+        call(&module, "browser.ensure", json!({})).await?["port"],
+        9300
+    );
+    assert_eq!(
+        call(
+            &module,
+            "browser.ensure",
+            json!({ "profileId": work["id"] })
+        )
+        .await?["port"],
+        9301
+    );
+    assert_eq!(fake.count.load(Ordering::SeqCst), 2, "each started once");
+    let folders: Vec<String> = fake
+        .launches
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter_map(|launch| {
+            launch
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--user-data-dir=").map(str::to_owned))
+        })
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            original.display().to_string(),
+            work_folder.display().to_string()
+        ]
+    );
+
+    // A thread that picked Work gets Work's browser through its grant; a run gets the default.
+    let new_chat: ot_api::domain::NewChat =
+        serde_json::from_value(json!({ "title": "t", "driver": "claude-code" }))?;
+    let chat = service.store().create_chat(new_chat).await?;
+    call(
+        &module,
+        "chat.setBrowserProfile",
+        json!({ "id": chat.id, "profileId": work["id"] }),
+    )
+    .await?;
+    let thread = grants.issue_for_chat(chat.id)?;
+    let threads = call(
+        &module,
+        "browser.ensure",
+        json!({ "grant": thread.token() }),
+    )
+    .await?;
+    assert_eq!(threads["port"], 9301);
+    let run = grants.issue(ot_api::domain::RunId::new_v7(), Vec::new())?;
+    let runs = call(&module, "browser.ensure", json!({ "grant": run.token() })).await?;
+    assert_eq!(runs["port"], 9300);
+    let both = call(
+        &module,
+        "browser.ensure",
+        json!({ "grant": run.token(), "profileId": work["id"] }),
+    )
+    .await;
+    assert!(both.is_err(), "a grant decides the profile");
+    assert_eq!(fake.count.load(Ordering::SeqCst), 2);
+
+    let unknown = call(
+        &module,
+        "browser.status",
+        json!({ "profileId": ot_api::domain::BrowserProfileId::new_v7() }),
+    )
+    .await;
+    assert!(unknown.is_err(), "an unknown profile is not the default");
     Ok(())
 }

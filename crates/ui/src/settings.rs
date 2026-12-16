@@ -8,19 +8,20 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput,
-    BrowserPagesView, BrowserSettingsView, BrowserSitesView, DictationModelStatus,
-    DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput,
-    LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView, PaletteSwatchView,
-    PermissionsView, PreviewLanguage, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage,
-    SettingsView, TerminalFont, TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView,
-    TextGenChoiceView, TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView,
-    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    BrowserPagesView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
+    BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
+    FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView,
+    NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
+    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
+    WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
+    ActionButton, Banner, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send, tone,
 };
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
@@ -31,6 +32,7 @@ use crate::settings_rows::{
     ScopeBar, SegmentedRow, SelectOption, SelectRow, SettingsPageColumn, SettingsSection, TextRow,
     ToggleRow, ValueRow,
 };
+use crate::sign_in_import::ImportSignInsSheet;
 use crate::source_control::SourceControlSection;
 use crate::text_scale::{TextScale, TextZoom, zoom};
 
@@ -1074,72 +1076,219 @@ fn BrowserPages(view: BrowserPagesView) -> Element {
     }
 }
 
-/// The Browser section (plan 01a25310): the profile folder, in the style of the folder rows above it,
-/// the button that opens the profile in a visible window to sign in, and "Clear profile", which asks first.
+/// One browser profile (plan 01a27bad-f70c): its name, the Default tag and whether its browser
+/// runs, its folder, and Sign in, Clear, Rename, Make default and Delete. While it is being
+/// renamed its name is a field: Enter saves it, Escape leaves it as it was.
+#[component]
+fn BrowserProfileRow(row: BrowserProfileRowView) -> Element {
+    let mut draft = use_signal(|| row.name.clone());
+    let id = row.id.clone();
+    let title_id = format!("browser-profile-{id}-title");
+    rsx! {
+        div { class: "ws-row browser-profile", "data-row": "browser-profile",
+            div { class: "ws-row-text",
+                if row.renaming {
+                    input {
+                        class: "field browser-profile-name",
+                        value: "{draft}",
+                        aria_label: "Profile name",
+                        autofocus: true,
+                        oninput: move |event| draft.set(event.value()),
+                        onkeydown: {
+                            let id = id.clone();
+                            move |event: KeyboardEvent| {
+                                if event.key() == Key::Enter {
+                                    browser(BrowserInput::Rename { id: id.clone(), name: draft() });
+                                } else if event.key() == Key::Escape {
+                                    browser(BrowserInput::CancelRename);
+                                }
+                            }
+                        },
+                    }
+                } else {
+                    div { id: "{title_id}", class: "ws-row-title browser-profile-title",
+                        span { class: "browser-profile-label", "{row.name}" }
+                        if let Some(badge) = &row.default_badge {
+                            span { class: "tag", "{badge}" }
+                        }
+                        if !row.status_label.is_empty() {
+                            span { class: "caption {tone(row.status_tone)}", "{row.status_label}" }
+                        }
+                    }
+                }
+                div { class: "ws-row-desc browser-profile-folder", title: "{row.folder}", "{row.folder}" }
+            }
+            div { class: "ws-row-control browser-profile-actions",
+                if row.renaming {
+                    RowButton {
+                        label: "Save".to_owned(),
+                        enabled: !draft().trim().is_empty(),
+                        onclick: {
+                            let id = id.clone();
+                            move |()| browser(BrowserInput::Rename { id: id.clone(), name: draft() })
+                        },
+                    }
+                    RowButton {
+                        label: "Cancel".to_owned(),
+                        onclick: |()| browser(BrowserInput::CancelRename),
+                    }
+                } else {
+                    RowButton {
+                        label: row.sign_in_label.clone(),
+                        enabled: row.can_sign_in,
+                        reason: row.sign_in_reason.clone(),
+                        onclick: {
+                            let id = id.clone();
+                            move |()| browser(BrowserInput::Open { id: id.clone() })
+                        },
+                    }
+                    RowButton {
+                        label: row.import_label.clone(),
+                        enabled: row.can_import,
+                        reason: row.import_reason.clone(),
+                        onclick: {
+                            let id = id.clone();
+                            move |()| browser(BrowserInput::OpenImport { id: id.clone() })
+                        },
+                    }
+                    RowButton {
+                        label: row.rename_label.clone(),
+                        enabled: row.can_rename,
+                        onclick: {
+                            let id = id.clone();
+                            let name = row.name.clone();
+                            move |()| {
+                                draft.set(name.clone());
+                                browser(BrowserInput::StartRename { id: id.clone() });
+                            }
+                        },
+                    }
+                    if let Some(label) = &row.make_default_label {
+                        RowButton {
+                            label: label.clone(),
+                            enabled: row.can_make_default,
+                            onclick: {
+                                let id = id.clone();
+                                move |()| browser(BrowserInput::MakeDefault { id: id.clone() })
+                            },
+                        }
+                    }
+                    RowButton {
+                        label: row.clear_label.clone(),
+                        kind: RowButtonKind::Danger,
+                        enabled: row.can_clear,
+                        reason: row.clear_reason.clone(),
+                        onclick: {
+                            let id = id.clone();
+                            move |()| browser(BrowserInput::RequestClear { id: id.clone() })
+                        },
+                    }
+                    RowButton {
+                        label: row.delete_label.clone(),
+                        kind: RowButtonKind::Danger,
+                        enabled: row.can_delete,
+                        reason: row.delete_reason.clone(),
+                        onclick: {
+                            let id = id.clone();
+                            move |()| browser(BrowserInput::RequestDelete { id: id.clone() })
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Browser › Profiles: every profile, then a box to add one.
+#[component]
+fn BrowserProfiles(view: BrowserProfilesView) -> Element {
+    let mut draft = use_signal(String::new);
+    let mut add = move || {
+        if !draft().trim().is_empty() {
+            browser(BrowserInput::AddProfile { name: draft() });
+            draft.set(String::new());
+        }
+    };
+    rsx! {
+        div { id: "browser-profiles" }
+        SettingsSection { title: view.title.clone(),
+            div { class: "ws-note", "{view.explanation}" }
+            for row in view.rows.iter().cloned() {
+                BrowserProfileRow { key: "{row.id}", row }
+            }
+            if let Some(error) = &view.error {
+                div { class: "composer-error", role: "alert", "{error}" }
+            }
+            div { class: "ws-row", "data-row": "browser-profile-add",
+                input {
+                    class: "field browser-profile-new",
+                    value: "{draft}",
+                    disabled: !view.can_add,
+                    placeholder: "{view.add_placeholder}",
+                    aria_label: "{view.add_placeholder}",
+                    oninput: move |event| draft.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            add();
+                        }
+                    },
+                }
+                div { class: "ws-row-control",
+                    RowButton {
+                        label: view.add_label.clone(),
+                        enabled: view.can_add && !draft().trim().is_empty(),
+                        reason: view.disabled_reason.clone(),
+                        onclick: move |()| add(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Browser section (plan 01a25310): the installed browser, the original profile's folder in
+/// the style of the folder rows above it, the allowed sites, then the profiles (plan
+/// 01a27bad-f70c), each with its own Sign in and Clear, and Clear or Delete ask first.
 #[component]
 fn BrowserSection(view: BrowserSettingsView) -> Element {
-    let clear_tip = if view.can_clear {
-        String::new()
-    } else {
-        view.clear_disabled_reason.clone().unwrap_or_default()
-    };
     rsx! {
         div { id: "{view.anchor}", class: "ws-page",
             SettingsSection { title: view.title.clone(),
                 div { class: "ws-note", "{view.explanation}" }
+                ValueRow {
+                    id: "browser-installed".to_owned(),
+                    label: "Browser".to_owned(),
+                    description: view.detail.clone(),
+                    value: view.status_label.clone(),
+                }
                 TextRow {
                     view: view.location.clone(),
                     oncommit: |text| browser(BrowserInput::LocationCommitted { text }),
                     onreset: |_| browser(BrowserInput::ResetLocation),
                 }
                 BrowserSites { view: view.sites.clone() }
-                PlainRow {
-                    id: "browser-sign-in".to_owned(),
-                    label: "Sign in".to_owned(),
-                    description: format!("{}: {}", view.status_label, view.detail),
-                    ActionButton {
-                        label: if view.busy { "Working…".to_owned() } else { view.open_label.clone() },
-                        enabled: view.can_open,
-                        reason: view.open_disabled_reason.clone(),
-                        primary: false,
-                        onclick: |()| browser(BrowserInput::Open),
-                    }
-                }
-                PlainRow {
-                    id: "browser-clear".to_owned(),
-                    label: "Clear profile".to_owned(),
-                    description: "Signs you out of every site in the browser profile.".to_owned(),
-                    div { class: "action",
-                        button {
-                            class: "btn danger",
-                            disabled: !view.can_clear,
-                            "data-tip": "{clear_tip}",
-                            onclick: |_| browser(BrowserInput::RequestClear),
-                            "{view.clear_label}"
-                        }
-                        if !view.can_clear && let Some(reason) = &view.clear_disabled_reason {
-                            div { class: "caption", "{reason}" }
-                        }
-                    }
-                }
             }
-            BrowserPages { view: view.pages.clone() }
+            BrowserProfiles { view: view.profiles.clone() }
             if let Some(notice) = &view.notice {
                 div { class: "subtitle", "{notice}" }
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
-            if let Some(confirm) = &view.confirm_clear {
+            BrowserPages { view: view.pages.clone() }
+            if let Some(import) = &view.import {
+                ImportSignInsSheet { view: import.clone() }
+            }
+            if let Some(confirm) = &view.confirm {
                 Modal {
                     title: confirm.heading.clone(),
                     small: true,
-                    onclose: |()| browser(BrowserInput::CancelClear),
+                    onclose: |()| browser(BrowserInput::CancelConfirm),
                     footer: rsx! {
-                        button { class: "btn", onclick: |_| browser(BrowserInput::CancelClear), "{confirm.cancel_label}" }
+                        button { class: "btn", onclick: |_| browser(BrowserInput::CancelConfirm), "{confirm.cancel_label}" }
                         button {
                             class: "btn danger",
-                            onclick: |_| browser(BrowserInput::ConfirmClear),
+                            onclick: |_| browser(BrowserInput::Confirm),
                             "{confirm.confirm_label}"
                         }
                     },

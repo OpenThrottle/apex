@@ -18,14 +18,14 @@ use ot_client::domain::{
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
-    ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, Loop, LoopId,
-    NewPlan, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink,
-    PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers,
-    Repository, RepositoryId, RepositoryPatch, RuleSpec, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit,
-    UsageRange, WorkStatus,
+    BrowserProfileId, ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
+    DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
+    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RuleSpec,
+    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task,
+    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -237,6 +237,27 @@ pub enum AgentTabCall {
 
 // The floats are coordinates and sizes, never NaN.
 impl Eq for AgentTabCall {}
+
+/// A change to the browser profiles (plan 01a27bad-f70c), one `browserProfiles.*` method each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserProfileChange {
+    /// Add a profile in its default folder.
+    Create {
+        name: String,
+    },
+    Rename {
+        id: BrowserProfileId,
+        name: String,
+    },
+    /// Make it what threads that pick none, and loop runs, use.
+    SetDefault {
+        id: BrowserProfileId,
+    },
+    /// Quit its browser, remove its folder and forget it. Never the default profile.
+    Delete {
+        id: BrowserProfileId,
+    },
+}
 
 /// A change to a thread's browser tabs (plan 01a27bad), one `browser.tabs.*` method each.
 #[derive(Clone, Debug, PartialEq)]
@@ -718,12 +739,52 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<ot_client::LocalModelsTest>> + Send;
     /// `browser.status`: the browser profile, the installed browser and whether it runs (plan 01a25310).
     fn browser_status(&self) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
-    /// `browser.open`: open the profile in a visible browser window, to sign in to a site.
-    fn open_browser(&self) -> impl Future<Output = Fallible<ot_client::BrowserOpened>> + Send;
-    /// `browser.clearProfile`: delete the profile's contents (the daemon refuses while it runs).
+    /// `browser.status` for one browser profile (plan 01a27bad-f70c): its folder and whether
+    /// its browser runs.
+    fn browser_profile_status(
+        &self,
+        id: BrowserProfileId,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browser.open`: open a profile (`None`: the default one) in a visible browser window, to
+    /// sign in to a site.
+    fn open_browser(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserOpened>> + Send;
+    /// `browser.clearProfile`: delete a profile's contents (`None`: the default one's). The daemon
+    /// refuses while its browser runs.
     fn clear_browser_profile(
         &self,
+        profile: Option<BrowserProfileId>,
     ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browserProfiles.list`: every browser profile, oldest first, one of them the default.
+    fn browser_profiles(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserProfile>>> + Send;
+    /// `browserProfiles.create`, `rename`, `setDefault` or `delete`; answers with every profile
+    /// as it stands afterwards.
+    fn change_browser_profile(
+        &self,
+        change: BrowserProfileChange,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserProfile>>> + Send;
+    /// `browser.importSources`: the browsers sign-ins can be imported from (plan 01a27bad-f70c).
+    fn browser_import_sources(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserImportSource>>> + Send;
+    /// `browser.importSites`: a source's sites with their cookie counts.
+    fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserImportSites>> + Send;
+    /// `browser.importCookies`: copy the cookies of `hosts` from a source into a browser profile.
+    fn browser_import_cookies(
+        &self,
+        profile: BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserImported>> + Send;
     /// `browser.tabs.subscribe`: a thread's tabs now and on every change (plan 01a27bad).
     fn subscribe_browser_tabs(
         &self,
@@ -1441,6 +1502,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: ChatId,
         browser: bool,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`).
+    fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile: Option<BrowserProfileId>,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Do one thing to many chats (`chat.bulk`): the answer names those left unchanged.
@@ -2615,15 +2682,101 @@ impl AppClient for ot_client::Client {
     }
 
     async fn browser_status(&self) -> Fallible<ot_client::BrowserStatus> {
-        OtApiClient::browser_status(self).await.map_err(failure)
+        OtApiClient::browser_status(self, None)
+            .await
+            .map_err(failure)
     }
 
-    async fn open_browser(&self) -> Fallible<ot_client::BrowserOpened> {
-        OtApiClient::browser_open(self).await.map_err(failure)
+    async fn browser_profile_status(
+        &self,
+        id: BrowserProfileId,
+    ) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_status(self, Some(id))
+            .await
+            .map_err(failure)
     }
 
-    async fn clear_browser_profile(&self) -> Fallible<ot_client::BrowserStatus> {
-        OtApiClient::browser_clear_profile(self)
+    async fn open_browser(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserOpened> {
+        OtApiClient::browser_open(self, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn clear_browser_profile(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_clear_profile(self, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_profiles(&self) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        OtApiClient::browser_profiles_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn change_browser_profile(
+        &self,
+        change: BrowserProfileChange,
+    ) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        match change {
+            BrowserProfileChange::Create { name } => OtApiClient::browser_profiles_create(
+                self,
+                ot_client::NewBrowserProfile { name, folder: None },
+            )
+            .await
+            .map(drop),
+            BrowserProfileChange::Rename { id, name } => {
+                OtApiClient::browser_profiles_rename(self, id, name)
+                    .await
+                    .map(drop)
+            }
+            BrowserProfileChange::SetDefault { id } => {
+                OtApiClient::browser_profiles_set_default(self, id)
+                    .await
+                    .map(drop)
+            }
+            BrowserProfileChange::Delete { id } => {
+                return OtApiClient::browser_profiles_delete(self, id)
+                    .await
+                    .map_err(failure);
+            }
+        }
+        .map_err(failure)?;
+        OtApiClient::browser_profiles_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_sources(&self) -> Fallible<Vec<ot_client::BrowserImportSource>> {
+        OtApiClient::browser_import_sources(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> Fallible<ot_client::BrowserImportSites> {
+        OtApiClient::browser_import_sites(self, browser, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_cookies(
+        &self,
+        profile: BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    ) -> Fallible<ot_client::BrowserImported> {
+        OtApiClient::browser_import_cookies(self, Some(profile), browser, source_profile, hosts)
             .await
             .map_err(failure)
     }
@@ -3853,6 +4006,16 @@ impl AppClient for ot_client::Client {
 
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
         OtApiClient::chat_set_browser(self, id, browser)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<Chat> {
+        OtApiClient::chat_set_browser_profile(self, id, profile)
             .await
             .map_err(failure)
     }

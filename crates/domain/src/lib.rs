@@ -113,11 +113,11 @@ pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserTabId, ChainId, ChatGroupId,
-    ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId, IdParseError, JobId,
-    LoopId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
-    RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId, TaskId,
-    TaskReviewCommentId, TaskReviewId,
+    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
+    ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId,
+    IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
+    ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId,
+    TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -255,9 +255,9 @@ pub use worktree_command::{
     WorktreeCommand, WorktreeCommandApproval, WorktreeCommandKind, WorktreeCommands,
 };
 pub use worktree_settings::{
-    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_BROWSER_ROOT, DEFAULT_REPOSITORIES_ROOT,
-    DEFAULT_WORKTREE_ROOT, InactiveDays, ResolvedWorktreeSettings, SettingSource, SettingsScope,
-    Submodules, WorktreeOverrides, WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError,
-    WorktreeSettingsPatch, check_branch_prefix, check_location, normalize_branch_prefix,
-    resolve_worktree_settings,
+    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_BROWSER_PROFILES_ROOT, DEFAULT_BROWSER_ROOT,
+    DEFAULT_REPOSITORIES_ROOT, DEFAULT_WORKTREE_ROOT, InactiveDays, ResolvedWorktreeSettings,
+    SettingSource, SettingsScope, Submodules, WorktreeOverrides, WorktreeSettingSources,
+    WorktreeSettings, WorktreeSettingsError, WorktreeSettingsPatch, check_branch_prefix,
+    check_location, normalize_branch_prefix, resolve_worktree_settings,
 };

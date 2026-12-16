@@ -173,6 +173,7 @@ pub mod settings;
 mod settings_scope;
 pub mod settings_search;
 pub mod sidebar;
+pub mod sign_in_import;
 pub mod skill_library;
 pub mod skills_settings;
 pub mod slash_commands;
@@ -233,7 +234,8 @@ pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use browser_engine::{BrowserEngine, EngineHost};
 pub use browser_settings::{
     BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
-    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserSettingsView, BrowserSitesView,
+    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView,
 };
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -257,9 +259,10 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
-    AccessChoiceView, AccessShieldView, BrowserToggleView, ChoiceView, ComposerStyle, ComposerView,
-    FileMentionKind, FileMentionView, MentionKey, ModelChipView, TargetChoiceView, TargetGroupView,
-    WorktreePickerView, WorktreeRepositoryView,
+    AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
+    BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind, FileMentionView,
+    MentionKey, ModelChipView, TargetChoiceView, TargetGroupView, WorktreePickerView,
+    WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
@@ -482,6 +485,9 @@ pub use settings::{
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
+pub use sign_in_import::{
+    BrowserAccessView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
+};
 pub use skill_library::{
     SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
     SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,

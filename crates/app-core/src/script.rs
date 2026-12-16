@@ -308,6 +308,17 @@ enum Step {
     /// `scheme`, `newwindow` or `search`, the option's id such as `125`, `dark`, `sameTab` or
     /// `duckduckgo`), once the section has read them.
     BrowserPageDefault(crate::browser_settings::BrowserPageRow, String),
+    /// Add a browser profile with this name in Settings › Browser › Profiles (`profileadd:`),
+    /// once the section has read them. Plan 01a27bad-f70c.
+    BrowserProfileAdd(String),
+    /// Pick the browser profile with this name beside the open thread's Browser switch
+    /// (`profile:`), once the composer offers it.
+    BrowserProfilePick(String),
+    /// The Import sign-ins sheet of Settings › Browser (plan 01a27bad-f70c): `importopen:<profile>`
+    /// opens it for the profile with that name, `importsource:<label>` picks the source whose
+    /// label is that, `importsearch:<text>` searches its sites, `importtick:<host>` ticks one and
+    /// `importrun` presses Import. Each waits until the sheet can do it.
+    BrowserImport(ImportStep),
     /// Act on the open thread's agent tab preview, once it shows (`agentpreview:collapse`,
     /// `close`, `pane`, `float`, `corner:<top-left|top-right|bottom-left|bottom-right>`,
     /// `select:<n>`, the nth agent tab from 1, `take` or `handback`). Plan 01a27bad.
@@ -913,6 +924,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }
             one(Step::BrowserPageDefault(row, id.to_owned()))
         }
+        "profileadd" if !arg.is_empty() => one(Step::BrowserProfileAdd(arg.to_owned())),
+        "profile" if !arg.is_empty() => one(Step::BrowserProfilePick(arg.to_owned())),
+        "profilemenu" => one(Step::Gesture(".profile-chip".to_owned(), 1, Gesture::Click)),
+        "importopen" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Open(arg.to_owned())))
+        }
+        "importsource" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Source(arg.to_owned())))
+        }
+        "importsearch" => one(Step::BrowserImport(ImportStep::Search(arg.to_owned()))),
+        "importtick" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Tick(arg.to_owned())))
+        }
+        "importrun" => one(Step::BrowserImport(ImportStep::Run)),
         "viewportrotate" => one(Step::BrowserViewport(
             crate::browser_pane::BrowserPaneInput::RotateViewport,
         )),
@@ -1178,6 +1203,16 @@ fn open_thread(view: &AppView) -> Option<&crate::conversation::ChatView> {
         ScreenView::ChatList { selected, .. } => selected.as_ref(),
         _ => None,
     }
+}
+
+/// A step in the Import sign-ins sheet ([`Step::BrowserImport`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportStep {
+    Open(String),
+    Source(String),
+    Search(String),
+    Tick(String),
+    Run,
 }
 
 /// What `agentpreview:` does with the open thread's agent tab preview.
@@ -1745,6 +1780,36 @@ impl Step {
                 ),
                 _ => Act::NotYet("Settings › Browser with its Pages rows read".to_owned()),
             },
+            Self::BrowserProfileAdd(name) => match &view.screen {
+                ScreenView::Settings { view } if view.browser.profiles.can_add => Act::Send(
+                    vec![Intent::Browser {
+                        input: crate::browser_settings::BrowserInput::AddProfile {
+                            name: name.clone(),
+                        },
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("Settings › Browser with its profiles read".to_owned()),
+            },
+            Self::BrowserProfilePick(name) => {
+                let picker = open_chat(view).map(|chat| &chat.composer.browser_profile);
+                match picker.and_then(|picker| {
+                    picker
+                        .options
+                        .iter()
+                        .find(|option| option.label == *name)
+                        .filter(|_| picker.can_change)
+                }) {
+                    Some(option) => Act::Send(
+                        vec![Intent::SetChatBrowserProfile {
+                            profile_id: Some(option.id.clone()),
+                        }],
+                        None,
+                    ),
+                    None => Act::NotYet(format!("the browser profile \"{name}\" in the composer")),
+                }
+            }
+            Self::BrowserImport(step) => import_act(view, step),
             Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
             Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
                 selector: selector.clone(),
@@ -2422,6 +2487,55 @@ impl Check {
     }
 }
 
+/// What an Import sign-ins step does on `view`, or what it waits for.
+fn import_act(view: &AppView, step: &ImportStep) -> Act {
+    use crate::browser_settings::BrowserInput;
+    let ScreenView::Settings { view: settings } = &view.screen else {
+        return Act::NotYet("Settings › Browser".to_owned());
+    };
+    let browser = &settings.browser;
+    let send = |input: BrowserInput| Act::Send(vec![Intent::Browser { input }], None);
+    let sheet = browser.import.as_ref();
+    match step {
+        ImportStep::Open(name) => match browser
+            .profiles
+            .rows
+            .iter()
+            .find(|row| row.name == *name && row.can_import)
+        {
+            Some(row) => send(BrowserInput::OpenImport { id: row.id.clone() }),
+            None => Act::NotYet(format!("Import sign-ins on the profile \"{name}\"")),
+        },
+        ImportStep::Source(label) => match sheet
+            .and_then(|sheet| sheet.sources.iter().find(|source| source.label == *label))
+        {
+            Some(source) => send(BrowserInput::ChooseImportSource {
+                key: source.key.clone(),
+            }),
+            None => Act::NotYet(format!("the import source \"{label}\"")),
+        },
+        ImportStep::Search(text) => match sheet {
+            Some(sheet) if sheet.can_search => {
+                send(BrowserInput::SetImportSearch { text: text.clone() })
+            }
+            _ => Act::NotYet("the import sheet's sites".to_owned()),
+        },
+        ImportStep::Tick(host) => {
+            match sheet.and_then(|sheet| sheet.sites.iter().find(|site| site.host == *host)) {
+                Some(site) if !site.ticked => {
+                    send(BrowserInput::ToggleImportSite { host: host.clone() })
+                }
+                Some(_) => Act::Send(Vec::new(), None),
+                None => Act::NotYet(format!("the site {host} in the import sheet")),
+            }
+        }
+        ImportStep::Run => match sheet {
+            Some(sheet) if sheet.can_import => send(BrowserInput::StartImport),
+            _ => Act::NotYet("a ticked site in the import sheet".to_owned()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2674,6 +2788,44 @@ mod tests {
         assert!(Script::parse("agentpreview:select:0").is_err());
         assert!(Script::parse("pagedefault:font:serif").is_err());
         assert!(Script::parse("viewportsize:600").is_err());
+    }
+
+    #[test]
+    fn profile_steps_name_a_profile_to_add_or_pick() {
+        let script = Script::parse("profileadd:Work,profilemenu,profile:Work")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserProfileAdd("Work".to_owned()),
+                &Step::Gesture(".profile-chip".to_owned(), 1, Gesture::Click),
+                &Step::BrowserProfilePick("Work".to_owned()),
+            ]
+        );
+        assert!(Script::parse("profileadd:").is_err());
+        assert!(Script::parse("profile:").is_err());
+    }
+
+    #[test]
+    fn import_steps_open_the_sheet_pick_a_source_tick_and_run() {
+        let script = Script::parse(
+            "importopen:Work,importsource:Firefox: default,importsearch:exa,importtick:example.com,importrun",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserImport(ImportStep::Open("Work".to_owned())),
+                &Step::BrowserImport(ImportStep::Source("Firefox: default".to_owned())),
+                &Step::BrowserImport(ImportStep::Search("exa".to_owned())),
+                &Step::BrowserImport(ImportStep::Tick("example.com".to_owned())),
+                &Step::BrowserImport(ImportStep::Run),
+            ]
+        );
+        assert!(Script::parse("importopen:").is_err());
+        assert!(Script::parse("importtick:").is_err());
     }
 
     #[test]

@@ -230,6 +230,7 @@ pub(crate) async fn delegate(
         worktree: None,
         plan_id: None,
         browser: None,
+        browser_profile_id: None,
     };
     let sent = remote
         .chat_send(

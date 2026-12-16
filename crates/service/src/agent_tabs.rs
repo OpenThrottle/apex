@@ -362,7 +362,8 @@ impl Service {
             if !self.agent_tab_is(owner, &target_id) {
                 return Err(ApiError::NotFound("agent browser tab".to_owned()).into());
             }
-            let session = self.browser_tabs().await?;
+            let profile = self.owner_browser_profile(owner).await?;
+            let session = self.browser_tabs(profile).await?;
             session.watch(&target_id).await.map_err(|err| match err {
                 TabError::NoTab(_) => ApiError::NotFound("agent browser tab".to_owned()).into(),
                 err => tab_error(err),
@@ -458,7 +459,7 @@ impl Service {
             .set_held(owner, target_id, false, |instance| grants.is_live(instance))
             .ok_or_else(no_agent_tab)?;
         if changed {
-            let url = self.agent_tab_url(&tab).await;
+            let url = self.agent_tab_url(owner, &tab).await;
             let _ = self.agent_tabs.told.send((
                 process,
                 BrowserAgentPresence::HandedBack {
@@ -489,10 +490,10 @@ impl Service {
 
     /// Where `tab`'s page is now: as `otd`'s own connection last saw it while the user watched,
     /// else as the agent last reported it.
-    async fn agent_tab_url(&self, tab: &BrowserAgentTab) -> String {
-        let session = self.browser_tabs.lock().await.clone();
+    async fn agent_tab_url(&self, owner: BrowserAgentOwner, tab: &BrowserAgentTab) -> String {
+        let profile = self.owner_browser_profile(owner).await.ok().flatten();
+        let session = self.browser_tabs_if_open(profile).await;
         session
-            .filter(|session| session.is_open())
             .and_then(|session| session.state(&tab.target_id).ok())
             .map(|state| state.borrow().url.clone())
             .filter(|url| http_url(url).is_ok())
@@ -518,7 +519,8 @@ impl Service {
                 "take control of the agent's tab before sending it input",
             ));
         }
-        let session = self.browser_tabs().await?;
+        let profile = self.owner_browser_profile(owner).await?;
+        let session = self.browser_tabs(profile).await?;
         send_input(&session, target_id, shown, input)
             .await
             .map_err(tab_error)

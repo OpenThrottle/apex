@@ -241,6 +241,16 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "browser.tabs.subscribe",
     "browser.tabs.unstream",
     "browser.tabs.unsubscribe",
+    // Importing sign-ins reads the user's own browsers' cookies: only the user starts one.
+    "browser.importCookies",
+    "browser.importSites",
+    "browser.importSources",
+    // Browser profiles (plan 01a27bad-f70c) are the user's: which sign-ins exist and where.
+    "browserProfiles.create",
+    "browserProfiles.delete",
+    "browserProfiles.list",
+    "browserProfiles.rename",
+    "browserProfiles.setDefault",
     "chain.add",
     "chain.addUnder",
     "chain.clearFinished",
@@ -301,6 +311,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.setAutoSettle",
     // Only the user turns the browser on for a thread.
     "chat.setBrowser",
+    "chat.setBrowserProfile",
     "chat.setGroup",
     "chat.settle",
     "chat.shipAll",

@@ -2597,6 +2597,7 @@ impl ConversationScreen {
                         worktree: None,
                         plan_id: None,
                         browser: None,
+                        browser_profile_id: None,
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
                     attachments: Vec::new(),
@@ -5312,6 +5313,7 @@ pub(crate) mod tests {
                     worktree: None,
                     plan_id: None,
                     browser: None,
+                    browser_profile_id: None,
                 },
                 attachments: Vec::new(),
             }]

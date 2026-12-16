@@ -2,7 +2,10 @@
 //! browser is installed, and whether the one `otd` started is running. Never cookies or tokens: the
 //! daemon does not read them.
 
-use ot_domain::{BrowserTabId, ChatId, DEFAULT_BROWSER_ROOT, RunId};
+use ot_domain::{
+    BrowserProfileId, BrowserTabId, ChatId, DEFAULT_BROWSER_PROFILES_ROOT, DEFAULT_BROWSER_ROOT,
+    RunId,
+};
 use serde::{Deserialize, Serialize};
 
 /// The variable `ot-mcp --browser` reads its grant from: an opaque token `otd` issued, which it
@@ -39,7 +42,12 @@ impl BrowserLocation {
     /// The location for a stored value (`None` when unset), `folder` being its expansion.
     #[must_use]
     pub fn new(stored: Option<String>, folder: String) -> Self {
-        let default = DEFAULT_BROWSER_ROOT.to_owned();
+        Self::with_default(stored, DEFAULT_BROWSER_ROOT.to_owned(), folder)
+    }
+
+    /// [`Self::new`] for a folder whose default is `default`, such as a browser profile's.
+    #[must_use]
+    pub fn with_default(stored: Option<String>, default: String, folder: String) -> Self {
         Self {
             effective: stored.clone().unwrap_or_else(|| default.clone()),
             stored,
@@ -47,6 +55,62 @@ impl BrowserLocation {
             folder,
         }
     }
+}
+
+/// A browser profile as the store keeps it (plan 01a27bad-f70c): only its name, its folder
+/// override and whether it is the default. Never what is inside the folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfileRecord {
+    pub id: BrowserProfileId,
+    pub name: String,
+    /// The folder override, `~` unexpanded; `None` uses [`Self::default_folder`]. Always `None`
+    /// for the original profile, whose folder is the `browser.location` setting.
+    pub folder: Option<String>,
+    pub is_default: bool,
+    /// The profile from before there were several: its folder is `browser.location` (default
+    /// `~/.openthrottle/browser`), so its sign-ins stayed where they were.
+    pub original: bool,
+}
+
+impl BrowserProfileRecord {
+    /// Where the profile lives when its folder is not overridden, `~` unexpanded:
+    /// `~/.openthrottle/browser` for the original profile, `~/.openthrottle/browser-profiles/<id>`
+    /// for any other.
+    #[must_use]
+    pub fn default_folder(&self) -> String {
+        if self.original {
+            DEFAULT_BROWSER_ROOT.to_owned()
+        } else {
+            format!("{DEFAULT_BROWSER_PROFILES_ROOT}/{}", self.id)
+        }
+    }
+}
+
+/// A browser profile (plan 01a27bad-f70c): `browserProfiles.list` and the calls that change one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfile {
+    pub id: BrowserProfileId,
+    pub name: String,
+    /// Where its folder is. For the original profile `stored` is the `browser.location` setting.
+    pub location: BrowserLocation,
+    /// Threads that pick no profile, and loop runs, use the default one.
+    pub is_default: bool,
+    /// The profile from before there were several (see [`BrowserProfileRecord::original`]).
+    pub original: bool,
+}
+
+/// `browserProfiles.create`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewBrowserProfile {
+    /// Shown in Settings and beside a thread's Browser switch. Not empty; unique, ignoring case.
+    pub name: String,
+    /// A folder of the user's choice, absolute or under `~`; `None` uses
+    /// `~/.openthrottle/browser-profiles/<id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// `browser.status`: the profile, the browser and whether it runs.
@@ -77,6 +141,55 @@ pub struct BrowserOpened {
     /// The profile's browser was already running and was asked for a new window, not started.
     pub new_window: bool,
     pub status: BrowserStatus,
+}
+
+/// A browser profile sign-ins can be imported from (plan 01a27bad-f70c): one profile of a browser
+/// the user already uses, on this machine. Never one of OpenThrottle's own profiles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserImportSource {
+    /// A stable key: `chrome`, `chromium`, `edge`, `brave`, `arc`, `helium`, `firefox`, `zen`,
+    /// `safari`.
+    pub browser: String,
+    /// "Google Chrome", "Firefox".
+    pub browser_name: String,
+    /// The profile's folder name (`Default`, `Profile 1`, `abcd.default-release`); Safari's is
+    /// `Safari`.
+    pub profile: String,
+    /// The profile's name as its browser shows it.
+    pub profile_name: String,
+}
+
+/// A site in an import source: a cookie domain and how many cookies it has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserImportSite {
+    /// The cookie domain without its leading dot, lower case. Importing it takes its subdomains'
+    /// cookies too.
+    pub host: String,
+    pub cookies: u32,
+}
+
+/// `browser.importSites`: a source's sites, or that macOS needs Full Disk Access to read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserImportSites {
+    /// Sorted by host. Empty when `needs_full_disk_access`.
+    pub sites: Vec<BrowserImportSite>,
+    /// macOS refused to let `otd` read the store: it needs Full Disk Access (Safari's always does).
+    #[serde(default)]
+    pub needs_full_disk_access: bool,
+}
+
+/// `browser.importCookies`: what one import did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserImported {
+    /// Cookies copied into the profile's browser.
+    pub copied: u32,
+    /// Cookies of the ticked sites left out: expired, not decryptable here, or refused by the
+    /// browser.
+    pub skipped: u32,
 }
 
 /// `browser.ensure`: where the running browser listens for DevTools. Agents get this, and the port is

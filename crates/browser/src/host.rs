@@ -29,6 +29,8 @@ pub enum Error {
     Unsafe(PathBuf, &'static str),
     #[error("the profile could not be cleared: {0}")]
     Clear(#[source] std::io::Error),
+    #[error("the profile folder {0:?} was not removed: {1}")]
+    NotAProfile(PathBuf, &'static str),
 }
 
 /// What launching a browser needs.
@@ -162,10 +164,11 @@ pub struct BrowserHost {
     child: Arc<Mutex<Option<Tracked>>>,
 }
 
-/// The browser process `otd` started, and why.
+/// The browser process `otd` started, why, and on which profile folder.
 struct Tracked {
     child: Box<dyn Child>,
     mode: Mode,
+    profile: PathBuf,
 }
 
 impl std::fmt::Debug for BrowserHost {
@@ -191,6 +194,19 @@ impl BrowserHost {
         }
     }
 
+    /// A host for another profile: the same finder, launcher and settle time, and no browser of its
+    /// own yet. Chrome allows one process per `--user-data-dir`, so `otd` keeps one host per
+    /// profile folder (plan 01a27bad-f70c), each launched on first use.
+    #[must_use]
+    pub fn for_another_profile(&self) -> Self {
+        Self {
+            finder: Arc::clone(&self.finder),
+            launcher: Arc::clone(&self.launcher),
+            settle: self.settle,
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
+
     /// How long a launch is watched for handing off to a browser already on the profile (tests: zero).
     #[must_use]
     pub const fn with_settle(mut self, settle: Duration) -> Self {
@@ -202,6 +218,18 @@ impl BrowserHost {
         self.child
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stop the browser `otd` started when it runs on another folder than `profile`: one host runs
+    /// one browser at a time, so moving to another profile quits the one before.
+    fn leave_other(guard: &mut Option<Tracked>, profile: &Path) {
+        if guard
+            .as_ref()
+            .is_some_and(|tracked| tracked.profile != profile)
+            && let Some(mut tracked) = guard.take()
+        {
+            tracked.child.stop();
+        }
     }
 
     /// How the browser `otd` started runs, if it still does; forgets one that has quit.
@@ -231,7 +259,15 @@ impl BrowserHost {
     /// [`Self::status`], also counting a browser the profile's lock names.
     #[must_use]
     pub fn status_of(&self, profile: Option<&Path>) -> Status {
-        let tracked = Self::running(&mut self.child()).is_some();
+        let tracked = {
+            let mut guard = self.child();
+            Self::running(&mut guard).is_some()
+                && profile.is_none_or(|profile| {
+                    guard
+                        .as_ref()
+                        .is_some_and(|tracked| tracked.profile == profile)
+                })
+        };
         Status {
             installed: self.finder.find(),
             running: tracked || profile.is_some_and(locked_by_live_browser),
@@ -251,6 +287,7 @@ impl BrowserHost {
         let browser = self.finder.find().ok_or(Error::NotInstalled)?;
         std::fs::create_dir_all(profile).map_err(Error::Launch)?;
         let mut guard = self.child();
+        Self::leave_other(&mut guard, profile);
         match Self::running(&mut guard) {
             Some(Mode::SignIn) => {
                 // The relaunch ends on its own once the running browser has the window.
@@ -276,6 +313,7 @@ impl BrowserHost {
         let browser = self.finder.find().ok_or(Error::NotInstalled)?;
         std::fs::create_dir_all(profile).map_err(Error::Launch)?;
         let mut guard = self.child();
+        Self::leave_other(&mut guard, profile);
         match Self::running(&mut guard) {
             Some(Mode::Agents) => return Ok(false),
             Some(Mode::SignIn) => return Err(Error::SigningIn),
@@ -303,7 +341,11 @@ impl BrowserHost {
         let mut child = self.launcher.launch(&launch).map_err(Error::Launch)?;
         std::thread::sleep(self.settle);
         if child.is_running() {
-            *guard = Some(Tracked { child, mode });
+            *guard = Some(Tracked {
+                child,
+                mode,
+                profile: profile.to_path_buf(),
+            });
             Ok(Opened::Started)
         } else {
             Ok(Opened::NewWindow)
@@ -313,7 +355,7 @@ impl BrowserHost {
     /// Delete everything in the profile folder, signing the user out of every site in it. Refused
     /// while the browser runs. The folder itself stays.
     pub fn clear_profile(&self, profile: &Path) -> Result<(), Error> {
-        if Self::running(&mut self.child()).is_some() || locked_by_live_browser(profile) {
+        if self.status_of(Some(profile)).running {
             return Err(Error::Running);
         }
         if profile.parent().is_none() || !profile.is_absolute() {
@@ -339,6 +381,45 @@ impl BrowserHost {
             removed.map_err(Error::Clear)?;
         }
         Ok(())
+    }
+
+    /// Remove a profile's folder for good: the browser `otd` runs on it is asked to quit first (as
+    /// [`Child::stop`] does), and one `otd` did not start (from before a restart) refuses it.
+    /// Only a folder that is missing, empty or a browser's user data folder (it has `Local State`)
+    /// is removed, so a folder override that points somewhere else is never wiped.
+    pub fn remove_profile(&self, profile: &Path) -> Result<(), Error> {
+        if profile.parent().is_none() || !profile.is_absolute() {
+            return Err(Error::Unsafe(
+                profile.to_path_buf(),
+                "it is not a folder inside another",
+            ));
+        }
+        {
+            let mut guard = self.child();
+            if guard
+                .as_ref()
+                .is_some_and(|tracked| tracked.profile == profile)
+                && let Some(mut tracked) = guard.take()
+            {
+                tracked.child.stop();
+            }
+        }
+        if locked_by_live_browser(profile) {
+            return Err(Error::Running);
+        }
+        let mut entries = match std::fs::read_dir(profile) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(Error::Clear(err)),
+        };
+        let empty = entries.next().is_none();
+        if !empty && !profile.join("Local State").is_file() {
+            return Err(Error::NotAProfile(
+                profile.to_path_buf(),
+                "it does not look like a browser profile (no Local State)",
+            ));
+        }
+        std::fs::remove_dir_all(profile).map_err(Error::Clear)
     }
 }
 
@@ -635,6 +716,62 @@ mod tests {
             host.clear_profile(Path::new("relative")),
             Err(Error::Unsafe(..))
         ));
+    }
+
+    #[test]
+    fn removing_a_profile_quits_its_browser_then_deletes_the_folder() {
+        let (host, fake) = host(Some(chrome()));
+        let dir = tempfile::tempdir().expect("dir");
+        let profile = dir.path().join("work");
+        host.start_for_agents(&profile).expect("start");
+        std::fs::write(profile.join("Local State"), "{}").expect("local state");
+        assert!(host.status_of(Some(&profile)).running);
+
+        host.remove_profile(&profile).expect("remove");
+        assert!(!profile.exists());
+        assert!(!host.status().running);
+        assert_eq!(fake.count.load(Ordering::SeqCst), 1);
+        // Already gone: nothing to do.
+        host.remove_profile(&profile).expect("again");
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_browser_profile_is_never_removed() {
+        let (host, _) = host(Some(chrome()));
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path().join("documents");
+        std::fs::create_dir_all(&folder).expect("dir");
+        std::fs::write(folder.join("notes.txt"), "keep").expect("write");
+        assert!(matches!(
+            host.remove_profile(&folder),
+            Err(Error::NotAProfile(..))
+        ));
+        assert!(folder.join("notes.txt").exists());
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).expect("dir");
+        host.remove_profile(&empty).expect("empty");
+        assert!(!empty.exists());
+        assert!(matches!(
+            host.remove_profile(Path::new("/")),
+            Err(Error::Unsafe(..))
+        ));
+    }
+
+    #[test]
+    fn moving_to_another_profile_quits_the_browser_on_the_first() {
+        let (host, fake) = host(Some(chrome()));
+        let dir = tempfile::tempdir().expect("dir");
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        assert!(host.start_for_agents(&first).expect("first"));
+        assert!(host.status_of(Some(&first)).running);
+        assert!(!host.status_of(Some(&second)).running);
+
+        assert!(host.start_for_agents(&second).expect("second"));
+        assert_eq!(fake.count.load(Ordering::SeqCst), 2);
+        assert!(!host.status_of(Some(&first)).running);
+        assert!(host.status_of(Some(&second)).running);
+        // The first one's folder can be cleared now that nothing runs on it.
+        host.clear_profile(&first).expect("clear");
     }
 
     #[test]
