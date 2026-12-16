@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", folder, is_default AS \"is_default!\",\n                      original AS \"original!\"\n               FROM browser_profiles ORDER BY original DESC, created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "browser_profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "browser_profiles",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "folder",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "browser_profiles",
+            "name": "folder"
+          }
+        }
+      },
+      {
+        "name": "is_default!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "browser_profiles",
+            "name": "is_default"
+          }
+        }
+      },
+      {
+        "name": "original!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "browser_profiles",
+            "name": "original"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "fbbe18fbddbdb1095d36654eadb5c40c1aded9116a8f37f2a8a9183447422cf5"
+}

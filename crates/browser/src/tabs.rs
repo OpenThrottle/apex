@@ -20,7 +20,9 @@
 //!
 //! **Never reads cookies, storage or the profile folder.** It speaks only the `Target`, `Page`,
 //! `Emulation` and `Input` domains, and `Runtime.evaluate` in its own isolated worlds, and reads a
-//! page's address and title from its navigation history and target info.
+//! page's address and title from its navigation history and target info. The one exception writes:
+//! an import of sign-ins the user started sets the cookies it was handed with `Network.setCookies`
+//! ([`TabSession::set_cookies`]), and reads none back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -32,8 +34,10 @@ use tokio::task::AbortHandle;
 
 use crate::cdp::{self, Cdp, Event};
 
+mod cookies;
 mod find;
 
+pub use cookies::{CookieSameSite, CookiesSet, NewCookie};
 pub use find::Found;
 
 /// JPEG quality of a streamed frame.

@@ -1073,6 +1073,10 @@ pub enum Intent {
     SetChatBrowser {
         enabled: bool,
     },
+    /// The browser profile beside the composer's Browser toggle (`None`: the default one).
+    SetChatBrowserProfile {
+        profile_id: Option<String>,
+    },
     /// Add or remove a checkout from the composer's targets.
     ToggleChatTarget {
         checkout_id: String,
@@ -2795,16 +2799,20 @@ impl App {
                     _ => None,
                 };
                 // The composer's Browser toggle reads the same status the Settings section does.
+                // `browser.status` without a profile: the default profile's.
                 let browser = match &event {
                     settings::Event::Browser(
                         crate::browser_settings::Event::Loaded(status)
-                        | crate::browser_settings::Event::Saved(status)
-                        | crate::browser_settings::Event::Cleared(status)
-                        | crate::browser_settings::Event::BrowserOpened(ot_client::BrowserOpened {
-                            status,
-                            ..
-                        }),
+                        | crate::browser_settings::Event::Saved(status),
                     ) => Some(status.clone()),
+                    _ => None,
+                };
+                // And the profiles it may pick beside the toggle.
+                let profiles = match &event {
+                    settings::Event::Browser(
+                        crate::browser_settings::Event::ProfilesLoaded { profiles, .. }
+                        | crate::browser_settings::Event::ProfilesChanged { profiles, .. },
+                    ) => Some(profiles.clone()),
                     _ => None,
                 };
                 // The Browser pane applies the page defaults Settings › Browser reads and saves.
@@ -2832,6 +2840,12 @@ impl App {
                     effects.extend(
                         self.composer
                             .update(composer::Event::BrowserStatusLoaded(status)),
+                    );
+                }
+                if let Some(profiles) = profiles {
+                    effects.extend(
+                        self.composer
+                            .update(composer::Event::BrowserProfilesLoaded(profiles)),
                     );
                 }
                 if let Some((repository_id, approved)) = approval {
@@ -5579,6 +5593,15 @@ impl App {
             Intent::SetChatBrowser { enabled } => self
                 .composer
                 .update(composer::Event::BrowserToggled(enabled)),
+            Intent::SetChatBrowserProfile { profile_id } => match profile_id
+                .map(|id| id.parse::<ot_client::domain::BrowserProfileId>())
+                .transpose()
+            {
+                Ok(profile) => self
+                    .composer
+                    .update(composer::Event::BrowserProfileSelected(profile)),
+                Err(_) => Vec::new(),
+            },
             Intent::ToggleChatTarget { checkout_id } => match checkout_id.parse::<CheckoutId>() {
                 Ok(id) => self.composer.update(composer::Event::TargetToggled(id)),
                 Err(_) => Vec::new(),

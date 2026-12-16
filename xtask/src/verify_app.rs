@@ -437,6 +437,33 @@ const SCENARIOS: &[Scenario] = &[
                  shot:native-zoomed-in,browserstreamed,sleep:10000,shot:streamed-dark-zoomed",
     },
     Scenario {
+        name: "browser-profiles",
+        about: "Settings › Browser › Profiles: the one profile, then Work and Testing added, each with its folder and actions; the fixture thread's composer with its profile beside the Browser switch, its menu, and Work picked",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+                 shot:profiles-one,profileadd:Work,sleep:1500,profileadd:Testing,sleep:1500,\
+                 reveal:#browser-profiles,sleep:500,shot:profiles,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,shot:composer-profile,\
+                 profilemenu,sleep:600,shot:profile-menu,profilemenu,sleep:300,profile:Work,\
+                 sleep:1000,shot:composer-work",
+    },
+    Scenario {
+        name: "browser-import",
+        about: "Settings › Browser › Import sign-ins on the Default profile: a seeded Firefox's sites, none ticked; searched with two ticked; imported into the profile's browser with how many were copied; then Safari without Full Disk Access saying how to grant it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+                 importopen:Default,sleep:2000,shot:import-sites,importsearch:sample,sleep:500,\
+                 importtick:mail.sample.test,importtick:news.sample.test,sleep:500,shot:import-ticked,\
+                 importrun,sleep:15000,shot:import-done,importsource:Safari,sleep:2000,\
+                 shot:import-safari",
+    },
+    Scenario {
         name: "dev-servers",
         about: "a dev server started in the fixture thread's terminal: listed under Running dev servers, then opened in its Browser pane",
         open_task: false,

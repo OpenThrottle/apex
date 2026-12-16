@@ -1,11 +1,12 @@
 # A signed-in browser for agents
 
 An agent's own web tools fetch pages logged out, without JavaScript, so a link behind a login (a
-claude.ai artifact, a dashboard, a ticket) gives it an empty shell. OpenThrottle can lend a thread or a
-loop run a real browser instead: a browser profile of its own, kept apart from your everyday browser, which
-holds only the sign-ins you make in it. Agents get it as an MCP server named `browser`, on every
-driver that takes OpenThrottle's MCP servers. On the other drivers the Browser switch stays off and
-says "This agent cannot use the browser".
+claude.ai artifact, a dashboard, a ticket) gives it an empty shell. OpenThrottle can lend a thread
+or a loop run a real browser instead: a browser profile of its own, kept apart from your everyday
+browser, which holds only the sign-ins you make in it or [import](#import-sign-ins) into it. You can
+keep [several profiles](#several-profiles) and pick one per thread. Agents get it as an MCP server
+named `browser`, on every driver that takes OpenThrottle's MCP servers. On the other drivers the
+Browser switch stays off and says "This agent cannot use the browser".
 
 | Driver | Browser | How a run's servers are passed | Your own servers |
 | --- | --- | --- | --- |
@@ -36,7 +37,7 @@ error naming what to install.
 
 ## Sign in once
 
-1. Open **Settings › Browser** and choose **Sign in** (or run `ot browser open`).
+1. Open **Settings › Browser** and choose **Sign in** on a profile (or run `ot browser open`).
 2. A normal browser window opens on the profile. Sign in to the sites agents should be able to read.
 3. **Quit the browser** (⌘Q on a Mac) when you are done. Closing the window is not enough.
 
@@ -46,16 +47,67 @@ remote debugging on, and Chrome runs only one process per profile. So while the 
 open, an agent asking for the browser is told to wait until you quit it. Opening the sign-in window
 while agents have the browser closes theirs first.
 
-The sign-ins stay in the profile folder, `~/.openthrottle/browser` by default (change it in the same
-section). They survive a restart, like any browser profile's. `otd` never reads cookies or tokens
-from the profile. It starts the browser and passes agents its debugging port, and it holds a
-DevTools connection of its own only to show [your tabs beside a thread](#your-tabs-beside-a-thread):
-to open, stream and drive them, never to read what the profile stores.
-**Clear profile** deletes the folder's contents, signing you out of every site in it, and waits
-until the browser has quit.
+The sign-ins stay in the profile folder: `~/.openthrottle/browser` for the Default profile, and
+`~/.openthrottle/browser-profiles/<id>` for one you add (change the Default profile's in the same
+section). They survive a restart, like any browser profile's. `otd` never reads the cookies or
+tokens a profile stores. It reads cookies at all only during an import you start: only from the
+other browser you picked, only for the sites you ticked, written straight into the profile and
+neither kept nor sent anywhere (see [Import sign-ins](#import-sign-ins)). Otherwise it starts the
+browser and passes agents its debugging port, and it holds a DevTools connection of its own only to
+show [your tabs beside a thread](#your-tabs-beside-a-thread): to open, stream and drive them, never
+to read what the profile stores. A profile's **Clear** deletes its folder's contents, signing you
+out of every site in it, and waits until its browser has quit.
 
-`ot browser status` shows the browser found, the profile folder, whether the browser is running and
-the allowed sites.
+`ot browser status` shows the browser found, the default profile's folder, whether its browser is
+running and the allowed sites.
+
+### Several profiles
+
+You can keep sign-ins apart in several profiles, such as work and personal, or a test account beside
+a real one. Each is a folder of its own, and the existing one is the **Default** profile, left where
+it was, so no sign-in is lost. A new one goes in `~/.openthrottle/browser-profiles/<id>`; the
+`browserProfiles.create` call also takes a folder of your choice, which Settings does not offer yet.
+Each profile gets a browser of its own, started the first time something uses it, so two profiles
+can be open at once. A thread uses the default profile unless it picks another; its agent and the
+tabs beside it share that one. Loop runs always use the default profile; there is no per-repository
+profile. `ot browser status --profile <NAME|ID>` and `ot browser open --profile <NAME|ID>` act on
+one profile; without `--profile` they use the default.
+
+**Settings › Browser › Profiles** lists them, each with its folder and whether its browser is
+running. Each has **Sign in**, **Rename**, **Make default**, **Clear** and **Delete**, and **Add
+profile** adds one in `~/.openthrottle/browser-profiles/<id>`. The default profile cannot be
+deleted: make another the default first. Deleting a profile quits its browser, deletes its folder
+and moves the threads that used it back to the default.
+
+With more than one profile, a thread's composer shows its profile beside the Browser switch; pick
+another there. A new thread keeps the pick until its first message. On a thread that has already
+run, a change applies from its next turn: the agent's browser server starts again for each turn,
+on the thread's profile as it is then.
+
+### Import sign-ins
+
+Instead of signing in to every site again, a profile can copy some sites' sign-ins from a browser
+you already use, once, on purpose. **Import sign-ins…** on a profile in Settings › Browser opens a
+sheet: pick the browser and its profile (Chrome, Chromium, Edge, Brave, Arc, Helium, Firefox, Zen,
+or Safari on a Mac), and it lists that profile's sites by host with how many cookies each has,
+none ticked, with a search. **Import** copies the cookies of the ticked sites and their subdomains
+into the profile's browser, starting it for agents if it is not running, and says how many were
+copied and how many skipped (expired, not decryptable here, or refused by the browser). A browser
+open on the profile for signing in has to be quit first. The source browser may be running.
+
+What `otd` reads, and what it keeps:
+
+- It reads cookies only during an import you start, only from the browser you picked, and decrypts
+  only those of the sites you ticked. Listing the sites decrypts nothing. Each cookie database is
+  read from a temporary copy that is removed afterwards. A Chromium-family browser's key comes from
+  the macOS Keychain (which may ask you first), the Secret Service on Linux or DPAPI on Windows.
+- It writes them straight into the profile's browser with `Network.setCookies` over DevTools, so
+  Chrome stores and encrypts them itself. `otd` keeps nothing afterwards and sends them nowhere.
+- It never reads OpenThrottle's own profiles, nor history, bookmarks or passwords.
+
+Safari keeps its cookies where macOS asks for Full Disk Access. Without it, the sheet says how to
+grant it: System Settings › Privacy & Security › Full Disk Access, turn on OpenThrottle, then quit
+and reopen it. Agents cannot list sources, sites or start an import.
 
 ## Turn it on per thread
 
@@ -92,7 +144,7 @@ only. When [Allowed sites](#allowed-sites) is not empty, a site must be on both 
 Allowed sites list does not open a run up to other sites.
 
 **While it runs** the browser opens a normal window in the background for the run's tabs, on the
-same profile threads use. The tabs close when the run is over.
+default profile. The tabs close when the run is over.
 
 **When the browser cannot be used,** the run does not wait for it. With no Chromium-based browser
 installed, a driver that takes no MCP servers, or none of the file's sites in Allowed sites, the run
@@ -103,7 +155,7 @@ an unapproved list does.
 ## Allowed sites
 
 **Settings › Browser › Allowed sites** starts empty, and an empty list allows a thread any site:
-the browser carries only the sign-ins you made in its profile, and it goes only to threads you turned
+the browser carries only the sign-ins you made in or imported into its profile, and it goes only to threads you turned
 it on for and to loop runs of repositories whose site list you approved, which are held to that
 list. Add a site and Allowed sites becomes a strict allowlist for both. An entry allows the host and its
 subdomains (`claude.ai` also allows `www.claude.ai`, not `notclaude.ai`).
@@ -131,8 +183,8 @@ The `browser` server's tools:
 | `click`, `type` | Click an element or a point; type into a field, optionally pressing Enter. Refused in a tab you [took control of](#take-control-and-hand-back). |
 | `list_tabs`, `switch_tab`, `close_tab` | The agent's own tabs. It never sees yours, another thread's or another run's. A tab you hold is marked "the user has control". |
 
-Each thread's or run's agent opens and closes its own tabs in the one shared browser; the sign-ins are shared,
-which is the point. Page text comes back marked as web page content, to be treated as data and not
+Each thread's or run's agent opens and closes its own tabs in its profile's browser; the sign-ins
+in that profile are shared, which is the point. Page text comes back marked as web page content, to be treated as data and not
 as instructions. The server has no file, shell or download access.
 
 The browser runs as a normal visible window, never headless, with no stealth flags or user-agent
@@ -149,7 +201,7 @@ split button beside the switch to show it beside the chat. A narrow window shows
   the bar has Back, Forward and Reload (Stop while a page loads). Click, scroll and type in the page
   as in any browser.
 - **The same signed-in profile, for public sites.** A tab on a public site opens in the browser
-  agents use, on the same profile, so every site you signed in to there is signed in here too, and
+  agents use, on the thread's profile, so every site you signed in to there is signed in here too, and
   a sign-in you make in a tab is one agents get as well. Each such tab sits in a window of its own
   behind yours; `otd` streams it to the app. A tab on your own machine is drawn by the app instead:
   see [Local tabs are drawn natively](#local-tabs-are-drawn-natively).
@@ -166,7 +218,8 @@ split button beside the switch to show it beside the chat. A narrow window shows
 - **Bot checks.** A tab streamed this way runs on the agents' launch of the browser, which has a
   debugging port, and human checks such as Cloudflare's never finish with one open. A tab that lands
   on such a check says so and offers **Open in sign-in window**, the same window as
-  [Sign in once](#sign-in-once): pass the check there, quit it, and reload the tab. There is no
+  [Sign in once](#sign-in-once), on the default profile: pass the check there, quit it, and
+  reload the tab. There is no
   workaround beyond that.
 - **On a paired phone.** The iPhone app shows the same tabs, streamed over the paired connection,
   except a dev server's, which it draws itself through the [preview tunnel](#the-preview-tunnel).
@@ -179,11 +232,12 @@ split button beside the switch to show it beside the chat. A narrow window shows
 How `otd` does it: it holds its own DevTools connection to the browser for your tabs, speaking only
 the `Target`, `Page`, `Emulation` and `Input` domains, plus `Runtime.evaluate` in find on page's own
 isolated worlds and in the element picker's and region capture's. It screencasts a tab
-(`Page.startScreencast`) and forwards your clicks, keys and typing to it. It never reads cookies,
-storage or the profile folder. The `browser.tabs.*` methods (open, close, select, move, navigate,
+(`Page.startScreencast`) and forwards your clicks, keys and typing to it. That connection never
+reads cookies, storage or the profile folder; only an [import](#import-sign-ins) writes cookies,
+and it reads none back. The `browser.tabs.*` methods (open, close, select, move, navigate,
 back, forward, reload, stop, input, resize, find, pick, capture, recordStart, recordStop, and the
 `subscribe` and `stream` subscriptions) take local clients and a paired phone; `browser.open`,
-clearing the profile and the settings take local clients only, and agents reach none of them. Nor
+the profiles, importing sign-ins, clearing a profile and the settings take local clients only, and agents reach none of them. Nor
 do they reach `browser.agentTabs.*` beyond reporting their own tabs: watching, taking control,
 handing back and the input to a held tab are the user's.
 

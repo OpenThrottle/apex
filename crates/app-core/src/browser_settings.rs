@@ -20,13 +20,20 @@ use ot_client::domain::{
     NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
     SearchEngine, SettingKey, check_search_template,
 };
-use ot_client::{BrowserOpened, BrowserStatus, SettingEntry};
+use std::collections::HashMap;
+
+use ot_client::domain::BrowserProfileId;
+use ot_client::{
+    BrowserImportSites, BrowserImportSource, BrowserImported, BrowserOpened, BrowserProfile,
+    BrowserStatus, SettingEntry,
+};
 use serde_json::Value;
 
 use crate::browser_pages::{PageDefaults, zoom_label};
-use crate::client::ClientFailure;
+use crate::client::{BrowserProfileChange, ClientFailure};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::sign_in_import::{BrowserImportView, ImportSheet};
 use crate::worktree_settings::{
     WorktreeField, WorktreeFieldInfo, WorktreeSourceKind, WorktreeTextView,
 };
@@ -35,7 +42,13 @@ use crate::worktree_settings::{
 pub const ANCHOR: &str = "settings-browser";
 
 /// What the section is for, under its title.
-const EXPLANATION: &str = "A browser profile of its own, kept apart from your everyday browser. Open it, sign in to the sites agents should be able to use, then quit it: the sign-ins stay in this folder, on this Mac.";
+const EXPLANATION: &str = "Browser profiles of their own, kept apart from your everyday browser. Sign in to the sites agents should be able to use, then quit the browser: the sign-ins stay in the profile's folder, on this Mac.";
+
+/// What the Profiles group is for.
+const PROFILES_EXPLANATION: &str = "Each profile keeps its own sign-ins. Threads use the default profile unless they pick another beside their Browser switch; loop runs always use the default.";
+
+/// Why the default profile cannot be deleted.
+const DEFAULT_DELETE_REASON: &str = "Make another profile the default first.";
 
 /// What to say when no browser is installed.
 pub const NOT_INSTALLED: &str =
@@ -53,14 +66,38 @@ pub enum BrowserInput {
     LocationCommitted { text: String },
     /// "Reset": back to the default folder.
     ResetLocation,
-    /// "Open browser to sign in".
-    Open,
-    /// "Clear profile": ask first.
-    RequestClear,
-    /// The confirmation was dismissed.
-    CancelClear,
-    /// The confirmation was accepted: delete the profile's contents.
-    ConfirmClear,
+    /// A profile's "Sign in": open it in a visible window.
+    Open { id: String },
+    /// A profile's "Clear": ask first.
+    RequestClear { id: String },
+    /// A profile's "Delete": ask first.
+    RequestDelete { id: String },
+    /// The question was dismissed.
+    CancelConfirm,
+    /// The question was accepted: clear or delete the profile.
+    Confirm,
+    /// "Add profile" with the typed name.
+    AddProfile { name: String },
+    /// A profile's "Rename": its name becomes a field.
+    StartRename { id: String },
+    /// The rename field was dismissed.
+    CancelRename,
+    /// The rename field was committed.
+    Rename { id: String, name: String },
+    /// A profile's "Make default".
+    MakeDefault { id: String },
+    /// Open the Import sign-ins sheet for a profile (plan 01a27bad-f70c).
+    OpenImport { id: String },
+    /// Close it.
+    CloseImport,
+    /// Pick the source: a [`crate::BrowserImportSourceView::key`].
+    ChooseImportSource { key: String },
+    /// Narrow its sites down.
+    SetImportSearch { text: String },
+    /// Tick or untick a site.
+    ToggleImportSite { host: String },
+    /// Copy the ticked sites' sign-ins.
+    StartImport,
     /// A site was typed into the allowed-sites box and added (Enter or "Add").
     SiteAdded { text: String },
     /// A site was taken off the allowed-sites list.
@@ -125,11 +162,29 @@ pub enum Event {
     /// The folder was saved; this is how the browser stands now.
     Saved(BrowserStatus),
     SaveFailed(ClientFailure),
-    /// The browser window was opened.
-    BrowserOpened(BrowserOpened),
+    /// The profiles were read, each with whether its browser runs.
+    ProfilesLoaded {
+        profiles: Vec<BrowserProfile>,
+        running: Vec<(BrowserProfileId, bool)>,
+    },
+    ProfilesLoadFailed(ClientFailure),
+    /// A profile was added, renamed, made the default or deleted; this is how they stand now.
+    ProfilesChanged {
+        profiles: Vec<BrowserProfile>,
+        running: Vec<(BrowserProfileId, bool)>,
+    },
+    ProfileChangeFailed(ClientFailure),
+    /// A profile's browser window was opened.
+    BrowserOpened {
+        id: BrowserProfileId,
+        opened: BrowserOpened,
+    },
     OpenFailed(ClientFailure),
-    /// The profile was cleared.
-    Cleared(BrowserStatus),
+    /// A profile was cleared.
+    Cleared {
+        id: BrowserProfileId,
+        status: BrowserStatus,
+    },
     ClearFailed(ClientFailure),
     /// The allowed sites were saved; this is how the browser stands now.
     SitesSaved(BrowserStatus),
@@ -143,6 +198,24 @@ pub enum Event {
         key: SettingKey,
         failure: ClientFailure,
     },
+    /// The browsers sign-ins can be imported from were read.
+    ImportSourcesLoaded(Vec<BrowserImportSource>),
+    ImportSourcesFailed(ClientFailure),
+    /// A source's sites were read; `key` is the source's.
+    ImportSitesLoaded {
+        key: String,
+        sites: BrowserImportSites,
+    },
+    ImportSitesFailed {
+        key: String,
+        failure: ClientFailure,
+    },
+    /// An import into `profile` finished.
+    Imported {
+        profile: BrowserProfileId,
+        imported: BrowserImported,
+    },
+    ImportFailed(ClientFailure),
 }
 
 /// One option of a Pages row.
@@ -203,7 +276,59 @@ pub struct BrowserPagesView {
     pub error: Option<String>,
 }
 
-/// The "clear the profile?" question.
+/// One browser profile in the Profiles group. Every string is final copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserProfileRowView {
+    pub id: String,
+    pub name: String,
+    /// The folder on disk (`~` expanded).
+    pub folder: String,
+    pub is_default: bool,
+    /// "Default", beside the name of the default profile.
+    pub default_badge: Option<String>,
+    pub running: bool,
+    /// "Running" or "Not running"; empty until known.
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub sign_in_label: String,
+    pub can_sign_in: bool,
+    pub sign_in_reason: Option<String>,
+    pub clear_label: String,
+    pub can_clear: bool,
+    pub clear_reason: Option<String>,
+    pub rename_label: String,
+    pub can_rename: bool,
+    /// The name is a field being edited.
+    pub renaming: bool,
+    pub delete_label: String,
+    pub can_delete: bool,
+    pub delete_reason: Option<String>,
+    /// "Make default"; `None` on the default profile.
+    pub make_default_label: Option<String>,
+    pub can_make_default: bool,
+    /// "Import sign-ins…": copy some sites' sign-ins from another browser into this profile.
+    pub import_label: String,
+    pub can_import: bool,
+    pub import_reason: Option<String>,
+}
+
+/// The Profiles group: every profile, and a box to add one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserProfilesView {
+    pub title: String,
+    pub explanation: String,
+    /// The profiles have been read.
+    pub loaded: bool,
+    pub rows: Vec<BrowserProfileRowView>,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_add: bool,
+    pub disabled_reason: Option<String>,
+    /// Why the daemon refused the last add or rename.
+    pub error: Option<String>,
+}
+
+/// The "clear the profile?" or "delete the profile?" question.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrowserConfirmView {
     pub heading: String,
@@ -243,8 +368,10 @@ pub struct BrowserSettingsView {
     pub explanation: String,
     /// The first read has arrived.
     pub loaded: bool,
-    /// Where the profile lives, drawn like the folder rows beside it.
+    /// Where the original profile lives, drawn like the folder rows beside it.
     pub location: WorktreeTextView,
+    /// The browser profiles, each with what can be done to it.
+    pub profiles: BrowserProfilesView,
     /// The sites an agent's browser may open.
     pub sites: BrowserSitesView,
     /// The Browser pane's page defaults.
@@ -258,19 +385,30 @@ pub struct BrowserSettingsView {
     pub status_tone: Tone,
     /// The browser's path, or what to install.
     pub detail: String,
-    pub open_label: String,
-    pub can_open: bool,
-    pub open_disabled_reason: Option<String>,
-    pub clear_label: String,
-    pub can_clear: bool,
-    pub clear_disabled_reason: Option<String>,
-    /// Asked before the profile is cleared; `None` when nothing is pending.
-    pub confirm_clear: Option<BrowserConfirmView>,
+    /// Asked before a profile is cleared or deleted; `None` when nothing is pending.
+    pub confirm: Option<BrowserConfirmView>,
+    /// The Import sign-ins sheet, while it is open.
+    pub import: Option<BrowserImportView>,
     /// A change, open or clear is in flight.
     pub busy: bool,
     /// What the last action did.
     pub notice: Option<String>,
     pub error: Option<String>,
+}
+
+/// What a question asks to do to a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    Clear(BrowserProfileId),
+    Delete(BrowserProfileId),
+}
+
+impl Pending {
+    const fn id(self) -> BrowserProfileId {
+        match self {
+            Self::Clear(id) | Self::Delete(id) => id,
+        }
+    }
 }
 
 /// The state behind [`BrowserSettingsView`].
@@ -279,7 +417,16 @@ pub struct BrowserSettings {
     online: bool,
     status: Option<BrowserStatus>,
     busy: bool,
-    confirming: bool,
+    /// The question being asked.
+    confirming: Option<Pending>,
+    /// The profiles, once read.
+    profiles: Option<Vec<BrowserProfile>>,
+    /// Whether each profile's browser runs, as last read.
+    running: HashMap<BrowserProfileId, bool>,
+    /// The profile whose name is a field.
+    renaming: Option<BrowserProfileId>,
+    /// Why the daemon refused the last add, rename, default or delete.
+    profile_error: Option<String>,
     /// The folder text the daemon refused, to leave in the box beside its error.
     rejected: Option<String>,
     location_error: Option<String>,
@@ -297,6 +444,8 @@ pub struct BrowserSettings {
     /// Custom is picked in the search row: its field shows.
     custom_search: bool,
     custom_search_text: String,
+    /// The Import sign-ins sheet, while it is open.
+    import: Option<ImportSheet>,
 }
 
 impl BrowserSettings {
@@ -309,7 +458,8 @@ impl BrowserSettings {
         self.online = online;
         if !online {
             self.busy = false;
-            self.confirming = false;
+            self.confirming = None;
+            self.renaming = None;
             self.page_writing = None;
         }
     }
@@ -391,8 +541,54 @@ impl BrowserSettings {
         }
     }
 
-    fn running(&self) -> bool {
-        self.status.as_ref().is_some_and(|status| status.running)
+    /// The browser on profile `id` runs, as last read.
+    fn running(&self, id: BrowserProfileId) -> bool {
+        self.running.get(&id).copied().unwrap_or(false)
+    }
+
+    fn profile(&self, id: BrowserProfileId) -> Option<&BrowserProfile> {
+        self.profiles
+            .as_ref()?
+            .iter()
+            .find(|profile| profile.id == id)
+    }
+
+    /// The profiles as read, sorted as the daemon sent them.
+    #[must_use]
+    pub fn profiles(&self) -> Option<&[BrowserProfile]> {
+        self.profiles.as_deref()
+    }
+
+    fn adopt_profiles(
+        &mut self,
+        profiles: Vec<BrowserProfile>,
+        running: Vec<(BrowserProfileId, bool)>,
+    ) {
+        self.running = running.into_iter().collect();
+        if let Some(id) = self.renaming
+            && !profiles.iter().any(|profile| profile.id == id)
+        {
+            self.renaming = None;
+        }
+        self.profiles = Some(profiles);
+        // A question about a profile that is gone, or whose browser started, is moot.
+        if let Some(pending) = self.confirming
+            && (self.profile(pending.id()).is_none()
+                || (matches!(pending, Pending::Clear(_)) && self.running(pending.id())))
+        {
+            self.confirming = None;
+        }
+    }
+
+    fn change_profile(&mut self, change: BrowserProfileChange) -> Vec<Effect> {
+        if !self.can_act() || self.profiles.is_none() {
+            return Vec::new();
+        }
+        self.busy = true;
+        self.notice = None;
+        self.error = None;
+        self.profile_error = None;
+        vec![Effect::ChangeBrowserProfile { change }]
     }
 
     fn installed(&self) -> bool {
@@ -405,18 +601,52 @@ impl BrowserSettings {
         self.online && self.status.is_some() && !self.busy
     }
 
-    /// Take a fresh status: what the daemon says wins over anything shown.
+    /// Take a fresh status of the default profile: what the daemon says wins over anything shown.
     fn adopt(&mut self, status: BrowserStatus) {
-        self.status = Some(status);
-        // A browser that quit under an open question makes it moot only when it is now safe: keep it.
-        if self.running() {
-            self.confirming = false;
+        if let Some(default) = self
+            .profiles
+            .as_ref()
+            .and_then(|profiles| profiles.iter().find(|profile| profile.is_default))
+        {
+            let id = default.id;
+            self.running.insert(id, status.running);
+            if status.running && self.confirming == Some(Pending::Clear(id)) {
+                self.confirming = None;
+            }
         }
+        self.status = Some(status);
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Shown => vec![Effect::LoadBrowser, Effect::LoadBrowserPages],
+            Event::Shown => vec![
+                Effect::LoadBrowser,
+                Effect::LoadBrowserProfiles,
+                Effect::LoadBrowserPages,
+            ],
+            Event::ProfilesLoaded { profiles, running } => {
+                self.adopt_profiles(profiles, running);
+                Vec::new()
+            }
+            Event::ProfilesLoadFailed(failure) => {
+                if !failure.is_unreachable() {
+                    self.profile_error = Some(failure.message);
+                }
+                Vec::new()
+            }
+            Event::ProfilesChanged { profiles, running } => {
+                self.busy = false;
+                self.renaming = None;
+                self.profile_error = None;
+                self.adopt_profiles(profiles, running);
+                // The default may have changed, and with it what `browser.status` describes.
+                vec![Effect::LoadBrowser]
+            }
+            Event::ProfileChangeFailed(failure) => {
+                self.busy = false;
+                self.profile_error = Some(failure.message);
+                vec![Effect::LoadBrowserProfiles]
+            }
             Event::PagesLoaded(entries) => {
                 self.pages_error = None;
                 for entry in &entries {
@@ -467,7 +697,7 @@ impl BrowserSettings {
                 // Show the real state again: the daemon kept the old folder.
                 vec![Effect::LoadBrowser]
             }
-            Event::BrowserOpened(opened) => {
+            Event::BrowserOpened { id, opened } => {
                 self.busy = false;
                 self.error = None;
                 self.notice = Some(
@@ -478,7 +708,10 @@ impl BrowserSettings {
                     }
                     .to_owned(),
                 );
-                self.adopt(opened.status);
+                self.running.insert(id, opened.status.running);
+                if self.profile(id).is_some_and(|profile| profile.is_default) {
+                    self.adopt(opened.status);
+                }
                 Vec::new()
             }
             Event::OpenFailed(failure) => {
@@ -487,24 +720,30 @@ impl BrowserSettings {
                 self.error = Some(failure.message);
                 Vec::new()
             }
-            Event::Cleared(status) => {
+            Event::Cleared { id, status } => {
                 self.busy = false;
-                self.confirming = false;
+                self.confirming = None;
                 self.error = None;
-                self.notice = Some(
-                    "The browser profile was cleared. You are signed out of every site in it."
-                        .to_owned(),
+                let name = self.profile(id).map_or_else(
+                    || "browser".to_owned(),
+                    |profile| format!("\u{201c}{}\u{201d}", profile.name),
                 );
-                self.adopt(status);
+                self.notice = Some(format!(
+                    "The {name} profile was cleared. You are signed out of every site in it."
+                ));
+                self.running.insert(id, status.running);
+                if self.profile(id).is_some_and(|profile| profile.is_default) {
+                    self.adopt(status);
+                }
                 Vec::new()
             }
             Event::ClearFailed(failure) => {
                 self.busy = false;
-                self.confirming = false;
+                self.confirming = None;
                 self.notice = None;
                 self.error = Some(failure.message);
                 // It may be running after all: read it again.
-                vec![Effect::LoadBrowser]
+                vec![Effect::LoadBrowser, Effect::LoadBrowserProfiles]
             }
             Event::SitesSaved(status) => {
                 self.busy = false;
@@ -517,6 +756,46 @@ impl BrowserSettings {
                 self.sites_error = Some(failure.message);
                 // Show the real list again: the daemon kept the old one.
                 vec![Effect::LoadBrowser]
+            }
+            Event::ImportSourcesLoaded(sources) => self
+                .import
+                .as_mut()
+                .map(|sheet| sheet.sources_loaded(sources))
+                .unwrap_or_default(),
+            Event::ImportSourcesFailed(failure) => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.sources_failed(failure);
+                }
+                Vec::new()
+            }
+            Event::ImportSitesLoaded { key, sites } => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.sites_loaded(&key, sites);
+                }
+                Vec::new()
+            }
+            Event::ImportSitesFailed { key, failure } => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.sites_failed(&key, failure);
+                }
+                Vec::new()
+            }
+            Event::Imported { profile, imported } => {
+                if let Some(sheet) = self
+                    .import
+                    .as_mut()
+                    .filter(|sheet| sheet.profile == profile)
+                {
+                    sheet.imported(imported);
+                }
+                // The import starts the profile's browser when it was not running.
+                vec![Effect::LoadBrowserProfiles]
+            }
+            Event::ImportFailed(failure) => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.import_failed(failure);
+                }
+                vec![Effect::LoadBrowserProfiles]
             }
             Event::Input(input) => self.input(input),
         }
@@ -538,6 +817,7 @@ impl BrowserSettings {
     }
 
     fn input(&mut self, input: BrowserInput) -> Vec<Effect> {
+        let parse = |id: &str| id.parse::<BrowserProfileId>().ok();
         match input {
             BrowserInput::Refresh => self.update(Event::Shown),
             BrowserInput::LocationCommitted { text } => {
@@ -562,26 +842,92 @@ impl BrowserSettings {
                 }
                 self.save_location(None, "")
             }
-            BrowserInput::Open => {
-                if !self.can_act() || !self.installed() {
+            BrowserInput::Open { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if !self.can_act() || !self.installed() || self.profile(id).is_none() {
                     return Vec::new();
                 }
                 self.busy = true;
                 self.notice = None;
                 self.error = None;
-                vec![Effect::OpenBrowser]
+                vec![Effect::OpenBrowser { profile: id }]
             }
-            BrowserInput::RequestClear => {
-                if self.can_act() && !self.running() {
-                    self.confirming = true;
+            BrowserInput::RequestClear { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if self.can_act() && self.profile(id).is_some() && !self.running(id) {
+                    self.confirming = Some(Pending::Clear(id));
                     self.notice = None;
                     self.error = None;
                 }
                 Vec::new()
             }
-            BrowserInput::CancelClear => {
-                self.confirming = false;
+            BrowserInput::RequestDelete { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if self.can_act() && self.profile(id).is_some_and(|profile| !profile.is_default) {
+                    self.confirming = Some(Pending::Delete(id));
+                    self.notice = None;
+                    self.error = None;
+                }
                 Vec::new()
+            }
+            BrowserInput::CancelConfirm => {
+                self.confirming = None;
+                Vec::new()
+            }
+            BrowserInput::AddProfile { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Vec::new();
+                }
+                self.change_profile(BrowserProfileChange::Create {
+                    name: name.to_owned(),
+                })
+            }
+            BrowserInput::StartRename { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if self.can_act() && self.profile(id).is_some() {
+                    self.renaming = Some(id);
+                    self.profile_error = None;
+                }
+                Vec::new()
+            }
+            BrowserInput::CancelRename => {
+                self.renaming = None;
+                Vec::new()
+            }
+            BrowserInput::Rename { id, name } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                let name = name.trim();
+                let Some(profile) = self.profile(id) else {
+                    return Vec::new();
+                };
+                if name.is_empty() || name == profile.name {
+                    self.renaming = None;
+                    return Vec::new();
+                }
+                self.change_profile(BrowserProfileChange::Rename {
+                    id,
+                    name: name.to_owned(),
+                })
+            }
+            BrowserInput::MakeDefault { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if self.profile(id).is_none_or(|profile| profile.is_default) {
+                    return Vec::new();
+                }
+                self.change_profile(BrowserProfileChange::SetDefault { id })
             }
             BrowserInput::SiteAdded { text } => {
                 if !self.can_act() {
@@ -615,6 +961,48 @@ impl BrowserSettings {
                 self.save_sites(sites)
             }
             BrowserInput::ChoosePageOption { row, id } => self.choose_page_option(row, &id),
+            BrowserInput::OpenImport { id } => {
+                let Some(id) = parse(&id) else {
+                    return Vec::new();
+                };
+                if !self.can_act() || !self.installed() || self.profile(id).is_none() {
+                    return Vec::new();
+                }
+                let (sheet, effects) = ImportSheet::open(id);
+                self.import = Some(sheet);
+                self.notice = None;
+                self.error = None;
+                effects
+            }
+            BrowserInput::CloseImport => {
+                // Closing mid-import leaves the copy running in otd; its answer is dropped.
+                self.import = None;
+                Vec::new()
+            }
+            BrowserInput::ChooseImportSource { key } => self
+                .import
+                .as_mut()
+                .map(|sheet| sheet.choose(&key))
+                .unwrap_or_default(),
+            BrowserInput::SetImportSearch { text } => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.set_search(text);
+                }
+                Vec::new()
+            }
+            BrowserInput::ToggleImportSite { host } => {
+                if let Some(sheet) = &mut self.import {
+                    sheet.toggle(&host);
+                }
+                Vec::new()
+            }
+            BrowserInput::StartImport => {
+                let online = self.online;
+                self.import
+                    .as_mut()
+                    .map(|sheet| sheet.start(online))
+                    .unwrap_or_default()
+            }
             BrowserInput::SetCustomSearch { text } => {
                 self.custom_search_text = text;
                 if self
@@ -633,14 +1021,21 @@ impl BrowserSettings {
                 }
                 self.write_page(SettingKey::BrowserSearchEngine, Value::String(text))
             }
-            BrowserInput::ConfirmClear => {
-                if !self.confirming || !self.can_act() || self.running() {
-                    self.confirming = false;
+            BrowserInput::Confirm => {
+                let Some(pending) = self.confirming.take() else {
+                    return Vec::new();
+                };
+                if !self.can_act() {
                     return Vec::new();
                 }
-                self.confirming = false;
-                self.busy = true;
-                vec![Effect::ClearBrowserProfile]
+                match pending {
+                    Pending::Clear(id) if !self.running(id) => {
+                        self.busy = true;
+                        vec![Effect::ClearBrowserProfile { profile: id }]
+                    }
+                    Pending::Clear(_) => Vec::new(),
+                    Pending::Delete(id) => self.change_profile(BrowserProfileChange::Delete { id }),
+                }
             }
         }
     }
@@ -657,13 +1052,31 @@ impl BrowserSettings {
     pub fn view(&self) -> BrowserSettingsView {
         let status = self.status.as_ref();
         let can_change = self.online && status.is_some() && !self.busy;
-        let stored = status.and_then(|status| status.profile.stored.clone());
+        // `browser.location` is the original profile's folder, whichever profile is the default.
+        let original = self
+            .profiles
+            .as_ref()
+            .and_then(|profiles| profiles.iter().find(|profile| profile.original));
+        let original_location = original
+            .map(|profile| &profile.location)
+            .or_else(|| status.map(|status| &status.profile));
+        let stored = original_location.and_then(|location| location.stored.clone());
         let own = stored.is_some();
+        let (label, description) = match original {
+            Some(profile) if self.profiles.as_ref().is_some_and(|all| all.len() > 1) => (
+                format!("\u{201c}{}\u{201d} profile folder", profile.name),
+                format!("Folder of the \u{201c}{}\u{201d} profile, the first one, which holds its sign-ins. Existing sign-ins stay in the old folder. Leave empty to use the default.", profile.name),
+            ),
+            _ => (
+                "Browser profile".to_owned(),
+                "Folder of the browser profile that holds your sign-ins. Existing sign-ins stay in the old folder. Leave empty to use the default.".to_owned(),
+            ),
+        };
         let location = WorktreeTextView {
             info: WorktreeFieldInfo {
                 field: WorktreeField::BrowserLocation,
-                label: "Browser profile".to_owned(),
-                description: "Folder of the browser profile that holds your sign-ins. Existing sign-ins stay in the old folder. Leave empty to use the default.".to_owned(),
+                label,
+                description,
                 source: if own {
                     WorktreeSourceKind::Own
                 } else {
@@ -676,11 +1089,14 @@ impl BrowserSettings {
                 error: self.location_error.clone(),
             },
             value: stored.unwrap_or_default(),
-            placeholder: status.map_or_else(
+            placeholder: original_location.map_or_else(
                 || ot_client::domain::DEFAULT_BROWSER_ROOT.to_owned(),
-                |status| status.profile.default.clone(),
+                |location| location.default.clone(),
             ),
-            rejected_value: self.rejected.clone().filter(|_| self.location_error.is_some()),
+            rejected_value: self
+                .rejected
+                .clone()
+                .filter(|_| self.location_error.is_some()),
         };
 
         let installed = status.and_then(|status| status.installed.as_ref());
@@ -691,11 +1107,6 @@ impl BrowserSettings {
                 Tone::Warning,
                 NOT_INSTALLED.to_owned(),
             ),
-            (Some(status), Some(browser)) if status.running => (
-                "Running".to_owned(),
-                Tone::Success,
-                format!("{} is running on this profile.", browser.name),
-            ),
             (Some(_), Some(browser)) => (
                 browser.name.clone(),
                 Tone::Neutral,
@@ -704,13 +1115,6 @@ impl BrowserSettings {
         };
 
         let offline = (!self.online).then(|| OFFLINE_REASON.to_owned());
-        let open_disabled_reason = offline.clone().or_else(|| {
-            (status.is_some() && installed.is_none()).then(|| NOT_INSTALLED.to_owned())
-        });
-        let clear_disabled_reason = offline
-            .clone()
-            .or_else(|| self.running().then(|| RUNNING_REASON.to_owned()));
-        let ready = status.is_some() && !self.busy;
         let folder = status.map(|status| status.profile.folder.clone());
 
         let sites = BrowserSitesView {
@@ -732,30 +1136,19 @@ impl BrowserSettings {
             explanation: EXPLANATION.to_owned(),
             loaded: status.is_some(),
             location,
+            profiles: self.profiles_view(),
             sites,
             pages: self.pages_view(),
-            confirm_clear: self.confirming.then(|| BrowserConfirmView {
-                heading: "Clear the browser profile?".to_owned(),
-                message: format!(
-                    "This signs you out of every site in the browser profile{} and deletes its cookies, history and saved data. It cannot be undone.",
-                    folder
-                        .as_ref()
-                        .map_or_else(String::new, |folder| format!(" at {folder}")),
-                ),
-                confirm_label: "Clear profile".to_owned(),
-                cancel_label: "Cancel".to_owned(),
+            confirm: self.confirm_view(),
+            import: self.import.as_ref().and_then(|sheet| {
+                let profile = self.profile(sheet.profile)?;
+                Some(sheet.view(&profile.name, self.online))
             }),
             folder,
             installed: installed.is_some(),
             status_label,
             status_tone,
             detail,
-            open_label: "Open browser to sign in".to_owned(),
-            can_open: ready && open_disabled_reason.is_none(),
-            open_disabled_reason,
-            clear_label: "Clear profile".to_owned(),
-            can_clear: ready && clear_disabled_reason.is_none(),
-            clear_disabled_reason,
             busy: self.busy,
             notice: self.notice.clone(),
             error: self.error.clone(),
@@ -764,6 +1157,106 @@ impl BrowserSettings {
 }
 
 impl BrowserSettings {
+    fn confirm_view(&self) -> Option<BrowserConfirmView> {
+        let pending = self.confirming?;
+        let profile = self.profile(pending.id())?;
+        let name = &profile.name;
+        let folder = &profile.location.folder;
+        Some(match pending {
+            Pending::Clear(_) => BrowserConfirmView {
+                heading: format!("Clear the \u{201c}{name}\u{201d} profile?"),
+                message: format!(
+                    "This signs you out of every site in the profile at {folder} and deletes its cookies, history and saved data. It cannot be undone."
+                ),
+                confirm_label: "Clear profile".to_owned(),
+                cancel_label: "Cancel".to_owned(),
+            },
+            Pending::Delete(_) => BrowserConfirmView {
+                heading: format!("Delete the \u{201c}{name}\u{201d} profile?"),
+                message: format!(
+                    "This quits its browser, deletes {folder} with every sign-in in it, and forgets the profile. Threads that use it switch to the default profile. It cannot be undone."
+                ),
+                confirm_label: "Delete profile".to_owned(),
+                cancel_label: "Cancel".to_owned(),
+            },
+        })
+    }
+
+    fn profiles_view(&self) -> BrowserProfilesView {
+        let offline = (!self.online).then(|| OFFLINE_REASON.to_owned());
+        let ready = self.can_act() && self.profiles.is_some();
+        let missing = self.status.is_some() && !self.installed();
+        let rows = self
+            .profiles
+            .iter()
+            .flatten()
+            .map(|profile| {
+                let id = profile.id;
+                let running = self.running(id);
+                let known = self.running.contains_key(&id);
+                let sign_in_reason = offline
+                    .clone()
+                    .or_else(|| missing.then(|| NOT_INSTALLED.to_owned()));
+                let clear_reason = offline
+                    .clone()
+                    .or_else(|| running.then(|| RUNNING_REASON.to_owned()));
+                // Sign-ins are copied into the profile's own browser, so one must be installed.
+                let sign_in_reason_for_import = offline
+                    .clone()
+                    .or_else(|| missing.then(|| NOT_INSTALLED.to_owned()));
+                let delete_reason = offline
+                    .clone()
+                    .or_else(|| profile.is_default.then(|| DEFAULT_DELETE_REASON.to_owned()));
+                BrowserProfileRowView {
+                    id: id.to_string(),
+                    name: profile.name.clone(),
+                    folder: profile.location.folder.clone(),
+                    is_default: profile.is_default,
+                    default_badge: profile.is_default.then(|| "Default".to_owned()),
+                    running,
+                    status_label: match (known, running) {
+                        (false, _) => String::new(),
+                        (true, true) => "Running".to_owned(),
+                        (true, false) => "Not running".to_owned(),
+                    },
+                    status_tone: if running {
+                        Tone::Success
+                    } else {
+                        Tone::Neutral
+                    },
+                    sign_in_label: "Sign in".to_owned(),
+                    can_sign_in: ready && sign_in_reason.is_none(),
+                    sign_in_reason,
+                    clear_label: "Clear".to_owned(),
+                    can_clear: ready && clear_reason.is_none(),
+                    clear_reason,
+                    rename_label: "Rename".to_owned(),
+                    can_rename: ready,
+                    renaming: self.renaming == Some(id),
+                    delete_label: "Delete".to_owned(),
+                    can_delete: ready && delete_reason.is_none(),
+                    delete_reason,
+                    make_default_label: (!profile.is_default).then(|| "Make default".to_owned()),
+                    can_make_default: ready && !profile.is_default,
+                    import_label: "Import sign-ins…".to_owned(),
+                    can_import: ready && sign_in_reason_for_import.is_none(),
+                    import_reason: sign_in_reason_for_import,
+                }
+            })
+            .collect();
+        BrowserProfilesView {
+            title: "Profiles".to_owned(),
+            explanation: PROFILES_EXPLANATION.to_owned(),
+            loaded: self.profiles.is_some(),
+            rows,
+            add_placeholder: "Profile name, such as Work".to_owned(),
+            add_label: "Add profile".to_owned(),
+            can_add: ready,
+            disabled_reason: offline,
+            error: self.profile_error.clone(),
+        }
+    }
+
     fn pages_view(&self) -> BrowserPagesView {
         let pages = self.pages.clone().unwrap_or_default();
         let can_change = self.can_change_pages();
@@ -956,18 +1449,60 @@ mod tests {
         ClientFailure::new(FailureKind::Invalid, message)
     }
 
+    fn profile(name: &str, is_default: bool, original: bool) -> BrowserProfile {
+        let id = BrowserProfileId::new_v7();
+        let folder = if original {
+            "/Users/me/.openthrottle/browser".to_owned()
+        } else {
+            format!("/Users/me/.openthrottle/browser-profiles/{id}")
+        };
+        BrowserProfile {
+            id,
+            name: name.to_owned(),
+            location: BrowserLocation::new(None, folder),
+            is_default,
+            original,
+        }
+    }
+
+    /// A model with the original profile (the default) and "Work", neither running.
+    fn two_profiles() -> (BrowserSettings, BrowserProfile, BrowserProfile) {
+        let mut model = ready(status(true, false, None));
+        let first = profile("Default", true, true);
+        let work = profile("Work", false, false);
+        model.update(Event::ProfilesLoaded {
+            profiles: vec![first.clone(), work.clone()],
+            running: vec![(first.id, false), (work.id, false)],
+        });
+        (model, first, work)
+    }
+
+    fn row(model: &BrowserSettings, id: BrowserProfileId) -> BrowserProfileRowView {
+        model
+            .view()
+            .profiles
+            .rows
+            .into_iter()
+            .find(|row| row.id == id.to_string())
+            .expect("a row for the profile")
+    }
+
     #[test]
     fn showing_the_section_reads_the_daemon() {
         let mut model = BrowserSettings::new();
         model.set_online(true);
         assert_eq!(
             model.update(Event::Shown),
-            [Effect::LoadBrowser, Effect::LoadBrowserPages]
+            [
+                Effect::LoadBrowser,
+                Effect::LoadBrowserProfiles,
+                Effect::LoadBrowserPages
+            ]
         );
         let view = model.view();
         assert!(!view.loaded);
         assert_eq!(view.status_label, "Checking…");
-        assert!(!view.can_open && !view.can_clear);
+        assert!(!view.profiles.loaded && !view.profiles.can_add);
         assert!(!view.location.info.enabled);
     }
 
@@ -985,58 +1520,130 @@ mod tests {
             Some("/Users/me/.openthrottle/browser")
         );
         assert_eq!(view.status_label, "Google Chrome");
-        assert!(view.can_open && view.can_clear);
-        assert_eq!(view.open_label, "Open browser to sign in");
+    }
+
+    #[test]
+    fn each_profile_shows_its_folder_whether_it_runs_and_what_can_be_done() {
+        let (mut model, first, work) = two_profiles();
+        let view = model.view();
+        assert!(view.profiles.loaded && view.profiles.can_add);
+        assert_eq!(view.profiles.rows.len(), 2);
+        // With several profiles the folder row names the one it belongs to.
+        assert_eq!(
+            view.location.info.label,
+            "\u{201c}Default\u{201d} profile folder"
+        );
+
+        let default = row(&model, first.id);
+        assert_eq!(default.default_badge.as_deref(), Some("Default"));
+        assert_eq!(default.status_label, "Not running");
+        assert_eq!(default.folder, "/Users/me/.openthrottle/browser");
+        assert!(default.can_sign_in && default.can_clear && default.can_rename);
+        assert!(!default.can_delete, "the default profile cannot be deleted");
+        assert_eq!(
+            default.delete_reason.as_deref(),
+            Some(DEFAULT_DELETE_REASON)
+        );
+        assert_eq!(default.make_default_label, None);
+
+        let other = row(&model, work.id);
+        assert_eq!(other.default_badge, None);
+        assert!(other.folder.contains("browser-profiles"));
+        assert!(other.can_delete && other.can_make_default);
+
+        // A running browser blocks clearing that profile only.
+        model.update(Event::ProfilesLoaded {
+            profiles: vec![first.clone(), work.clone()],
+            running: vec![(first.id, false), (work.id, true)],
+        });
+        let other = row(&model, work.id);
+        assert_eq!(other.status_label, "Running");
+        assert_eq!(other.status_tone, Tone::Success);
+        assert!(!other.can_clear && other.can_sign_in);
+        assert_eq!(other.clear_reason.as_deref(), Some(RUNNING_REASON));
+        assert!(row(&model, first.id).can_clear);
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::RequestClear {
+                    id: work.id.to_string()
+                }
+            ),
+            []
+        );
+        assert_eq!(model.view().confirm, None);
     }
 
     #[test]
     fn a_missing_browser_is_a_state_that_explains_itself_and_offers_nothing_to_open() {
-        let mut model = ready(status(false, false, None));
+        let (mut model, first, _) = two_profiles();
+        model.update(Event::Loaded(status(false, false, None)));
         let view = model.view();
         assert!(!view.installed);
         assert_eq!(view.status_label, "Not installed");
         assert_eq!(view.status_tone, Tone::Warning);
         assert_eq!(view.detail, NOT_INSTALLED);
-        assert!(!view.can_open);
-        assert_eq!(view.open_disabled_reason.as_deref(), Some(NOT_INSTALLED));
         assert_eq!(view.error, None);
-        // The folder is still settable, and the profile can still be cleared (there is no browser to
-        // run on it).
+        let default = row(&model, first.id);
+        assert!(!default.can_sign_in);
+        assert_eq!(default.sign_in_reason.as_deref(), Some(NOT_INSTALLED));
+        // The folder is still settable, and the profile can still be cleared (there is no browser
+        // to run on it).
         assert!(view.location.info.enabled);
-        assert!(view.can_clear);
-        assert_eq!(input(&mut model, BrowserInput::Open), []);
+        assert!(default.can_clear);
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::Open {
+                    id: first.id.to_string()
+                }
+            ),
+            []
+        );
         assert!(!model.view().busy);
     }
 
     #[test]
-    fn open_sends_one_request_and_reports_how_it_went() {
-        let mut model = ready(status(true, false, None));
-        assert_eq!(input(&mut model, BrowserInput::Open), [Effect::OpenBrowser]);
+    fn sign_in_opens_that_profile_once_and_reports_how_it_went() {
+        let (mut model, _, work) = two_profiles();
+        let open = || BrowserInput::Open {
+            id: work.id.to_string(),
+        };
+        assert_eq!(
+            input(&mut model, open()),
+            [Effect::OpenBrowser { profile: work.id }]
+        );
         assert!(model.view().busy);
         assert!(
-            !model.view().can_open,
+            !row(&model, work.id).can_sign_in,
             "no second open while one is in flight"
         );
-        assert_eq!(input(&mut model, BrowserInput::Open), []);
+        assert_eq!(input(&mut model, open()), []);
 
-        model.update(Event::BrowserOpened(BrowserOpened {
-            new_window: false,
-            status: status(true, true, None),
-        }));
+        model.update(Event::BrowserOpened {
+            id: work.id,
+            opened: BrowserOpened {
+                new_window: false,
+                status: status(true, true, None),
+            },
+        });
         let view = model.view();
         assert!(!view.busy);
-        assert_eq!(view.status_label, "Running");
+        assert_eq!(row(&model, work.id).status_label, "Running");
         assert!(
             view.notice
                 .as_deref()
                 .is_some_and(|n| n.contains("Sign in"))
         );
 
-        input(&mut model, BrowserInput::Open);
-        model.update(Event::BrowserOpened(BrowserOpened {
-            new_window: true,
-            status: status(true, true, None),
-        }));
+        input(&mut model, open());
+        model.update(Event::BrowserOpened {
+            id: work.id,
+            opened: BrowserOpened {
+                new_window: true,
+                status: status(true, true, None),
+            },
+        });
         assert!(
             model
                 .view()
@@ -1047,8 +1654,13 @@ mod tests {
 
     #[test]
     fn a_refused_open_shows_the_daemons_reason() {
-        let mut model = ready(status(true, false, None));
-        input(&mut model, BrowserInput::Open);
+        let (mut model, first, _) = two_profiles();
+        input(
+            &mut model,
+            BrowserInput::Open {
+                id: first.id.to_string(),
+            },
+        );
         model.update(Event::OpenFailed(failure(
             "the browser could not be started",
         )));
@@ -1062,67 +1674,237 @@ mod tests {
 
     #[test]
     fn clearing_asks_first_and_only_the_confirmation_deletes() {
-        let mut model = ready(status(true, false, None));
-        assert_eq!(input(&mut model, BrowserInput::RequestClear), []);
+        let (mut model, _, work) = two_profiles();
+        let request = || BrowserInput::RequestClear {
+            id: work.id.to_string(),
+        };
+        assert_eq!(input(&mut model, request()), []);
         let view = model.view();
-        let confirm = view.confirm_clear.expect("a question");
+        let confirm = view.confirm.expect("a question");
+        assert_eq!(confirm.heading, "Clear the \u{201c}Work\u{201d} profile?");
         assert_eq!(confirm.confirm_label, "Clear profile");
         assert!(confirm.message.contains("signs you out of every site"));
-        assert!(confirm.message.contains("/Users/me/.openthrottle/browser"));
+        assert!(confirm.message.contains("browser-profiles"));
         assert!(!view.busy, "asking deletes nothing");
 
         // Cancelling leaves everything as it was.
-        assert_eq!(input(&mut model, BrowserInput::CancelClear), []);
-        assert_eq!(model.view().confirm_clear, None);
+        assert_eq!(input(&mut model, BrowserInput::CancelConfirm), []);
+        assert_eq!(model.view().confirm, None);
         // A confirmation with no question pending does nothing.
-        assert_eq!(input(&mut model, BrowserInput::ConfirmClear), []);
+        assert_eq!(input(&mut model, BrowserInput::Confirm), []);
 
-        input(&mut model, BrowserInput::RequestClear);
+        input(&mut model, request());
         assert_eq!(
-            input(&mut model, BrowserInput::ConfirmClear),
-            [Effect::ClearBrowserProfile]
+            input(&mut model, BrowserInput::Confirm),
+            [Effect::ClearBrowserProfile { profile: work.id }]
         );
         let view = model.view();
         assert!(view.busy);
-        assert_eq!(view.confirm_clear, None);
+        assert_eq!(view.confirm, None);
 
-        model.update(Event::Cleared(status(true, false, None)));
+        model.update(Event::Cleared {
+            id: work.id,
+            status: status(true, false, None),
+        });
         let view = model.view();
         assert!(!view.busy);
-        assert!(view.notice.is_some_and(|n| n.contains("signed out")));
-    }
-
-    #[test]
-    fn a_running_browser_blocks_clearing_with_a_reason() {
-        let mut model = ready(status(true, true, None));
-        let view = model.view();
-        assert!(!view.can_clear);
-        assert_eq!(view.clear_disabled_reason.as_deref(), Some(RUNNING_REASON));
-        assert_eq!(input(&mut model, BrowserInput::RequestClear), []);
-        assert_eq!(model.view().confirm_clear, None);
-        // Opening is still fine: it asks the running browser for a window.
-        assert!(view.can_open);
+        assert!(
+            view.notice
+                .is_some_and(|n| n.contains("Work") && n.contains("signed out"))
+        );
     }
 
     #[test]
     fn a_browser_that_starts_under_the_question_withdraws_it() {
-        let mut model = ready(status(true, false, None));
-        input(&mut model, BrowserInput::RequestClear);
+        let (mut model, first, work) = two_profiles();
+        input(
+            &mut model,
+            BrowserInput::RequestClear {
+                id: first.id.to_string(),
+            },
+        );
         model.update(Event::Loaded(status(true, true, None)));
-        assert_eq!(model.view().confirm_clear, None);
-        assert_eq!(input(&mut model, BrowserInput::ConfirmClear), []);
+        assert_eq!(model.view().confirm, None);
+        assert_eq!(input(&mut model, BrowserInput::Confirm), []);
+
+        input(
+            &mut model,
+            BrowserInput::RequestClear {
+                id: work.id.to_string(),
+            },
+        );
+        model.update(Event::ProfilesLoaded {
+            profiles: vec![first.clone(), work.clone()],
+            running: vec![(first.id, true), (work.id, true)],
+        });
+        assert_eq!(model.view().confirm, None);
     }
 
     #[test]
     fn a_refused_clear_shows_the_reason_and_reads_the_state_again() {
-        let mut model = ready(status(true, false, None));
-        input(&mut model, BrowserInput::RequestClear);
-        input(&mut model, BrowserInput::ConfirmClear);
+        let (mut model, first, _) = two_profiles();
+        input(
+            &mut model,
+            BrowserInput::RequestClear {
+                id: first.id.to_string(),
+            },
+        );
+        input(&mut model, BrowserInput::Confirm);
         let effects = model.update(Event::ClearFailed(failure("the browser is running")));
-        assert_eq!(effects, [Effect::LoadBrowser]);
+        assert_eq!(effects, [Effect::LoadBrowser, Effect::LoadBrowserProfiles]);
         let view = model.view();
         assert!(!view.busy);
         assert_eq!(view.error.as_deref(), Some("the browser is running"));
+    }
+
+    #[test]
+    fn a_profile_is_added_renamed_made_default_and_deleted() {
+        let (mut model, first, work) = two_profiles();
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::AddProfile {
+                    name: "  ".to_owned()
+                }
+            ),
+            []
+        );
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::AddProfile {
+                    name: " Testing ".to_owned()
+                }
+            ),
+            [Effect::ChangeBrowserProfile {
+                change: BrowserProfileChange::Create {
+                    name: "Testing".to_owned()
+                }
+            }]
+        );
+        assert!(model.view().busy && !model.view().profiles.can_add);
+        let testing = profile("Testing", false, false);
+        let all = vec![first.clone(), work.clone(), testing.clone()];
+        assert_eq!(
+            model.update(Event::ProfilesChanged {
+                profiles: all.clone(),
+                running: Vec::new(),
+            }),
+            [Effect::LoadBrowser]
+        );
+        assert_eq!(model.view().profiles.rows.len(), 3);
+        assert_eq!(row(&model, testing.id).status_label, "", "not yet known");
+
+        // Rename: the name becomes a field; an unchanged name saves nothing.
+        let id = work.id.to_string();
+        input(&mut model, BrowserInput::StartRename { id: id.clone() });
+        assert!(row(&model, work.id).renaming);
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::Rename {
+                    id: id.clone(),
+                    name: "Work".to_owned()
+                }
+            ),
+            []
+        );
+        assert!(!row(&model, work.id).renaming);
+        input(&mut model, BrowserInput::StartRename { id: id.clone() });
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::Rename {
+                    id: id.clone(),
+                    name: "Client".to_owned()
+                }
+            ),
+            [Effect::ChangeBrowserProfile {
+                change: BrowserProfileChange::Rename {
+                    id: work.id,
+                    name: "Client".to_owned()
+                }
+            }]
+        );
+        model.update(Event::ProfileChangeFailed(failure(
+            "a profile named \"Client\" already exists",
+        )));
+        let view = model.view();
+        assert!(!view.busy);
+        assert_eq!(
+            view.profiles.error.as_deref(),
+            Some("a profile named \"Client\" already exists")
+        );
+
+        // Make default: never for the one that already is.
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::MakeDefault {
+                    id: first.id.to_string()
+                }
+            ),
+            []
+        );
+        assert_eq!(
+            input(&mut model, BrowserInput::MakeDefault { id: id.clone() }),
+            [Effect::ChangeBrowserProfile {
+                change: BrowserProfileChange::SetDefault { id: work.id }
+            }]
+        );
+        model.update(Event::ProfilesChanged {
+            profiles: all.clone(),
+            running: Vec::new(),
+        });
+
+        // Delete asks first, and never offers the default profile.
+        assert_eq!(
+            input(
+                &mut model,
+                BrowserInput::RequestDelete {
+                    id: first.id.to_string()
+                }
+            ),
+            []
+        );
+        assert_eq!(model.view().confirm, None);
+        input(
+            &mut model,
+            BrowserInput::RequestDelete {
+                id: testing.id.to_string(),
+            },
+        );
+        let confirm = model.view().confirm.expect("a question");
+        assert_eq!(confirm.confirm_label, "Delete profile");
+        assert!(confirm.message.contains("switch to the default profile"));
+        assert_eq!(
+            input(&mut model, BrowserInput::Confirm),
+            [Effect::ChangeBrowserProfile {
+                change: BrowserProfileChange::Delete { id: testing.id }
+            }]
+        );
+        model.update(Event::ProfilesChanged {
+            profiles: vec![first, work],
+            running: Vec::new(),
+        });
+        assert_eq!(model.view().profiles.rows.len(), 2);
+    }
+
+    #[test]
+    fn an_unknown_profile_id_does_nothing() {
+        let (mut model, _, _) = two_profiles();
+        for input_ in [
+            BrowserInput::Open {
+                id: "nope".to_owned(),
+            },
+            BrowserInput::RequestClear {
+                id: BrowserProfileId::new_v7().to_string(),
+            },
+            BrowserInput::MakeDefault { id: String::new() },
+        ] {
+            assert_eq!(input(&mut model, input_), []);
+        }
+        assert_eq!(model.view().confirm, None);
     }
 
     #[test]
@@ -1197,15 +1979,18 @@ mod tests {
 
     #[test]
     fn offline_every_control_is_disabled_with_the_offline_reason() {
-        let mut model = ready(status(true, false, None));
-        input(&mut model, BrowserInput::RequestClear);
+        let (mut model, first, _) = two_profiles();
+        let id = first.id.to_string();
+        input(&mut model, BrowserInput::RequestClear { id: id.clone() });
         model.set_online(false);
         let view = model.view();
-        assert_eq!(view.confirm_clear, None);
-        assert!(!view.can_open && !view.can_clear && !view.location.info.enabled);
-        assert_eq!(view.open_disabled_reason.as_deref(), Some(OFFLINE_REASON));
-        assert_eq!(view.clear_disabled_reason.as_deref(), Some(OFFLINE_REASON));
-        assert_eq!(input(&mut model, BrowserInput::Open), []);
+        assert_eq!(view.confirm, None);
+        assert!(!view.location.info.enabled && !view.profiles.can_add);
+        let default = row(&model, first.id);
+        assert!(!default.can_sign_in && !default.can_clear && !default.can_rename);
+        assert_eq!(default.sign_in_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(default.clear_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(input(&mut model, BrowserInput::Open { id }), []);
     }
     fn with_sites(sites: &[&str]) -> BrowserStatus {
         let mut status = status(true, false, None);

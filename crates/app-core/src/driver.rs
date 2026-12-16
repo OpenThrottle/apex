@@ -1353,7 +1353,7 @@ impl<K: Connector> Shared<K> {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 tokio::spawn(async move {
-                    if let Err(failure) = client.open_browser().await {
+                    if let Err(failure) = client.open_browser(None).await {
                         out.send(Event::BrowserPane(BrowserPaneEvent::Failed {
                             message: failure.message,
                         }));

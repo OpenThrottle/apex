@@ -57,6 +57,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // The dedicated browser profile (plan 01a25310): finds an installed Chromium-family browser and owns
     // the one process per profile folder. A leaf; it never reads the profile's cookies or tokens.
     ("ot-browser", &[]),
+    // A one-time import of sign-ins (plan 01a27bad): reads the cookies of the user's own browsers,
+    // only when asked and only for the sites asked for. A leaf; it never reads OT's own profiles.
+    ("ot-cookie-import", &[]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
@@ -114,6 +117,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-file-index",
             "ot-terminal",
             "ot-browser",
+            "ot-cookie-import",
             "ot-issues",
         ],
     ),

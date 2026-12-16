@@ -1944,7 +1944,11 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Browser),
-            [Effect::LoadBrowser, Effect::LoadBrowserPages]
+            [
+                Effect::LoadBrowser,
+                Effect::LoadBrowserProfiles,
+                Effect::LoadBrowserPages
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),

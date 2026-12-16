@@ -15,10 +15,11 @@ use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    AttachmentState, BrowserToggleView, ChoiceView, ComposerAttachmentView, ComposerStyle,
-    ComposerView, DictationModelStatus, DictationPhase, DictationView, EffortSliderView,
-    FileIconKind, FileMentionView, Intent, MentionKey, ModelPickerAgentView, ModelPickerView,
-    ModelRowView, PageChipKind, PageChipView, QueuedTurnView, SetupCellView, SlashCommandView,
+    AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
+    ComposerAttachmentView, ComposerStyle, ComposerView, DictationModelStatus, DictationPhase,
+    DictationView, EffortSliderView, FileIconKind, FileMentionView, Intent, MentionKey,
+    ModelPickerAgentView, ModelPickerView, ModelRowView, PageChipKind, PageChipView,
+    QueuedTurnView, SetupCellView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images};
@@ -827,6 +828,9 @@ pub fn Composer(
                 }
                 AccessShield { composer: composer.clone(), disabled: !editable, where_: !in_strip }
                 BrowserButton { browser: composer.browser.clone(), disabled: !editable }
+                if composer.browser_profile.visible {
+                    BrowserProfileChip { picker: composer.browser_profile.clone(), disabled: !editable }
+                }
                 ModelChip { composer: composer.clone(), disabled: !editable }
                 div { class: "composer-actions",
                     DictationButton { dictation: composer.dictation.clone() }
@@ -1267,6 +1271,69 @@ fn BrowserButton(browser: BrowserToggleView, disabled: bool) -> Element {
             disabled: disabled || !browser.can_toggle,
             onclick: move |_| send(Intent::SetChatBrowser { enabled: !on }),
             Icon { d: ICON_GLOBE }
+        }
+    }
+}
+
+/// The browser profile beside the Browser switch (plan 01a27bad-f70c), drawn only when there is
+/// more than one: its name, and a popover listing every profile to pick another.
+#[component]
+fn BrowserProfileChip(picker: BrowserProfilePickerView, disabled: bool) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "targets profile-targets",
+            button {
+                class: "model-chip profile-chip",
+                "data-tip": "Browser profile",
+                "data-tip-detail": "{picker.description}",
+                aria_label: "Browser profile: {picker.label}",
+                aria_haspopup: "dialog",
+                aria_expanded: "{open()}",
+                disabled: disabled || !picker.can_change,
+                onclick: move |_| open.toggle(),
+                span { class: "model-chip-name", "{picker.label}" }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "popover access-popover profile-popover",
+                    "data-place": "anchor",
+                    onmounted: move |_| crate::popover_place::place_anchored(),
+                    role: "dialog",
+                    aria_label: "Browser profile",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            open.set(false);
+                        }
+                    },
+                    div { class: "access-levels", role: "radiogroup", aria_label: "Browser profile",
+                        for option in picker.options.iter().cloned() {
+                            button {
+                                key: "{option.id}",
+                                class: if option.selected { "access-level selected" } else { "access-level" },
+                                role: "radio",
+                                aria_checked: option.selected,
+                                onclick: move |_| {
+                                    open.set(false);
+                                    send(Intent::SetChatBrowserProfile { profile_id: Some(option.id.clone()) });
+                                },
+                                span { class: "popover-check", "✓" }
+                                span { class: "access-level-text",
+                                    span { class: "access-level-name", "{option.label}" }
+                                    if !option.detail.is_empty() {
+                                        span { class: "access-level-description", "{option.detail}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "access-place",
+                        span { class: "access-level-description", "{picker.description}" }
+                    }
+                }
+            }
         }
     }
 }

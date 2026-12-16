@@ -103,6 +103,9 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
     let log = dir.join("otd.log");
     let model_dir = dir.join("data/model");
     let model_dir = model_dir.to_string_lossy();
+    // The browsers Import sign-ins lists: seeded here, never the user's own (plan 01a27bad-f70c).
+    let import_home = import_sources(&dir.join("import-home"))?;
+    let import_home = import_home.to_string_lossy();
     // The model folder stays in the sandbox: the default is under `~/.openthrottle`.
     let mut daemon = start_daemon(
         &binaries.otd,
@@ -117,6 +120,8 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
             &model_dir,
             "--tcp",
             "127.0.0.1:0",
+            "--cookie-import-home",
+            &import_home,
         ],
         true,
     )?;
@@ -132,6 +137,66 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
             Err(err.context(format!("seeding the sandbox; see {}", log.display())))
         }
     }
+}
+
+/// A home with browsers to import sign-ins from, for `otd --cookie-import-home`: a Firefox profile
+/// whose cookies are made-up `.test` sites, and a Safari cookie file nobody may read, which is
+/// how macOS answers without Full Disk Access. Made fresh each time.
+fn import_sources(home: &Path) -> anyhow::Result<PathBuf> {
+    if home.exists() {
+        fs::remove_dir_all(home).context("clearing the import sources")?;
+    }
+    let firefox = home.join("Library/Application Support/Firefox");
+    let profile = firefox.join("Profiles/verify.default-release");
+    fs::create_dir_all(&profile).context("creating the Firefox profile")?;
+    fs::write(
+        firefox.join("profiles.ini"),
+        "[Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/verify.default-release\n",
+    )?;
+    // 2030-01-01, so none has expired.
+    let expiry = 1_893_456_000;
+    let mut sql = String::from(
+        "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL DEFAULT '', \
+         name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, \
+         creationTime INTEGER, isSecure INTEGER, isHttpOnly INTEGER, inBrowserElement INTEGER DEFAULT 0, \
+         sameSite INTEGER DEFAULT 0, rawSameSite INTEGER DEFAULT 0, schemeMap INTEGER DEFAULT 0);",
+    );
+    let sites: [(&str, usize); 8] = [
+        (".accounts.example.test", 4),
+        (".docs.example.test", 2),
+        (".example.test", 6),
+        (".forum.sample.test", 1),
+        (".mail.sample.test", 3),
+        (".news.sample.test", 2),
+        (".shop.widgets.test", 5),
+        (".tracker.ads.test", 9),
+    ];
+    for (host, count) in sites {
+        for n in 0..count {
+            sql.push_str(&format!(
+                "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly, sameSite) \
+                 VALUES ('c{n}', 'verify', '{host}', '/', {expiry}, 1, 1, 1);"
+            ));
+        }
+    }
+    let status = Command::new("sqlite3")
+        .arg(profile.join("cookies.sqlite"))
+        .arg(&sql)
+        .status()
+        .context("running sqlite3 to seed the Firefox cookies")?;
+    if !status.success() {
+        bail!("sqlite3 could not seed the Firefox cookies");
+    }
+    let safari = home.join("Library/Containers/com.apple.Safari/Data/Library/Cookies");
+    fs::create_dir_all(&safari).context("creating Safari's folder")?;
+    let cookies = safari.join("Cookies.binarycookies");
+    fs::write(&cookies, b"cook")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&cookies, fs::Permissions::from_mode(0o000))?;
+    }
+    Ok(home.to_path_buf())
 }
 
 /// Seed a daemon through `ot verify-seed` and read the ids it prints.

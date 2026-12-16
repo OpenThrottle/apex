@@ -409,10 +409,39 @@ pub enum Effect {
     SaveBrowserLocation {
         value: Option<String>,
     },
-    /// Open the browser profile in a visible window, to sign in.
-    OpenBrowser,
-    /// Delete the browser profile's contents. Only sent after the user confirmed.
-    ClearBrowserProfile,
+    /// Read the browser profiles and whether each one's browser runs (plan 01a27bad-f70c):
+    /// answered as `browser_settings::Event::ProfilesLoaded` or `ProfilesLoadFailed`.
+    LoadBrowserProfiles,
+    /// Add, rename, make default or delete a browser profile, then read them all again:
+    /// answered as `browser_settings::Event::ProfilesChanged` or `ProfileChangeFailed`.
+    ChangeBrowserProfile {
+        change: crate::client::BrowserProfileChange,
+    },
+    /// List the browsers sign-ins can be imported from (plan 01a27bad-f70c): answered as
+    /// `browser_settings::Event::ImportSourcesLoaded` or `ImportSourcesFailed`.
+    LoadImportSources,
+    /// List a source's sites with their cookie counts: answered as
+    /// `browser_settings::Event::ImportSitesLoaded` or `ImportSitesFailed`.
+    LoadImportSites {
+        browser: String,
+        profile: String,
+    },
+    /// Copy the cookies of `hosts` from a source into a browser profile. Only sent when the user
+    /// pressed Import. Answered as `browser_settings::Event::Imported` or `ImportFailed`.
+    ImportSignIns {
+        profile: ot_client::domain::BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    },
+    /// Open a browser profile in a visible window, to sign in.
+    OpenBrowser {
+        profile: ot_client::domain::BrowserProfileId,
+    },
+    /// Delete a browser profile's contents. Only sent after the user confirmed.
+    ClearBrowserProfile {
+        profile: ot_client::domain::BrowserProfileId,
+    },
     /// Read the local models endpoint (plan 22da6d99).
     LoadLocalModels,
     /// Save the local models endpoint and/or its key.
@@ -945,6 +974,12 @@ pub enum Effect {
     SetChatBrowser {
         chat_id: ChatId,
         browser: bool,
+    },
+    /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`):
+    /// answered as `composer::Event::BrowserProfileSaved` or `BrowserProfileSaveFailed`.
+    SetChatBrowserProfile {
+        chat_id: ChatId,
+        profile: Option<ot_client::domain::BrowserProfileId>,
     },
     /// Fetch the chats a search found that the list has not loaded (`chat.get`), to tell which
     /// are settled: answered as `chat_list::Event::HitsResolved`. A failure is dropped.

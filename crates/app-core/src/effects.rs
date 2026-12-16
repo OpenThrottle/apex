@@ -977,17 +977,78 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
         }
-        Effect::OpenBrowser => {
-            let event = match client.open_browser().await {
-                Ok(opened) => browser_settings::Event::BrowserOpened(opened),
+        Effect::OpenBrowser { profile } => {
+            let event = match client.open_browser(Some(profile)).await {
+                Ok(opened) => browser_settings::Event::BrowserOpened {
+                    id: profile,
+                    opened,
+                },
                 Err(failure) => browser_settings::Event::OpenFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
         }
-        Effect::ClearBrowserProfile => {
-            let event = match client.clear_browser_profile().await {
-                Ok(status) => browser_settings::Event::Cleared(status),
+        Effect::ClearBrowserProfile { profile } => {
+            let event = match client.clear_browser_profile(Some(profile)).await {
+                Ok(status) => browser_settings::Event::Cleared {
+                    id: profile,
+                    status,
+                },
                 Err(failure) => browser_settings::Event::ClearFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::LoadImportSources => {
+            let event = match client.browser_import_sources().await {
+                Ok(sources) => browser_settings::Event::ImportSourcesLoaded(sources),
+                Err(failure) => browser_settings::Event::ImportSourcesFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::LoadImportSites { browser, profile } => {
+            let key = format!("{browser}/{profile}");
+            let event = match client.browser_import_sites(browser, profile).await {
+                Ok(sites) => browser_settings::Event::ImportSitesLoaded { key, sites },
+                Err(failure) => browser_settings::Event::ImportSitesFailed { key, failure },
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::ImportSignIns {
+            profile,
+            browser,
+            source_profile,
+            hosts,
+        } => {
+            let event = match client
+                .browser_import_cookies(profile, browser, source_profile, hosts)
+                .await
+            {
+                Ok(imported) => browser_settings::Event::Imported { profile, imported },
+                Err(failure) => browser_settings::Event::ImportFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::LoadBrowserProfiles => {
+            let event = match browser_profiles_running(client).await {
+                Ok((profiles, running)) => {
+                    browser_settings::Event::ProfilesLoaded { profiles, running }
+                }
+                Err(failure) => browser_settings::Event::ProfilesLoadFailed(failure),
+            };
+            out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::ChangeBrowserProfile { change } => {
+            let changed = match client.change_browser_profile(change).await {
+                Ok(profiles) => Ok(with_running(client, profiles).await),
+                Err(failure) => Err(failure),
+            };
+            let event = match changed {
+                Ok((profiles, running)) => {
+                    browser_settings::Event::ProfilesChanged { profiles, running }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    browser_settings::Event::ProfileChangeFailed(failure)
+                }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
         }
@@ -1811,6 +1872,16 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_list::Event::Updated { chat }
             })));
         }
+        Effect::SetChatBrowserProfile { chat_id, profile } => {
+            let event = match client.chat_set_browser_profile(chat_id, profile).await {
+                Ok(chat) => composer::Event::BrowserProfileSaved(chat),
+                Err(failure) => {
+                    out.failed(&failure);
+                    composer::Event::BrowserProfileSaveFailed { chat_id, failure }
+                }
+            };
+            out.send(Event::Composer(event));
+        }
         Effect::SetChatBrowser { chat_id, browser } => {
             let event = match client.chat_set_browser(chat_id, browser).await {
                 Ok(chat) => composer::Event::BrowserSaved(chat),
@@ -2152,6 +2223,14 @@ pub(crate) async fn perform<C: AppClient>(
             {
                 out.send(Event::Composer(composer::Event::BrowserStatusLoaded(
                     status,
+                )));
+            }
+            // The profiles a thread may pick beside its Browser switch.
+            if loaded.is_ok()
+                && let Ok(profiles) = client.browser_profiles().await
+            {
+                out.send(Event::Composer(composer::Event::BrowserProfilesLoaded(
+                    profiles,
                 )));
             }
             let event = match loaded {
@@ -3241,6 +3320,34 @@ async fn load_usage<C: AppClient>(
         }
     };
     out.send(Event::Usage(event));
+}
+
+/// Every browser profile, with whether each one's browser runs.
+async fn browser_profiles_running<C: AppClient>(
+    client: &C,
+) -> Fallible<(
+    Vec<ot_client::BrowserProfile>,
+    Vec<(ot_client::domain::BrowserProfileId, bool)>,
+)> {
+    let profiles = client.browser_profiles().await?;
+    Ok(with_running(client, profiles).await)
+}
+
+/// `profiles` with whether each one's browser runs; one whose status cannot be read is left out.
+async fn with_running<C: AppClient>(
+    client: &C,
+    profiles: Vec<ot_client::BrowserProfile>,
+) -> (
+    Vec<ot_client::BrowserProfile>,
+    Vec<(ot_client::domain::BrowserProfileId, bool)>,
+) {
+    let mut running = Vec::with_capacity(profiles.len());
+    for profile in &profiles {
+        if let Ok(status) = client.browser_profile_status(profile.id).await {
+            running.push((profile.id, status.running));
+        }
+    }
+    (profiles, running)
 }
 
 #[cfg(test)]

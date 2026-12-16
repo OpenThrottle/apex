@@ -10,6 +10,7 @@ mod agent_accounts;
 mod agent_clients;
 mod agent_sessions;
 mod attachments;
+mod browser_profiles;
 mod chains;
 mod chat_browser_tabs;
 mod chat_file_marks;

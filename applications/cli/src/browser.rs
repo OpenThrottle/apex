@@ -3,10 +3,11 @@
 //!
 //! `open` shows the profile in a visible window so you can sign in to a site; a thread with the
 //! browser on (`ot thread start --browser`, or the composer's Browser switch) then reads pages as
-//! you. `otd` owns the one browser process on the profile and never reads its cookies.
+//! you. `otd` owns one browser process per profile and never reads its cookies. `--profile`
+//! picks a profile by name or id (plan 01a27bad-f70c); without it, the default one.
 
 use clap::Subcommand;
-use ot_client::domain::{BrowserSites, site_allowed};
+use ot_client::domain::{BrowserProfileId, BrowserSites, site_allowed};
 use ot_client::{BrowserOpened, BrowserStatus, OtApiClient};
 
 use crate::daemon::{Where, connect};
@@ -26,6 +27,9 @@ pub(crate) enum Action {
         /// and their approval to show too.
         #[arg(long, value_name = "PATH|ID")]
         repo: Option<String>,
+        /// A browser profile, by name or id; the default one when left out.
+        #[arg(long, value_name = "NAME|ID")]
+        profile: Option<String>,
         /// One JSON object instead of text.
         #[arg(long)]
         json: bool,
@@ -35,7 +39,40 @@ pub(crate) enum Action {
     Open {
         #[command(flatten)]
         at: Where,
+        /// A browser profile, by name or id; the default one when left out.
+        #[arg(long, value_name = "NAME|ID")]
+        profile: Option<String>,
     },
+}
+
+/// The profile `--profile` names, by id or by name ignoring case; `None` when it was left out.
+async fn profile_id(
+    client: &impl OtApiClient,
+    profile: Option<&str>,
+) -> anyhow::Result<Option<BrowserProfileId>> {
+    let Some(wanted) = profile else {
+        return Ok(None);
+    };
+    let profiles = client.browser_profiles_list().await?;
+    profiles
+        .iter()
+        .find(|profile| profile.id.to_string() == wanted)
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|profile| profile.name.eq_ignore_ascii_case(wanted))
+        })
+        .map(|profile| Some(profile.id))
+        .ok_or_else(|| {
+            let names: Vec<&str> = profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect();
+            anyhow::anyhow!(
+                "no browser profile named {wanted:?}: the profiles are {}",
+                names.join(", ")
+            )
+        })
 }
 
 pub(crate) fn run(action: Action) -> anyhow::Result<()> {
@@ -43,7 +80,12 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     match action {
-        Action::Status { at, repo, json } => {
+        Action::Status {
+            at,
+            repo,
+            profile,
+            json,
+        } => {
             let socket = at.socket()?;
             let (status, sites) = runtime.block_on(async {
                 let client = connect(&socket).await?;
@@ -54,7 +96,8 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
                     }
                     None => None,
                 };
-                anyhow::Ok((client.browser_status().await?, sites))
+                let profile = profile_id(&client, profile.as_deref()).await?;
+                anyhow::Ok((client.browser_status(profile).await?, sites))
             })?;
             if json {
                 let mut object = serde_json::to_value(&status)?;
@@ -70,11 +113,12 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Action::Open { at } => {
+        Action::Open { at, profile } => {
             let socket = at.socket()?;
             let opened = runtime.block_on(async {
                 let client = connect(&socket).await?;
-                anyhow::Ok(client.browser_open().await?)
+                let profile = profile_id(&client, profile.as_deref()).await?;
+                anyhow::Ok(client.browser_open(profile).await?)
             })?;
             println!("{}", opened_line(&opened));
             Ok(())

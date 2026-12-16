@@ -265,6 +265,7 @@ impl ChatState {
             settled_by: None,
             auto_settle: true,
             browser: false,
+            browser_profile_id: None,
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -489,6 +490,7 @@ impl ChatState {
             settled_by: None,
             auto_settle: true,
             browser: false,
+            browser_profile_id: None,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -969,6 +971,7 @@ impl MemoryDaemon {
                 settled_by: None,
                 auto_settle: true,
                 browser: false,
+                browser_profile_id: None,
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
@@ -2130,6 +2133,7 @@ impl MemoryDaemon {
             settled_by: None,
             auto_settle: true,
             browser: false,
+            browser_profile_id: None,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -2344,6 +2348,17 @@ impl MemoryDaemon {
     pub(super) fn chat_set_browser_now(&self, chat_id: ChatId, browser: bool) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.browser = browser;
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_set_browser_profile_now(
+        &self,
+        chat_id: ChatId,
+        profile: Option<ot_client::domain::BrowserProfileId>,
+    ) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.browser_profile_id = profile;
             Ok(())
         })
     }
@@ -2589,6 +2604,7 @@ impl MemoryDaemon {
                         settled_by: None,
                         auto_settle: true,
                         browser: settings.browser == Some(true),
+                        browser_profile_id: None,
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,

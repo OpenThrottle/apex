@@ -23,6 +23,7 @@ mod chat_repositories;
 mod chat_rewind;
 mod clone;
 mod context_summary;
+mod cookie_import;
 mod create;
 mod discovery;
 mod dispatch;
@@ -257,6 +258,9 @@ pub struct Config {
     /// Finds and starts the browser on the dedicated profile (plan 01a25310). Tests inject fakes, so
     /// none opens a browser.
     pub browser: ot_browser::BrowserHost,
+    /// Where `browser.importSources` looks for the user's own browsers (plan 01a27bad-f70c): this
+    /// machine's. `otd --cookie-import-home` and tests point it at a home of seeded ones.
+    pub cookie_sources: ot_cookie_import::Environment,
     /// How `files.search` builds and evicts its per-folder indexes. Tests shorten it.
     pub file_index: ot_file_index::RegistryConfig,
     /// The text-generation choice used until one is saved (plan 01a23a7f). `Off` here, so tests
@@ -303,6 +307,16 @@ fn default_model_dir() -> PathBuf {
     )
 }
 
+impl Config {
+    /// Look for the browsers sign-ins are imported from under `home` instead of the user's home
+    /// (`otd --cookie-import-home`, for the verification sandbox).
+    #[must_use]
+    pub fn with_cookie_import_home(mut self, home: PathBuf) -> Self {
+        self.cookie_sources.home = Some(home);
+        self
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -347,6 +361,7 @@ impl Default for Config {
             power: ot_power::system(),
             permissions: ot_permissions::system(),
             browser: ot_browser::BrowserHost::system(),
+            cookie_sources: ot_cookie_import::Environment::current(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
             loop_poll: Duration::from_secs(2),
@@ -481,9 +496,10 @@ pub struct Service {
     /// Repository discovery in project root folders, and the watchers that keep it current (OT
     /// plan a2a61f62).
     discovery: Arc<discovery::Discovery>,
-    /// The user's streamed browser tabs (plan 01a27bad): otd's own DevTools connection to the
-    /// profile's browser, made on first use and again after the browser restarts.
-    browser_tabs: Arc<tokio::sync::Mutex<Option<Arc<ot_browser::tabs::TabSession>>>>,
+    /// The browsers otd runs, one per profile (plan 01a27bad-f70c), and its own DevTools
+    /// connection to each for the streamed tabs, made on first use and again after the browser
+    /// restarts.
+    browsers: Arc<browser::Browsers>,
     /// A thread's kept browser tabs that are open in that browser now, and who follows them
     /// (`browser.tabs.*`, plan 01a27bad).
     user_tabs: Arc<browser_tabs::UserTabs>,
@@ -642,7 +658,7 @@ impl Service {
                 ot_git::Git::new("git"),
                 discovery::WATCH_DEBOUNCE,
             )),
-            browser_tabs: Arc::default(),
+            browsers: Arc::default(),
             user_tabs: Arc::default(),
             agent_tabs: Arc::default(),
             recordings: Arc::default(),

@@ -50,6 +50,15 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `browser-viewport`: viewport presets in that pane: the viewport menu,
   the local page as an iPhone SE in portrait and rotated, the same tab streamed (still rotated, laid
   out as a mobile page), then a freeform 720 × 480 with its drag handles.
+- `browser-profiles`: Settings › Browser › Profiles with the one profile, then with Work and
+  Testing added (`profileadd:<name>`), each with its folder and actions; then the fixture thread's
+  composer with its profile beside the Browser switch, the profile menu (`profilemenu`) and Work
+  picked (`profile:<name>`).
+- `browser-import`: Import sign-ins on the Default profile (`importopen:<profile>`): the sites of
+  a Firefox the sandbox seeds (`otd --cookie-import-home`), none ticked; searched
+  (`importsearch:`) with two ticked (`importtick:<host>`); imported into the profile's browser
+  (`importrun`) with how many were copied; then Safari, whose cookie file the sandbox makes
+  unreadable, saying how to grant Full Disk Access (`importsource:<label>`).
 - `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
   thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
   pane with `devserver:1`.
@@ -109,7 +118,8 @@ the script there: its view, intents, page steps and `window:` size),
 window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K),
 `agentpreview:<collapse|close|pane|float|corner:<corner>|select:<n>|take|handback>` (the open
 thread's agent tab preview), `pagedefault:<row>:<id>` (a Settings › Browser › Pages option, `agenttabs`
-among the rows), `browseropen:<url>` (a new tab of the open thread's Browser pane), `browserstreamed` (its selected
+among the rows), `profileadd:<name>` (add a Settings › Browser profile), `profilemenu` and
+`profile:<name>` (the open thread's browser profile menu, and a profile picked in it), `browseropen:<url>` (a new tab of the open thread's Browser pane), `browserstreamed` (its selected
 local tab to the streamed profile), `browserfind`, `findtype:<text>`,
 `findnext` and `findprev` (the pane's find bar, as ⌘F, typing, ↵ and ⇧↵ do), `viewportmenu`,
 `viewport:<fill|freeform|preset id>`, `viewportrotate` and `viewportsize:<w>x<h>` (the pane's

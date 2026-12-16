@@ -26,6 +26,10 @@ pub const DEFAULT_REPOSITORIES_ROOT: &str = "~/.openthrottle/repositories";
 /// value expands it with [`crate::expand_home`].
 pub const DEFAULT_BROWSER_ROOT: &str = "~/.openthrottle/browser";
 
+/// The folder new browser profiles go under, each in `<root>/<id>` unless its folder is overridden
+/// (plan 01a27bad-f70c). The original profile stays in [`DEFAULT_BROWSER_ROOT`].
+pub const DEFAULT_BROWSER_PROFILES_ROOT: &str = "~/.openthrottle/browser-profiles";
+
 /// The branch prefix a run's branch gets when nothing else is set.
 pub const DEFAULT_BRANCH_PREFIX: &str = "ot/";
 

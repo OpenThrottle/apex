@@ -51,10 +51,12 @@ pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
 pub use browser::{
     BROWSER_GRANT_ENV, BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab,
     BrowserAgentTabReport, BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserEndpoint,
-    BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation,
-    BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserPickAction, BrowserPickHover,
-    BrowserPicked, BrowserPickedElement, BrowserRecording, BrowserRecordingStarted, BrowserStatus,
-    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, browser_modifiers,
+    BrowserFound, BrowserImportSite, BrowserImportSites, BrowserImportSource, BrowserImported,
+    BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton,
+    BrowserMouseKind, BrowserOpened, BrowserPickAction, BrowserPickHover, BrowserPicked,
+    BrowserPickedElement, BrowserProfile, BrowserProfileRecord, BrowserRecording,
+    BrowserRecordingStarted, BrowserStatus, BrowserTab, BrowserTabLive, BrowserTabStream,
+    BrowserTabs, BrowserViewport, NewBrowserProfile, browser_modifiers,
 };
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -62,14 +64,14 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, BrowserTabId, ChainId,
-    ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
-    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
-    ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
-    CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback,
-    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
+    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult,
+    ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    FiledFeedback, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
+    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
     LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
     McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue,
@@ -307,28 +309,117 @@ pub trait OtApi {
     /// The dedicated browser profile (plan 01a25310): where it lives (`browser.location`, default
     /// `~/.openthrottle/browser`), which Chromium-family browser is installed (none is a normal
     /// answer, not an error) and whether the browser `otd` started is running. `otd` never reads the
-    /// profile's cookies or tokens.
-    #[method(name = "browser.status")]
-    async fn browser_status(&self) -> RpcResult<BrowserStatus>;
+    /// profile's cookies or tokens. `profileId` names a browser profile (plan 01a27bad-f70c);
+    /// absent, the default one. `NOT_FOUND` for one that does not exist.
+    #[method(name = "browser.status", param_kind = map)]
+    async fn browser_status(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserStatus>;
 
     /// Open the profile in a visible browser window, so the user can sign in to a site. Chrome allows
     /// one process per profile, so `otd` starts it once and, while it runs, asks it for a new window.
-    /// Fails with a reason when no browser is installed. Local clients only.
-    #[method(name = "browser.open")]
-    async fn browser_open(&self) -> RpcResult<BrowserOpened>;
+    /// Fails with a reason when no browser is installed. Each profile has its own browser; absent
+    /// `profileId` opens the default profile's. Local clients only.
+    #[method(name = "browser.open", param_kind = map)]
+    async fn browser_open(&self, profile_id: Option<BrowserProfileId>) -> RpcResult<BrowserOpened>;
 
     /// Delete everything in the profile folder, signing the user out of every site in it. Refused
-    /// while the browser runs. The caller confirms first. Local clients only.
-    #[method(name = "browser.clearProfile")]
-    async fn browser_clear_profile(&self) -> RpcResult<BrowserStatus>;
+    /// while the browser runs. The caller confirms first. `profileId` absent clears the default
+    /// profile. Local clients only.
+    #[method(name = "browser.clearProfile", param_kind = map)]
+    async fn browser_clear_profile(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserStatus>;
+
+    // Browser profiles (plan 01a27bad-f70c): several dedicated profiles, each its own folder of
+    // cookies and storage, one of them the default. Only names, folders and the default are kept;
+    // `otd` never reads inside a profile. Local clients only, agents never.
+
+    /// Every profile, oldest first: the original one (`browser.location`'s folder) and those
+    /// added since. There is always at least one, and exactly one is the default.
+    #[method(name = "browserProfiles.list")]
+    async fn browser_profiles_list(&self) -> RpcResult<Vec<BrowserProfile>>;
+
+    /// Add a profile, in `~/.openthrottle/browser-profiles/<id>` unless `folder` says otherwise.
+    /// Its folder is made the first time a browser opens on it. `INVALID` for an empty name, one
+    /// another profile has (ignoring case), or a folder that is not absolute or under `~`.
+    #[method(name = "browserProfiles.create", param_kind = map)]
+    async fn browser_profiles_create(
+        &self,
+        profile: NewBrowserProfile,
+    ) -> RpcResult<BrowserProfile>;
+
+    /// Rename a profile. `INVALID` for an empty name or one another profile has.
+    #[method(name = "browserProfiles.rename", param_kind = map)]
+    async fn browser_profiles_rename(
+        &self,
+        id: BrowserProfileId,
+        name: String,
+    ) -> RpcResult<BrowserProfile>;
+
+    /// Make a profile the default: what threads that pick none, and loop runs, use.
+    #[method(name = "browserProfiles.setDefault", param_kind = map)]
+    async fn browser_profiles_set_default(&self, id: BrowserProfileId)
+    -> RpcResult<BrowserProfile>;
+
+    /// Delete a profile: ask a browser running on it to quit, remove its folder (signing the user
+    /// out of every site in it), then forget it. Threads that picked it use the default again.
+    /// `INVALID` for the default profile, or when a browser on it does not quit. The caller
+    /// confirms first. Returns the profiles left.
+    #[method(name = "browserProfiles.delete", param_kind = map)]
+    async fn browser_profiles_delete(&self, id: BrowserProfileId)
+    -> RpcResult<Vec<BrowserProfile>>;
+
+    // Importing sign-ins (plan 01a27bad-f70c): a one-time copy of some sites' cookies from a
+    // browser the user already uses into a dedicated profile. `otd` reads a source's cookies only
+    // during `browser.importCookies`, only for the ticked sites, writes them straight into the
+    // profile's browser and keeps nothing. It never reads OpenThrottle's own profiles. Local
+    // clients only, agents never.
+
+    /// The browser profiles on this machine that sign-ins can be imported from, by browser then
+    /// profile. Only the browsers' profile lists are read.
+    #[method(name = "browser.importSources")]
+    async fn browser_import_sources(&self) -> RpcResult<Vec<BrowserImportSource>>;
+
+    /// A source's sites with how many cookies each has. Decrypts nothing. Safari without Full
+    /// Disk Access answers `needsFullDiskAccess`. `NOT_FOUND` for a source that is not listed.
+    #[method(name = "browser.importSites", param_kind = map)]
+    async fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> RpcResult<BrowserImportSites>;
+
+    /// Copy the cookies of `hosts` and their subdomains from a source into a browser profile
+    /// (`profileId` absent: the default one): its browser is started for agents if it is not
+    /// running, and the cookies set with `Network.setCookies`. `INVALID` for no hosts, or when a
+    /// browser runs on the profile for signing in.
+    #[method(name = "browser.importCookies", param_kind = map)]
+    async fn browser_import_cookies(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+        browser: String,
+        profile: String,
+        hosts: Vec<String>,
+    ) -> RpcResult<BrowserImported>;
 
     /// Start the browser on the profile if it is not running (headed) and return its DevTools port,
     /// waiting briefly for a fresh launch to write it. An agent may call this and
     /// `browser.checkGrant`, no other browser method: `ot-mcp --browser` uses it to reach the
     /// browser. With a run's `grant` it also returns that run's sites. `INVALID` with the install
     /// hint when no Chromium-family browser is installed, or when `grant` is not live.
-    #[method(name = "browser.ensure")]
-    async fn browser_ensure(&self, grant: Option<String>) -> RpcResult<BrowserEndpoint>;
+    ///
+    /// Each profile has its own browser and port (plan 01a27bad-f70c). A grant decides which: a
+    /// thread's grant its thread's profile, a run's the default. Without one, `profileId`, else the
+    /// default; `profileId` beside a grant, or from an agent, is `INVALID`.
+    #[method(name = "browser.ensure", param_kind = map)]
+    async fn browser_ensure(
+        &self,
+        grant: Option<String>,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserEndpoint>;
 
     /// Whether a run's browser grant is still live. `ot-mcp` asks before each tool call and while
     /// it has tabs open, and closes them once it is not. Never starts a browser.
@@ -2048,6 +2139,16 @@ pub trait OtApi {
     /// Give a chat the browser toolset, or take it away. Off by default; only the user sets it.
     #[method(name = "chat.setBrowser", param_kind = map)]
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat>;
+
+    /// Pick the browser profile a thread's browser uses (plan 01a27bad-f70c), or `None` for the
+    /// default. Applies from the thread's next turn. Only the user sets it. `NOT_FOUND` for a
+    /// profile that does not exist.
+    #[method(name = "chat.setBrowserProfile", param_kind = map)]
+    async fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<Chat>;
 
     /// Clear a chat's unread flag. Does not change its `updatedAt`.
     #[method(name = "chat.markRead", param_kind = map)]

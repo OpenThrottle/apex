@@ -109,6 +109,7 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
                 worktree: None,
                 plan_id: None,
                 browser: None,
+                browser_profile_id: None,
             }),
             None,
         )
