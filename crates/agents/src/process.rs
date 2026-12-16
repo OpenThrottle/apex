@@ -30,6 +30,8 @@ pub enum RunError {
         #[source]
         source: std::io::Error,
     },
+    #[error("workspace {} no longer exists. Edit the workspace and run again", .path.display())]
+    MissingWorkspace { path: std::path::PathBuf },
     #[error("reading the agent's output: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -103,6 +105,12 @@ pub async fn run(
         driver,
         spec: &spec,
     };
+    // A cwd that is gone fails the spawn with ENOENT, which reads as a missing binary.
+    if let Some(cwd) = &spec.cwd
+        && !cwd.exists()
+    {
+        return Err(RunError::MissingWorkspace { path: cwd.clone() });
+    }
     // Never on a PATH the login shell is about to replace (`otd` listens before it answers).
     crate::search_path::settled().await;
     let close_stdin = driver.traits().close_stdin && input.is_none();
@@ -357,6 +365,25 @@ mod tests {
             gone_within(pid, STOP_GRACE - Duration::from_secs(1)).await,
             "SIGTERM reached the grandchild before the grace ran out"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_deleted_workspace_is_reported_as_the_workspace_not_the_binary() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let gone = dir.path().join("social-render");
+        let mut spec = sleeper(dir.path(), false);
+        spec.cwd = Some(gone.clone());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = run(&crate::claude::ClaudeDriver::default(), spec, tx, None)
+            .await
+            .expect_err("the run must not start");
+        let text = err.to_string();
+        assert!(matches!(err, RunError::MissingWorkspace { .. }), "{text}");
+        assert!(text.contains(&gone.display().to_string()), "{text}");
+        assert!(text.contains("no longer exists"), "{text}");
+        assert!(!text.contains("could not start"), "{text}");
         Ok(())
     }
 

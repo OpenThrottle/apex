@@ -321,6 +321,9 @@ pub struct PreviewFireView {
     pub relative_label: String,
 }
 
+const MISSING_CHECKOUT_ERROR: &str =
+    "This schedule's checkout no longer exists. Choose New worktree or another checkout.";
+
 /// The editor, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduleEditorView {
@@ -824,6 +827,22 @@ impl ScheduleEditorScreen {
         }
     }
 
+    /// The checkout this schedule is pinned to when it is no longer among the repository's
+    /// checkouts (its folder was removed). Only the saved pin counts: a choice made here is
+    /// always one that exists.
+    fn missing_checkout(&self) -> Option<CheckoutId> {
+        let WorkspaceDraft::Checkout(id) = self.workspace else {
+            return None;
+        };
+        let pinned = self.original.as_ref().is_some_and(|item| {
+            matches!(&item.schedule.draft.workspace,
+                Workspace::Checkout { checkout_id, repository_id }
+                    if *checkout_id == id && Some(*repository_id) == self.repository)
+        });
+        (pinned && self.setup.is_some() && !self.checkouts().iter().any(|c| c.id == id))
+            .then_some(id)
+    }
+
     fn checkouts(&self) -> Vec<&ot_client::domain::Checkout> {
         let (Some(repository), Some(setup)) = (self.repository, &self.setup) else {
             return Vec::new();
@@ -864,6 +883,7 @@ impl ScheduleEditorScreen {
         } else if let WorkspaceDraft::Checkout(id) = self.workspace
             && loaded
             && !checkouts.contains(&id)
+            && self.missing_checkout().is_none()
         {
             self.workspace = WorkspaceDraft::Unset;
         }
@@ -1237,6 +1257,9 @@ impl ScheduleEditorScreen {
         if self.repository.is_none() {
             return Err("Choose a repository".to_owned());
         }
+        if self.missing_checkout().is_some() {
+            return Err(MISSING_CHECKOUT_ERROR.to_owned());
+        }
         let Some(workspace) = self.workspace_value() else {
             return Err("Choose where it runs".to_owned());
         };
@@ -1398,6 +1421,16 @@ impl ScheduleEditorScreen {
             can_select: worktree_ok,
             disabled_reason: (!worktree_ok).then(|| NO_WORKTREE_REASON.to_owned()),
         }];
+        if self.missing_checkout().is_some() {
+            choices.push(ScheduleWorkspaceChoiceView {
+                checkout_id: None,
+                label: "Missing checkout".to_owned(),
+                detail: "The folder this schedule is pinned to was removed".to_owned(),
+                selected: true,
+                can_select: false,
+                disabled_reason: Some(MISSING_CHECKOUT_ERROR.to_owned()),
+            });
+        }
         for checkout in self.checkouts() {
             let kind = match checkout.kind {
                 CheckoutKind::Primary => "primary",
@@ -1522,7 +1555,10 @@ impl ScheduleEditorScreen {
                 Vec::new()
             },
             workspaces: self.workspace_choices(),
-            workspace_error: self.error_of(ScheduleField::Workspace),
+            workspace_error: self.error_of(ScheduleField::Workspace).or_else(|| {
+                self.missing_checkout()
+                    .map(|_| MISSING_CHECKOUT_ERROR.to_owned())
+            }),
             show_base_branch: is_new_worktree,
             base_branch: self.base_branch.clone(),
             base_branch_placeholder: self.base_branch_placeholder(),
@@ -1858,6 +1894,50 @@ mod tests {
         assert!(rig.screen.view().workspaces[1].selected);
         rig.screen.update(Event::WorkspaceSelected(None));
         assert!(rig.screen.view().workspaces[0].selected);
+    }
+
+    #[test]
+    fn a_pinned_checkout_that_is_gone_is_shown_as_missing_and_blocks_saving() {
+        let rig = rig();
+        let gone = checkout(&rig.apex, "/dev/apex-gone", CheckoutKind::Worktree);
+        let mut existing = item("Weekly sweep", NOW - 3_600_000, true);
+        existing.schedule.draft.workspace = Workspace::Checkout {
+            repository_id: rig.apex.id,
+            checkout_id: gone.id,
+        };
+        let id = existing.schedule.id;
+        let mut screen = ScheduleEditorScreen::edit(id, None, Clock::fixed(NOW), "UTC".to_owned());
+        screen.set_online(true);
+        let mut catalog = Catalog::default();
+        catalog.update(CatalogEvent::Loaded {
+            projects: Vec::new(),
+            repositories: vec![rig.apex.clone()],
+        });
+        screen.set_catalog(&catalog);
+        screen.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities()],
+            checkouts: vec![rig.primary.clone()],
+        });
+        screen.schedule_loaded(&existing);
+        let v = screen.view();
+        let selected: Vec<_> = v.workspaces.iter().filter(|w| w.selected).collect();
+        let [missing] = selected.as_slice() else {
+            panic!("exactly the missing choice is selected");
+        };
+        assert_eq!(missing.label, "Missing checkout");
+        assert!(!missing.can_select);
+        assert!(v.workspace_error.is_some());
+        assert!(!v.can_save);
+        assert_eq!(
+            v.save_disabled_reason.as_deref(),
+            v.workspace_error.as_deref()
+        );
+        // Picking another checkout clears it, and the choice goes.
+        screen.update(Event::WorkspaceSelected(Some(rig.primary.id)));
+        let v = screen.view();
+        assert!(v.workspace_error.is_none());
+        assert!(v.workspaces.iter().all(|w| w.label != "Missing checkout"));
+        assert!(v.can_save);
     }
 
     #[test]

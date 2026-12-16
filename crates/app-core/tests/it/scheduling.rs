@@ -577,6 +577,38 @@ async fn editing_changes_a_schedule_and_the_access_cap_follows_the_workspace() -
 }
 
 #[tokio::test]
+async fn a_schedule_pinned_to_a_deleted_checkout_shows_it_missing_and_cannot_save()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = open_list(&controller, &frames).await?;
+    let id = row_id(&view, "Dependency check")?;
+    let item = daemon
+        .schedule_ids()
+        .into_iter()
+        .filter_map(|i| daemon.schedule_now(i))
+        .find(|i| i.schedule.id.to_string() == id)
+        .ok_or_else(|| anyhow::anyhow!("schedule"))?;
+    let ot_app_core::domain::Workspace::Checkout { checkout_id, .. } =
+        item.schedule.draft.workspace
+    else {
+        anyhow::bail!("the demo schedule is pinned to a checkout");
+    };
+    daemon.remove_checkout(checkout_id);
+    let view = open_editor(&controller, &frames, Some(id)).await?;
+    let e = editor(&view).ok_or_else(|| anyhow::anyhow!("editor"))?;
+    let selected: Vec<_> = e.workspaces.iter().filter(|w| w.selected).collect();
+    let [missing] = selected.as_slice() else {
+        anyhow::bail!("only the missing choice is selected: {selected:?}");
+    };
+    assert_eq!(missing.label, "Missing checkout");
+    assert!(!missing.can_select);
+    assert!(e.workspace_error.is_some());
+    assert!(!e.can_save);
+    Ok(())
+}
+
+#[tokio::test]
 async fn chats_a_schedule_made_carry_a_scheduled_marker() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon);
