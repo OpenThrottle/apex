@@ -264,7 +264,7 @@ pub struct IntervalUnitChoiceView {
 const NOTIFY_ON_SUCCESS_DESCRIPTION: &str = "A failed run, or one stopped by a usage limit that was not resumed, always notifies while notifications are on in Settings. This adds a notification when a run completes.";
 
 /// What the "Allowed commands" box does.
-const ALLOWED_COMMANDS_DESCRIPTION: &str = "One command per line, such as `pnpm run social:x-post *`: `*` matches any arguments. A run that is not on full access refuses every other shell command, yet still reports success.";
+const ALLOWED_COMMANDS_DESCRIPTION: &str = "One command per line, such as `pnpm run social:x-post *`: `*` matches any arguments. Put each command on its own line, not joined with `;`, `&&` or `|`. A run that is not on full access refuses every other shell command, yet still reports success.";
 
 /// Said instead of the box's description when the chosen agent has no such setting.
 const ALLOWED_COMMANDS_UNSUPPORTED: &str = "This agent cannot allow shell commands per run.";
