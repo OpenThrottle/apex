@@ -31,6 +31,7 @@ use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
 use crate::model_picker::{self, ModelPickerState, ModelPickerView};
+use crate::page_chips::{self, PageChipInput, PageChipKind, PageChipView};
 use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::SessionCommand;
@@ -190,7 +191,16 @@ pub enum Event {
         images: Vec<ImageInput>,
         paste_has_text: bool,
     },
-    /// Take the chip with this id ([`ComposerAttachmentView::id`]) out of the draft.
+    /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
+    /// chip whose crop, if any, uploads as an image does. It is added whatever the driver, which
+    /// then gets its text alone when it cannot take images. Ignored while sending or read-only.
+    PageChipAdded(PageChipInput),
+    /// A file to point the agent at (a Browser pane recording, plan 01a27bad): `@path` at the end
+    /// of the draft, as an `@` mention picked from the menu writes it. The composer takes images
+    /// only, so other files go in this way. Ignored while sending or read-only.
+    PathMentioned(String),
+    /// Take the chip with this id ([`ComposerAttachmentView::id`], [`PageChipView::id`]) out of
+    /// the draft.
     AttachmentRemoved(u64),
     /// `attachment.upload` answered for the chip `local`.
     AttachmentUploaded {
@@ -486,6 +496,9 @@ pub struct ComposerView {
     /// The draft's images, in the order attached: chips above the draft with a preview, a
     /// remove button and their upload state.
     pub attachments: Vec<ComposerAttachmentView>,
+    /// The draft's page element and page region chips (plan 01a27bad), in the order added. Drawn
+    /// whatever the driver: one that cannot take images gets their text alone.
+    pub page_chips: Vec<PageChipView>,
     /// The driver can take images: draw the attach button and accept pasted or dropped images.
     /// Hide them when false.
     pub attach_visible: bool,
@@ -906,6 +919,12 @@ pub(crate) const fn access_text(access: ChatAccess) -> (&'static str, &'static s
 }
 
 impl ComposerScreen {
+    /// The thread the draft is for; `None` for a new one.
+    #[must_use]
+    pub const fn chat_id(&self) -> Option<ChatId> {
+        self.chat_id
+    }
+
     /// A composer starting from `prefs` (already with the new session's access applied, see
     /// [`ChatPrefs::for_new_session`]).
     #[must_use]
@@ -2103,7 +2122,7 @@ impl ComposerScreen {
                 effects.push(Effect::SendChat {
                     token: self.token,
                     chat_id: self.chat_id,
-                    prompt: self.draft.trim().to_owned(),
+                    prompt: self.send_prompt(),
                     driver: self.chat_id.is_none().then(|| self.driver.clone()),
                     settings: TurnSettings {
                         subject: self.subject,
@@ -2119,11 +2138,7 @@ impl ComposerScreen {
                         worktree: self.new_worktree(),
                         plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
                     },
-                    attachments: self
-                        .attachments
-                        .iter()
-                        .filter_map(DraftAttachment::uploaded)
-                        .collect(),
+                    attachments: self.send_attachments(),
                 });
                 self.attachment_error = None;
                 effects
@@ -2163,7 +2178,7 @@ impl ComposerScreen {
                 if paste_has_text || images.is_empty() || self.attach_blocker().is_some() {
                     return Vec::new();
                 }
-                let checked = attachments::check(images, self.attachments.len());
+                let checked = attachments::check(images, self.image_count());
                 self.attachment_error = checked.error;
                 checked
                     .accepted
@@ -2177,6 +2192,7 @@ impl ComposerScreen {
                             mime,
                             byte_size: image.bytes.len() as u64,
                             upload: Upload::InFlight,
+                            page: None,
                         });
                         Effect::UploadAttachment {
                             local,
@@ -2186,6 +2202,20 @@ impl ComposerScreen {
                         }
                     })
                     .collect()
+            }
+            Event::PageChipAdded(chip) => self.add_page_chip(chip),
+            Event::PathMentioned(path) => {
+                if self.sending.is_none() && !self.read_only() && !path.is_empty() {
+                    let mut draft = std::mem::take(&mut self.draft);
+                    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+                        draft.push(' ');
+                    }
+                    draft.push_str(&composer_editor::mention_text(&path));
+                    self.caret = Some(composer_editor::utf16_len(&draft));
+                    self.draft = draft;
+                    self.error = None;
+                }
+                Vec::new()
             }
             Event::AttachmentRemoved(local) => {
                 if self.sending.is_none() {
@@ -2445,31 +2475,32 @@ impl ComposerScreen {
         if let Some(reason) = self.driver_warning() {
             return Some(Blocker::Reason(reason));
         }
-        if self.draft.trim().is_empty() {
+        if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.page.is_some()) {
             return Some(Blocker::Empty);
         }
         let caps = self.caps()?;
-        if !self.attachments.is_empty() {
+        // A page chip's crop counts only for a driver that takes images; without one its text
+        // goes alone.
+        let images = self
+            .attachments
+            .iter()
+            .filter(|a| a.has_image() && (a.page.is_none() || caps.images));
+        if images.clone().next().is_some() {
             if !caps.images {
                 return Some(Blocker::Reason(format!(
                     "{} cannot take images: remove them to send",
                     caps.name
                 )));
             }
-            if self
-                .attachments
-                .iter()
+            if images
+                .clone()
                 .any(|a| matches!(a.upload, Upload::Failed(_)))
             {
                 return Some(Blocker::Reason(
                     "Remove the images that failed to upload".to_owned(),
                 ));
             }
-            if self
-                .attachments
-                .iter()
-                .any(|a| matches!(a.upload, Upload::InFlight))
-            {
+            if images.clone().any(|a| matches!(a.upload, Upload::InFlight)) {
                 return Some(Blocker::Reason(
                     "Waiting for the images to upload…".to_owned(),
                 ));
@@ -2506,12 +2537,89 @@ impl ComposerScreen {
         if self.sending.is_some() {
             return Some("Sending…".to_owned());
         }
-        if self.attachments.len() >= MAX_TURN_ATTACHMENTS {
+        if self.image_count() >= MAX_TURN_ATTACHMENTS {
             return Some(format!(
                 "A message can carry at most {MAX_TURN_ATTACHMENTS} images"
             ));
         }
         None
+    }
+
+    /// How many of the draft's chips carry an image: picked ones and page chips' crops.
+    fn image_count(&self) -> usize {
+        self.attachments.iter().filter(|a| a.has_image()).count()
+    }
+
+    /// Add a page element or page region chip; its crop uploads when it is an image the limits
+    /// allow, and the chip goes as text alone when it is not.
+    fn add_page_chip(&mut self, chip: PageChipInput) -> Vec<Effect> {
+        if self.sending.is_some() || self.read_only() {
+            return Vec::new();
+        }
+        let name = match chip.context.kind() {
+            PageChipKind::Element => "page-element.png",
+            PageChipKind::Region => "page-region.png",
+        };
+        let crop = chip.crop.and_then(|crop| {
+            let crop = ImageInput {
+                file_name: name.to_owned(),
+                ..crop
+            };
+            attachments::check(vec![crop], self.image_count())
+                .accepted
+                .into_iter()
+                .next()
+        });
+        self.attachment_seq += 1;
+        let local = self.attachment_seq;
+        let Some((mime, image)) = crop else {
+            self.attachments.push(DraftAttachment {
+                local,
+                file_name: name.to_owned(),
+                mime: ot_client::domain::AttachmentMime::Png,
+                byte_size: 0,
+                upload: Upload::NoImage,
+                page: Some(chip.context),
+            });
+            return Vec::new();
+        };
+        self.attachments.push(DraftAttachment {
+            local,
+            file_name: image.file_name.clone(),
+            mime,
+            byte_size: image.bytes.len() as u64,
+            upload: Upload::InFlight,
+            page: Some(chip.context),
+        });
+        vec![Effect::UploadAttachment {
+            local,
+            file_name: image.file_name,
+            mime,
+            bytes: image.bytes,
+        }]
+    }
+
+    /// The prompt a send carries: the draft, then each page chip as untrusted page content.
+    fn send_prompt(&self) -> String {
+        let images = self.caps().is_some_and(|c| c.images);
+        page_chips::prompt_with_chips(
+            &self.draft,
+            self.attachments.iter().filter_map(|a| {
+                let page = a.page.as_ref()?;
+                Some((page, images && a.uploaded().is_some()))
+            }),
+        )
+    }
+
+    /// The images a send carries, in the order attached: page chips' crops only when the driver
+    /// takes images.
+    fn send_attachments(&self) -> Vec<ot_client::domain::AttachmentId> {
+        let images = self.caps().is_some_and(|c| c.images);
+        self.attachments
+            .iter()
+            .filter(|a| a.page.is_none() || images)
+            .filter_map(DraftAttachment::uploaded)
+            .collect()
     }
 
     /// Where the thread runs, for the access popover: a new chat's new worktree, else its first
@@ -2833,7 +2941,17 @@ impl ComposerScreen {
                 && self.chat_id.is_some()
                 && !self.targets.is_empty(),
             worktree: self.worktree_picker(None),
-            attachments: self.attachments.iter().map(DraftAttachment::view).collect(),
+            attachments: self
+                .attachments
+                .iter()
+                .filter(|a| a.page.is_none())
+                .map(DraftAttachment::view)
+                .collect(),
+            page_chips: self
+                .attachments
+                .iter()
+                .filter_map(DraftAttachment::page_view)
+                .collect(),
             attach_visible: self.attach_visible(),
             can_attach: self.attach_blocker().is_none(),
             attach_disabled_reason: self.attach_blocker().filter(|_| self.attach_visible()),
@@ -6003,6 +6121,157 @@ mod tests {
         let sent = screen.update(Event::SendTapped);
         assert!(
             matches!(sent.as_slice(), [Effect::SendChat { attachments, .. }] if attachments == &[id])
+        );
+    }
+
+    fn page_element() -> PageChipInput {
+        PageChipInput {
+            context: crate::page_chips::PageContext::Element {
+                url: "https://example.com/login".to_owned(),
+                selector: "form > button".to_owned(),
+                text: "Sign in".to_owned(),
+                outer_html: "<button>Sign in</button>".to_owned(),
+            },
+            crop: Some(png("")),
+        }
+    }
+
+    #[test]
+    fn a_recording_goes_in_as_an_at_mention_at_the_end_of_the_draft() {
+        let mut screen = imaging();
+        screen.update(Event::DraftChanged("Look at this".to_owned()));
+        let effects = screen.update(Event::PathMentioned(
+            "/data/chats/c1/recordings/recording-20261216-103105.gif".to_owned(),
+        ));
+        assert_eq!(effects, []);
+        assert_eq!(
+            screen.view(false).draft,
+            "Look at this @/data/chats/c1/recordings/recording-20261216-103105.gif "
+        );
+        // A path with a space is quoted, and a draft ending in a space gets no second one.
+        screen.update(Event::DraftChanged("x ".to_owned()));
+        screen.update(Event::PathMentioned("/tmp/my rec.gif".to_owned()));
+        assert_eq!(screen.view(false).draft, "x @\"/tmp/my rec.gif\" ");
+    }
+
+    #[test]
+    fn a_page_chip_sends_untrusted_page_content_and_its_crop() {
+        let mut screen = imaging();
+        let chip = page_element();
+        let effects = screen.update(Event::PageChipAdded(chip.clone()));
+        let [
+            Effect::UploadAttachment {
+                local, file_name, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("its crop uploads: {effects:?}");
+        };
+        assert_eq!(file_name, "page-element.png");
+        let v = screen.view(false);
+        assert!(v.attachments.is_empty(), "not drawn as an image chip");
+        let [page] = v.page_chips.as_slice() else {
+            panic!("one page chip: {:?}", v.page_chips);
+        };
+        assert_eq!(page.kind, PageChipKind::Element);
+        assert_eq!(
+            (page.title.as_str(), page.detail.as_str()),
+            ("Sign in", "example.com")
+        );
+        assert_eq!(page.image_key, Some(format!("local-{local}")));
+        assert_eq!(
+            v.send_disabled_reason.as_deref(),
+            Some("Waiting for the images to upload…")
+        );
+
+        let (done, id) = uploaded(*local);
+        screen.update(done);
+        let sent = screen.update(Event::SendTapped);
+        let [
+            Effect::SendChat {
+                prompt,
+                attachments,
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("a send: {sent:?}");
+        };
+        assert_eq!(attachments, &[id]);
+        assert_eq!(
+            prompt,
+            &page_chips::prompt_with_chips("look", [(&chip.context, true)])
+        );
+        assert!(
+            prompt.starts_with("look\n\nThe user pointed at this page element:\n<page-content")
+        );
+        assert!(prompt.contains("(screenshot attached)"));
+    }
+
+    #[test]
+    fn a_driver_without_images_gets_page_chips_as_text_alone() {
+        let mut screen = imaging();
+        let repositories = screen.repositories.clone();
+        let checkouts = screen.checkouts.clone();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts,
+            repositories,
+        });
+        screen.update(Event::DraftChanged(String::new()));
+        let region = PageChipInput {
+            context: crate::page_chips::PageContext::Region {
+                url: "https://example.com/".to_owned(),
+                rect: crate::page_chips::PageRect {
+                    x: 0,
+                    y: 10,
+                    width: 200,
+                    height: 50,
+                },
+                note: "this".to_owned(),
+            },
+            crop: None,
+        };
+        assert_eq!(screen.update(Event::PageChipAdded(region.clone())), []);
+        let element = page_element();
+        let _ = screen.update(Event::PageChipAdded(element.clone()));
+        let v = screen.view(false);
+        assert!(!v.attach_visible, "no image chips for this driver");
+        assert_eq!(v.page_chips.len(), 2, "but page chips all the same");
+        assert_eq!(v.page_chips[0].image_key, None, "a region with no crop");
+        assert!(
+            v.can_send,
+            "a chip is enough, its crop upload does not hold it"
+        );
+
+        let sent = screen.update(Event::SendTapped);
+        let [
+            Effect::SendChat {
+                prompt,
+                attachments,
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("a send: {sent:?}");
+        };
+        assert!(attachments.is_empty());
+        assert_eq!(
+            prompt,
+            &page_chips::prompt_with_chips(
+                "",
+                [(&region.context, false), (&element.context, false)]
+            )
+        );
+        assert!(!prompt.contains("screenshot"), "{prompt}");
+
+        screen.update(Event::Sent {
+            token: 1,
+            chat: chat("t", 0, false),
+        });
+        assert!(
+            screen.view(false).page_chips.is_empty(),
+            "sent with the turn"
         );
     }
 

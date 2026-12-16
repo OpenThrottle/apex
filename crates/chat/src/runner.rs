@@ -432,8 +432,13 @@ impl ChatRunner {
         let repository_id = self.turn_repository(&started).await;
         // Only a driver that takes MCP servers is handed them; the rest would ignore them, so none
         // are prepared and the CLI's own configuration is left alone.
+        // The thread's browser grant, kept until the turn ends: it names the chat the browser
+        // server's tabs are reported under (plan 01a27bad), and dropping it ends that.
+        let mut browser_grant = None;
         let mcp = if driver.capabilities().mcp {
-            let mcp = self.mcp(&started, repository_id, chat.browser).await;
+            let mcp = self
+                .mcp(&started, repository_id, chat.browser, &mut browser_grant)
+                .await;
             request.mcp = Some(mcp.resolution.clone());
             mcp
         } else {
@@ -548,6 +553,8 @@ impl ChatRunner {
         };
         // Before the turn settles, so whoever sees it settled finds the images gone.
         drop(staged);
+        // The agent is gone, and so are its browser server's tabs.
+        drop(browser_grant);
         // Whatever the agent said before it stopped is kept.
         while let Ok(event) = rx.try_recv() {
             self.record(&started, event, &mut seen).await;
@@ -915,6 +922,7 @@ impl ChatRunner {
         turn: &ChatTurn,
         repository_id: Option<RepositoryId>,
         browser: bool,
+        browser_grant: &mut Option<ot_agents::browser_grant::BrowserGrant>,
     ) -> PreparedMcp {
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
             Ok(mut instances) => {
@@ -932,8 +940,16 @@ impl ChatRunner {
                         }
                     }
                 }
-                if browser && let Some(instance) = self.config.mcp.browser_instance() {
-                    instances.push(instance);
+                if browser {
+                    // Without a grant (no randomness) the agent still has the browser; only its
+                    // tabs go unreported.
+                    match self.config.mcp.browser_instance_for_chat(turn.chat_id) {
+                        Some((instance, grant)) => {
+                            instances.push(instance);
+                            *browser_grant = Some(grant);
+                        }
+                        None => instances.extend(self.config.mcp.browser_instance()),
+                    }
                 }
                 instances
             }

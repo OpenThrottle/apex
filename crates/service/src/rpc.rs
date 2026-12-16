@@ -34,32 +34,33 @@ use ot_api::domain::{
     WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
-    BrowserFound, BrowserInput, BrowserOpened, BrowserStatus, BrowserTab, BrowserTabs,
-    BrowserViewport, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
-    ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
-    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
-    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
-    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
-    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
-    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserAgentOwner,
+    BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound, BrowserInput,
+    BrowserOpened, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
+    ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
+    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    CheckoutFiles, ChildStarted, Conflict, ContextImage, ContextItemSummary, Cursor, DaemonInfo,
+    DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient,
+    NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
+    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1162,7 +1163,7 @@ impl OtApiServer for Service {
     }
 
     async fn browser_check_grant(&self, grant: String) -> RpcResult<bool> {
-        Ok(self.browser_grants().sites(&grant).is_some())
+        Ok(self.browser_grants().lookup(&grant).is_some())
     }
 
     async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs> {
@@ -1223,6 +1224,45 @@ impl OtApiServer for Service {
         self.browser_tabs_find_now(tab_id, &query, index).await
     }
 
+    async fn browser_tabs_pick(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        action: ot_api::BrowserPickAction,
+        x: f64,
+        y: f64,
+    ) -> RpcResult<ot_api::BrowserPicked> {
+        self.browser_tabs_pick_now(tab_id, viewport, action, x, y)
+            .await
+    }
+
+    async fn browser_tabs_capture(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> RpcResult<ot_api::BrowserCaptured> {
+        self.browser_tabs_capture_now(tab_id, viewport, (x, y, width, height))
+            .await
+    }
+
+    async fn browser_tabs_record_start(
+        &self,
+        tab_id: BrowserTabId,
+    ) -> RpcResult<ot_api::BrowserRecordingStarted> {
+        self.browser_tabs_record_start_now(tab_id).await
+    }
+
+    async fn browser_tabs_record_stop(
+        &self,
+        tab_id: BrowserTabId,
+    ) -> RpcResult<ot_api::BrowserRecording> {
+        self.browser_tabs_record_stop_now(tab_id).await
+    }
+
     async fn browser_tabs_resize(
         &self,
         tab_id: BrowserTabId,
@@ -1247,6 +1287,85 @@ impl OtApiServer for Service {
         viewport: BrowserViewport,
     ) -> SubscriptionResult {
         self.browser_tabs_stream_now(pending, tab_id, viewport)
+            .await
+    }
+
+    async fn browser_agent_tabs_attach(
+        &self,
+        pending: PendingSubscriptionSink,
+        grant: String,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_attach_now(pending, &grant).await
+    }
+
+    async fn browser_agent_tabs_report(
+        &self,
+        grant: String,
+        process: u64,
+        report: BrowserAgentTabReport,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_report_now(&grant, process, report)
+    }
+
+    async fn browser_agent_tabs_list(
+        &self,
+        owner: BrowserAgentOwner,
+    ) -> RpcResult<BrowserAgentTabs> {
+        Ok(self.browser_agent_tabs_list_now(owner))
+    }
+
+    async fn browser_agent_tabs_subscribe(
+        &self,
+        pending: PendingSubscriptionSink,
+        owner: BrowserAgentOwner,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_subscribe_now(pending, owner).await
+    }
+
+    async fn browser_agent_tabs_stream(
+        &self,
+        pending: PendingSubscriptionSink,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_stream_now(pending, owner, target_id, viewport)
+            .await
+    }
+
+    async fn browser_agent_tabs_resize(
+        &self,
+        viewer: u64,
+        viewport: BrowserViewport,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_resize_now(viewer, viewport)
+    }
+
+    async fn browser_agent_tabs_take_control(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_take_control_now(owner, &target_id)
+    }
+
+    async fn browser_agent_tabs_hand_back(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_hand_back_now(owner, &target_id)
+            .await
+    }
+
+    async fn browser_agent_tabs_input(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+        input: BrowserInput,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_input_now(owner, &target_id, viewport, input)
             .await
     }
 

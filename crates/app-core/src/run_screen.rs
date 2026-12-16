@@ -278,6 +278,9 @@ pub struct RunView {
     /// From the offline cache, or the daemon is unreachable.
     pub stale: bool,
     pub loading: bool,
+    /// The run's agent's browser tabs, docked on the page (plan 01a27bad); the app fills it in.
+    /// Send `Intent::AgentTabs` with the `Run` slot.
+    pub agent_tabs: crate::agent_preview::AgentTabsView,
 }
 
 #[derive(Debug)]
@@ -1261,6 +1264,7 @@ impl RunScreen {
             is_live: self.online,
             stale: !self.online,
             loading: self.loading,
+            agent_tabs: crate::agent_preview::AgentTabsView::default(),
         }
     }
 }

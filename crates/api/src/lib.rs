@@ -49,10 +49,12 @@ mod wake;
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
 pub use browser::{
-    BROWSER_GRANT_ENV, BrowserColorScheme, BrowserEndpoint, BrowserFound, BrowserInput,
-    BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind,
-    BrowserOpened, BrowserStatus, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs,
-    BrowserViewport, browser_modifiers,
+    BROWSER_GRANT_ENV, BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab,
+    BrowserAgentTabReport, BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserEndpoint,
+    BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation,
+    BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserPickAction, BrowserPickHover,
+    BrowserPicked, BrowserPickedElement, BrowserRecording, BrowserRecordingStarted, BrowserStatus,
+    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, browser_modifiers,
 };
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -417,6 +419,54 @@ pub trait OtApi {
         index: u32,
     ) -> RpcResult<BrowserFound>;
 
+    /// The element picker (plan 01a27bad) at (`x`, `y`) on a stream of `viewport`, in its points:
+    /// `hover` draws an overlay over the element there, with its tag and size, in an isolated
+    /// world the page's scripts never see; `pick` removes it and answers the element (URL, a
+    /// stable CSS selector, text, outer HTML, rectangle and a cropped screenshot); `clear` removes
+    /// it. The overlay also goes when the page navigates. `INVALID` when the tab is not open in
+    /// the browser (a clear is then a no-op).
+    #[method(name = "browser.tabs.pick", param_kind = map)]
+    async fn browser_tabs_pick(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        action: BrowserPickAction,
+        x: f64,
+        y: f64,
+    ) -> RpcResult<BrowserPicked>;
+
+    /// Region annotations (plan 01a27bad): the rectangle at (`x`, `y`), `width` × `height` on a
+    /// stream of `viewport`, in its points, as the page's: its place in the document, the page's
+    /// address and a PNG crop (`Page.captureScreenshot` with a clip). `INVALID` when the tab is
+    /// not open in the browser.
+    #[method(name = "browser.tabs.capture", param_kind = map)]
+    async fn browser_tabs_capture(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> RpcResult<BrowserCaptured>;
+
+    /// Screen recordings (plan 01a27bad): start recording the tab's screencast frames, at the
+    /// frame rate `browser.recordingFrameRate` says, drawing the user's key presses and clicks
+    /// (`browser.tabs.input`) into them when `browser.recordingShowInput` is on. Frames come while
+    /// the tab is streamed; after `maxSeconds` no more are taken. `INVALID` when the tab is not
+    /// open in the browser or is already being recorded.
+    #[method(name = "browser.tabs.recordStart", param_kind = map)]
+    async fn browser_tabs_record_start(
+        &self,
+        tab_id: BrowserTabId,
+    ) -> RpcResult<BrowserRecordingStarted>;
+
+    /// Stop the tab's recording and save it under its thread
+    /// (`<data dir>/chats/<chat id>/recordings/`) as an animated GIF. `NOT_FOUND` when it is not
+    /// being recorded, `INVALID` when no frame came.
+    #[method(name = "browser.tabs.recordStop", param_kind = map)]
+    async fn browser_tabs_record_stop(&self, tab_id: BrowserTabId) -> RpcResult<BrowserRecording>;
+
     /// Follow a thread's tabs: the list now, then again on every change (see [`BrowserTabs`]).
     #[subscription(
         name = "browser.tabs.subscribe" => "browser.tabs.changed",
@@ -441,6 +491,105 @@ pub trait OtApi {
         tab_id: BrowserTabId,
         viewport: BrowserViewport,
     ) -> SubscriptionResult;
+
+    // An agent's own tabs (plan 01a27bad): each `ot-mcp --browser` reports the tabs it opens and
+    // closes, under the chat or loop run its grant names, and `otd` keeps them in memory while
+    // the process is attached. The app lists and watches them; the agent keeps control.
+
+    /// Be present as `grant`'s `ot-mcp --browser` process: sends `attached` with the process's
+    /// key, then nothing. The tabs it reports are kept until this subscription ends (the process
+    /// exited or lost its connection) or the grant does. `INVALID` for a grant that is not live.
+    /// Only a holder of the grant can call it.
+    #[subscription(
+        name = "browser.agentTabs.attach" => "browser.agentTabs.attached",
+        unsubscribe = "browser.agentTabs.detach",
+        item = BrowserAgentPresence,
+        param_kind = map
+    )]
+    async fn browser_agent_tabs_attach(&self, grant: String) -> SubscriptionResult;
+
+    /// Report a tab of the attached `process`, under the chat or run `grant` names. A run's
+    /// process may report only pages on the run's sites. `INVALID` when the grant is not live or
+    /// the process is not the grant's; a `url` that is not http or https is refused too.
+    #[method(name = "browser.agentTabs.report", param_kind = map)]
+    async fn browser_agent_tabs_report(
+        &self,
+        grant: String,
+        process: u64,
+        report: BrowserAgentTabReport,
+    ) -> RpcResult<()>;
+
+    /// A thread's or run's agent tabs: only those its own agents' processes reported.
+    #[method(name = "browser.agentTabs.list", param_kind = map)]
+    async fn browser_agent_tabs_list(
+        &self,
+        owner: BrowserAgentOwner,
+    ) -> RpcResult<BrowserAgentTabs>;
+
+    /// Follow a thread's or run's agent tabs: the list now, then again on every change.
+    #[subscription(
+        name = "browser.agentTabs.subscribe" => "browser.agentTabs.changed",
+        unsubscribe = "browser.agentTabs.unsubscribe",
+        item = BrowserAgentTabs,
+        param_kind = map
+    )]
+    async fn browser_agent_tabs_subscribe(&self, owner: BrowserAgentOwner) -> SubscriptionResult;
+
+    /// Watch one of `owner`'s agent tabs, as `browser.tabs.stream` does a user's tab, but only as a
+    /// viewer: the page keeps the agent's layout and colour scheme, and no input goes to it. Frames
+    /// come at most at the viewer's size. `NOT_FOUND` for a tab that is not `owner`'s.
+    #[subscription(
+        name = "browser.agentTabs.stream" => "browser.agentTabs.frame",
+        unsubscribe = "browser.agentTabs.unstream",
+        item = BrowserTabStream,
+        param_kind = map
+    )]
+    async fn browser_agent_tabs_stream(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+    ) -> SubscriptionResult;
+
+    /// An agent tab stream's area changed; `viewer` is from its `attached`.
+    #[method(name = "browser.agentTabs.resize", param_kind = map)]
+    async fn browser_agent_tabs_resize(
+        &self,
+        viewer: u64,
+        viewport: BrowserViewport,
+    ) -> RpcResult<()>;
+
+    /// Take control of one of `owner`'s agent tabs: the agent's `click`, `type` and `open` in it
+    /// are refused until [`Self::browser_agent_tabs_hand_back`], and the user's input reaches it
+    /// through `browser.agentTabs.input`. Taking one already held is a no-op. `NOT_FOUND` for a
+    /// tab that is not `owner`'s.
+    #[method(name = "browser.agentTabs.takeControl", param_kind = map)]
+    async fn browser_agent_tabs_take_control(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()>;
+
+    /// Hand a held agent tab back: the agent may use it again, and its next browser tool result
+    /// says so, with the page's address. Handing back one not held is a no-op.
+    #[method(name = "browser.agentTabs.handBack", param_kind = map)]
+    async fn browser_agent_tabs_hand_back(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()>;
+
+    /// The user's input to a held agent tab, from a stream of it shown at `viewport` (the input's
+    /// points are the viewport's). `INVALID` while the tab is not held; `NOT_FOUND` for a tab that
+    /// is not `owner`'s.
+    #[method(name = "browser.agentTabs.input", param_kind = map)]
+    async fn browser_agent_tabs_input(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+        input: BrowserInput,
+    ) -> RpcResult<()>;
 
     /// The embedding model: whether its files are on disk, its size, the pinned revision and
     /// source, and the fetch's progress when one is running.

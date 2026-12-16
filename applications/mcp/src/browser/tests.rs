@@ -813,6 +813,171 @@ async fn tabs_are_this_sessions_own_to_list_switch_and_close() -> anyhow::Result
     Ok(())
 }
 
+/// `otd` telling the process the user took control of `tab` (plan 01a27bad).
+fn user_takes(h: &Harness, tab: &str) {
+    h.shared
+        .browser()
+        .told(ot_client::BrowserAgentPresence::Held {
+            target_id: tab.to_owned(),
+        });
+}
+
+/// `otd` telling the process the user handed `tab` back, on `url`.
+fn user_hands_back(h: &Harness, tab: &str, url: &str) {
+    h.shared
+        .browser()
+        .told(ot_client::BrowserAgentPresence::HandedBack {
+            target_id: tab.to_owned(),
+            url: url.to_owned(),
+        });
+}
+
+#[tokio::test]
+async fn input_to_a_tab_the_user_holds_is_refused_and_reading_still_works() -> anyhow::Result<()> {
+    let h = Harness::new().await?;
+    h.call("open", json!({ "url": "https://example.test/one" }))
+        .await?;
+    h.call("open", json!({ "url": "https://example.test/two" }))
+        .await?;
+    user_takes(&h, "T1");
+    let held = super::session::USER_HAS_CONTROL;
+    assert_eq!(
+        held,
+        "The user has control of this tab. Wait, or work in another tab."
+    );
+
+    let click = h
+        .call("click", json!({ "tab": "T1", "selector": "#q" }))
+        .await?;
+    assert!(is_error(&click));
+    assert_eq!(text_of(&click), held);
+    let typed = h
+        .call("type", json!({ "tab": "T1", "text": "hello" }))
+        .await?;
+    assert!(is_error(&typed));
+    assert_eq!(text_of(&typed), held);
+    let navigate = h
+        .call(
+            "open",
+            json!({ "tab": "T1", "url": "https://example.test/elsewhere" }),
+        )
+        .await?;
+    assert!(is_error(&navigate));
+    assert_eq!(text_of(&navigate), held);
+    // Nothing reached the page.
+    assert!(h.calls("Input.dispatchMouseEvent").is_empty());
+    assert!(h.calls("Input.insertText").is_empty());
+    assert!(
+        !h.calls("Page.navigate")
+            .iter()
+            .any(|call| call.params["url"] == "https://example.test/elsewhere")
+    );
+
+    // Reading it, and the other tab's input, still work.
+    let read = h.call("read_text", json!({ "tab": "T1" })).await?;
+    assert!(!is_error(&read), "{}", text_of(&read));
+    let shot = h.call("screenshot", json!({ "tab": "T1" })).await?;
+    assert!(!is_error(&shot), "{}", text_of(&shot));
+    let other = h
+        .call("click", json!({ "tab": "T2", "selector": "#q" }))
+        .await?;
+    assert!(!is_error(&other), "{}", text_of(&other));
+
+    // The list marks the held tab.
+    let listed = h.call("list_tabs", json!({})).await?;
+    let tabs = &listed.structured_content.as_ref().expect("data")["tabs"];
+    assert_eq!(tabs[0]["userHasControl"], true);
+    assert_eq!(tabs[1]["userHasControl"], false);
+    let text = text_of(&listed);
+    assert!(text.contains("T1  https://example.test/one  Example  [the user has control]"));
+    assert!(text.contains("Leave a tab the user has control of alone"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_next_result_after_a_hand_back_begins_with_a_note() -> anyhow::Result<()> {
+    let h = Harness::new().await?;
+    h.call("open", json!({ "url": "https://example.test/one" }))
+        .await?;
+    user_takes(&h, "T1");
+    let refused = h.call("click", json!({ "selector": "#q" })).await?;
+    assert!(is_error(&refused));
+
+    user_hands_back(&h, "T1", "https://example.test/signed-in");
+    let note = "The user handed tab T1 back to you; it is now on https://example.test/signed-in. You may use it again.";
+    let read = h.call("read_text", json!({})).await?;
+    assert!(!is_error(&read), "{}", text_of(&read));
+    assert!(text_of(&read).starts_with(note), "{}", text_of(&read));
+    // Told once: the next result has no note, and input works again.
+    let clicked = h.call("click", json!({ "selector": "#q" })).await?;
+    assert!(!is_error(&clicked), "{}", text_of(&clicked));
+    assert!(!text_of(&clicked).contains("handed"));
+    let data = clicked.structured_content.as_ref().expect("data");
+    assert!(data.get("handedBack").is_none());
+
+    // A hand-back that comes before an error leads the error.
+    user_takes(&h, "T1");
+    user_hands_back(&h, "T1", "https://example.test/two");
+    let failed = h.call("switch_tab", json!({ "tab": "T99" })).await?;
+    assert!(is_error(&failed));
+    assert!(
+        text_of(&failed).starts_with("The user handed tab T1 back to you"),
+        "{}",
+        text_of(&failed)
+    );
+
+    // Its structured result says so too.
+    user_takes(&h, "T1");
+    user_hands_back(&h, "T1", "https://example.test/three");
+    let listed = h.call("list_tabs", json!({})).await?;
+    let data = listed.structured_content.as_ref().expect("data");
+    assert_eq!(
+        data["handedBack"],
+        json!([{ "tab": "T1", "url": "https://example.test/three" }])
+    );
+    // A hand-back of a tab that was never held says nothing.
+    user_hands_back(&h, "T1", "https://example.test/four");
+    let quiet = h.call("list_tabs", json!({})).await?;
+    assert!(!text_of(&quiet).contains("handed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn open_loads_in_a_tab_of_its_own_when_given_one() -> anyhow::Result<()> {
+    let h = Harness::new().await?;
+    h.call("open", json!({ "url": "https://example.test/one" }))
+        .await?;
+    let loaded = h
+        .call(
+            "open",
+            json!({ "tab": "T1", "url": "https://example.test/next" }),
+        )
+        .await?;
+    assert!(!is_error(&loaded), "{}", text_of(&loaded));
+    assert!(text_of(&loaded).starts_with("Loaded in tab T1"));
+    assert_eq!(h.calls("Target.createTarget").len(), 1, "no new tab");
+    let navigations: Vec<Value> = h
+        .calls("Page.navigate")
+        .into_iter()
+        .map(|call| call.params["url"].clone())
+        .collect();
+    assert_eq!(
+        navigations,
+        [
+            json!("https://example.test/one"),
+            json!("https://example.test/next")
+        ]
+    );
+    let foreign = h
+        .call(
+            "open",
+            json!({ "tab": "T99", "url": "https://example.test/" }),
+        )
+        .await?;
+    assert!(is_error(&foreign));
+    Ok(())
+}
+
 #[tokio::test]
 async fn without_the_daemon_the_error_says_how_to_reach_it() -> anyhow::Result<()> {
     let shared = Shared::new(PathBuf::from("/nonexistent/otd.sock"), None);

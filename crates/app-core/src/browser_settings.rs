@@ -17,8 +17,8 @@
 //! refusing it is shown under the row.
 
 use ot_client::domain::{
-    NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS, SearchEngine, SettingKey,
-    check_search_template,
+    NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
+    SearchEngine, SettingKey, check_search_template,
 };
 use ot_client::{BrowserOpened, BrowserStatus, SettingEntry};
 use serde_json::Value;
@@ -81,7 +81,21 @@ pub enum BrowserPageRow {
     ColorScheme,
     NewWindow,
     Search,
+    /// Where a thread agent's new tab shows (plan 01a27bad).
+    AgentTabs,
+    /// A recording's frames a second (plan 01a27bad).
+    RecordingFrameRate,
+    /// Whether a recording draws key presses and clicks into its frames.
+    RecordingInput,
 }
+
+/// The Agent tabs row's options: [`BrowserChoiceView::id`]s.
+pub const AGENT_TABS_FLOAT: &str = "float";
+pub const AGENT_TABS_PANE: &str = "pane";
+
+/// The Recording input row's options: [`BrowserChoiceView::id`]s.
+pub const RECORDING_INPUT_SHOWN: &str = "shown";
+pub const RECORDING_INPUT_HIDDEN: &str = "hidden";
 
 impl BrowserPageRow {
     const fn key(self) -> SettingKey {
@@ -90,6 +104,9 @@ impl BrowserPageRow {
             Self::ColorScheme => SettingKey::BrowserPageColorScheme,
             Self::NewWindow => SettingKey::BrowserNewWindowTarget,
             Self::Search => SettingKey::BrowserSearchEngine,
+            Self::AgentTabs => SettingKey::BrowserAgentTabsFloat,
+            Self::RecordingFrameRate => SettingKey::BrowserRecordingFrameRate,
+            Self::RecordingInput => SettingKey::BrowserRecordingShowInput,
         }
     }
 }
@@ -174,6 +191,12 @@ pub struct BrowserPagesView {
     pub new_window: BrowserChoiceRowView,
     pub search: BrowserChoiceRowView,
     pub custom_search: Option<BrowserCustomSearchView>,
+    /// Where a thread agent's new tab shows: floating over the chat, or in the Browser pane.
+    pub agent_tabs: BrowserChoiceRowView,
+    /// The frame rate a recording of a tab is made at.
+    pub recording_frame_rate: BrowserChoiceRowView,
+    /// Whether a recording draws key presses and clicks into its frames.
+    pub recording_input: BrowserChoiceRowView,
     /// The rows can be changed: online, read and nothing is saving.
     pub can_change: bool,
     pub disabled_reason: Option<String>,
@@ -323,6 +346,20 @@ impl BrowserSettings {
             BrowserPageRow::NewWindow => match NewWindowTarget::parse(id) {
                 Some(target) => Value::String(target.as_str().to_owned()),
                 None => return Vec::new(),
+            },
+            BrowserPageRow::AgentTabs => match id {
+                AGENT_TABS_FLOAT => Value::Bool(true),
+                AGENT_TABS_PANE => Value::Bool(false),
+                _ => return Vec::new(),
+            },
+            BrowserPageRow::RecordingFrameRate => match id.parse::<u8>() {
+                Ok(fps) if RECORDING_FRAME_RATES.contains(&fps) => Value::from(fps),
+                _ => return Vec::new(),
+            },
+            BrowserPageRow::RecordingInput => match id {
+                RECORDING_INPUT_SHOWN => Value::Bool(true),
+                RECORDING_INPUT_HIDDEN => Value::Bool(false),
+                _ => return Vec::new(),
             },
             BrowserPageRow::Search if id == CUSTOM_SEARCH => {
                 self.custom_search = true;
@@ -802,6 +839,45 @@ impl BrowserSettings {
             search_options,
             search_selected,
         );
+        let agent_tabs = row(
+            BrowserPageRow::AgentTabs,
+            "Agent tabs",
+            "Where a page the thread's agent opens shows while you watch it. A loop run's show on its run page.",
+            vec![
+                owned(AGENT_TABS_FLOAT, "Float over the chat"),
+                owned(AGENT_TABS_PANE, "Browser pane"),
+            ],
+            if pages.agent_tabs_float {
+                AGENT_TABS_FLOAT
+            } else {
+                AGENT_TABS_PANE
+            },
+        );
+        let rates: Vec<(String, String)> = RECORDING_FRAME_RATES
+            .iter()
+            .map(|fps| (fps.to_string(), format!("{fps} fps")))
+            .collect();
+        let recording_frame_rate = row(
+            BrowserPageRow::RecordingFrameRate,
+            "Recording frame rate",
+            "How many frames a second a recording of a tab keeps. More is smoother and makes a bigger file.",
+            rates,
+            &pages.recording_fps.to_string(),
+        );
+        let recording_input = row(
+            BrowserPageRow::RecordingInput,
+            "Keys and clicks in recordings",
+            "Draw the keys you press and a ripple where you click into a recording's frames.",
+            vec![
+                owned(RECORDING_INPUT_SHOWN, "Show"),
+                owned(RECORDING_INPUT_HIDDEN, "Hide"),
+            ],
+            if pages.recording_show_input {
+                RECORDING_INPUT_SHOWN
+            } else {
+                RECORDING_INPUT_HIDDEN
+            },
+        );
         let custom_search = self.custom_search.then(|| {
             let text = self.custom_search_text.trim();
             let problem = (!text.is_empty())
@@ -829,6 +905,9 @@ impl BrowserSettings {
             new_window,
             search,
             custom_search,
+            agent_tabs,
+            recording_frame_rate,
+            recording_input,
             can_change,
             disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
             error: self.pages_error.clone(),

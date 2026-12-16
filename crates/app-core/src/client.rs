@@ -211,6 +211,33 @@ pub type BrowserTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserTabs>;
 /// One tab's stream (`browser.tabs.stream`): attached, its state, frames, closed.
 pub type BrowserTabStreamItems = mpsc::UnboundedReceiver<ot_client::BrowserTabStream>;
 
+/// A thread's or run's agent tabs as they change (`browser.agentTabs.subscribe`, plan 01a27bad).
+pub type AgentTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserAgentTabs>;
+
+/// The user taking control of an agent's tab, handing it back, or their input to it while held
+/// (plan 01a27bad): one `browser.agentTabs.*` method each.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentTabCall {
+    TakeControl {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+    },
+    HandBack {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+    },
+    /// Input in the page's own CSS pixels: `viewport` is the page's size.
+    Input {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+        input: ot_client::BrowserInput,
+    },
+}
+
+// The floats are coordinates and sizes, never NaN.
+impl Eq for AgentTabCall {}
+
 /// A change to a thread's browser tabs (plan 01a27bad), one `browser.tabs.*` method each.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserTabCall {
@@ -255,6 +282,31 @@ pub enum BrowserTabCall {
         query: String,
         index: u32,
     },
+    /// `browser.tabs.capture`: a region of the page marked for a chip, for its crop.
+    Capture {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    /// `browser.tabs.pick`: the element picker at a point of the page.
+    Pick {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+        action: ot_client::BrowserPickAction,
+        x: f64,
+        y: f64,
+    },
+    /// `browser.tabs.recordStart`: record the tab's frames.
+    RecordStart {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    /// `browser.tabs.recordStop`: stop and save the recording.
+    RecordStop {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
 }
 
 /// What a [`BrowserTabCall`] answered.
@@ -270,6 +322,27 @@ pub enum BrowserTabAnswer {
         tab_id: ot_client::domain::BrowserTabId,
         query: String,
         found: ot_client::BrowserFound,
+    },
+    /// What `Capture` answered, for that tab.
+    Captured {
+        tab_id: ot_client::domain::BrowserTabId,
+        captured: ot_client::BrowserCaptured,
+    },
+    /// What `Pick` answered, for that tab and action.
+    Picked {
+        tab_id: ot_client::domain::BrowserTabId,
+        action: ot_client::BrowserPickAction,
+        picked: ot_client::BrowserPicked,
+    },
+    /// `RecordStart` began a recording of that tab.
+    RecordStarted {
+        tab_id: ot_client::domain::BrowserTabId,
+        started: ot_client::BrowserRecordingStarted,
+    },
+    /// `RecordStop` saved that tab's recording.
+    Recorded {
+        tab_id: ot_client::domain::BrowserTabId,
+        recording: ot_client::BrowserRecording,
     },
 }
 
@@ -667,6 +740,26 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         call: BrowserTabCall,
     ) -> impl Future<Output = Fallible<BrowserTabAnswer>> + Send;
+    /// `browser.agentTabs.subscribe`: a thread's or run's agent tabs now and on every change.
+    fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> impl Future<Output = Fallible<AgentTabsStream>> + Send;
+    /// `browser.agentTabs.stream`: watch one of `owner`'s agent tabs at most at `viewport`.
+    fn stream_agent_tab(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+    ) -> impl Future<Output = Fallible<BrowserTabStreamItems>> + Send;
+    /// `browser.agentTabs.resize` for the stream `viewer` names.
+    fn resize_agent_tab(
+        &self,
+        viewer: u64,
+        viewport: ot_client::BrowserViewport,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// `browser.agentTabs.takeControl`, `handBack` or `input`.
+    fn agent_tab_call(&self, call: AgentTabCall) -> impl Future<Output = Fallible<()>> + Send;
     /// `agentClient.list`: the outside agents connected to otd (OT plan 01a23a7f).
     fn agent_clients(&self) -> impl Future<Output = Fallible<Vec<AgentClient>>> + Send;
     /// `agentClient.issuer`: where browser sign-in is served; `None` when it is off.
@@ -2569,6 +2662,74 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
+    async fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> Fallible<AgentTabsStream> {
+        let mut items = OtApiClient::browser_agent_tabs_subscribe(self, owner)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn stream_agent_tab(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+    ) -> Fallible<BrowserTabStreamItems> {
+        let mut items = OtApiClient::browser_agent_tabs_stream(self, owner, target_id, viewport)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn resize_agent_tab(
+        &self,
+        viewer: u64,
+        viewport: ot_client::BrowserViewport,
+    ) -> Fallible<()> {
+        OtApiClient::browser_agent_tabs_resize(self, viewer, viewport)
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_tab_call(&self, call: AgentTabCall) -> Fallible<()> {
+        match call {
+            AgentTabCall::TakeControl { owner, target_id } => {
+                OtApiClient::browser_agent_tabs_take_control(self, owner, target_id).await
+            }
+            AgentTabCall::HandBack { owner, target_id } => {
+                OtApiClient::browser_agent_tabs_hand_back(self, owner, target_id).await
+            }
+            AgentTabCall::Input {
+                owner,
+                target_id,
+                viewport,
+                input,
+            } => {
+                OtApiClient::browser_agent_tabs_input(self, owner, target_id, viewport, input).await
+            }
+        }
+        .map_err(failure)
+    }
+
     async fn browser_tab_call(&self, call: BrowserTabCall) -> Fallible<BrowserTabAnswer> {
         let done = |result: Result<(), _>| result.map(|()| BrowserTabAnswer::Done);
         match call {
@@ -2618,6 +2779,39 @@ impl AppClient for ot_client::Client {
                     tab_id,
                     query,
                     found,
+                }),
+            BrowserTabCall::Capture {
+                tab_id,
+                viewport,
+                x,
+                y,
+                width,
+                height,
+            } => OtApiClient::browser_tabs_capture(self, tab_id, viewport, x, y, width, height)
+                .await
+                .map(|captured| BrowserTabAnswer::Captured { tab_id, captured }),
+            BrowserTabCall::RecordStart { tab_id } => {
+                OtApiClient::browser_tabs_record_start(self, tab_id)
+                    .await
+                    .map(|started| BrowserTabAnswer::RecordStarted { tab_id, started })
+            }
+            BrowserTabCall::RecordStop { tab_id } => {
+                OtApiClient::browser_tabs_record_stop(self, tab_id)
+                    .await
+                    .map(|recording| BrowserTabAnswer::Recorded { tab_id, recording })
+            }
+            BrowserTabCall::Pick {
+                tab_id,
+                viewport,
+                action,
+                x,
+                y,
+            } => OtApiClient::browser_tabs_pick(self, tab_id, viewport, action, x, y)
+                .await
+                .map(|picked| BrowserTabAnswer::Picked {
+                    tab_id,
+                    action,
+                    picked,
                 }),
         }
         .map_err(failure)

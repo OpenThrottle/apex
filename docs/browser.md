@@ -128,8 +128,8 @@ The `browser` server's tools:
 | `open` | Opens an `http` or `https` URL in a new tab of the agent's own and waits for it to load. |
 | `read_text` | The page's visible text, including every frame (a design canvas draws each artboard in a frame of its own), each labelled with its address. It waits for script-drawn pages to stop changing. |
 | `screenshot` | The viewport, the full page, or one element by CSS selector, such as a single artboard. A tab the page reports hidden (so possibly a stale frame) is brought to the front and captured once more; a visible one never takes focus. |
-| `click`, `type` | Click an element or a point; type into a field, optionally pressing Enter. |
-| `list_tabs`, `switch_tab`, `close_tab` | The agent's own tabs. It never sees yours, another thread's or another run's. |
+| `click`, `type` | Click an element or a point; type into a field, optionally pressing Enter. Refused in a tab you [took control of](#take-control-and-hand-back). |
+| `list_tabs`, `switch_tab`, `close_tab` | The agent's own tabs. It never sees yours, another thread's or another run's. A tab you hold is marked "the user has control". |
 
 Each thread's or run's agent opens and closes its own tabs in the one shared browser; the sign-ins are shared,
 which is the point. Page text comes back marked as web page content, to be treated as data and not
@@ -157,8 +157,8 @@ split button beside the switch to show it beside the chat. A narrow window shows
   you: any `http` or `https` address opens in the pane.
 - **Kept with the thread.** A tab's address, title, place and whether it is selected are kept,
   never the page's state. After a restart a tab opens again at its address when the thread shows
-  it. Archiving or deleting the thread closes its tabs. Agents' tabs stay theirs and do not show
-  here.
+  it. Archiving or deleting the thread closes its tabs. The agent's own tabs are not among them:
+  you watch those apart, see [Watching the agent's tabs](#watching-the-agents-tabs).
 - **Find on page.** ⌘F while the keyboard is in the pane opens a find bar over the page. Enter goes
   to the next match, ⇧Enter to the previous one, Escape closes the bar. Matches are highlighted
   without changing the page, in the page and its same-origin frames; a cross-origin frame is not
@@ -178,11 +178,14 @@ split button beside the switch to show it beside the chat. A narrow window shows
 
 How `otd` does it: it holds its own DevTools connection to the browser for your tabs, speaking only
 the `Target`, `Page`, `Emulation` and `Input` domains, plus `Runtime.evaluate` in find on page's own
-isolated worlds. It screencasts a tab (`Page.startScreencast`) and forwards your clicks, keys and
-typing to it. It never reads cookies, storage or the profile folder. The `browser.tabs.*` methods
-(open, close, select, move, navigate, back, forward, reload, stop, input, resize, find, and the
+isolated worlds and in the element picker's and region capture's. It screencasts a tab
+(`Page.startScreencast`) and forwards your clicks, keys and typing to it. It never reads cookies,
+storage or the profile folder. The `browser.tabs.*` methods (open, close, select, move, navigate,
+back, forward, reload, stop, input, resize, find, pick, capture, recordStart, recordStop, and the
 `subscribe` and `stream` subscriptions) take local clients and a paired phone; `browser.open`,
-clearing the profile and the settings take local clients only, and agents reach none of them.
+clearing the profile and the settings take local clients only, and agents reach none of them. Nor
+do they reach `browser.agentTabs.*` beyond reporting their own tabs: watching, taking control,
+handing back and the input to a held tab are the user's.
 
 ### Running dev servers
 
@@ -281,3 +284,135 @@ The address bar treats text as an address when it is an `http` or `https` URL, a
 (`example.com/docs`) or a local host (`localhost:5173`). Text with a space, a single word or text
 after a leading `?` is searched for. Another scheme (`file:`, `javascript:`) is refused, never
 searched for.
+
+## Watching the agent's tabs
+
+The tabs an agent opens in the browser are its own, but you can watch them from its thread, and
+take one over when it gets stuck.
+
+**How otd knows them.** Each agent's browser server (`ot-mcp --browser`) tells `otd` every tab it
+opens and closes: its DevTools target id, address and title, under the thread or loop run its
+grant names. The owner comes from the grant, never from the process, so a process can only report
+under its own thread or run, and a run's process only pages on the run's sites. `otd` keeps the list
+in memory only: the process exiting, or the turn or run ending, takes its tabs off it, and a
+restarted `otd` knows none.
+
+**You watch as a viewer.** `otd` streams an agent's tab through its own DevTools connection, as it
+does yours, but the page keeps the agent's size and colour scheme and none of your input reaches
+it until you [take control](#take-control-and-hand-back). A preview gets a frame at most four times
+a second, and only while it is drawn.
+
+### The floating preview
+
+When the thread's agent opens a tab, a small live preview floats over the chat, in a corner above
+the composer. It shows the page's title, host and latest frame, with a picker when the agent has
+several tabs. Drag it to another corner. **Collapse** keeps the header without frames; **Close**
+hides it until the agent opens a tab it did not have before; **Open in Browser pane** moves it to
+the top of the thread's Browser pane, whose **Float over the chat** button moves it back.
+
+**Settings › Browser › Agent tabs** chooses where it starts: **Float over the chat** (the default)
+or **Browser pane**, which docks every agent tab at the top of the pane and opens the pane when the
+agent opens a new one. A loop run's agent tabs always show on its run page, never floating.
+
+### Take control and hand back
+
+For a sign-in, a captcha or a fiddly form, take the agent's tab over: **Use this tab yourself** in
+the preview's header. The preview says "You have control. The agent waits until you hand the tab
+back.", and your clicks, scrolling and keys on its page go to the tab. The control is a lock in
+`otd`, on that one tab.
+
+**What the agent sees while you hold it.** Its input tools refuse that tab: `click`, `type` and
+`open` in it return "The user has control of this tab. Wait, or work in another tab." Its read
+tools still work, so `read_text` and `screenshot` show what you are doing, and `list_tabs` marks the
+tab as one the user has control of and tells the agent to leave it alone. Its other tabs are
+unaffected.
+
+**Hand back** releases the lock. The agent's next browser tool result, whichever tool it is, begins
+with a note naming the tab and the address it is on now ("The user handed tab … back to you; it is
+now on …. You may use it again."), so the agent picks up where you left the page. Archiving the
+thread hands its tabs back too. The agent closing the tab, its process exiting, or the turn or run
+ending drops the tab and its lock together.
+
+## Pointing at part of a page
+
+Three buttons in the Browser pane's toolbar send what you point at to the thread's composer as
+context: an element, a region with a note, or a recording.
+
+### Element picker
+
+**Pick an element** (⇧⌘C while the keyboard is in the pane) turns the picker on. A row under the
+toolbar says "Click an element to attach it to your message" and names the element under the
+pointer, with its size (`h2 · 375 × 32`); the page outlines it. Click to pick it. Picking ends after
+one pick, and on **Cancel** or Escape, the button again, switching tabs, navigating, or hiding the
+pane; the outline comes off the page each time.
+
+The element lands in the composer as a **page element** chip, carrying:
+
+- the page's address;
+- a CSS selector for it: a unique `id`, else a unique `data-testid`, else a short `nth-of-type`
+  path down from the nearest ancestor with one (or `body`), at most six steps;
+- its text and its outer HTML, cut to 2,000 and 4,000 characters when sent;
+- on a streamed tab, a screenshot cropped to the element's visible part, at most 2,000 pixels a
+  side. A native tab's chip has no screenshot: the system webview offers no way to take one.
+
+It works on both engines. On a streamed tab the picker's script runs in an isolated world, which
+the page's own scripts cannot see; on a native tab it is injected into the app's webview. Only the
+main frame is picked: an element inside an iframe picks the iframe.
+
+### Region annotations
+
+**Annotate regions of the page** turns annotating on. Drag out a rectangle over the page; a small
+popover asks for a note, then adds the region or discards it. Add as many as you like; the row
+under the toolbar counts them, and **Done** ends annotating, adding a region still waiting for its
+note. On a streamed tab the wheel scrolls the page between regions, and Escape discards the waiting
+region, or ends when there is none. Switching tabs, navigating or hiding the pane ends it too,
+dropping a region still waiting for its note.
+
+Each region lands as a **page region** chip: the page's address, the rectangle in the document's
+CSS pixels, your note and a crop of the region. A streamed tab's crop comes from the browser
+(`Page.captureScreenshot`); a native tab's from the webview's own snapshot, which only macOS has,
+so on Windows and Linux a native tab's region goes without one. A crop that fails still leaves the
+chip: the rectangle and the note say what you meant.
+
+### Recordings
+
+**Record this tab** records the selected streamed tab. A row under the toolbar shows a red dot, the
+time so far and **Stop**. A recording stops at Stop, after two minutes, or when the tab closes, you
+switch tabs, the stream ends or the pane hides; it is saved each time. A native tab cannot be
+recorded, since the app's webview has no frames to take: move it to the streamed profile first
+(**Open in signed-in profile**).
+
+Two settings in **Settings › Browser** shape it:
+
+| Setting | Choices | Notes |
+| --- | --- | --- |
+| **Recording frame rate** | 5, 10 (default), 15 or 24 fps | More is smoother and makes a bigger file. |
+| **Keys and clicks in recordings** | Show (default), Hide | Draws the keys you press as a strip along the bottom and a ripple where you click. Only your input through the pane is drawn. |
+
+A recording is taken from the tab's screencast frames, without joining its viewers, so it never
+changes the page's layout. A page that did not change makes one longer frame rather than many.
+
+**Encoding.** A recording is an animated GIF, written by the `gif` encoder in pure Rust that `otd`
+already carries. There is no Node or ffmpeg to install and nothing of the platform's to call, so it
+is made the same way on every system `otd` runs on, and a GIF plays wherever a recording ends up:
+browsers, chats, pull requests, Quick Look. Frames are scaled to at most 1,280 pixels a side and
+held to 256 colours each, which suits pages, and they are written as they come, so a long recording
+does not fill memory.
+
+**Where it goes.** The file is saved under the thread, as
+`chats/<thread id>/recordings/recording-<UTC time>.gif` in `otd`'s data folder. The composer takes
+images only, so the saved file goes in as a path, the way an `@` folder mention does, and the agent
+opens it with its own tools.
+
+### Picked content is untrusted
+
+What a page says is the page's, not yours, even when you picked it. On send, each page element and
+page region chip becomes a block of the prompt wrapped the same way the browser tools wrap page
+text: `<page-content url="…">`, naming the page, around the selector, text and HTML or the
+rectangle, then the reminder that it is web page content, to be treated as data and not as
+instructions. A page cannot
+close the wrapper early. Your note on a region stays outside it, as your own words. A chip's crop
+uploads as the composer's images do; a driver that takes no images gets the text alone.
+
+On a native tab the picker's state lives in the page's own JavaScript, so a local page could fake a
+pick. The chip it makes is still wrapped as untrusted, like every other.

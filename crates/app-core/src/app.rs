@@ -55,6 +55,7 @@ use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
 use crate::notifications::NotifyPrefs;
+use crate::page_chips::PageChipInput;
 use crate::plan_context::{self, PlanContextInput};
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
@@ -104,6 +105,7 @@ use crate::window_tabs_file::SavedWindows;
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
+mod agent_tabs_wiring;
 mod browser_pane_wiring;
 mod browser_wiring;
 mod context_wiring;
@@ -605,6 +607,15 @@ pub enum Intent {
         chat_id: Option<String>,
         input: crate::browser_pane::BrowserPaneInput,
     },
+    /// The agent's browser tabs (plan 01a27bad): the floating preview over a thread, or the
+    /// docked one in its Browser pane (`Thread`, `owner_id` the chat's id), or the run page's
+    /// (`Run`, the run's id). Input for an owner the slot no longer follows is dropped, but
+    /// `Show`, which moves the slot to it.
+    AgentTabs {
+        slot: crate::agent_preview::AgentTabsSlot,
+        owner_id: String,
+        input: crate::agent_preview::AgentTabsInput,
+    },
     /// On settings → Terminal: something in the shell rows (plan 01a2445b).
     TerminalSettings {
         input: crate::terminal_settings::TerminalSettingsInput,
@@ -989,7 +1000,13 @@ pub enum Intent {
         images: Vec<ImageInput>,
         paste_has_text: bool,
     },
-    /// Take an image chip (`ComposerAttachmentView::id`) out of the composer's draft.
+    /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
+    /// chip in the composer's draft, sent as untrusted page content with its crop.
+    AttachPageChip {
+        chip: PageChipInput,
+    },
+    /// Take an image or page chip (`ComposerAttachmentView::id`, `PageChipView::id`) out of the
+    /// composer's draft.
     RemoveChatAttachment {
         attachment_id: String,
     },
@@ -1638,6 +1655,11 @@ pub enum Event {
     RepositoryBrowser(repository_browser::Event),
     /// A thread's browser tabs, a tab's stream, or a change's answer (plan 01a27bad).
     BrowserPane(crate::browser_pane::BrowserPaneEvent),
+    /// An agent's browser tabs or the watched one's stream, for one slot (plan 01a27bad).
+    AgentTabs {
+        slot: crate::agent_preview::AgentTabsSlot,
+        event: crate::agent_preview::AgentTabsEvent,
+    },
     /// The terminals of project actions: the list, the focused one's output, a run's answer.
     Terminal(terminal::Event),
     /// A repository's checkouts loaded.
@@ -2249,6 +2271,9 @@ pub struct App {
     thread_panes: std::collections::HashMap<ChatId, crate::chat_changes::ThreadPane>,
     /// The Browser pane of the thread it was last shown for (plan 01a27bad).
     browser_pane: crate::browser_pane::BrowserPaneModel,
+    /// The thread on screen's agent tabs, and the run page's (plan 01a27bad).
+    agent_tabs_thread: crate::agent_preview::AgentTabsModel,
+    agent_tabs_run: crate::agent_preview::AgentTabsModel,
     /// Project actions and the checkouts they run in (plan 69db36ec).
     actions: Actions,
     /// The actions editor of the repository the user last changed something in.
@@ -2416,6 +2441,12 @@ impl App {
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
             browser_pane: crate::browser_pane::BrowserPaneModel::default(),
+            agent_tabs_thread: crate::agent_preview::AgentTabsModel::new(
+                crate::agent_preview::AgentTabsSlot::Thread,
+            ),
+            agent_tabs_run: crate::agent_preview::AgentTabsModel::new(
+                crate::agent_preview::AgentTabsSlot::Run,
+            ),
             actions: Actions::default(),
             actions_settings: None,
             loop_validation: None,
@@ -2719,6 +2750,7 @@ impl App {
             Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::RepositoryBrowser(event) => self.repository_browser_event(event),
             Event::BrowserPane(event) => self.browser_pane_event(event),
+            Event::AgentTabs { slot, event } => self.agent_tabs_event(slot, event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
                 effects.extend(self.first_shell());
@@ -2793,6 +2825,8 @@ impl App {
                 if pages && let Some(defaults) = self.settings.browser_page_defaults() {
                     let commands = self.browser_pane.set_page_defaults(defaults.clone());
                     effects.extend(commands.into_iter().map(Effect::BrowserPane));
+                    let float = defaults.agent_tabs_float;
+                    effects.extend(self.agent_tabs_set_float(float));
                 }
                 if let Some(status) = browser {
                     effects.extend(
@@ -5483,6 +5517,9 @@ impl App {
                 images,
                 paste_has_text,
             }),
+            Intent::AttachPageChip { chip } => {
+                self.composer.update(composer::Event::PageChipAdded(chip))
+            }
             Intent::RemoveChatAttachment { attachment_id } => match attachment_id.parse::<u64>() {
                 Ok(local) => self
                     .composer
@@ -5615,6 +5652,11 @@ impl App {
                 effects
             }
             Intent::BrowserPane { chat_id, input } => self.browser_pane_intent(chat_id, input),
+            Intent::AgentTabs {
+                slot,
+                owner_id,
+                input,
+            } => self.agent_tabs_intent(slot, &owner_id, input),
             Intent::Changes { input } => {
                 let effects = self.conversation_intent(conversation::Event::Changes {
                     chat_id: None,
@@ -6515,6 +6557,7 @@ impl App {
         }
         view.drawer_open = self.composer.drawer_open(self.width);
         view.browser = self.browser_pane_view(view.chat_id.as_deref());
+        view.agent_tabs = self.agent_tabs_thread_view(view.chat_id.as_deref());
         let actions = self.drawer_actions();
         if let Some(drawer) = &mut view.drawer {
             drawer.actions = actions;
@@ -7011,10 +7054,11 @@ impl App {
             }
             Route::Run { plan_id, .. } => {
                 let screen = self.run.as_ref().filter(|r| r.plan_id() == *plan_id);
-                let view = screen.map_or_else(
+                let mut view = screen.map_or_else(
                     || RunScreen::new(*plan_id, None, self.config.poll_interval).view(),
                     RunScreen::view,
                 );
+                view.agent_tabs = self.agent_tabs_run_view(view.run_id.as_deref());
                 (ScreenView::Run { view }, "Run".to_owned())
             }
             Route::Projects => {

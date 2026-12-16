@@ -91,6 +91,11 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // clearProfile) stay the user's.
     "browser.ensure",
     "browser.checkGrant",
+    // ...and report the tabs it opens under the chat or run its grant names (plan 01a27bad). Only
+    // a holder of a live grant gets past either.
+    "browser.agentTabs.attach",
+    "browser.agentTabs.detach",
+    "browser.agentTabs.report",
     // `show_visual` keeps the HTML it inlined local images into (plan 01a2344c), at any tier like
     // the tool itself: it only adds a row the chat draws from, never changes one.
     "visual.record",
@@ -200,12 +205,23 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "attachment.upload",
     // Drawing a kept visual is the apps'; an agent only records one (`visual.record`).
     "visual.get",
+    // Watching an agent's tabs is the user's (plan 01a27bad).
+    "browser.agentTabs.handBack",
+    "browser.agentTabs.input",
+    "browser.agentTabs.list",
+    "browser.agentTabs.resize",
+    "browser.agentTabs.stream",
+    "browser.agentTabs.subscribe",
+    "browser.agentTabs.takeControl",
+    "browser.agentTabs.unstream",
+    "browser.agentTabs.unsubscribe",
     "browser.clearProfile",
     "browser.open",
     "browser.status",
     // A thread's streamed tabs (plan 01a27bad) are the user's; an agent's own tabs come through
     // `browser.ensure` and its own DevTools connection.
     "browser.tabs.back",
+    "browser.tabs.capture",
     "browser.tabs.close",
     "browser.tabs.find",
     "browser.tabs.forward",
@@ -214,6 +230,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "browser.tabs.move",
     "browser.tabs.navigate",
     "browser.tabs.open",
+    "browser.tabs.pick",
+    "browser.tabs.recordStart",
+    "browser.tabs.recordStop",
     "browser.tabs.reload",
     "browser.tabs.resize",
     "browser.tabs.select",

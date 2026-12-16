@@ -153,6 +153,22 @@ pub(crate) struct ToolDef {
     run: Handler,
 }
 
+impl ToolDef {
+    /// The same tool with `after` applied to every result it gives, a success or an error.
+    pub(crate) fn map_result(self, after: fn(&Shared, ToolResult) -> ToolResult) -> Self {
+        let run = self.run;
+        Self {
+            name: self.name,
+            description: self.description,
+            schema: self.schema,
+            run: Box::new(move |shared, args| {
+                let result = run(Arc::clone(&shared), args);
+                Box::pin(async move { after(&shared, result.await) })
+            }),
+        }
+    }
+}
+
 impl fmt::Debug for ToolDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ToolDef")

@@ -50,7 +50,7 @@ async fn search(cdp: &Cdp, session: &str, query: &str, index: i64) -> Result<Fou
     for (n, frame) in frames.iter().enumerate() {
         let local = index - i64::from(found.count);
         let expression = format!("({})({query}, {local})", SCRIPT.trim_end());
-        match run_in(cdp, session, frame, &expression).await {
+        match run_in(cdp, session, frame, WORLD, &expression).await {
             Ok(reply) => {
                 let number = |key: &str| reply.get(key).and_then(Value::as_i64);
                 let count = number("count")
@@ -72,18 +72,20 @@ async fn search(cdp: &Cdp, session: &str, query: &str, index: i64) -> Result<Fou
     Ok(found)
 }
 
-/// Evaluate `expression` in a fresh isolated world of frame `frame`; its value.
-async fn run_in(
+/// Evaluate `expression` in a fresh isolated world named `world` of frame `frame`; its value, a
+/// promise's once it settles.
+pub(super) async fn run_in(
     cdp: &Cdp,
     session: &str,
     frame: &str,
+    world: &str,
     expression: &str,
 ) -> Result<Value, TabError> {
     let world = cdp
         .send(
             Some(session),
             "Page.createIsolatedWorld",
-            json!({ "frameId": frame, "worldName": WORLD }),
+            json!({ "frameId": frame, "worldName": world }),
         )
         .await?;
     let context = world
@@ -97,7 +99,12 @@ async fn run_in(
         .send(
             Some(session),
             "Runtime.evaluate",
-            json!({ "expression": expression, "contextId": context, "returnByValue": true }),
+            json!({
+                "expression": expression,
+                "contextId": context,
+                "returnByValue": true,
+                "awaitPromise": true,
+            }),
         )
         .await?;
     if let Some(thrown) = reply.get("exceptionDetails") {

@@ -23,6 +23,16 @@
 //! highlights. An answer for an older query or another tab is dropped. Switching tabs or hiding the
 //! pane closes the bar; a navigation resets its count (the daemon clears the highlights).
 //!
+//! **Element picker** ([`picker`]). The toolbar's button or ⇧⌘C picks an element of the
+//! selected page and attaches it to the composer as a page element chip
+//! ([`BrowserPaneCommand::AttachPageChip`]); Esc cancels.
+//!
+//! **Region annotations** ([`annotator`]). The toolbar's annotate button marks regions of the
+//! selected page, each with a note, and attaches each to the composer as a page region chip.
+//!
+//! **Screen recordings** ([`recorder`]). The toolbar's Record button records the selected
+//! streamed tab in otd until Stop, and attaches the saved file to the composer.
+//!
 //! **Bot checks.** A page that lands on a bot check (Cloudflare's "Just a moment...") loops forever
 //! in this browser, so the pane says so and offers **Open in sign-in window** (`browser.open`).
 //!
@@ -65,8 +75,23 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod annotator;
+mod picker;
+mod recorder;
+pub use annotator::{
+    ANNOTATE_LABEL, BrowserAnnotationNoteView, BrowserAnnotatorView, BrowserViewPoint,
+    BrowserViewRect,
+};
+pub use picker::{BrowserPickerView, PICKER_LABEL};
+pub use recorder::{BrowserRecorderView, RECORD_LABEL, RECORD_NATIVE_LABEL, elapsed_label};
+
 use ot_client::domain::{BrowserTabId, ChatId};
-use ot_client::{BrowserFound, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs};
+use ot_client::{
+    BrowserCaptured, BrowserFound, BrowserPickAction, BrowserPicked, BrowserRecording,
+    BrowserRecordingStarted, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs,
+};
+
+use crate::page_chips::PageChipInput;
 
 use crate::browser_engine::{BrowserEngine, EngineHost};
 use crate::browser_pages::{self, PageDefaults};
@@ -143,6 +168,43 @@ pub enum BrowserPaneInput {
     FindPrevious,
     /// Esc in the find bar, or its ×: close it and clear the highlights.
     CloseFind,
+    /// The toolbar's picker button, or ⇧⌘C: pick an element of the selected page, or stop.
+    TogglePicker,
+    /// A native tab's webview picked an element: `answer` is the picker script's JSON for it, or
+    /// `null` when Esc cancelled.
+    NativePicked {
+        tab_id: String,
+        answer: String,
+    },
+    /// The toolbar's annotate button: mark regions of the selected page, or end (Done, which adds
+    /// a region still waiting for its note).
+    ToggleAnnotator,
+    /// The note popover's text changed.
+    SetAnnotationNote {
+        text: String,
+    },
+    /// The note popover's Add, or ↵ in it.
+    AddAnnotation,
+    /// The note popover's Discard, or Esc in it.
+    DiscardAnnotation,
+    /// A native tab's page drew a region: `answer` is the annotate script's JSON for it, or
+    /// `null` when Esc was pressed.
+    NativeAnnotated {
+        tab_id: String,
+        answer: String,
+    },
+    /// A native tab's webview took the snapshot a [`BrowserNativeAction::Snapshot`] asked for: a
+    /// PNG, or `None` when it could not.
+    NativeSnapshot {
+        tab_id: String,
+        png: Option<Vec<u8>>,
+    },
+    /// The toolbar's Record button, or the recording row's Stop: record the selected streamed
+    /// tab, or stop and save the recording.
+    ToggleRecording,
+    /// The recording reached its length cap (the UI's count got to `max_seconds`): stop and save
+    /// it. Nothing when none is going.
+    RecordingLimitReached,
     /// The bot-check banner's **Open in sign-in window**.
     OpenSignInWindow,
     /// Close the error banner.
@@ -211,6 +273,29 @@ pub enum BrowserPaneEvent {
         tab_id: BrowserTabId,
         query: String,
         found: BrowserFound,
+    },
+    /// `browser.tabs.pick` answered, or failed with the reason.
+    PickAnswered {
+        tab_id: BrowserTabId,
+        action: BrowserPickAction,
+        answer: Result<BrowserPicked, String>,
+    },
+    /// `browser.tabs.capture` answered, or failed with the reason.
+    CaptureAnswered {
+        tab_id: BrowserTabId,
+        answer: Result<BrowserCaptured, String>,
+    },
+    /// `browser.tabs.recordStart` answered, at `at_ms` (Unix milliseconds), or failed with the
+    /// reason.
+    RecordStarted {
+        tab_id: BrowserTabId,
+        at_ms: i64,
+        answer: Result<BrowserRecordingStarted, String>,
+    },
+    /// `browser.tabs.recordStop` answered with the saved file, or failed with the reason.
+    RecordStopped {
+        tab_id: BrowserTabId,
+        answer: Result<BrowserRecording, String>,
     },
     /// An item of the stream started with `generation`.
     Stream {
@@ -303,6 +388,44 @@ pub enum BrowserPaneCommand {
         query: String,
         index: u32,
     },
+    /// `browser.tabs.pick` at (`x`, `y`) in the page's points: draw the overlay, pick the element
+    /// there or clear. The answer comes back as [`BrowserPaneEvent::PickAnswered`].
+    Pick {
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        action: BrowserPickAction,
+        x: f64,
+        y: f64,
+    },
+    /// `browser.tabs.capture`: a region at (`x`, `y`), `width` × `height` in the page's points,
+    /// for its crop. The answer comes back as [`BrowserPaneEvent::CaptureAnswered`].
+    Capture {
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    /// Attach this picked element to the composer of the pane's thread. Not a call: the app does
+    /// it.
+    AttachPageChip(PageChipInput),
+    /// `browser.tabs.recordStart`: record the tab; the answer comes back as
+    /// [`BrowserPaneEvent::RecordStarted`].
+    RecordStart {
+        tab_id: BrowserTabId,
+    },
+    /// `browser.tabs.recordStop`: stop and save the recording; the answer comes back as
+    /// [`BrowserPaneEvent::RecordStopped`].
+    RecordStop {
+        tab_id: BrowserTabId,
+    },
+    /// Attach the saved recording at `path` (on otd's machine) to thread `chat_id`'s composer, as
+    /// an `@` mention of the file. Not a call: the app does it.
+    AttachRecording {
+        chat_id: ChatId,
+        path: String,
+    },
     /// `browser.open`: the profile in a visible window, where a bot check can be passed.
     OpenSignInWindow,
     /// Open a preview tunnel to `port` on the host for native tab `tab_id`; the answer comes back
@@ -319,18 +442,41 @@ pub enum BrowserPaneCommand {
 }
 
 /// What a native tab's webview is asked to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BrowserNativeAction {
-    Load { url: String },
+    Load {
+        url: String,
+    },
     Back,
     Forward,
     Reload,
     Stop,
+    /// Run the element picker in the page (`on`), or take it out.
+    Pick {
+        on: bool,
+    },
+    /// Let the user drag regions out over the page (`on`), or take that and the regions out.
+    Annotate {
+        on: bool,
+    },
+    /// Keep the region the page drew as a numbered outline, or remove it.
+    AnnotateDraft {
+        keep: bool,
+    },
+    /// Take a PNG snapshot of the page's viewport area at (`x`, `y`), `width` × `height` CSS
+    /// pixels, and report it as [`BrowserPaneInput::NativeSnapshot`] (without one where the
+    /// platform cannot).
+    Snapshot {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
 }
 
 /// A request to one native tab's webview. The UI performs each once, in order of `seq`, and only
 /// those newer than its webview (a webview made later already opens at the tab's address).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BrowserNativeRequest {
     pub seq: u64,
     pub tab_id: String,
@@ -437,6 +583,22 @@ pub struct BrowserPaneView {
     pub page_zoom: f64,
     /// The colour scheme native pages see: dark, light, or `None` for the system's.
     pub page_dark: Option<bool>,
+    /// The picker's toolbar button: "Pick an element (⇧⌘C)".
+    pub picker_label: String,
+    /// The selected page can be picked from now.
+    pub can_pick: bool,
+    /// The element picker, while it is on.
+    pub picker: Option<BrowserPickerView>,
+    /// The annotate button: "Annotate regions of the page".
+    pub annotate_label: String,
+    /// Region annotations, while they are on.
+    pub annotator: Option<BrowserAnnotatorView>,
+    /// The Record button: "Record this tab", or why a native tab cannot be.
+    pub record_label: String,
+    /// The selected tab can be recorded now.
+    pub can_record: bool,
+    /// The recording row, from Record until the file is saved.
+    pub recorder: Option<BrowserRecorderView>,
 }
 
 /// The toolbar's viewport menu.
@@ -539,6 +701,14 @@ pub struct BrowserPaneModel {
     defaults: PageDefaults,
     /// Each tab's zoom, in percent, once ⌘+ or ⌘- changed it; others are at the default.
     zooms: HashMap<BrowserTabId, u16>,
+    /// The element picker, while it is on.
+    picking: Option<picker::Picking>,
+    /// Region annotations, while they are on.
+    annotating: Option<annotator::Annotating>,
+    /// Regions added and waiting for their crops.
+    pending_regions: annotator::PendingRegions,
+    /// A recording of a tab, from Record until it is saved.
+    recording: Option<recorder::Recording>,
 }
 
 /// A native tab's preview tunnel.
@@ -579,6 +749,8 @@ impl BrowserPaneModel {
         }
         let mut commands = self.hide();
         commands.extend(self.close_tunnels());
+        // A recording stops with the pane; its file still goes to its own thread's composer.
+        commands.extend(self.stop_recording());
         *self = Self {
             chat_id,
             generation: self.generation,
@@ -590,6 +762,7 @@ impl BrowserPaneModel {
             thread_viewports: std::mem::take(&mut self.thread_viewports),
             defaults: std::mem::take(&mut self.defaults),
             zooms: std::mem::take(&mut self.zooms),
+            recording: self.recording.take(),
             ..Self::default()
         };
         commands
@@ -687,6 +860,9 @@ impl BrowserPaneModel {
     /// Apply an input or an answer; what to call, in order.
     pub fn update(&mut self, event: BrowserPaneEvent) -> Vec<BrowserPaneCommand> {
         let mut commands = self.apply(event);
+        commands.extend(self.check_picking());
+        commands.extend(self.check_annotating());
+        commands.extend(self.check_recording());
         commands.extend(self.sync_tunnels());
         commands
     }
@@ -804,6 +980,22 @@ impl BrowserPaneModel {
                     find.found = Some(found);
                 }
                 Vec::new()
+            }
+            BrowserPaneEvent::PickAnswered {
+                tab_id,
+                action,
+                answer,
+            } => self.pick_answered(tab_id, action, answer),
+            BrowserPaneEvent::CaptureAnswered { tab_id, answer } => {
+                self.capture_answered(tab_id, answer)
+            }
+            BrowserPaneEvent::RecordStarted {
+                tab_id,
+                at_ms,
+                answer,
+            } => self.record_started(tab_id, at_ms, answer),
+            BrowserPaneEvent::RecordStopped { tab_id, answer } => {
+                self.record_stopped(tab_id, answer)
             }
             BrowserPaneEvent::Stream { generation, item } => self.stream_item(generation, item),
             BrowserPaneEvent::StreamFailed {
@@ -934,6 +1126,14 @@ impl BrowserPaneModel {
                 BrowserPaneCommand::Stop { tab_id }
             }),
             BrowserPaneInput::Page { input } => {
+                // While picking, the pointer is the picker's.
+                if let Some(commands) = self.pick_input(&input) {
+                    return commands;
+                }
+                // While annotating, a drag marks a region.
+                if let Some(commands) = self.annotate_input(&input) {
+                    return commands;
+                }
                 // Input needs the tab open in the browser: a stream that is attached. On a sized
                 // viewport it is in the page's points, from the page's corner.
                 match (self.stream, self.page_viewport()) {
@@ -983,6 +1183,24 @@ impl BrowserPaneModel {
             BrowserPaneInput::FindNext => self.step_find(true),
             BrowserPaneInput::FindPrevious => self.step_find(false),
             BrowserPaneInput::CloseFind => self.end_find(),
+            BrowserPaneInput::TogglePicker => {
+                let mut commands = self.end_annotating();
+                commands.extend(self.toggle_picker());
+                commands
+            }
+            BrowserPaneInput::ToggleAnnotator => self.toggle_annotator(),
+            BrowserPaneInput::ToggleRecording => self.toggle_recording(),
+            BrowserPaneInput::RecordingLimitReached => self.stop_recording(),
+            BrowserPaneInput::SetAnnotationNote { text } => self.set_annotation_note(text),
+            BrowserPaneInput::AddAnnotation => self.add_annotation(),
+            BrowserPaneInput::DiscardAnnotation => self.discard_annotation(),
+            BrowserPaneInput::NativeAnnotated { tab_id, answer } => {
+                self.native_annotated(&tab_id, &answer)
+            }
+            BrowserPaneInput::NativeSnapshot { tab_id, png } => self.native_snapshot(&tab_id, png),
+            BrowserPaneInput::NativePicked { tab_id, answer } => {
+                self.native_picked(&tab_id, &answer)
+            }
             BrowserPaneInput::OpenSignInWindow => vec![BrowserPaneCommand::OpenSignInWindow],
             BrowserPaneInput::DismissError => {
                 self.error = None;
@@ -1389,8 +1607,10 @@ impl BrowserPaneModel {
         if !self.visible() {
             return Vec::new();
         }
+        let mut commands = self.end_picking();
+        commands.extend(self.end_annotating());
         self.viewport = None;
-        let mut commands = self.end_find();
+        commands.extend(self.end_find());
         if self.stream.take().is_some() {
             commands.push(BrowserPaneCommand::Unstream);
         }
@@ -1702,6 +1922,19 @@ impl BrowserPaneModel {
             page_dark: self
                 .color_scheme()
                 .map(|scheme| scheme == BrowserColorScheme::Dark),
+            picker_label: PICKER_LABEL.to_owned(),
+            can_pick: self.can_pick(),
+            picker: self.picker_view(),
+            annotate_label: ANNOTATE_LABEL.to_owned(),
+            annotator: self.annotator_view(),
+            record_label: if native {
+                RECORD_NATIVE_LABEL
+            } else {
+                RECORD_LABEL
+            }
+            .to_owned(),
+            can_record: self.can_record(),
+            recorder: self.recorder_view(),
         }
     }
 }

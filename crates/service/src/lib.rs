@@ -8,9 +8,13 @@ mod action_suggestions;
 mod actions;
 mod agent;
 mod agent_clients;
+mod agent_tabs;
 mod attachments;
 mod auto_settle;
 mod browser;
+mod browser_capture;
+mod browser_pick;
+mod browser_record;
 mod browser_sites;
 mod browser_tabs;
 mod chain_runner;
@@ -483,6 +487,11 @@ pub struct Service {
     /// A thread's kept browser tabs that are open in that browser now, and who follows them
     /// (`browser.tabs.*`, plan 01a27bad).
     user_tabs: Arc<browser_tabs::UserTabs>,
+    /// The tabs agents' browser servers report, by the chat or run their grant names (plan
+    /// 01a27bad), in memory only.
+    agent_tabs: Arc<agent_tabs::AgentTabs>,
+    /// The thread tabs being recorded (`browser.tabs.recordStart`, plan 01a27bad).
+    recordings: Arc<browser_record::Recordings>,
 }
 
 impl Service {
@@ -635,6 +644,8 @@ impl Service {
             )),
             browser_tabs: Arc::default(),
             user_tabs: Arc::default(),
+            agent_tabs: Arc::default(),
+            recordings: Arc::default(),
         })
     }
 

@@ -3,6 +3,7 @@
 //! from the `ChatView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
+use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
     ActionRunNoteView, PromptSegment, TurnAttachmentView, composer_editor::mention_text,
@@ -14,6 +15,7 @@ use ot_app_core::{
     ThreadPane, Tone, TurnItemView, TurnView,
 };
 
+use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
 use crate::browser_pane::BrowserPane;
 use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
@@ -95,11 +97,19 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 ThreadStrip { view: view.clone() }
             }
             RepositoryPickerDialog { view: view.thread_repositories.clone() }
+            if let Some(chat_id) = view.chat_id.clone() {
+                AgentTabsWatch {
+                    key: "{chat_id}",
+                    slot: AgentTabsSlot::Thread,
+                    owner_id: chat_id.clone(),
+                    pane_shown: matches!(pane, ThreadPane::Browser | ThreadPane::Split { side: SidePane::Browser }),
+                }
+            }
             match pane {
                 ThreadPane::Split { side: SidePane::Changes } => rsx! {
                     div { class: "review",
                         section { class: "review-convo", aria_label: "Conversation",
-                            Thread { view: thread }
+                            ThreadArea { view: thread.clone() }
                             ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
                         }
                         ChangesScreen { view: view.changes.clone() }
@@ -113,24 +123,41 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 ThreadPane::Split { side: SidePane::Browser } => rsx! {
                     div { class: "review",
                         section { class: "review-convo", aria_label: "Conversation",
-                            Thread { view: thread }
+                            ThreadArea { view: thread.clone() }
                             ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
                         }
-                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone() }
+                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone(), agent: view.agent_tabs.docked.clone() }
                     }
                 },
                 ThreadPane::Browser => rsx! {
                     div { class: "review",
-                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone() }
+                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone(), agent: view.agent_tabs.docked.clone() }
                     }
                 },
                 ThreadPane::Chat => rsx! {
-                    Thread { view: thread }
+                    ThreadArea { view: thread }
                     ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::Thread }
                 },
             }
             if let Some(rewind) = &view.rewind {
                 RewindDialog { view: rewind.clone() }
+            }
+        }
+    }
+}
+
+/// The conversation's area above the composer, with the agent's floating browser preview over
+/// it (plan 01a27bad): placed inside this area, the preview never covers the composer and moves up
+/// as the composer grows.
+#[component]
+fn ThreadArea(view: ChatView) -> Element {
+    let floating = view.agent_tabs.floating.clone();
+    let chat_id = view.chat_id.clone();
+    rsx! {
+        div { class: "thread-area",
+            Thread { view }
+            if let (Some(preview), Some(chat_id)) = (floating, chat_id) {
+                FloatingPreview { key: "{chat_id}", view: preview, chat_id: chat_id.clone() }
             }
         }
     }

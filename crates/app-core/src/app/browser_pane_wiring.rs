@@ -16,11 +16,37 @@ use crate::chat_changes::{ChangesInput, SidePane};
 use crate::conversation;
 use crate::effect::Effect;
 
-fn effects(commands: Vec<BrowserPaneCommand>) -> Vec<Effect> {
-    commands.into_iter().map(Effect::BrowserPane).collect()
-}
-
 impl App {
+    /// The pane's commands as effects; a picked element goes to the composer instead, when it is
+    /// the pane's thread's.
+    fn effects(&mut self, commands: Vec<BrowserPaneCommand>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for command in commands {
+            match command {
+                BrowserPaneCommand::AttachPageChip(chip) => {
+                    if self.composer.chat_id().is_some()
+                        && self.composer.chat_id() == self.browser_pane.chat_id()
+                    {
+                        effects.extend(
+                            self.composer
+                                .update(crate::composer::Event::PageChipAdded(chip)),
+                        );
+                    }
+                }
+                BrowserPaneCommand::AttachRecording { chat_id, path } => {
+                    if self.composer.chat_id() == Some(chat_id) {
+                        effects.extend(
+                            self.composer
+                                .update(crate::composer::Event::PathMentioned(path)),
+                        );
+                    }
+                }
+                command => effects.push(Effect::BrowserPane(command)),
+            }
+        }
+        effects
+    }
+
     pub(super) fn browser_pane_intent(
         &mut self,
         chat_id: Option<String>,
@@ -40,7 +66,8 @@ impl App {
             input,
             BrowserPaneInput::NativeEngine { .. } | BrowserPaneInput::TunnelEngine { .. }
         ) {
-            return effects(self.browser_pane.update(BrowserPaneEvent::Input(input)));
+            let commands = self.browser_pane.update(BrowserPaneEvent::Input(input));
+            return self.effects(commands);
         }
         if let Some(text) = chat_id {
             let Ok(chat_id) = text.parse::<ChatId>() else {
@@ -57,7 +84,7 @@ impl App {
             return Vec::new();
         }
         commands.extend(self.browser_pane.update(BrowserPaneEvent::Input(input)));
-        let mut effects = effects(commands);
+        let mut effects = self.effects(commands);
         effects.extend(extra);
         effects
     }
@@ -77,6 +104,19 @@ impl App {
                 Vec::new()
             };
         };
+        let mut effects = self.show_browser_pane();
+        let mut commands = self.browser_pane.retarget(Some(chat_id));
+        commands.extend(
+            self.browser_pane
+                .update(BrowserPaneEvent::Input(BrowserPaneInput::OpenUrl { url })),
+        );
+        effects.extend(self.effects(commands));
+        effects
+    }
+
+    /// Show the Browser pane of the thread on screen, beside the chat in a wide window, unless it
+    /// already shows.
+    pub(super) fn show_browser_pane(&mut self) -> Vec<Effect> {
         let pane = self
             .conversation
             .as_ref()
@@ -95,17 +135,12 @@ impl App {
             }));
             self.remember_thread_pane();
         }
-        let mut commands = self.browser_pane.retarget(Some(chat_id));
-        commands.extend(
-            self.browser_pane
-                .update(BrowserPaneEvent::Input(BrowserPaneInput::OpenUrl { url })),
-        );
-        effects.extend(self::effects(commands));
         effects
     }
 
     pub(super) fn browser_pane_event(&mut self, event: BrowserPaneEvent) -> Vec<Effect> {
-        effects(self.browser_pane.update(event))
+        let commands = self.browser_pane.update(event);
+        self.effects(commands)
     }
 
     /// The pane of thread `chat_id`: the model's when it follows that thread, else an empty one

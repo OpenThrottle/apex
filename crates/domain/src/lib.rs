@@ -30,6 +30,9 @@ mod mcp_import;
 mod message;
 mod note;
 mod output;
+mod page_annotate;
+mod page_content;
+mod page_pick;
 mod patch;
 mod plan;
 mod pr_url;
@@ -75,9 +78,10 @@ pub use attachment::{
     MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
 };
 pub use browser_pages::{
-    DEFAULT_PAGE_ZOOM, NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS,
-    SearchEngine, SearchPreset, check_search_template, new_window_target, page_color_scheme,
-    page_zoom, search_engine,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, PAGE_ZOOM_LEVELS,
+    PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS, SearchEngine, SearchPreset,
+    check_search_template, new_window_target, page_color_scheme, page_zoom, recording_frame_rate,
+    search_engine,
 };
 pub use browser_sites::{BROWSER_SITES_APPROVAL_KIND, BrowserSiteList, BrowserSites};
 pub use chain::{
@@ -157,6 +161,12 @@ pub use mcp_import::{
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
+pub use page_annotate::{ANNOTATE_SCRIPT, AnnotatedRegion, annotate_expression};
+pub use page_content::{UNTRUSTED_NOTE, untrusted, untrusted_from};
+pub use page_pick::{
+    MAX_SELECTOR_STEPS, PICK_SCRIPT, PickHover, PickRect, PickStep, PickedElement, css_selector,
+    pick_expression,
+};
 pub use patch::Patch;
 pub use plan::{
     NEEDS_REVIEW_TAG, NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch,

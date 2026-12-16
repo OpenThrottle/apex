@@ -1055,6 +1055,21 @@ fn BrowserPages(view: BrowserPagesView) -> Element {
                     div { class: "composer-error", role: "alert", "{problem}" }
                 }
             }
+            BrowserChoiceSegments {
+                id: "browser-agent-tabs".to_owned(),
+                view: view.agent_tabs.clone(),
+                enabled,
+            }
+            BrowserChoiceSegments {
+                id: "browser-recording-fps".to_owned(),
+                view: view.recording_frame_rate.clone(),
+                enabled,
+            }
+            BrowserChoiceSegments {
+                id: "browser-recording-input".to_owned(),
+                view: view.recording_input.clone(),
+                enabled,
+            }
         }
     }
 }

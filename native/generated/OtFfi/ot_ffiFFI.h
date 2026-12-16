@@ -778,6 +778,11 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_with_terminal_theme(RustBuffer prefs
 RustBuffer uniffi_ot_ffi_fn_func_appearance_with_ui_font(RustBuffer prefs, RustBuffer font, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_BROWSER_RECORDING_ELAPSED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_BROWSER_RECORDING_ELAPSED_LABEL
+RustBuffer uniffi_ot_ffi_fn_func_browser_recording_elapsed_label(int64_t elapsed_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CHAT_TAB_AT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CHAT_TAB_AT
 RustBuffer uniffi_ot_ffi_fn_func_chat_tab_at(uint32_t index, RustCallStatus *_Nonnull out_status
@@ -1338,6 +1343,12 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_with_terminal_theme(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
 uint16_t uniffi_ot_ffi_checksum_func_appearance_with_ui_font(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_BROWSER_RECORDING_ELAPSED_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_BROWSER_RECORDING_ELAPSED_LABEL
+uint16_t uniffi_ot_ffi_checksum_func_browser_recording_elapsed_label(void
     
 );
 #endif

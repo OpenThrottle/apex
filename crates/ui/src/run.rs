@@ -3,11 +3,13 @@
 //! `AppView::toolbar`, so this screen draws only its body.
 
 use dioxus::prelude::*;
+use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::{
     BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RacesView, RecoverView,
     RunView, Tone,
 };
 
+use crate::agent_preview::{AgentTabsWatch, DockedPreview};
 use crate::common::{Dot, Modal, Pill, Wide, send};
 use crate::open_in_tab::tab_attr;
 use crate::shell::ScreenBanner;
@@ -36,6 +38,20 @@ pub fn RunScreen(view: RunView) -> Element {
             }
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
             Facts { facts: view.facts.clone() }
+            // A running run's agent tabs (plan 01a27bad), docked here: never floating.
+            if let Some(run_id) = view.run_id.clone().filter(|_| view.is_running) {
+                AgentTabsWatch {
+                    key: "{run_id}",
+                    slot: AgentTabsSlot::Run,
+                    owner_id: run_id.clone(),
+                    pane_shown: true,
+                }
+                if let Some(agent) = view.agent_tabs.docked.clone() {
+                    div { class: "run-agent-tabs",
+                        DockedPreview { view: agent, slot: AgentTabsSlot::Run, owner_id: run_id.clone() }
+                    }
+                }
+            }
             div { class: "run-body",
                 TaskRail {
                     inline: None,

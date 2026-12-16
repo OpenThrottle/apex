@@ -33,7 +33,12 @@ rfd.workspace = true
 # Registering `otd` as a login item in the packaged macOS app (`src/daemon_agent.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation.workspace = true
+objc2-foundation = { workspace = true, features = ["NSData", "NSDictionary", "NSError"] }
+# A native Browser tab's region snapshot for region annotations (`src/native_browser/snapshot.rs`).
+block2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep"] }
+objc2-core-foundation.workspace = true
+objc2-web-kit = { workspace = true, features = ["WKSnapshotConfiguration", "WKWebView"] }
 objc2-service-management.workspace = true
 libc.workspace = true
 # The agent's state, published to the status item from its thread.
