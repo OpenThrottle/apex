@@ -32,6 +32,7 @@ pub use cli::CliGenerator;
 pub use http::{HttpGenerator, Provider, key_ref};
 pub use kind::{
     MAX_BRANCH, MAX_HEADER, MAX_TITLE, Prompt, PullRequestText, TextContext, TextKind, clean,
+    clean_styled,
 };
 
 /// How long one generation may take before it is given up on.
@@ -215,7 +216,7 @@ impl TextGen {
         let prompt = Prompt::new(kind, context);
         let started = Instant::now();
         let result = match tokio::time::timeout(limit, generator.complete(&prompt)).await {
-            Ok(Ok(raw)) => clean(kind, &raw).ok_or(GenError::Unusable),
+            Ok(Ok(raw)) => clean_styled(kind, &raw, context.free_form).ok_or(GenError::Unusable),
             Ok(Err(error)) => Err(error),
             Err(_) => Err(GenError::TimedOut(limit)),
         };

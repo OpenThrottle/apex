@@ -13,7 +13,6 @@ mod browser_sites;
 mod caveat_report;
 mod caveats;
 mod commands;
-mod commit_conventions;
 mod config;
 mod context;
 mod context_file;

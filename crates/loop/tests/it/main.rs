@@ -1,5 +1,6 @@
 //! The crate's integration tests, one module per area, linked as a single `it` binary.
 
+mod commit_styles;
 mod drivers;
 mod harvest;
 mod lease;
