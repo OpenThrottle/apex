@@ -33,7 +33,8 @@ const SHAPES: &str = "`workspace` is {\"kind\":\"checkout\",\"repositoryId\":...
     day-of-month month day-of-week; never every minute), read in `timezone` \
     (an IANA name such as Europe/London). `allowedCommands` lists shell commands the run may use \
     without asking, each a pattern such as \"pnpm run social:x-post *\" (`*` matches any arguments; at \
-    most 20, one line each, no commas, a literal command name first, never a shell); the user \
+    most 20, one line each, no commas, no `;` `&` `|` backticks or `$(`, no curly quotes, a literal \
+    command name first, never a shell); the user \
     reviews them when approving, and only drivers that support it (claude) accept them.";
 
 pub(crate) fn tools() -> Vec<ToolDef> {

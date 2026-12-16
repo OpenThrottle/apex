@@ -82,6 +82,11 @@ pub const MAX_ALLOWED_COMMANDS: usize = 20;
 /// The longest one allowed command, in characters.
 pub const MAX_ALLOWED_COMMAND_CHARS: usize = 200;
 
+/// Typographic quotes an editor or autocorrect substitutes for `'` and `"`.
+const CURLY_QUOTES: [char; 6] = [
+    '\u{2018}', '\u{2019}', '\u{201A}', '\u{201C}', '\u{201D}', '\u{201E}',
+];
+
 /// Programs that run whatever they are handed next, so allowing one with any arguments allows every
 /// command and defeats the access cap (D4). Refused as the first word of a pattern.
 const LAUNCHERS: &[&str] = &[
@@ -186,8 +191,9 @@ fn program_name(first: &str) -> &str {
 /// [`MAX_ALLOWED_COMMANDS`], each non-empty, trimmed, one line of at most
 /// [`MAX_ALLOWED_COMMAND_CHARS`] characters, with no control characters or commas (a CLI may split
 /// a list at them), balanced parentheses (one that closes early would end the `Bash(...)` rule),
-/// and a literal first word that is not a shell or launcher: `*` or `bash *` would allow
-/// everything, which is what full access is for.
+/// no shell operators (`;`, `&`, `|`, backticks, `$(`) or curly quotes, which no command the agent
+/// runs can match, and a literal first word that is not a shell or launcher: `*` or `bash *` would
+/// allow everything, which is what full access is for.
 pub fn check_allowed_commands(commands: &[String]) -> Result<(), ScheduleError> {
     if commands.len() > MAX_ALLOWED_COMMANDS {
         return Err(ScheduleError::TooManyAllowedCommands {
@@ -219,6 +225,17 @@ fn check_allowed_command(command: &str) -> Result<(), &'static str> {
     }
     if command.contains(',') {
         return Err("it has a comma");
+    }
+    // A driver splits a compound command and matches each part on its own, so a pattern holding
+    // an operator never matches anything: allow each command on its own line instead.
+    if command.contains([';', '&', '|', '`']) || command.contains("$(") {
+        return Err(
+            "it has a shell operator (`;`, `&&`, `||`, `|`, a backtick or `$(`); put each command on its own line",
+        );
+    }
+    // A pasted or autocorrected quote never matches the straight quote the agent types.
+    if command.contains(CURLY_QUOTES) {
+        return Err("it has a curly quote; type straight quotes (' or \")");
     }
     let mut depth = 0usize;
     for ch in command.chars() {
@@ -620,6 +637,27 @@ mod tests {
                 "{bad:?}"
             );
         }
+        // The two reasons a pattern can never match name themselves, so the editor can say why.
+        let reason = |command: &str| match ok(&[command]) {
+            Err(ScheduleError::BadAllowedCommand { reason, .. }) => reason,
+            other => panic!("{command:?}: {other:?}"),
+        };
+        for operator in [
+            "pnpm run social:x-post;",
+            "pnpm run a && pnpm run b",
+            "pnpm run a || true",
+            "git log | head",
+            "git log `whoami`",
+            "git log $(whoami)",
+        ] {
+            assert!(reason(operator).contains("shell operator"), "{operator:?}");
+        }
+        for quote in [
+            "pnpm run social:x-post \u{201C}x\u{201D}",
+            "pnpm run social:x-post \u{2018}x\u{2019}",
+        ] {
+            assert!(reason(quote).contains("curly quote"), "{quote:?}");
+        }
         assert_eq!(program_name("/opt/homebrew/bin/python3.12"), "python");
         assert_eq!(program_name("7z"), "7z");
         for bad in [
@@ -638,6 +676,18 @@ mod tests {
             "bash -c *",
             "sudo rm *",
             "env FOO=1 pnpm",
+            "pnpm run social:x-post;",
+            "pnpm run social:x-post; echo \"EXIT_CODE=$?\"",
+            "pnpm run social:x-post; echo \"EXIT_CODE=$?\u{201D}",
+            "pnpm run social:x-metrics; rc=$?; echo \"EXIT_CODE=$rc\"; exit $rc",
+            "pnpm run build && pnpm run test",
+            "pnpm run build || true",
+            "pnpm run build &",
+            "git log | head",
+            "git log `whoami`",
+            "git log $(whoami)",
+            "git commit -m \u{201C}x\u{201D}",
+            "git commit -m \u{2018}x\u{2019}",
         ] {
             assert!(
                 matches!(ok(&[bad]), Err(ScheduleError::BadAllowedCommand { .. })),
