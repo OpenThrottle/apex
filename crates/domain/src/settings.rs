@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::browser_pages::{
-    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, PAGE_ZOOM_LEVELS,
-    PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS, check_search_template,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
+    PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
+    check_search_template,
 };
 use crate::{
     DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
@@ -62,6 +63,8 @@ pub enum SettingType {
     PageColorScheme,
     /// One of [`NewWindowTarget`]'s string forms.
     NewWindowTarget,
+    /// One of [`OpenedLinkTarget`]'s string forms.
+    OpenedLinkTarget,
     /// A [`SEARCH_PRESETS`] id, or an http or https address with `%s`.
     SearchEngine,
     /// Frames a second, one of [`RECORDING_FRAME_RATES`].
@@ -95,6 +98,9 @@ pub enum SettingKey {
     BrowserNewWindowTarget,
     /// The search engine for address-bar text that is not an address (global only).
     BrowserSearchEngine,
+    /// Where a page opened from outside the app lands: a Browser page or the focused thread's
+    /// Browser pane (global only, plan 01a27bad).
+    BrowserOpenedLinkTarget,
     /// Whether a thread agent's new browser tab floats over the chat as a live preview (`true`)
     /// or opens in the thread's Browser pane (global only, plan 01a27bad).
     BrowserAgentTabsFloat,
@@ -141,7 +147,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -159,6 +165,7 @@ impl SettingKey {
         Self::BrowserPageColorScheme,
         Self::BrowserNewWindowTarget,
         Self::BrowserSearchEngine,
+        Self::BrowserOpenedLinkTarget,
         Self::BrowserAgentTabsFloat,
         Self::BrowserRecordingFrameRate,
         Self::BrowserRecordingShowInput,
@@ -193,6 +200,7 @@ impl SettingKey {
             Self::BrowserPageColorScheme => "browser.pageColorScheme",
             Self::BrowserNewWindowTarget => "browser.newWindowTarget",
             Self::BrowserSearchEngine => "browser.searchEngine",
+            Self::BrowserOpenedLinkTarget => "browser.openedLinkTarget",
             Self::BrowserAgentTabsFloat => "browser.agentTabsFloat",
             Self::BrowserRecordingFrameRate => "browser.recordingFrameRate",
             Self::BrowserRecordingShowInput => "browser.recordingShowInput",
@@ -242,6 +250,7 @@ impl SettingKey {
             Self::BrowserPageColorScheme => SettingType::PageColorScheme,
             Self::BrowserNewWindowTarget => SettingType::NewWindowTarget,
             Self::BrowserSearchEngine => SettingType::SearchEngine,
+            Self::BrowserOpenedLinkTarget => SettingType::OpenedLinkTarget,
             Self::BrowserRecordingFrameRate => SettingType::RecordingFrameRate,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
@@ -268,6 +277,7 @@ impl SettingKey {
                 | Self::BrowserPageColorScheme
                 | Self::BrowserNewWindowTarget
                 | Self::BrowserSearchEngine
+                | Self::BrowserOpenedLinkTarget
                 | Self::BrowserAgentTabsFloat
                 | Self::BrowserRecordingFrameRate
                 | Self::BrowserRecordingShowInput
@@ -306,6 +316,9 @@ impl SettingKey {
             }
             SettingType::NewWindowTarget => {
                 Value::String(NewWindowTarget::default().as_str().to_owned())
+            }
+            SettingType::OpenedLinkTarget => {
+                Value::String(OpenedLinkTarget::default().as_str().to_owned())
             }
             SettingType::SearchEngine => Value::String(SEARCH_PRESETS[0].id.to_owned()),
             SettingType::RecordingFrameRate => Value::from(DEFAULT_RECORDING_FRAME_RATE),
@@ -442,6 +455,12 @@ impl SettingKey {
                 NewWindowTarget::parse(&text)
                     .map(|target| Value::String(target.as_str().to_owned()))
                     .ok_or_else(|| bad("must be one of newTab, sameTab"))
+            }
+            SettingType::OpenedLinkTarget => {
+                let text = text(value)?;
+                OpenedLinkTarget::parse(&text)
+                    .map(|target| Value::String(target.as_str().to_owned()))
+                    .ok_or_else(|| bad("must be one of browserPage, threadPane"))
             }
             SettingType::SearchEngine => {
                 let text = text(value)?;
@@ -840,6 +859,11 @@ mod tests {
         assert_eq!(target.default_value(), json!("newTab"));
         assert_eq!(target.validate(&json!("sameTab"))?, json!("sameTab"));
         assert!(target.validate(&json!("window")).is_err());
+        let opened = SettingKey::BrowserOpenedLinkTarget;
+        assert_eq!(opened.as_str(), "browser.openedLinkTarget");
+        assert_eq!(opened.default_value(), json!("browserPage"));
+        assert_eq!(opened.validate(&json!("threadPane"))?, json!("threadPane"));
+        assert!(opened.validate(&json!("newThread")).is_err());
         let search = SettingKey::BrowserSearchEngine;
         assert_eq!(search.default_value(), json!("google"));
         assert_eq!(search.validate(&json!("kagi"))?, json!("kagi"));
@@ -857,7 +881,7 @@ mod tests {
         let show_input = SettingKey::BrowserRecordingShowInput;
         assert_eq!(show_input.default_value(), json!(true));
         assert!(show_input.validate(&json!("yes")).is_err());
-        for key in [zoom, scheme, target, search, rate, show_input] {
+        for key in [zoom, scheme, target, opened, search, rate, show_input] {
             assert!(key.global_only(), "{}", key.as_str());
             assert!(
                 key.validate_for(&key.default_value(), false).is_err(),

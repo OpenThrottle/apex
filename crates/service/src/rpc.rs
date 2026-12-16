@@ -1247,6 +1247,14 @@ impl OtApiServer for Service {
         Ok(self.browser_grants().lookup(&grant).is_some())
     }
 
+    async fn browser_pages_create(&self) -> RpcResult<ChatId> {
+        self.browser_pages_create_now().await
+    }
+
+    async fn browser_pages_remove(&self, page_id: ChatId) -> RpcResult<bool> {
+        self.browser_pages_remove_now(page_id).await
+    }
+
     async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs> {
         self.browser_tabs_list_now(chat_id).await
     }

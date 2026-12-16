@@ -3035,6 +3035,19 @@ impl AppClient for MemoryDaemon {
         Ok(ot_client::BrowserImported { copied, skipped: 0 })
     }
 
+    async fn create_browser_page(&self) -> Fallible<ChatId> {
+        self.reach()?;
+        Ok(ChatId::new_v7())
+    }
+
+    async fn remove_browser_page(&self, page_id: ChatId) -> Fallible<bool> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.browser_tabs.len();
+        state.browser_tabs.retain(|tab| tab.chat_id != page_id);
+        Ok(state.browser_tabs.len() != before)
+    }
+
     async fn subscribe_browser_tabs(
         &self,
         chat_id: ChatId,

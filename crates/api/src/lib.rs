@@ -433,6 +433,19 @@ pub trait OtApi {
     // archived or deleted, and opens in the browser lazily, when it is streamed. Any http or https
     // address opens: `browser.allowedSites` limits agents, not the user.
 
+    // A standalone Browser page (plan 01a27bad): a window tab's page outside any thread, with
+    // browser tabs of its own. Its id is minted as a thread's is, so every `browser.tabs.*` method
+    // that takes a `chatId` takes a page's id too; its tabs use the default browser profile.
+
+    /// A new Browser page, with no tabs: its id, for `browser.tabs.*`.
+    #[method(name = "browser.pages.create")]
+    async fn browser_pages_create(&self) -> RpcResult<ChatId>;
+
+    /// Remove a Browser page and its tabs, closing them in the browser too. Returns whether it was
+    /// kept; removing one that is gone is not an error.
+    #[method(name = "browser.pages.remove", param_kind = map)]
+    async fn browser_pages_remove(&self, page_id: ChatId) -> RpcResult<bool>;
+
     /// A thread's tabs, in order. `NOT_FOUND` for an unknown chat.
     #[method(name = "browser.tabs.list", param_kind = map)]
     async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs>;

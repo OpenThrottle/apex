@@ -218,8 +218,10 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "browser.clearProfile",
     "browser.open",
     "browser.status",
-    // A thread's streamed tabs (plan 01a27bad) are the user's; an agent's own tabs come through
-    // `browser.ensure` and its own DevTools connection.
+    // A thread's streamed tabs and the standalone Browser pages (plan 01a27bad) are the user's;
+    // an agent's own tabs come through `browser.ensure` and its own DevTools connection.
+    "browser.pages.create",
+    "browser.pages.remove",
     "browser.tabs.back",
     "browser.tabs.capture",
     "browser.tabs.close",

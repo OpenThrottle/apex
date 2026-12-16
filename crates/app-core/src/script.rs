@@ -29,7 +29,10 @@
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
 //! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
-//! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma).
+//! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma), or
+//! of the Browser page on screen. `browserpage` opens a new standalone Browser page in a window
+//! tab of its own (as ⌘K's New browser tab), and `browserpage:<url>` one with that address in it.
+//! `openedlink:<url>` hands the app a link as macOS does once it is the default browser.
 //! Once the pane shows a page, `browserfind` opens its find bar (as ⌘F does), `findtype:<text>`
 //! types in it, and `findnext` and `findprev` step through the matches (↵ and ⇧↵).
 //! `browserstreamed` sends the selected tab, once the app's own webview draws it (a local page on
@@ -69,7 +72,9 @@
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
 //! Tab, Show Beside Current Tab), whose items `menuitem:<n>` clicks, and `focuspane` clicks the
-//! split view's other pane to focus it. `settingspage:<n>` opens the nth page of Settings
+//! split view's other pane to focus it. `browsertabmenu:<n>` right-clicks the nth tab of the
+//! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
+//! Tab). `settingspage:<n>` opens the nth page of Settings
 //! (7 is MCP & Skills).
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
@@ -277,8 +282,15 @@ enum Step {
     ModelPicker,
     /// Show this under the open thread's header, as its switch and split button do.
     Pane(crate::chat_changes::ThreadPane),
-    /// Open this address in a new tab of the thread's Browser pane, once the pane shows.
+    /// Open this address in a new tab of the thread's Browser pane, once the pane shows, or of
+    /// the Browser page on screen.
     BrowserOpen(String),
+    /// A new standalone Browser page (`browserpage`, as ⌘K's New browser tab), with this address
+    /// in its first tab when one is given (`browserpage:<url>`).
+    BrowserPage(Option<String>),
+    /// A link macOS opened with the app (`openedlink:<url>`, plan 01a27bad), as the default
+    /// browser hands one over.
+    OpenedLink(String),
     /// Click Open on the `n`th (1-based) row of the thread's Running dev servers (plan 01a27bad),
     /// once the properties column lists that many.
     DevServer(usize),
@@ -768,6 +780,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             one(Step::Pane(pane))
         }
         "browseropen" if !arg.is_empty() => one(Step::BrowserOpen(arg.to_owned())),
+        "browserpage" => one(Step::BrowserPage((!arg.is_empty()).then(|| arg.to_owned()))),
+        "openedlink" if !arg.is_empty() => one(Step::OpenedLink(arg.to_owned())),
         "devserver" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::DevServer(n)),
             _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
@@ -911,11 +925,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "scheme" => Row::ColorScheme,
                 "newwindow" => Row::NewWindow,
                 "search" => Row::Search,
+                "openedlinks" => Row::OpenedLinks,
                 "agenttabs" => Row::AgentTabs,
                 _ => {
                     return Err(format!(
-                        "`{raw}`: pick a row (zoom, scheme, newwindow, search or agenttabs) and \
-                         an option"
+                        "`{raw}`: pick a row (zoom, scheme, newwindow, search, openedlinks or \
+                         agenttabs) and an option"
                     ));
                 }
             };
@@ -984,6 +999,16 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
             _ => Err(format!(
                 "`{raw}`: pick a settings page by its position, from 1"
+            )),
+        },
+        "browsertabmenu" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".bp-tabs .bp-tab".to_owned(),
+                n,
+                Gesture::RightClick,
+            )),
+            _ => Err(format!(
+                "`{raw}`: pick a browser tab by its position, from 1"
             )),
         },
         "tabmenu" => match arg.parse::<usize>() {
@@ -1588,6 +1613,23 @@ impl Step {
                 ),
                 _ => Act::NotYet("a started thread on screen".to_owned()),
             },
+            Self::BrowserPage(url) => Act::Send(
+                vec![Intent::NewBrowserPage { url: url.clone() }],
+                Some(Check::MoreTabs(view.open_tabs.tabs.len())),
+            ),
+            // No check: where the page lands (a new window tab, or the thread's pane) is a setting.
+            Self::OpenedLink(url) => {
+                Act::Send(vec![Intent::OpenOpenedLink { url: url.clone() }], None)
+            }
+            Self::BrowserOpen(url) if matches!(view.screen, ScreenView::Browser { .. }) => {
+                Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: crate::browser_pane::BrowserPaneInput::OpenUrl { url: url.clone() },
+                    }],
+                    None,
+                )
+            }
             Self::BrowserOpen(url) => match open_thread(view) {
                 Some(chat) if chat.changes.pane.shows_browser() => Act::Send(
                     vec![Intent::BrowserPane {
@@ -2582,6 +2624,20 @@ mod tests {
     }
 
     #[test]
+    fn browserpage_opens_a_browser_page_with_or_without_an_address() {
+        let script = Script::parse("browserpage,browserpage:http://127.0.0.1:8000/")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserPage(None),
+                &Step::BrowserPage(Some("http://127.0.0.1:8000/".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
     fn pane_and_browseropen_name_a_thread_pane_and_an_address() {
         use crate::chat_changes::{SidePane, ThreadPane};
         let script =
@@ -2598,6 +2654,13 @@ mod tests {
         );
         assert!(Script::parse("pane:sideways").is_err());
         assert!(Script::parse("browseropen").is_err());
+        let opened =
+            Script::parse("openedlink:https://example.com/").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            opened.steps.front().map(|(_, step)| step),
+            Some(&Step::OpenedLink("https://example.com/".to_owned()))
+        );
+        assert!(Script::parse("openedlink").is_err());
         assert_eq!(
             Script::parse("devserver:2")
                 .unwrap_or_else(|err| panic!("{err}"))
@@ -2899,8 +2962,9 @@ mod tests {
 
     #[test]
     fn the_tab_steps_take_a_position_from_one() {
-        let script = Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2")
-            .unwrap_or_else(|err| panic!("{err}"));
+        let script =
+            Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2,browsertabmenu:1")
+                .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             steps_of(&script),
             [
@@ -2909,6 +2973,7 @@ mod tests {
                 &Step::CloseTab(1),
                 &Step::OpenRowInTab(3),
                 &Step::Gesture(STRIP_TAB.to_owned(), 2, Gesture::RightClick),
+                &Step::Gesture(".bp-tabs .bp-tab".to_owned(), 1, Gesture::RightClick),
             ]
         );
         for bad in [
@@ -2917,6 +2982,7 @@ mod tests {
             "opentab:x",
             "tabmenu:0",
             "tabmenu",
+            "browsertabmenu:0",
         ] {
             assert!(Script::parse(bad).is_err(), "{bad}");
         }

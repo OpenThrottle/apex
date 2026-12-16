@@ -281,6 +281,55 @@ async fn archiving_or_deleting_a_thread_closes_its_tabs() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
+async fn a_browser_page_keeps_tabs_of_its_own_until_it_is_removed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = open(dir.path()).await?;
+    let chat = chat(&service).await?;
+    let module = service.clone().into_rpc();
+    let unknown = ChatId::new_v7();
+    let refused = call(&module, "browser.tabs.list", json!({ "chatId": unknown })).await;
+    assert!(refused.is_err(), "an id that names nothing has no tabs");
+
+    let page: ChatId =
+        serde_json::from_value(call(&module, "browser.pages.create", json!({})).await?)?;
+    for url in ["https://a.example/", "https://b.example/"] {
+        call(
+            &module,
+            "browser.tabs.open",
+            json!({ "chatId": page, "url": url }),
+        )
+        .await?;
+    }
+    call(
+        &module,
+        "browser.tabs.open",
+        json!({ "chatId": chat, "url": "https://c.example/" }),
+    )
+    .await?;
+    let tabs = call(&module, "browser.tabs.list", json!({ "chatId": page })).await?;
+    assert_eq!(urls(&tabs), ["https://a.example/", "https://b.example/"]);
+    assert_eq!(selected(&tabs).as_deref(), Some("https://b.example/"));
+
+    // Kept across a restart, as a thread's are.
+    drop(module);
+    drop(service);
+    let service = open(dir.path()).await?;
+    let module = service.into_rpc();
+    let tabs = call(&module, "browser.tabs.list", json!({ "chatId": page })).await?;
+    assert_eq!(urls(&tabs), ["https://a.example/", "https://b.example/"]);
+
+    let removed = call(&module, "browser.pages.remove", json!({ "pageId": page })).await?;
+    assert_eq!(removed, json!(true));
+    let refused = call(&module, "browser.tabs.list", json!({ "chatId": page })).await;
+    assert!(refused.is_err(), "a removed page is gone with its tabs");
+    let again = call(&module, "browser.pages.remove", json!({ "pageId": page })).await?;
+    assert_eq!(again, json!(false), "removing it again is not an error");
+    let tabs = call(&module, "browser.tabs.list", json!({ "chatId": chat })).await?;
+    assert_eq!(urls(&tabs), ["https://c.example/"], "a thread's tabs stay");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_paired_phone_may_use_the_tabs_but_not_open_the_sign_in_window() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let service = open(dir.path()).await?;

@@ -367,4 +367,9 @@ pub trait Platform: Send + Sync + 'static {
     fn copy_text(&self, text: &str);
     /// Open `url` in the default browser. app-core only asks for a safe link.
     fn open_url(&self, url: &str);
+    /// Open `url` in the browser that was the default before OpenThrottle (plan 01a27bad): a
+    /// link in a scheme the app does not handle. Without one, the default browser opens it.
+    fn open_in_previous_browser(&self, url: &str) {
+        self.open_url(url);
+    }
 }

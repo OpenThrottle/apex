@@ -1,8 +1,9 @@
 //! Markdown, drawn from the `ot-markdown` tree the views carry (ADR-23): native elements, never
 //! `dangerous_inner_html`. Styles are the `.md` rules in `assets/app.css`.
 //!
-//! A link is an `<a target="_blank">` only when `is_safe_link` says so. The desktop webview opens
-//! those in the system browser; any other link is drawn as its text.
+//! A link is an `<a target="_blank">` only when `is_safe_link` says so; a click sends
+//! `Intent::OpenLink`, whose link router picks where it opens (a thread, a Browser pane tab, the
+//! system browser). Any other link is drawn as its text.
 
 use std::collections::HashMap;
 
@@ -176,12 +177,17 @@ fn inline(inline: &Inline, refs: &Refs) -> Element {
                     }
                 }
             } else if is_safe_link(url) {
+                let open = Intent::OpenLink { url: url.clone() };
                 rsx! {
                     a {
                         href: url.clone(),
                         "data-tip": title.clone().unwrap_or_else(|| url.clone()),
                         target: "_blank",
                         rel: "noopener noreferrer",
+                        onclick: move |event| {
+                            event.prevent_default();
+                            send(open.clone());
+                        },
                         {inlines(content, refs)}
                     }
                 }

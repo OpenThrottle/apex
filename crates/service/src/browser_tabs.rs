@@ -332,6 +332,24 @@ impl Service {
         self.browser_tabs_of(chat_id).await
     }
 
+    pub(crate) async fn browser_pages_create_now(&self) -> RpcResult<ChatId> {
+        self.store.add_browser_page().await.map_err(store_error)
+    }
+
+    /// Remove a Browser page: its kept tabs go with it (a trigger), its open ones close in the
+    /// browser.
+    pub(crate) async fn browser_pages_remove_now(&self, page_id: ChatId) -> RpcResult<bool> {
+        let removed = self
+            .store
+            .remove_browser_page(page_id)
+            .await
+            .map_err(store_error)?;
+        self.close_live_tabs(|_, open| open.chat_id == page_id)
+            .await;
+        self.tabs_changed(page_id);
+        Ok(removed)
+    }
+
     pub(crate) async fn browser_tabs_open_now(
         &self,
         chat_id: ChatId,

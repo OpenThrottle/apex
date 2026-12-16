@@ -1406,6 +1406,23 @@ pub enum Intent {
     OpenInBrowserPane {
         url: String,
     },
+    /// A new standalone Browser page in a window tab of its own, selected (⌘K's New browser tab,
+    /// plan 01a27bad): otd makes the page, then its address bar takes the keyboard, or `url`
+    /// opens in its first tab.
+    NewBrowserPage {
+        url: Option<String>,
+    },
+    /// A link clicked in a reply or a sent prompt: [`crate::link_router::route`] says where it
+    /// goes (a thread, a Browser pane tab, the system browser).
+    OpenLink {
+        url: String,
+    },
+    /// A link macOS handed the app as the default browser (plan 01a27bad), at launch or while it
+    /// runs: routed as [`Intent::OpenLink`] is, but a page opens in a Browser page (never the
+    /// system browser, which is this app). One that comes before otd answers waits until it does.
+    OpenOpenedLink {
+        url: String,
+    },
     /// Raise a fixed set of sample toasts, one of each kind plus one waiting behind them
     /// (`OT_APP_TOASTS=sample`, for screenshots of both apps).
     ShowSampleToasts,
@@ -1659,6 +1676,11 @@ pub enum Event {
     RepositoryBrowser(repository_browser::Event),
     /// A thread's browser tabs, a tab's stream, or a change's answer (plan 01a27bad).
     BrowserPane(crate::browser_pane::BrowserPaneEvent),
+    /// `Effect::CreateBrowserPage` answered: the new page's id, with the address to open in it.
+    BrowserPageCreated {
+        url: Option<String>,
+        outcome: Result<ChatId, ClientFailure>,
+    },
     /// An agent's browser tabs or the watched one's stream, for one slot (plan 01a27bad).
     AgentTabs {
         slot: crate::agent_preview::AgentTabsSlot,
@@ -1900,6 +1922,9 @@ enum Route {
     Scheduled,
     Schedule(ScheduleId),
     ScheduleEditor,
+    /// A standalone Browser page (plan 01a27bad): a window tab's browser outside any thread, by
+    /// its page id (minted by otd as a thread's is, see `browser.pages.create`).
+    Browser(ChatId),
 }
 
 impl Route {
@@ -1924,6 +1949,8 @@ impl Route {
             Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
+            // The in-app browser sits with the threads: a page gone falls back to their list.
+            Self::Browser(_) => Tab::Chats,
         }
     }
 }
@@ -2011,6 +2038,13 @@ pub enum ScreenView {
         view: ScheduleEditorView,
         list: ScheduledView,
         detail: Option<ScheduleDetailView>,
+    },
+    /// A standalone Browser page (plan 01a27bad): the Browser pane outside any thread. Draw it
+    /// as a thread's pane, with `page_id` where a thread's id goes (`Intent::BrowserPane`'s
+    /// `chat_id`); it has no composer, so nothing is attached to one.
+    Browser {
+        page_id: String,
+        view: crate::browser_pane::BrowserPaneView,
     },
 }
 
@@ -2275,6 +2309,12 @@ pub struct App {
     thread_panes: std::collections::HashMap<ChatId, crate::chat_changes::ThreadPane>,
     /// The Browser pane of the thread it was last shown for (plan 01a27bad).
     browser_pane: crate::browser_pane::BrowserPaneModel,
+    /// Links macOS handed the app before otd answered (`Intent::OpenOpenedLink`), opened in order
+    /// once it does.
+    opened_links: Vec<String>,
+    /// The page defaults were asked for so a waiting opened link knows where it lands
+    /// (`browser.openedLinkTarget`); the links wait until they answer.
+    opened_links_await_pages: bool,
     /// The thread on screen's agent tabs, and the run page's (plan 01a27bad).
     agent_tabs_thread: crate::agent_preview::AgentTabsModel,
     agent_tabs_run: crate::agent_preview::AgentTabsModel,
@@ -2445,6 +2485,8 @@ impl App {
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
             browser_pane: crate::browser_pane::BrowserPaneModel::default(),
+            opened_links: Vec::new(),
+            opened_links_await_pages: false,
             agent_tabs_thread: crate::agent_preview::AgentTabsModel::new(
                 crate::agent_preview::AgentTabsSlot::Thread,
             ),
@@ -2754,6 +2796,7 @@ impl App {
             Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::RepositoryBrowser(event) => self.repository_browser_event(event),
             Event::BrowserPane(event) => self.browser_pane_event(event),
+            Event::BrowserPageCreated { url, outcome } => self.browser_page_created(url, outcome),
             Event::AgentTabs { slot, event } => self.agent_tabs_event(slot, event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
@@ -2823,6 +2866,13 @@ impl App {
                             | crate::browser_settings::Event::PageWritten(_)
                     )
                 );
+                let pages_answered = matches!(
+                    event,
+                    settings::Event::Browser(
+                        crate::browser_settings::Event::PagesLoaded(_)
+                            | crate::browser_settings::Event::PagesLoadFailed(_)
+                    )
+                );
                 let mut effects = match &event {
                     settings::Event::Mcp(mcp_settings::Event::SkillsWriteFailed { failure }) => {
                         self.skill_write_failed(failure)
@@ -2835,6 +2885,10 @@ impl App {
                     effects.extend(commands.into_iter().map(Effect::BrowserPane));
                     let float = defaults.agent_tabs_float;
                     effects.extend(self.agent_tabs_set_float(float));
+                }
+                // Opened links that waited for where they land go now, read or not.
+                if pages_answered {
+                    effects.extend(self.opened_links_pages_answered());
                 }
                 if let Some(status) = browser {
                     effects.extend(
@@ -3174,7 +3228,9 @@ impl App {
                 self.link.connected();
                 self.avatars_asked.clear();
                 self.set_online(true);
-                vec![Effect::Subscribe { since: self.cursor }]
+                let mut effects = vec![Effect::Subscribe { since: self.cursor }];
+                effects.extend(self.open_waiting_links());
+                effects
             }
             Event::Connection(ConnectionEvent::Lost { reason }) => self.lost(reason),
             Event::StatusSubscribed => self.reload(),
@@ -4852,7 +4908,8 @@ impl App {
                     .conversation
                     .as_mut()
                     .map_or_else(Vec::new, |c| c.update(conversation::Event::Refresh)),
-                None => Vec::new(),
+                // The page follows its tabs while it shows; nothing to read again.
+                Some(Route::Browser(_)) | None => Vec::new(),
             },
             Intent::SetUsageRange { range } => self.usage.update(usage::Event::SetRange(range)),
             Intent::SetUsageProvider { provider } => {
@@ -5108,6 +5165,9 @@ impl App {
                 }
             }
             Intent::OpenInBrowserPane { url } => self.open_in_browser_pane(url),
+            Intent::OpenLink { url } => self.open_link(&url),
+            Intent::OpenOpenedLink { url } => self.open_opened_link(url),
+            Intent::NewBrowserPage { url } => vec![Effect::CreateBrowserPage { url }],
             Intent::SetQuery { query } => {
                 self.update(Event::Search(search::Event::QueryChanged(query)))
             }
@@ -6426,7 +6486,8 @@ impl App {
                 effects.extend(self.composer.update(composer::Event::LoadSetup));
                 effects
             }
-            Some(Route::Search) => Vec::new(),
+            // The pane subscribes once the UI shows it (`BrowserPaneInput::Show`).
+            Some(Route::Search | Route::Browser(_)) => Vec::new(),
             Some(Route::Skills) => {
                 self.skill_library.close_page();
                 self.skill_library_event(skill_library::Event::Opened)
@@ -7252,9 +7313,25 @@ impl App {
                 list.sections.clear();
                 (ScreenView::Chat { view, list }, title)
             }
+            Route::Browser(page_id) => {
+                let title = self.browser_page_title(*page_id);
+                let page_id = page_id.to_string();
+                let mut view = self.browser_pane_view(Some(&page_id));
+                // Outside any thread: its empty page says so.
+                if view.empty_message.is_some() {
+                    view.empty_message = Some(BROWSER_PAGE_EMPTY.to_owned());
+                }
+                (ScreenView::Browser { page_id, view }, title)
+            }
         }
     }
 }
+
+/// What a Browser page is called with no page to name it after (plan 01a27bad).
+pub const BROWSER_PAGE_TITLE: &str = "Browser";
+
+/// What an empty Browser page says.
+const BROWSER_PAGE_EMPTY: &str = "Type an address or search above to open a page.";
 
 /// A `u32` index from an intent as a `usize`; one that does not fit can match nothing.
 fn index_of(index: u32) -> usize {
@@ -7443,6 +7520,7 @@ mod tests {
             ScreenView::Scheduled { .. } => "scheduled",
             ScreenView::ScheduleDetail { .. } => "schedule",
             ScreenView::ScheduleEditor { .. } => "schedule-editor",
+            ScreenView::Browser { .. } => "browser",
         }
     }
 
@@ -7674,6 +7752,208 @@ mod tests {
         ] {
             assert!(intent(&mut app, stray).is_empty());
         }
+    }
+
+    /// The page defaults read, with `browser.openedLinkTarget` set to `target`.
+    fn pages_read(app: &mut App, target: ot_client::domain::OpenedLinkTarget) -> Vec<Effect> {
+        use ot_client::domain::{SettingKey, SettingsScope};
+        let entries = crate::browser_pages::PAGE_KEYS
+            .into_iter()
+            .map(|key| ot_client::SettingEntry {
+                scope: SettingsScope::Global,
+                key,
+                is_set: key == SettingKey::BrowserOpenedLinkTarget,
+                value: if key == SettingKey::BrowserOpenedLinkTarget {
+                    serde_json::Value::String(target.as_str().to_owned())
+                } else {
+                    key.default_value()
+                },
+            })
+            .collect();
+        app.update(Event::Settings(settings::Event::Browser(
+            crate::browser_settings::Event::PagesLoaded(entries),
+        )))
+    }
+
+    #[test]
+    fn a_link_macos_opened_lands_in_a_browser_page_never_the_system_browser() {
+        let mut app = app();
+        pages_read(&mut app, ot_client::domain::OpenedLinkTarget::BrowserPage);
+        let opened = |app: &mut App, url: &str| {
+            intent(
+                app,
+                Intent::OpenOpenedLink {
+                    url: url.to_owned(),
+                },
+            )
+        };
+        for url in [
+            "https://example.com/",
+            "https://github.com/OpenThrottle/apex/pull/245",
+        ] {
+            assert_eq!(
+                opened(&mut app, url),
+                [Effect::CreateBrowserPage {
+                    url: Some(url.to_owned())
+                }],
+                "{url}"
+            );
+        }
+        // A thread link opens the thread, as Open does.
+        let chat = "01a2344c-9c46-7d8e-8b63-3a266532109f";
+        let mut twin = self::app();
+        pages_read(&mut twin, ot_client::domain::OpenedLinkTarget::BrowserPage);
+        assert_eq!(
+            opened(&mut app, &format!("openthrottle://chat/{chat}")),
+            intent(
+                &mut twin,
+                Intent::OpenChat {
+                    chat_id: Some(chat.to_owned())
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn links_opened_before_otd_answers_land_once_it_does_in_order() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        for url in ["https://example.com/a", "https://example.com/b"] {
+            assert!(
+                intent(
+                    &mut app,
+                    Intent::OpenOpenedLink {
+                        url: url.to_owned()
+                    }
+                )
+                .is_empty()
+            );
+        }
+        // Online, they wait for where they land: the page defaults are asked for once.
+        let effects = app.update(Event::Connection(ConnectionEvent::Connected));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::LoadBrowserPages))
+                .count(),
+            1
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::CreateBrowserPage { .. }))
+        );
+        let effects = pages_read(&mut app, ot_client::domain::OpenedLinkTarget::BrowserPage);
+        let pages: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::CreateBrowserPage { url } => url.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pages, ["https://example.com/a", "https://example.com/b"]);
+        // Opened once: a reconnect opens nothing again.
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        let again = app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(
+            !again
+                .iter()
+                .any(|effect| matches!(effect, Effect::CreateBrowserPage { .. }))
+        );
+    }
+
+    #[test]
+    fn the_focused_threads_pane_falls_back_to_a_browser_page_with_no_thread_on_screen() {
+        let mut app = app();
+        pages_read(&mut app, ot_client::domain::OpenedLinkTarget::ThreadPane);
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenOpenedLink {
+                    url: "https://example.com/".to_owned()
+                }
+            ),
+            [Effect::CreateBrowserPage {
+                url: Some("https://example.com/".to_owned())
+            }]
+        );
+    }
+
+    #[test]
+    fn links_wait_for_the_page_defaults_even_when_reading_them_fails() {
+        let mut app = app();
+        let url = "https://example.com/";
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenOpenedLink {
+                    url: url.to_owned()
+                }
+            ),
+            [Effect::LoadBrowserPages]
+        );
+        let effects = app.update(Event::Settings(settings::Event::Browser(
+            crate::browser_settings::Event::PagesLoadFailed(
+                crate::client::ClientFailure::unreachable("gone"),
+            ),
+        )));
+        assert!(effects.contains(&Effect::CreateBrowserPage {
+            url: Some(url.to_owned())
+        }));
+    }
+
+    #[test]
+    fn a_clicked_link_goes_where_the_link_router_says() {
+        let mut app = app();
+        let open = |app: &mut App, url: &str| {
+            intent(
+                app,
+                Intent::OpenLink {
+                    url: url.to_owned(),
+                },
+            )
+        };
+        // No thread on screen: a page, and for now a pull request, open in the system browser.
+        for url in [
+            "https://example.com/",
+            "https://github.com/OpenThrottle/apex/pull/245",
+        ] {
+            assert_eq!(
+                open(&mut app, url),
+                [Effect::OpenUrl {
+                    url: url.to_owned()
+                }],
+                "{url}"
+            );
+        }
+        // Nowhere to open these yet, or never.
+        for url in [
+            "openthrottle://prompt?text=hi",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(open(&mut app, url).is_empty(), "{url}");
+        }
+        // A scheme the app does not handle goes to the browser before OpenThrottle.
+        assert_eq!(
+            open(&mut app, "mailto:someone@example.com"),
+            [Effect::OpenInPreviousBrowser {
+                url: "mailto:someone@example.com".to_owned()
+            }]
+        );
+        // A thread link opens the thread, as Open does.
+        let chat = "01a2344c-9c46-7d8e-8b63-3a266532109f";
+        let mut twin = self::app();
+        assert_eq!(
+            open(&mut app, &format!("openthrottle://chat/{chat}")),
+            intent(
+                &mut twin,
+                Intent::OpenChat {
+                    chat_id: Some(chat.to_owned())
+                }
+            )
+        );
     }
 
     #[test]

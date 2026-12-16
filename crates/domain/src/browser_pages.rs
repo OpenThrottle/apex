@@ -80,6 +80,36 @@ impl NewWindowTarget {
     }
 }
 
+/// Where a page opened from outside the app lands (plan 01a27bad): a link macOS hands the app as
+/// the default browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OpenedLinkTarget {
+    /// A standalone Browser page in the window's tab strip.
+    #[default]
+    BrowserPage,
+    /// The focused thread's Browser pane, or a Browser page when no thread is on screen.
+    ThreadPane,
+}
+
+impl OpenedLinkTarget {
+    pub const ALL: [Self; 2] = [Self::BrowserPage, Self::ThreadPane];
+
+    /// The stored form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BrowserPage => "browserPage",
+            Self::ThreadPane => "threadPane",
+        }
+    }
+
+    /// The target a stored string names.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.as_str() == text)
+    }
+}
+
 /// A built-in search engine: its stored id, its name and its address, `%s` standing for the
 /// query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +297,15 @@ pub fn new_window_target(value: &Value) -> NewWindowTarget {
     value
         .as_str()
         .and_then(NewWindowTarget::parse)
+        .unwrap_or_default()
+}
+
+/// The typed form of a `browser.openedLinkTarget` value.
+#[must_use]
+pub fn opened_link_target(value: &Value) -> OpenedLinkTarget {
+    value
+        .as_str()
+        .and_then(OpenedLinkTarget::parse)
         .unwrap_or_default()
 }
 

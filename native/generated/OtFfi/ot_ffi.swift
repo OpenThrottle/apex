@@ -7978,6 +7978,7 @@ public struct BrowserPagesView: Equatable, Hashable {
     public var newWindow: BrowserChoiceRowView
     public var search: BrowserChoiceRowView
     public var customSearch: BrowserCustomSearchView?
+    public var openedLinks: BrowserChoiceRowView
     public var agentTabs: BrowserChoiceRowView
     public var recordingFrameRate: BrowserChoiceRowView
     public var recordingInput: BrowserChoiceRowView
@@ -7987,7 +7988,7 @@ public struct BrowserPagesView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, explanation: String, loaded: Bool, zoom: BrowserChoiceRowView, colorScheme: BrowserChoiceRowView, newWindow: BrowserChoiceRowView, search: BrowserChoiceRowView, customSearch: BrowserCustomSearchView?, agentTabs: BrowserChoiceRowView, recordingFrameRate: BrowserChoiceRowView, recordingInput: BrowserChoiceRowView, canChange: Bool, disabledReason: String?, error: String?) {
+    public init(title: String, explanation: String, loaded: Bool, zoom: BrowserChoiceRowView, colorScheme: BrowserChoiceRowView, newWindow: BrowserChoiceRowView, search: BrowserChoiceRowView, customSearch: BrowserCustomSearchView?, openedLinks: BrowserChoiceRowView, agentTabs: BrowserChoiceRowView, recordingFrameRate: BrowserChoiceRowView, recordingInput: BrowserChoiceRowView, canChange: Bool, disabledReason: String?, error: String?) {
         self.title = title
         self.explanation = explanation
         self.loaded = loaded
@@ -7996,6 +7997,7 @@ public struct BrowserPagesView: Equatable, Hashable {
         self.newWindow = newWindow
         self.search = search
         self.customSearch = customSearch
+        self.openedLinks = openedLinks
         self.agentTabs = agentTabs
         self.recordingFrameRate = recordingFrameRate
         self.recordingInput = recordingInput
@@ -8028,6 +8030,7 @@ public struct FfiConverterTypeBrowserPagesView: FfiConverterRustBuffer {
                 newWindow: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
                 search: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
                 customSearch: FfiConverterOptionTypeBrowserCustomSearchView.read(from: &buf), 
+                openedLinks: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
                 agentTabs: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
                 recordingFrameRate: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
                 recordingInput: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
@@ -8046,6 +8049,7 @@ public struct FfiConverterTypeBrowserPagesView: FfiConverterRustBuffer {
         FfiConverterTypeBrowserChoiceRowView.write(value.newWindow, into: &buf)
         FfiConverterTypeBrowserChoiceRowView.write(value.search, into: &buf)
         FfiConverterOptionTypeBrowserCustomSearchView.write(value.customSearch, into: &buf)
+        FfiConverterTypeBrowserChoiceRowView.write(value.openedLinks, into: &buf)
         FfiConverterTypeBrowserChoiceRowView.write(value.agentTabs, into: &buf)
         FfiConverterTypeBrowserChoiceRowView.write(value.recordingFrameRate, into: &buf)
         FfiConverterTypeBrowserChoiceRowView.write(value.recordingInput, into: &buf)
@@ -55550,6 +55554,7 @@ public enum BrowserPageRow: Equatable, Hashable {
     case colorScheme
     case newWindow
     case search
+    case openedLinks
     case agentTabs
     case recordingFrameRate
     case recordingInput
@@ -55582,11 +55587,13 @@ public struct FfiConverterTypeBrowserPageRow: FfiConverterRustBuffer {
         
         case 4: return .search
         
-        case 5: return .agentTabs
+        case 5: return .openedLinks
         
-        case 6: return .recordingFrameRate
+        case 6: return .agentTabs
         
-        case 7: return .recordingInput
+        case 7: return .recordingFrameRate
+        
+        case 8: return .recordingInput
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -55612,16 +55619,20 @@ public struct FfiConverterTypeBrowserPageRow: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case .agentTabs:
+        case .openedLinks:
             writeInt(&buf, Int32(5))
         
         
-        case .recordingFrameRate:
+        case .agentTabs:
             writeInt(&buf, Int32(6))
         
         
-        case .recordingInput:
+        case .recordingFrameRate:
             writeInt(&buf, Int32(7))
+        
+        
+        case .recordingInput:
+            writeInt(&buf, Int32(8))
         
         }
     }
@@ -60884,6 +60895,12 @@ public enum Intent: Equatable, Hashable {
     )
     case openInBrowserPane(url: String
     )
+    case newBrowserPage(url: String?
+    )
+    case openLink(url: String
+    )
+    case openOpenedLink(url: String
+    )
     case showSampleToasts
     case linkNotOpened(reason: String
     )
@@ -61800,128 +61817,137 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 299: return .openInBrowserPane(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 300: return .showSampleToasts
-        
-        case 301: return .linkNotOpened(reason: try FfiConverterString.read(from: &buf)
+        case 300: return .newBrowserPage(url: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 302: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 301: return .openLink(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 303: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 302: return .openOpenedLink(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 304: return .openScheduleExample(example: try FfiConverterTypeScheduleExample.read(from: &buf)
+        case 303: return .showSampleToasts
+        
+        case 304: return .linkNotOpened(reason: try FfiConverterString.read(from: &buf)
         )
         
-        case 305: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 305: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 306: return .approveSchedule
-        
-        case 307: return .runScheduleNow
-        
-        case 308: return .duplicateSchedule
-        
-        case 309: return .deleteSchedule
-        
-        case 310: return .confirmDeleteSchedule
-        
-        case 311: return .cancelDeleteSchedule
-        
-        case 312: return .loadMoreScheduleRuns
-        
-        case 313: return .scheduleDetail(input: try FfiConverterTypeScheduleDetailInput.read(from: &buf)
+        case 306: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 314: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 307: return .openScheduleExample(example: try FfiConverterTypeScheduleExample.read(from: &buf)
         )
         
-        case 315: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 308: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 316: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 309: return .approveSchedule
+        
+        case 310: return .runScheduleNow
+        
+        case 311: return .duplicateSchedule
+        
+        case 312: return .deleteSchedule
+        
+        case 313: return .confirmDeleteSchedule
+        
+        case 314: return .cancelDeleteSchedule
+        
+        case 315: return .loadMoreScheduleRuns
+        
+        case 316: return .scheduleDetail(input: try FfiConverterTypeScheduleDetailInput.read(from: &buf)
         )
         
-        case 317: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 317: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 318: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 318: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 319: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 319: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 320: return .toggleScheduleAdditionalRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 320: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 321: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 321: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 322: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 322: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 323: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 323: return .toggleScheduleAdditionalRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 324: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 324: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 325: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 325: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 326: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 326: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 327: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 327: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 328: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 328: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 329: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 329: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 330: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 330: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 331: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 331: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 332: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 332: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 333: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 333: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 334: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
+        case 334: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 335: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 335: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 336: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 336: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 337: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 337: return .setScheduleCron(expression: try FfiConverterString.read(from: &buf)
         )
         
-        case 338: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 338: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 339: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
+        case 339: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 340: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        case 340: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 341: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        case 341: return .setScheduleNotifyOnSuccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 342: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 342: return .setScheduleAllowedCommands(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 343: return .saveSchedule
+        case 343: return .setScheduleKeepWorktrees(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 344: return .setScheduleKeepDays(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 345: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 346: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -63395,216 +63421,231 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(url, into: &buf)
             
         
-        case .showSampleToasts:
+        case let .newBrowserPage(url):
             writeInt(&buf, Int32(300))
+            FfiConverterOptionString.write(url, into: &buf)
+            
+        
+        case let .openLink(url):
+            writeInt(&buf, Int32(301))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .openOpenedLink(url):
+            writeInt(&buf, Int32(302))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case .showSampleToasts:
+            writeInt(&buf, Int32(303))
         
         
         case let .linkNotOpened(reason):
-            writeInt(&buf, Int32(301))
+            writeInt(&buf, Int32(304))
             FfiConverterString.write(reason, into: &buf)
             
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(302))
+            writeInt(&buf, Int32(305))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(303))
+            writeInt(&buf, Int32(306))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleExample(example):
-            writeInt(&buf, Int32(304))
+            writeInt(&buf, Int32(307))
             FfiConverterTypeScheduleExample.write(example, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(305))
+            writeInt(&buf, Int32(308))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .approveSchedule:
-            writeInt(&buf, Int32(306))
-        
-        
-        case .runScheduleNow:
-            writeInt(&buf, Int32(307))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(308))
-        
-        
-        case .deleteSchedule:
             writeInt(&buf, Int32(309))
         
         
-        case .confirmDeleteSchedule:
+        case .runScheduleNow:
             writeInt(&buf, Int32(310))
         
         
-        case .cancelDeleteSchedule:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(311))
         
         
-        case .loadMoreScheduleRuns:
+        case .deleteSchedule:
             writeInt(&buf, Int32(312))
         
         
-        case let .scheduleDetail(input):
+        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(313))
+        
+        
+        case .cancelDeleteSchedule:
+            writeInt(&buf, Int32(314))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(315))
+        
+        
+        case let .scheduleDetail(input):
+            writeInt(&buf, Int32(316))
             FfiConverterTypeScheduleDetailInput.write(input, into: &buf)
             
         
         case let .setDeviceTimezone(timezone):
-            writeInt(&buf, Int32(314))
+            writeInt(&buf, Int32(317))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(315))
+            writeInt(&buf, Int32(318))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(316))
+            writeInt(&buf, Int32(319))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(317))
+            writeInt(&buf, Int32(320))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(318))
+            writeInt(&buf, Int32(321))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(319))
+            writeInt(&buf, Int32(322))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .toggleScheduleAdditionalRepository(repositoryId):
-            writeInt(&buf, Int32(320))
+            writeInt(&buf, Int32(323))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(321))
+            writeInt(&buf, Int32(324))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(322))
+            writeInt(&buf, Int32(325))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(323))
+            writeInt(&buf, Int32(326))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(324))
+            writeInt(&buf, Int32(327))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(325))
+            writeInt(&buf, Int32(328))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(326))
+            writeInt(&buf, Int32(329))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(327))
+            writeInt(&buf, Int32(330))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(328))
-            FfiConverterString.write(time, into: &buf)
-            
-        
-        case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(329))
-            FfiConverterTypeWeekday.write(weekday, into: &buf)
-            
-        
-        case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(330))
-            FfiConverterString.write(date, into: &buf)
-            
-        
-        case let .setScheduleOnceTime(time):
             writeInt(&buf, Int32(331))
             FfiConverterString.write(time, into: &buf)
             
         
-        case let .setScheduleInterval(every):
+        case let .toggleScheduleWeekday(weekday):
             writeInt(&buf, Int32(332))
+            FfiConverterTypeWeekday.write(weekday, into: &buf)
+            
+        
+        case let .setScheduleOnceDate(date):
+            writeInt(&buf, Int32(333))
+            FfiConverterString.write(date, into: &buf)
+            
+        
+        case let .setScheduleOnceTime(time):
+            writeInt(&buf, Int32(334))
+            FfiConverterString.write(time, into: &buf)
+            
+        
+        case let .setScheduleInterval(every):
+            writeInt(&buf, Int32(335))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(333))
+            writeInt(&buf, Int32(336))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleCron(expression):
-            writeInt(&buf, Int32(334))
+            writeInt(&buf, Int32(337))
             FfiConverterString.write(expression, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(335))
+            writeInt(&buf, Int32(338))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(336))
+            writeInt(&buf, Int32(339))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(337))
+            writeInt(&buf, Int32(340))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleNotifyOnSuccess(enabled):
-            writeInt(&buf, Int32(338))
+            writeInt(&buf, Int32(341))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setScheduleAllowedCommands(text):
-            writeInt(&buf, Int32(339))
+            writeInt(&buf, Int32(342))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleKeepWorktrees(text):
-            writeInt(&buf, Int32(340))
+            writeInt(&buf, Int32(343))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleKeepDays(text):
-            writeInt(&buf, Int32(341))
+            writeInt(&buf, Int32(344))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(342))
+            writeInt(&buf, Int32(345))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(343))
+            writeInt(&buf, Int32(346))
         
         }
     }
@@ -67315,6 +67356,7 @@ public enum OpenTabKind: Equatable, Hashable {
     case plan
     case loop
     case schedule
+    case browser
     case section(section: Tab
     )
 
@@ -67346,7 +67388,9 @@ public struct FfiConverterTypeOpenTabKind: FfiConverterRustBuffer {
         
         case 4: return .schedule
         
-        case 5: return .section(section: try FfiConverterTypeTab.read(from: &buf)
+        case 5: return .browser
+        
+        case 6: return .section(section: try FfiConverterTypeTab.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -67373,8 +67417,12 @@ public struct FfiConverterTypeOpenTabKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case let .section(section):
+        case .browser:
             writeInt(&buf, Int32(5))
+        
+        
+        case let .section(section):
+            writeInt(&buf, Int32(6))
             FfiConverterTypeTab.write(section, into: &buf)
             
         }
@@ -71869,6 +71917,8 @@ public enum ScreenView: Equatable, Hashable {
     )
     case scheduleEditor(view: ScheduleEditorView, list: ScheduledView, detail: ScheduleDetailView?
     )
+    case browser(pageId: String, view: BrowserPaneView
+    )
 
 
 
@@ -71952,6 +72002,9 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
         )
         
         case 22: return .scheduleEditor(view: try FfiConverterTypeScheduleEditorView.read(from: &buf), list: try FfiConverterTypeScheduledView.read(from: &buf), detail: try FfiConverterOptionTypeScheduleDetailView.read(from: &buf)
+        )
+        
+        case 23: return .browser(pageId: try FfiConverterString.read(from: &buf), view: try FfiConverterTypeBrowserPaneView.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -72073,6 +72126,12 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
             FfiConverterTypeScheduleEditorView.write(view, into: &buf)
             FfiConverterTypeScheduledView.write(list, into: &buf)
             FfiConverterOptionTypeScheduleDetailView.write(detail, into: &buf)
+            
+        
+        case let .browser(pageId,view):
+            writeInt(&buf, Int32(23))
+            FfiConverterString.write(pageId, into: &buf)
+            FfiConverterTypeBrowserPaneView.write(view, into: &buf)
             
         }
     }
@@ -74889,6 +74948,8 @@ public enum TabTarget: Equatable, Hashable {
     )
     case link(url: String
     )
+    case browser(pageId: String
+    )
 
 
 
@@ -74950,6 +75011,9 @@ public struct FfiConverterTypeTabTarget: FfiConverterRustBuffer {
         )
         
         case 14: return .link(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .browser(pageId: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -75031,6 +75095,11 @@ public struct FfiConverterTypeTabTarget: FfiConverterRustBuffer {
         case let .link(url):
             writeInt(&buf, Int32(14))
             FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .browser(pageId):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(pageId, into: &buf)
             
         }
     }

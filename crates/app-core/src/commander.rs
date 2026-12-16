@@ -752,6 +752,8 @@ pub(crate) enum Action {
     PairPhone,
     /// Open the login shell in a new terminal (plan 74423800).
     NewTerminal,
+    /// A standalone Browser page in a window tab of its own (plan 01a27bad).
+    NewBrowserTab,
     /// Open the feedback sheet for a bug report.
     ReportBug,
     /// Open the feedback sheet for a feature request.
@@ -848,6 +850,7 @@ impl Action {
             Self::ToggleSidebar,
             Self::PairPhone,
             Self::NewTerminal,
+            Self::NewBrowserTab,
             Self::ReportBug,
             Self::RequestFeature,
         ]);
@@ -872,6 +875,7 @@ impl Action {
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::PairPhone => "pair-phone".to_owned(),
             Self::NewTerminal => "new-terminal".to_owned(),
+            Self::NewBrowserTab => "new-browser-tab".to_owned(),
             Self::ReportBug => "report-bug".to_owned(),
             Self::RequestFeature => "request-feature".to_owned(),
         }
@@ -899,6 +903,9 @@ pub(crate) struct Context<'a> {
     /// The current repository's actions (plan 69db36ec), each a command of the Actions group.
     pub actions: Vec<ActionCommand>,
 }
+
+/// ⌘K's command for a standalone Browser page (plan 01a27bad).
+pub const NEW_BROWSER_TAB_LABEL: &str = "New browser tab";
 
 /// The id prefix of an action's command: `run-action:<action id>`.
 const RUN_ACTION_PREFIX: &str = "run-action:";
@@ -1072,6 +1079,26 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         },
     );
     add(
+        Action::NewBrowserTab,
+        NEW_BROWSER_TAB_LABEL.to_owned(),
+        &[
+            "browser",
+            "web",
+            "page",
+            "website",
+            "url",
+            "address",
+            "internet",
+            "open link",
+        ],
+        Section::View,
+        if ctx.online {
+            Ok(())
+        } else {
+            Err(OFFLINE_REASON.to_owned())
+        },
+    );
+    add(
         Action::PairPhone,
         "Pair a phone".to_owned(),
         &["phone", "iphone", "device", "mobile", "pairing"],
@@ -1230,6 +1257,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::NewTerminal => vec![Intent::NewTerminal],
+        Action::NewBrowserTab => vec![Intent::NewBrowserPage { url: None }],
         Action::ReportBug => vec![Intent::Feedback {
             input: FeedbackInput::Open {
                 kind: FeedbackKind::Bug,

@@ -1081,6 +1081,12 @@ impl<K: Connector> Shared<K> {
                     tracing::info!(target: "ot::platform", %url, "no browser to open a link in")
                 }
             },
+            Effect::OpenInPreviousBrowser { url } => match &self.options.platform {
+                Some(platform) => platform.open_in_previous_browser(&url),
+                None => {
+                    tracing::info!(target: "ot::platform", %url, "no browser to open a link in")
+                }
+            },
             Effect::PrepareNotifications => {
                 if let Some(notifier) = &self.options.notifier {
                     notifier.prepare();
