@@ -69,6 +69,12 @@ pub struct FakeForge {
     unreachable: bool,
     /// Every body edit, in order: the number and the new body.
     edits: Mutex<Vec<(i64, String)>>,
+    /// What `pull_request_body` answers, by number; edits replace it.
+    bodies: Mutex<BTreeMap<i64, String>>,
+    /// Every base change, in order: the number and the new base.
+    bases: Mutex<Vec<(i64, String)>>,
+    /// Every comment, in order: the number and the text.
+    comments: Mutex<Vec<(i64, String)>>,
     /// Whether `update_pull_request_body` fails.
     refuse_edits: AtomicBool,
     /// The repositories `list_repositories` answers from, and `create_repository` adds to.
@@ -91,6 +97,9 @@ impl FakeForge {
             failures: Mutex::default(),
             unreachable: false,
             edits: Mutex::default(),
+            bodies: Mutex::default(),
+            bases: Mutex::default(),
+            comments: Mutex::default(),
             refuse_edits: AtomicBool::new(false),
             repositories: Mutex::default(),
             owners: Mutex::default(),
@@ -177,6 +186,31 @@ impl FakeForge {
         self.edits
             .lock()
             .map(|edits| edits.clone())
+            .unwrap_or_default()
+    }
+
+    /// Make `pull_request_body` answer `body` for pull request `number`.
+    pub fn set_pull_request_body(&self, number: i64, body: &str) {
+        if let Ok(mut bodies) = self.bodies.lock() {
+            bodies.insert(number, body.to_owned());
+        }
+    }
+
+    /// Every pull request base change so far, in order: the number and the new base.
+    #[must_use]
+    pub fn bases(&self) -> Vec<(i64, String)> {
+        self.bases
+            .lock()
+            .map(|bases| bases.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every pull request comment so far, in order: the number and the text.
+    #[must_use]
+    pub fn comments(&self) -> Vec<(i64, String)> {
+        self.comments
+            .lock()
+            .map(|comments| comments.clone())
             .unwrap_or_default()
     }
 
@@ -321,6 +355,67 @@ impl Forge for FakeForge {
                 ));
             }
             self.edits
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .push((number, body.to_owned()));
+            if let Ok(mut bodies) = self.bodies.lock() {
+                bodies.insert(number, body.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn pull_request_body<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, ForgeError>> {
+        Box::pin(async move {
+            Ok(self
+                .bodies
+                .lock()
+                .ok()
+                .and_then(|bodies| bodies.get(&number).cloned())
+                .unwrap_or_default())
+        })
+    }
+
+    fn update_pull_request_base<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        base: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            if self.unreachable || self.refuse_edits.load(Ordering::SeqCst) {
+                return Err(ForgeError::Failed(
+                    "the fake forge refuses edits".to_owned(),
+                ));
+            }
+            self.bases
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .push((number, base.to_owned()));
+            Ok(())
+        })
+    }
+
+    fn comment_on_pull_request<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(ForgeError::Failed(
+                    "the fake forge is unreachable".to_owned(),
+                ));
+            }
+            self.comments
                 .lock()
                 .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
                 .push((number, body.to_owned()));

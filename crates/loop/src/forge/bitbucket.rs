@@ -585,6 +585,45 @@ impl Forge for BitbucketForge {
         })
     }
 
+    fn update_pull_request_base<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        base: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let update = serde_json::json!({ "destination": { "branch": { "name": base } } });
+            self.call(
+                reqwest::Method::PUT,
+                self.url(Some(number))?,
+                Some(&update),
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn comment_on_pull_request<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let comment = serde_json::json!({ "content": { "raw": body } });
+            let mut url = self.url(Some(number))?;
+            url.path_segments_mut()
+                .map_err(|()| failed("the Bitbucket API address cannot take a path"))?
+                .push("comments");
+            self.call(reqwest::Method::POST, url, Some(&comment), cancel)
+                .await
+                .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }

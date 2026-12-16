@@ -5,5 +5,6 @@ mod harvest;
 mod lease;
 mod pr_watch;
 mod reaper;
+mod restack;
 mod review;
 mod search;

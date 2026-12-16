@@ -101,7 +101,7 @@ pub use plans::{PlanKey, PlanPageQuery, PlanPageRows};
 pub use project_context::{CONTEXT_SUMMARY_JOB, ContextImage, TranscriptTurn};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
-pub use runs::{NewRun, RunSettle, UnmergedRunPullRequest};
+pub use runs::{NewRun, RunSettle, StackedRunPullRequest, UnmergedRunPullRequest};
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};

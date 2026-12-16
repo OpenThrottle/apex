@@ -1820,6 +1820,63 @@ async fn a_rerun_leaves_out_a_squash_merged_branch_it_was_stacked_on() -> anyhow
     Ok(())
 }
 
+/// A stacked run whose parent's pull request is still open targets the parent's branch, so its
+/// diff shows only its own commits.
+#[tokio::test]
+async fn a_stacked_run_opens_its_pull_request_against_the_parent_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    git(&repo, &["checkout", "-q", "-b", "ot/below"])?;
+    std::fs::write(repo.join("below.txt"), "one")?;
+    git(&repo, &["add", "below.txt"])?;
+    git(&repo, &["commit", "-q", "-m", "feat: below"])?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let plan = fx.plan("chore", None).await?;
+    let options = StartOptions {
+        base_branch: Some("ot/below".to_owned()),
+        base_pr: Some(1),
+        ..StartOptions::default()
+    };
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_named(
+        &fx,
+        plan,
+        options,
+        Namer::new("stacked-name"),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let opened = forge.opened();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].request.base, "ot/below");
+    Ok(())
+}
+
+/// An unstacked run targets the default branch.
+#[tokio::test]
+async fn an_unstacked_run_opens_its_pull_request_against_the_default_branch() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_named(
+        &fx,
+        plan,
+        StartOptions::default(),
+        Namer::new("plain-name"),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let opened = forge.opened();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].request.base, "main");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_dirty_unshipped_worktree_off_the_base_is_refused_before_the_start() -> anyhow::Result<()>
 {

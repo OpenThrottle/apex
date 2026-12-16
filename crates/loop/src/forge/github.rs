@@ -434,6 +434,51 @@ impl Forge for GhForge {
         })
     }
 
+    fn pull_request_body<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, ForgeError>> {
+        Box::pin(async move {
+            let number = number.to_string();
+            let args = ["pr", "view", &number, "--json", "body", "--jq", ".body"];
+            run(&self.gh, &dir.to_path_buf(), &args, cancel).await
+        })
+    }
+
+    fn update_pull_request_base<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        base: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let number = number.to_string();
+            let args = ["pr", "edit", &number, "--base", base];
+            run(&self.gh, &dir.to_path_buf(), &args, cancel)
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn comment_on_pull_request<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let number = number.to_string();
+            let args = ["pr", "comment", &number, "--body", body];
+            run(&self.gh, &dir.to_path_buf(), &args, cancel)
+                .await
+                .map(|_| ())
+        })
+    }
+
     fn squash_pr_number(&self, subject: &str) -> Option<i64> {
         Self::parse_squash_subject(subject)
     }
