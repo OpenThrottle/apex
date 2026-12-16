@@ -300,6 +300,48 @@ pub trait Forge: Send + Sync + fmt::Debug {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ForgeError>>;
 
+    /// The body of pull request `number`. A forge that cannot say so; the caller then leaves the
+    /// body alone (OT plan 01a27fb1: a restack notes a carried-forward pass in Testing).
+    fn pull_request_body<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _number: i64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<String, ForgeError>> {
+        Box::pin(async {
+            Err(ForgeError::Failed(
+                "this forge's adapter cannot read a pull request's body".to_owned(),
+            ))
+        })
+    }
+
+    /// Point pull request `number` at `base` (the branch it targets), asked from the repository
+    /// at `dir` (OT plan 01a27fb1: a stacked pull request moves to the default branch once the
+    /// one under it merges).
+    fn update_pull_request_base<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        base: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>>;
+
+    /// Add a comment to pull request `number`. A forge that cannot says so; the caller then keeps
+    /// the message on the run alone.
+    fn comment_on_pull_request<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _number: i64,
+        _body: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async {
+            Err(ForgeError::Failed(
+                "this forge's adapter cannot comment on a pull request".to_owned(),
+            ))
+        })
+    }
+
     /// The pull request number this forge's squash-merge commit `subject` names (GitHub ends it
     /// `(#N)`, GitLab says `See merge request group/proj!N`, Azure `Merged PR N: ...`).
     fn squash_pr_number(&self, subject: &str) -> Option<i64>;

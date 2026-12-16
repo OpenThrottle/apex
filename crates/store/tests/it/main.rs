@@ -58,4 +58,5 @@ mod stale_runs;
 mod task_reviews;
 mod task_time;
 mod usage;
+mod validated_tree;
 mod worktree_settings;

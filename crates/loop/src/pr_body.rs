@@ -76,6 +76,38 @@ pub(crate) fn body(summary: &str, gate: &GateRecord, head: &str, tasks: &[BodyTa
     body
 }
 
+/// `body` with `note` as the last paragraph of its `## Testing` section; a body with none gets
+/// a Testing section holding the note, at the end.
+pub(crate) fn with_testing_note(body: &str, note: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.trim().eq_ignore_ascii_case("## testing"))
+    else {
+        let body = body.trim_end();
+        let gap = if body.is_empty() { "" } else { "\n\n" };
+        return format!("{body}{gap}## Testing\n\n{note}\n");
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with("## "))
+        .map_or(lines.len(), |at| start + 1 + at);
+    let mut out: Vec<&str> = lines[..end].to_vec();
+    while out.last().is_some_and(|line| line.trim().is_empty()) {
+        out.pop();
+    }
+    let mut text = out.join("\n");
+    text.push_str("\n\n");
+    text.push_str(note);
+    text.push('\n');
+    if end < lines.len() {
+        text.push('\n');
+        text.push_str(&lines[end..].join("\n"));
+        text.push('\n');
+    }
+    text
+}
+
 fn code_list(commands: &[String]) -> String {
     commands
         .iter()
@@ -263,6 +295,22 @@ fn decided(tasks: &[BodyTask]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_testing_note_goes_at_the_end_of_the_testing_section() {
+        let body =
+            "## Summary\n\nIt adds.\n\n## Testing\n\nAll green.\n\n## Not verified\n\nNone.\n";
+        let got = super::with_testing_note(body, "carried forward");
+        assert_eq!(
+            got,
+            "## Summary\n\nIt adds.\n\n## Testing\n\nAll green.\n\ncarried forward\n\n## Not verified\n\nNone.\n"
+        );
+        let bare = super::with_testing_note("## Summary\n\nIt adds.", "carried forward");
+        assert_eq!(
+            bare,
+            "## Summary\n\nIt adds.\n\n## Testing\n\ncarried forward\n"
+        );
+    }
+
     use ot_store::domain::{FinalGate, GateCommand, TaskCheck, UnixMillis, WorkStatus};
 
     use super::*;
