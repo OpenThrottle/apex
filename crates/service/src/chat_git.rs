@@ -756,6 +756,7 @@ impl Service {
             branch,
             base,
             draft: draft.unwrap_or(resolved.draft),
+            own_history: head_sha.clone(),
             head_sha,
             title,
             body: body.clone(),

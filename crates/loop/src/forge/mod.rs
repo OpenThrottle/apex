@@ -18,6 +18,7 @@ mod probe;
 mod registry;
 mod remote;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use std::pin::Pin;
 
 use ot_store::domain::{ForgeKind, NewRemoteRepository, RemoteOwner, RemoteRepository};
 use serde::{Deserialize, Serialize};
+use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 pub use azure::{AzureForge, AzureRepo};
@@ -61,8 +63,173 @@ pub struct PullRequestRequest {
     pub draft: bool,
     /// The commit the branch ends on.
     pub head_sha: String,
+    /// The branch head as it stood before the finish's rebase and squash: a commit whose
+    /// ancestors are all the loop's own work or the base. A remote tip reachable from it is the
+    /// loop's own earlier push. Final-gate fix re-squashes do not change it.
+    pub own_history: String,
     pub title: String,
     pub body: String,
+}
+
+/// What one `git` call printed and how it ended.
+struct GitOut {
+    ok: bool,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+async fn git_call(
+    git: &OsStr,
+    path: Option<&OsStr>,
+    dir: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+) -> Result<GitOut, ForgeError> {
+    let mut command = Command::new(git);
+    command
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let output = tokio::select! {
+        output = command.output() => output.map_err(|err| ForgeError::Failed(format!(
+            "could not run {}: {err}", git.to_string_lossy()
+        )))?,
+        () = cancel.cancelled() => return Err(ForgeError::Cancelled),
+    };
+    Ok(GitOut {
+        ok: output.status.success(),
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    })
+}
+
+async fn git_ok(
+    git: &OsStr,
+    path: Option<&OsStr>,
+    dir: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+) -> Result<String, ForgeError> {
+    let out = git_call(git, path, dir, args, cancel).await?;
+    if out.ok {
+        Ok(out.stdout)
+    } else {
+        Err(ForgeError::Failed(format!(
+            "{} {} failed: {}",
+            git.to_string_lossy(),
+            args.first().copied().unwrap_or_default(),
+            out.stderr
+        )))
+    }
+}
+
+/// Whether `ancestor` is reachable from `of`; `None` when git cannot tell (an object is missing).
+async fn is_ancestor(
+    git: &OsStr,
+    path: Option<&OsStr>,
+    dir: &Path,
+    ancestor: &str,
+    of: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<bool>, ForgeError> {
+    let out = git_call(
+        git,
+        path,
+        dir,
+        &["merge-base", "--is-ancestor", ancestor, of],
+        cancel,
+    )
+    .await?;
+    Ok(match out.code {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    })
+}
+
+/// Push the run's branch, the one way every forge does it. The branch is never overwritten unless
+/// the overwrite is the loop's own work:
+///
+/// - the branch is not on the remote, or its tip is already in HEAD's history: a plain push;
+/// - its tip is in `request.own_history` (the loop's earlier squash, rebuilt since): pushed with
+///   `--force-with-lease` pinned to that tip, so a push landing in between still fails;
+/// - anything else is a person's commit: refused.
+async fn push_branch(
+    git: &OsStr,
+    path: Option<&OsStr>,
+    request: &PullRequestRequest,
+    cancel: &CancellationToken,
+) -> Result<(), ForgeError> {
+    let dir = request.worktree.as_path();
+    let remote = request.remote.as_str();
+    let branch_ref = format!("refs/heads/{}", request.branch);
+    let refspec = format!("HEAD:{branch_ref}");
+    let listed = git_ok(
+        git,
+        path,
+        dir,
+        &["ls-remote", "--", remote, &branch_ref],
+        cancel,
+    )
+    .await?;
+    let tip = listed
+        .lines()
+        .find_map(|line| line.split_whitespace().next())
+        .map(str::to_owned);
+    let Some(tip) = tip else {
+        return git_ok(git, path, dir, &["push", "--", remote, &refspec], cancel)
+            .await
+            .map(drop);
+    };
+    let mut in_head = is_ancestor(git, path, dir, &tip, "HEAD", cancel).await?;
+    if in_head.is_none() {
+        // The tip object is not here: fetch the branch so it can be placed in history.
+        git_ok(
+            git,
+            path,
+            dir,
+            &["fetch", "--", remote, &branch_ref],
+            cancel,
+        )
+        .await?;
+        in_head = is_ancestor(git, path, dir, &tip, "HEAD", cancel).await?;
+    }
+    if in_head == Some(true) {
+        return git_ok(git, path, dir, &["push", "--", remote, &refspec], cancel)
+            .await
+            .map(drop);
+    }
+    let short = tip.get(..8).unwrap_or(&tip);
+    if is_ancestor(git, path, dir, &tip, &request.own_history, cancel)
+        .await?
+        .unwrap_or(false)
+    {
+        tracing::info!(
+            branch = %request.branch,
+            "replacing the loop's earlier squash {short} on {remote}"
+        );
+        let lease = format!("--force-with-lease={branch_ref}:{tip}");
+        return git_ok(
+            git,
+            path,
+            dir,
+            &["push", &lease, "--", remote, &refspec],
+            cancel,
+        )
+        .await
+        .map(drop);
+    }
+    Err(ForgeError::Failed(format!(
+        "the branch on {remote} has commits the loop did not make ({short}); \
+         a person needs to merge or drop them"
+    )))
 }
 
 /// Why a pull request could not be opened.
@@ -172,4 +339,199 @@ pub trait Forge: Send + Sync + fmt::Debug {
         request: &'a NewRemoteRepository,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::process::Command as StdCommand;
+
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = StdCommand::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) -> String {
+        std::fs::write(dir.join(file), text).expect("write");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-m", text]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    struct Setup {
+        _tmp: tempfile::TempDir,
+        bare: PathBuf,
+        work: PathBuf,
+    }
+
+    fn setup() -> Setup {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bare = tmp.path().join("remote.git");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).expect("mkdir");
+        git(tmp.path(), &["init", "--bare", "-b", "main", "remote.git"]);
+        git(&work, &["init", "-b", "main"]);
+        git(
+            &work,
+            &["remote", "add", "origin", bare.to_str().expect("utf8")],
+        );
+        commit(&work, "a", "base");
+        git(&work, &["checkout", "-b", "feat"]);
+        Setup {
+            _tmp: tmp,
+            bare,
+            work,
+        }
+    }
+
+    fn request(s: &Setup, own_history: &str) -> PullRequestRequest {
+        PullRequestRequest {
+            kind: ForgeKind::GitHub,
+            worktree: s.work.clone(),
+            remote: "origin".to_owned(),
+            branch: "feat".to_owned(),
+            base: "main".to_owned(),
+            draft: true,
+            head_sha: git(&s.work, &["rev-parse", "HEAD"]),
+            own_history: own_history.to_owned(),
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+        }
+    }
+
+    async fn push(git_program: &OsString, request: &PullRequestRequest) -> Result<(), ForgeError> {
+        push_branch(git_program, None, request, &CancellationToken::new()).await
+    }
+
+    fn remote_tip(s: &Setup) -> String {
+        git(&s.bare, &["rev-parse", "refs/heads/feat"])
+    }
+
+    #[tokio::test]
+    async fn a_missing_branch_is_pushed_plainly() {
+        let s = setup();
+        let head = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &head))
+            .await
+            .expect("push");
+        assert_eq!(remote_tip(&s), head);
+    }
+
+    #[tokio::test]
+    async fn a_remote_tip_in_head_history_is_a_plain_push() {
+        let s = setup();
+        let first = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &first))
+            .await
+            .expect("push");
+        let second = commit(&s.work, "b", "two");
+        push(&"git".into(), &request(&s, &second))
+            .await
+            .expect("push");
+        assert_eq!(remote_tip(&s), second);
+    }
+
+    #[tokio::test]
+    async fn the_loops_own_earlier_squash_is_overwritten() {
+        let s = setup();
+        let old = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &old)).await.expect("push");
+        // The run continued on top of its push, then squashed everything again.
+        let before = commit(&s.work, "c", "two");
+        git(&s.work, &["reset", "--soft", "main"]);
+        git(&s.work, &["commit", "-m", "squash"]);
+        let new = git(&s.work, &["rev-parse", "HEAD"]);
+        assert_ne!(new, before);
+        push(&"git".into(), &request(&s, &before))
+            .await
+            .expect("push");
+        assert_eq!(remote_tip(&s), new);
+    }
+
+    #[tokio::test]
+    async fn a_foreign_commit_is_refused_with_its_sha() {
+        let s = setup();
+        let ours = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &ours))
+            .await
+            .expect("push");
+        // A person pushes from another clone.
+        let other = s.work.parent().expect("parent").join("other");
+        git(
+            s.work.parent().expect("parent"),
+            &[
+                "clone",
+                "-b",
+                "feat",
+                s.bare.to_str().expect("utf8"),
+                "other",
+            ],
+        );
+        let foreign = commit(&other, "f", "theirs");
+        git(&other, &["push", "origin", "feat"]);
+        // Our branch is rebuilt without it.
+        git(&s.work, &["reset", "--hard", "main"]);
+        let rebuilt = commit(&s.work, "b", "one again");
+        let err = push(&"git".into(), &request(&s, &ours))
+            .await
+            .expect_err("refused");
+        let message = err.to_string();
+        assert!(message.contains(&foreign[..8]), "{message}");
+        assert!(message.contains("a person needs to merge or drop them"));
+        assert_eq!(remote_tip(&s), foreign);
+        assert_ne!(rebuilt, foreign);
+    }
+
+    #[tokio::test]
+    async fn a_push_that_lands_between_the_check_and_ours_is_refused_by_the_lease() {
+        let s = setup();
+        let old = commit(&s.work, "b", "one");
+        push(&"git".into(), &request(&s, &old)).await.expect("push");
+        git(&s.work, &["reset", "--hard", "main"]);
+        commit(&s.work, "b", "squash");
+        // A `git` that lets a person's push land just before our own push runs.
+        let other = s.work.parent().expect("parent").join("other");
+        git(
+            s.work.parent().expect("parent"),
+            &[
+                "clone",
+                "-b",
+                "feat",
+                s.bare.to_str().expect("utf8"),
+                "other",
+            ],
+        );
+        let foreign = commit(&other, "f", "theirs");
+        let wrapper = s.work.parent().expect("parent").join("git-wrapper");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = push ]; then (cd '{}' && git push -q origin feat); fi\nexec git \"$@\"\n",
+                other.display()
+            ),
+        )
+        .expect("write");
+        StdCommand::new("chmod")
+            .arg("+x")
+            .arg(&wrapper)
+            .status()
+            .expect("chmod");
+        let err = push(&wrapper.clone().into_os_string(), &request(&s, &old))
+            .await
+            .expect_err("lease rejects");
+        assert!(err.to_string().contains("push"), "{err}");
+        assert_eq!(remote_tip(&s), foreign);
+    }
 }

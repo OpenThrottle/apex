@@ -354,15 +354,8 @@ impl GhForge {
                 return Err(ForgeError::Failed(format!("{name:?} is not a {what} name")));
             }
         }
-        let refspec = format!("HEAD:refs/heads/{}", request.branch);
-        // Never forced: a branch that moved on the remote needs a human.
-        run(
-            &self.git,
-            &request.worktree,
-            &["push", "--", &request.remote, &refspec],
-            cancel,
-        )
-        .await?;
+        // Pushed through the shared helper: plain, or a lease over the loop's own earlier squash.
+        super::push_branch(&self.git, None, request, cancel).await?;
         if let Ok(number) = run(
             &self.gh,
             &request.worktree,

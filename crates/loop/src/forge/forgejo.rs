@@ -494,16 +494,8 @@ impl ForgejoForge {
             .forgejo_cli()
             .await
             .ok_or_else(|| failed("Not available: install `fj` 0.6+ or `tea` 0.9+"))?;
-        let refspec = format!("HEAD:refs/heads/{}", request.branch);
-        // Never forced: a branch that moved on the remote needs a human.
-        run(
-            &self.git,
-            &self.path,
-            &request.worktree,
-            &["push", "--", &request.remote, &refspec],
-            cancel,
-        )
-        .await?;
+        // Pushed through the shared helper: plain, or a lease over the loop's own earlier squash.
+        super::push_branch(&self.git, Some(&self.path), request, cancel).await?;
         let title = if request.draft {
             format!("{DRAFT_PREFIX}{}", request.title)
         } else {
@@ -872,6 +864,7 @@ mod tests {
             base: "main".to_owned(),
             draft,
             head_sha: "abc".to_owned(),
+            own_history: "abc".to_owned(),
             title: "feat: x".to_owned(),
             body: "the body".to_owned(),
         }

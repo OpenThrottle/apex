@@ -72,6 +72,19 @@ impl Fake {
         })
     }
 
+    /// A `codex` that runs `during` in each turn.
+    fn codex_during(during: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            id: "codex",
+            reported_model: None,
+            mcp: false,
+            during,
+            allowed_commands: false,
+            requests: Mutex::new(Vec::new()),
+            forgotten: Mutex::new(Vec::new()),
+        })
+    }
+
     /// A `claude` that takes allow rules and runs `during` in each turn.
     fn with_rules(during: &'static str) -> Arc<Self> {
         Arc::new(Self {
@@ -1459,6 +1472,187 @@ async fn a_rerun_ships_the_branch_a_failed_squash_left() -> anyhow::Result<()> {
         )?,
         "work.txt"
     );
+    Ok(())
+}
+
+/// Run `plan` on a `codex` that runs `during` in its turn, to the end of its job.
+async fn run_during(
+    fx: &Fixture,
+    plan: PlanId,
+    during: &'static str,
+    forge: Arc<FakeForge>,
+) -> anyhow::Result<ot_store::domain::PlanRun> {
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig::new(fx.worktrees()),
+        Drivers::default().with("codex", Fake::codex_during(during)),
+        Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge)),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    let _ = runner.handle(lease.job, CancellationToken::new()).await;
+    fx.store.get_run(run.id).await?.context("run gone")
+}
+
+#[tokio::test]
+async fn the_squash_sits_on_the_base_branch_as_it_stands_at_finish() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    // The base branch moves on while the agent works.
+    let run = run_during(
+        &fx,
+        plan,
+        "g=\"$(git rev-parse --git-common-dir)/..\"; git -C \"$g\" -c user.name=t -c user.email=t@t \
+         commit -q --allow-empty -m 'chore: later'",
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let tip = git_out(&repo, &["rev-parse", "main"])?;
+    let branch = run.branch.context("no branch")?;
+    assert_eq!(git_out(&repo, &["rev-parse", &format!("{branch}^")])?, tip);
+    assert_eq!(run.base_sha.as_deref(), Some(tip.as_str()));
+    ensure!(forge.opened().len() == 1, "{:?}", forge.opened());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_pull_request_carries_the_head_from_before_the_finish_rebase() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    let old_base = git_out(&repo, &["rev-parse", "main"])?;
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_during(
+        &fx,
+        plan,
+        "g=\"$(git rev-parse --git-common-dir)/..\"; git -C \"$g\" -c user.name=t -c user.email=t@t \
+         commit -q --allow-empty -m 'chore: later'",
+        forge.clone(),
+    )
+    .await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let opened = forge.opened();
+    let [pr] = opened.as_slice() else {
+        anyhow::bail!("expected one pull request: {opened:?}");
+    };
+    let own = &pr.request.own_history;
+    // The head as it stood before the rebase: still on the base the run started from, so it is
+    // not the squash that went to the pull request, and the old base is among its ancestors.
+    assert_ne!(own, &pr.request.head_sha);
+    assert_eq!(
+        git_out(&repo, &["rev-parse", &format!("{own}^")])?,
+        old_base
+    );
+    git(&repo, &["merge-base", "--is-ancestor", &old_base, own])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_fetch_squashes_on_the_old_base_and_the_pull_request_says_so() -> anyhow::Result<()>
+{
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    git(
+        &repo,
+        &["remote", "add", "origin", "/nonexistent/remote.git"],
+    )?;
+    let plan = fx.plan("chore", None).await?;
+    let before = git_out(&repo, &["rev-parse", "main"])?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_during(&fx, plan, "", forge.clone()).await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let branch = run.branch.context("no branch")?;
+    assert_eq!(
+        git_out(&repo, &["rev-parse", &format!("{branch}^")])?,
+        before
+    );
+    let opened = forge.opened();
+    let [pr] = opened.as_slice() else {
+        anyhow::bail!("expected one pull request: {opened:?}");
+    };
+    assert!(
+        pr.request.body.contains("Could not fetch the base branch"),
+        "{}",
+        pr.request.body
+    );
+    Ok(())
+}
+
+/// The base branch changes `work.txt` while the agent's first turn adds it, so rebasing the work
+/// onto the base conflicts. In a turn that finds a rebase stopped, `resolve` runs.
+fn conflicting_script(resolve: &str) -> &'static str {
+    let script = format!(
+        "if [ -e \"$(git rev-parse --git-path rebase-merge)\" ]; then {resolve}; else \
+         g=\"$(git rev-parse --git-common-dir)/..\"; echo main > \"$g/work.txt\"; \
+         git -C \"$g\" add work.txt; git -C \"$g\" -c user.name=t -c user.email=t@t commit -q \
+         -m 'chore: main work'; fi"
+    );
+    Box::leak(script.into_boxed_str())
+}
+
+#[tokio::test]
+async fn an_agent_resolves_a_conflicting_rebase_at_finish() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let repo = fx.root.join("repo");
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_during(
+        &fx,
+        plan,
+        conflicting_script(
+            "echo work > work.txt; git add work.txt; GIT_EDITOR=true git -c user.name=t \
+             -c user.email=t@t rebase --continue",
+        ),
+        forge.clone(),
+    )
+    .await?;
+
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let tip = git_out(&repo, &["rev-parse", "main"])?;
+    let branch = run.branch.context("no branch")?;
+    assert_eq!(git_out(&repo, &["rev-parse", &format!("{branch}^")])?, tip);
+    assert_eq!(run.base_sha.as_deref(), Some(tip.as_str()));
+    ensure!(forge.opened().len() == 1, "{:?}", forge.opened());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unfinished_conflicting_rebase_is_aborted_and_nothing_is_pushed() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let forge = Arc::new(FakeForge::new(None));
+    let run = run_during(&fx, plan, conflicting_script("true"), forge.clone()).await?;
+
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert!(forge.opened().is_empty(), "{:?}", forge.opened());
+    let plan = fx.store.get_plan(plan).await?.context("plan gone")?;
+    assert_eq!(plan.status, WorkStatus::Blocked);
+    let tasks = fx.store.list_tasks(plan.id).await?;
+    let task = tasks
+        .iter()
+        .find(|task| task.title.starts_with("Rebase onto"))
+        .context("no conflict task")?;
+    assert_eq!(task.status, WorkStatus::Blocked);
+    let checkout = PathBuf::from(run.checkout.context("no checkout")?);
+    let state = git_out(&checkout, &["rev-parse", "--git-path", "rebase-merge"])?;
+    assert!(!checkout.join(state).exists());
     Ok(())
 }
 

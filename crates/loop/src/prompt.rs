@@ -370,6 +370,28 @@ pub(crate) fn final_fix_prompt(plan_title: &str, done: &[Task], failure: &str) -
     )
 }
 
+/// The turn that resolves a stopped rebase onto `base` (at `base_sha`).
+pub(crate) fn rebase_conflict_prompt(
+    plan_title: &str,
+    base: &str,
+    base_sha: &str,
+    files: &[String],
+    output: &str,
+) -> String {
+    let files: String = files.iter().map(|file| format!("- {file}\n")).collect();
+    format!(
+        "Before the pull request of the plan \"{}\", the runner is rebasing its branch onto the \
+         latest {base} ({base_sha}), and the rebase stopped on conflicts. It is in progress in the \
+         working tree. Resolve the conflicts in these files, keeping the intent of both sides:\n\n\
+         {files}\nThen `git add` them and run `git rebase --continue` (with \
+         `GIT_EDITOR=true`), repeating until the rebase finishes. Do NOT start a new rebase, \
+         reset, abort, push or open a pull request. If you cannot resolve them, reply \
+         `BLOCKED: <reason>`; otherwise reply with a one-paragraph summary.\n\n```\n{}\n```\n",
+        one_paragraph(plan_title),
+        tail(output, 40)
+    )
+}
+
 fn nonblank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }

@@ -130,7 +130,7 @@ pub(crate) enum Refreshed {
         head: String,
     },
     /// Rebasing onto the base branch's tip (`base` at `base_sha`) conflicted, so the rebase was
-    /// aborted and the branch is as it was. What git printed.
+    /// aborted (left stopped when asked to keep it) and the branch is as it was. What git printed.
     Conflict {
         base: String,
         base_sha: String,
@@ -755,6 +755,20 @@ impl Workspace {
         upstream: &str,
         cancel: &CancellationToken,
     ) -> Result<Rebased, GitError> {
+        self.rebase_onto_keeping(git, onto, upstream, false, cancel)
+            .await
+    }
+
+    /// [`Self::rebase_onto`]; with `keep_conflict` a conflict leaves the rebase stopped in the
+    /// worktree for an agent to resolve (see [`Self::abort_rebase`]).
+    pub(crate) async fn rebase_onto_keeping(
+        &self,
+        git: &Git,
+        onto: &str,
+        upstream: &str,
+        keep_conflict: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Rebased, GitError> {
         let out = git
             .output(
                 &self.path,
@@ -765,13 +779,60 @@ impl Workspace {
         if out.success {
             return Ok(Rebased::Sha(self.head(git, cancel).await?));
         }
+        if !keep_conflict {
+            self.abort_rebase(git, cancel).await?;
+        }
+        Ok(Rebased::Conflict(out.combined))
+    }
+
+    /// `git rebase --abort`, logging a failure (there may be no rebase to abort).
+    pub(crate) async fn abort_rebase(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<(), GitError> {
         let aborted = git
             .output(&self.path, &["rebase", "--abort"], cancel)
             .await?;
         if !aborted.success {
             tracing::warn!(path = %self.path.display(), output = %aborted.combined.trim(), "could not abort a failed rebase");
         }
-        Ok(Rebased::Conflict(out.combined))
+        Ok(())
+    }
+
+    /// Whether a rebase is stopped in this worktree.
+    pub(crate) async fn rebase_in_progress(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<bool, GitError> {
+        for dir in ["rebase-merge", "rebase-apply"] {
+            let path = git
+                .run(&self.path, &["rev-parse", "--git-path", dir], cancel)
+                .await?;
+            if self.path.join(path.trim()).exists() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The paths a stopped rebase left conflicted.
+    pub(crate) async fn conflicted_files(
+        &self,
+        git: &Git,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, GitError> {
+        Ok(git
+            .run(
+                &self.path,
+                &["diff", "--name-only", "--diff-filter=U"],
+                cancel,
+            )
+            .await?
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Bring the branch up to date with its base branch: fetch it (from the forge's remote, unless
@@ -784,6 +845,19 @@ impl Workspace {
         git: &Git,
         cancel: &CancellationToken,
     ) -> Result<Refreshed, GitError> {
+        self.refresh_noting(git, false, cancel)
+            .await
+            .map(|(refreshed, _)| refreshed)
+    }
+
+    /// [`Self::refresh`], also returning why the fetch failed when it did: the branch is then
+    /// rebased onto what is local.
+    pub(crate) async fn refresh_noting(
+        &self,
+        git: &Git,
+        keep_conflict: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(Refreshed, Option<String>), GitError> {
         let remote = self.forge.remote.as_str();
         let (name, from_remote) = match &self.stacked {
             Some(stacked) => (stacked.branch.as_str(), false),
@@ -797,8 +871,9 @@ impl Workspace {
         };
         // Fetching writes the primary checkout's refs and `FETCH_HEAD`: one loop at a time.
         let locked = lock_repository(&self.primary, cancel).await?;
-        let base =
-            ot_git::base_ref(git, &self.primary, Some(name), remote, from_remote, cancel).await?;
+        let (base, fetch_failure) =
+            ot_git::base_ref_noting(git, &self.primary, Some(name), remote, from_remote, cancel)
+                .await?;
         let object = format!("{base}^{{commit}}");
         let base_sha = git
             .run(
@@ -812,11 +887,14 @@ impl Workspace {
         drop(locked);
         let head = self.head(git, cancel).await?;
         if is_ancestor(git, &self.path, &base_sha, &head, cancel).await? {
-            return Ok(Refreshed::UpToDate { base, base_sha });
+            return Ok((Refreshed::UpToDate { base, base_sha }, fetch_failure));
         }
         let from = self.merge_base(git, cancel).await?;
-        Ok(
-            match self.rebase_onto(git, &base_sha, &from, cancel).await? {
+        Ok((
+            match self
+                .rebase_onto_keeping(git, &base_sha, &from, keep_conflict, cancel)
+                .await?
+            {
                 Rebased::Sha(head) => Refreshed::Rebased {
                     base,
                     base_sha,
@@ -829,7 +907,8 @@ impl Workspace {
                     output,
                 },
             },
-        )
+            fetch_failure,
+        ))
     }
 
     /// Where a reused worktree stands against the run's recorded base, read only: nothing is
