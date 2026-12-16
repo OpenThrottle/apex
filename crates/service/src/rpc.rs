@@ -6,22 +6,22 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
-    ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild,
-    ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView,
-    ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator,
-    ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device,
-    DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, HideReason, IdQuery,
-    Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField,
-    McpScope, McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, BrowserTabId, ChainId,
+    ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure,
+    ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
+    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
+    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback,
+    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
+    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote,
+    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
+    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
     ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
     ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
     RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
@@ -35,31 +35,31 @@ use ot_api::domain::{
 };
 use ot_api::{
     AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
-    BrowserOpened, BrowserStatus, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch,
-    Change, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict,
-    ContextImage, ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing,
-    FeedKind, FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuedAgentClient, IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate,
-    LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
-    NextTask, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, RecordedVisual, RepositoryActivity,
-    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
-    SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary,
-    SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit,
-    feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
-    skill_calls_limit,
+    BrowserFound, BrowserInput, BrowserOpened, BrowserStatus, BrowserTab, BrowserTabs,
+    BrowserViewport, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
+    ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
+    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
+    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
+    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
+    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
+    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
+    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
+    PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
+    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1163,6 +1163,91 @@ impl OtApiServer for Service {
 
     async fn browser_check_grant(&self, grant: String) -> RpcResult<bool> {
         Ok(self.browser_grants().sites(&grant).is_some())
+    }
+
+    async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs> {
+        self.browser_tabs_list_now(chat_id).await
+    }
+
+    async fn browser_tabs_open(&self, chat_id: ChatId, url: String) -> RpcResult<BrowserTab> {
+        self.browser_tabs_open_now(chat_id, &url).await
+    }
+
+    async fn browser_tabs_close(&self, tab_id: BrowserTabId) -> RpcResult<BrowserTabs> {
+        self.browser_tabs_close_now(tab_id).await
+    }
+
+    async fn browser_tabs_select(&self, tab_id: BrowserTabId) -> RpcResult<BrowserTabs> {
+        self.browser_tabs_select_now(tab_id).await
+    }
+
+    async fn browser_tabs_move(&self, tab_id: BrowserTabId, index: u32) -> RpcResult<BrowserTabs> {
+        self.browser_tabs_move_now(tab_id, index).await
+    }
+
+    async fn browser_tabs_navigate(&self, tab_id: BrowserTabId, url: String) -> RpcResult<()> {
+        self.browser_tabs_navigate_now(tab_id, &url).await
+    }
+
+    async fn browser_tabs_back(&self, tab_id: BrowserTabId) -> RpcResult<()> {
+        self.browser_tabs_back_now(tab_id).await
+    }
+
+    async fn browser_tabs_forward(&self, tab_id: BrowserTabId) -> RpcResult<()> {
+        self.browser_tabs_forward_now(tab_id).await
+    }
+
+    async fn browser_tabs_reload(&self, tab_id: BrowserTabId) -> RpcResult<()> {
+        self.browser_tabs_reload_now(tab_id).await
+    }
+
+    async fn browser_tabs_stop(&self, tab_id: BrowserTabId) -> RpcResult<()> {
+        self.browser_tabs_stop_now(tab_id).await
+    }
+
+    async fn browser_tabs_input(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        input: BrowserInput,
+    ) -> RpcResult<()> {
+        self.browser_tabs_input_now(tab_id, viewport, input).await
+    }
+
+    async fn browser_tabs_find(
+        &self,
+        tab_id: BrowserTabId,
+        query: String,
+        index: u32,
+    ) -> RpcResult<BrowserFound> {
+        self.browser_tabs_find_now(tab_id, &query, index).await
+    }
+
+    async fn browser_tabs_resize(
+        &self,
+        tab_id: BrowserTabId,
+        viewer: u64,
+        viewport: BrowserViewport,
+    ) -> RpcResult<()> {
+        self.browser_tabs_resize_now(tab_id, viewer, viewport)
+    }
+
+    async fn browser_tabs_subscribe(
+        &self,
+        pending: PendingSubscriptionSink,
+        chat_id: ChatId,
+    ) -> SubscriptionResult {
+        self.browser_tabs_subscribe_now(pending, chat_id).await
+    }
+
+    async fn browser_tabs_stream(
+        &self,
+        pending: PendingSubscriptionSink,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+    ) -> SubscriptionResult {
+        self.browser_tabs_stream_now(pending, tab_id, viewport)
+            .await
     }
 
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
@@ -3075,6 +3160,7 @@ impl OtApiServer for Service {
         let chat = self.store.delete_chat(id).await.map_err(store_error)?;
         self.discard_chat_snapshots(id).await;
         self.forget_chat_sessions(id).await;
+        self.close_chat_browser_tabs(id).await;
         Ok(chat)
     }
 
@@ -3089,7 +3175,9 @@ impl OtApiServer for Service {
         } else {
             self.refuse_running_children(id).await?;
         }
-        self.store.archive_chat(id).await.map_err(store_error)
+        let chat = self.store.archive_chat(id).await.map_err(store_error)?;
+        self.close_chat_browser_tabs(id).await;
+        Ok(chat)
     }
 
     async fn chat_unarchive(&self, id: ChatId) -> RpcResult<Chat> {

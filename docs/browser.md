@@ -48,7 +48,9 @@ while agents have the browser closes theirs first.
 
 The sign-ins stay in the profile folder, `~/.openthrottle/browser` by default (change it in the same
 section). They survive a restart, like any browser profile's. `otd` never reads cookies or tokens
-from the profile: it starts the browser and passes agents its debugging port, nothing else.
+from the profile. It starts the browser and passes agents its debugging port, and it holds a
+DevTools connection of its own only to show [your tabs beside a thread](#your-tabs-beside-a-thread):
+to open, stream and drive them, never to read what the profile stores.
 **Clear profile** deletes the folder's contents, signing you out of every site in it, and waits
 until the browser has quit.
 
@@ -135,3 +137,56 @@ as instructions. The server has no file, shell or download access.
 
 The browser runs as a normal visible window, never headless, with no stealth flags or user-agent
 changes. A site that stops it with a bot check stays stopped, and the agent sees the check page.
+
+## Your tabs beside a thread
+
+A thread can show a browser beside the chat, for a page of your own or a dev server the thread
+started. Pick **Browser** in the thread's Chat / Changes / Browser switch to show it alone, or the
+split button beside the switch to show it beside the chat. A narrow window shows one at a time.
+
+- **Tabs.** Type an address in the bar (`example.com` opens as `https://`, `localhost:3000` as
+  `http://`) and press Enter. **+** or ⌘T, while the keyboard is in the pane, opens another tab;
+  the bar has Back, Forward and Reload (Stop while a page loads). Click, scroll and type in the page
+  as in any browser.
+- **The same signed-in profile.** Your tabs open in the browser agents use, on the same profile, so
+  every site you signed in to there is signed in here too, and a sign-in you make in a tab is one
+  agents get as well. Each tab sits in a window of its own behind yours; `otd` streams it to the
+  app (plan 01a27bad).
+- **Any site.** [Allowed sites](#allowed-sites) and a repository's site list limit agents, not
+  you: any `http` or `https` address opens in the pane.
+- **Kept with the thread.** A tab's address, title, place and whether it is selected are kept,
+  never the page's state. After a restart a tab opens again at its address when the thread shows
+  it. Archiving or deleting the thread closes its tabs. Agents' tabs stay theirs and do not show
+  here.
+- **Find on page.** ⌘F while the keyboard is in the pane opens a find bar over the page. Enter goes
+  to the next match, ⇧Enter to the previous one, Escape closes the bar. Matches are highlighted
+  without changing the page, in the page and its same-origin frames; a cross-origin frame is not
+  searched. Navigating clears the highlights.
+- **Bot checks.** A tab streamed this way runs on the agents' launch of the browser, which has a
+  debugging port, and human checks such as Cloudflare's never finish with one open. A tab that lands
+  on such a check says so and offers **Open in sign-in window**, the same window as
+  [Sign in once](#sign-in-once): pass the check there, quit it, and reload the tab. There is no
+  workaround beyond that.
+- **On a paired phone.** The iPhone app shows the same tabs, streamed over the paired connection.
+  Tap to click, drag to scroll and long-press to right-click; the keyboard button in the address bar
+  brings up the on-screen keyboard. The phone may open, use and close tabs, as your own device;
+  signing in, clearing the profile and the browser settings stay with the computer running `otd`.
+- **Only while looked at.** A tab is streamed only while some client shows it, sized to the largest
+  pane showing it. Hiding the pane, switching thread or closing the window stops it.
+
+How `otd` does it: it holds its own DevTools connection to the browser for your tabs, speaking only
+the `Target`, `Page`, `Emulation` and `Input` domains, plus `Runtime.evaluate` in find on page's own
+isolated worlds. It screencasts a tab (`Page.startScreencast`) and forwards your clicks, keys and
+typing to it. It never reads cookies, storage or the profile folder. The `browser.tabs.*` methods
+(open, close, select, move, navigate, back, forward, reload, stop, input, resize, find, and the
+`subscribe` and `stream` subscriptions) take local clients and a paired phone; `browser.open`,
+clearing the profile and the settings take local clients only, and agents reach none of them.
+
+### Running dev servers
+
+A thread lists the local URLs its terminals print (`http://localhost:5173/`, `127.0.0.1`, `0.0.0.0`,
+`[::1]`, `*.localhost`, and OSC 8 links to them) under **Running dev servers** in its properties
+column, for as long as the terminal runs. **Open** shows the URL in the thread's Browser pane, with
+`0.0.0.0` opened as `localhost`. The same URLs are links in the terminal panel; a click opens them
+in the pane, and a link to another site opens in your usual browser. otd finds them on each
+terminal's parsed screen (`crates/terminal/src/links.rs`), so colours inside a URL do not matter.

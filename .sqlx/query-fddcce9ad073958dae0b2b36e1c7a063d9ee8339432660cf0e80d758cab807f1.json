@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_browser_tabs (id, chat_id, position, url, title, selected,\n                                            created_at, updated_at)\n             SELECT ?1, ?2,\n                    COALESCE((SELECT MAX(position) + 1 FROM chat_browser_tabs WHERE chat_id = ?2), 0),\n                    ?3, '', 0, ?4, ?4\n             WHERE EXISTS (SELECT 1 FROM chats\n                           WHERE id = ?2 AND archived_at IS NULL AND deleted_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "fddcce9ad073958dae0b2b36e1c7a063d9ee8339432660cf0e80d758cab807f1"
+}

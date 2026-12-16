@@ -11,7 +11,8 @@
 //!
 //! Everything lives under [`SANDBOX`] (short: a socket path holds about 100 bytes). The real
 //! `~/.openthrottle` and the installed daemon are never touched: every folder the daemon writes to
-//! is passed explicitly, and its socket is its own.
+//! is passed explicitly, and its socket is its own. The browser profile, a setting rather than a
+//! flag, is set by the seed to a folder in the sandbox.
 //!
 //! `cargo xtask verify-sandbox` runs just this part, prints the ids and stops the daemon; the
 //! sandbox stays, so a second run shows the seed is repeatable (`--fresh` starts over).
@@ -112,7 +113,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
         &["--scripted-driver", "--model-dir", &model_dir],
         true,
     )?;
-    match seed(&binaries.ot, &socket, &repo) {
+    match seed(&binaries.ot, &socket, &repo, &dir.join("browser")) {
         Ok(seeded) => Ok(Sandbox {
             dir,
             socket,
@@ -127,12 +128,14 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
 }
 
 /// Seed a daemon through `ot verify-seed` and read the ids it prints.
-fn seed(ot: &Path, socket: &Path, repo: &Path) -> anyhow::Result<Seeded> {
+fn seed(ot: &Path, socket: &Path, repo: &Path, browser: &Path) -> anyhow::Result<Seeded> {
     let output = Command::new(ot)
         .args(["verify-seed", "--socket"])
         .arg(socket)
         .arg("--repo")
         .arg(repo)
+        .arg("--browser")
+        .arg(browser)
         .output()
         .with_context(|| format!("running {}", ot.display()))?;
     if !output.status.success() {

@@ -736,6 +736,11 @@ impl Terminals {
                     model.set_title(title, program);
                 }
             }
+            TerminalEvent::Urls { id, urls } => {
+                if let Some(model) = self.model_mut(&id) {
+                    model.set_urls(urls);
+                }
+            }
             TerminalEvent::Dismissed { id } => {
                 if let Some(seen) = &mut self.seen {
                     seen.dismissed.insert(id.clone());

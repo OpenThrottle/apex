@@ -11,6 +11,7 @@ mod agent_clients;
 mod agent_sessions;
 mod attachments;
 mod chains;
+mod chat_browser_tabs;
 mod chat_file_marks;
 mod chat_groups;
 mod chat_hub;

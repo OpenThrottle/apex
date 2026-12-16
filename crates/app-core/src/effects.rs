@@ -2930,6 +2930,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeTerminals { .. }
         | Effect::SubscribeTerminalOutput { .. }
         | Effect::UnsubscribeTerminalOutput
+        | Effect::BrowserPane(_)
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }

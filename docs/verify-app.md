@@ -39,6 +39,13 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `windows`: two windows, 1100 × 760: the seeded plan in the first, a second opened with New
   Window (`newwindow`) and moved to Threads (`inwindow:2`), and a shot of each window, the second's
   first (`threads-window`, then `plan-window` after `inwindow:1`).
+- `browser-pane`: the fixture thread's Browser pane: empty, a page served on this machine streamed in
+  it, then beside the chat.
+- `browser-find`: find on page in that pane (⌘F): matches in the page and in its same-origin
+  frame, the next one marked in the frame, and a query with none.
+- `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
+  thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
+  pane with `devserver:1`.
 - `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
   per-driver win rate and cost.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
@@ -55,7 +62,8 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
-`plantab:<label>` (a plan tab by its label, such as `chat`), `docksend:<text>` (send from the plan
+`plantab:<label>` (a plan tab by its label, such as `chat`), `devserver:<n>` (Open on the nth row
+of the thread's Running dev servers), `docksend:<text>` (send from the plan
 chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on the active one's route, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
@@ -65,7 +73,9 @@ window, as New Window does; the script goes on in the one it was in), `inwindow:
 window is open, counted in the order they opened from 1, bring it to the front and run the rest of
 the script there: its view, intents, page steps and `window:` size),
 `planwindow:<n>` and `rowwindow:<n>` (⇧⌘-click the nth plan or thread row: open it in a new
-window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K) and
+window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K),
+`browseropen:<url>` (a new tab of the open thread's Browser pane), `browserfind`, `findtype:<text>`,
+`findnext` and `findprev` (the pane's find bar, as ⌘F, typing, ↵ and ⇧↵ do) and
 `shot:<name>`. A capture takes the app's front window, so with several windows put the script in
 the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
 as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in

@@ -48,8 +48,9 @@ mod wake;
 pub use agent_client::{AGENT_TOKEN_ENV, IssuedAgentClient, NewAgentClient};
 pub use attachment::{AttachmentData, MAX_RPC_MESSAGE_BYTES, ScreenshotData};
 pub use browser::{
-    BROWSER_GRANT_ENV, BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened,
-    BrowserStatus,
+    BROWSER_GRANT_ENV, BrowserEndpoint, BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind,
+    BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserStatus,
+    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, browser_modifiers,
 };
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -57,37 +58,37 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, ChainId, ChainSettings, Chat,
-    ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
-    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, HideReason, Issue, IssueComment,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
-    LoopListKind, McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout,
-    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
-    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
-    SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TaskReviewComment,
-    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, BrowserTabId, ChainId,
+    ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
+    ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
+    CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback,
+    ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
+    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
+    McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue,
+    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule,
+    NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan,
+    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
 
 pub use actions::{
-    MAX_RUNNING_SHELLS, TERMINAL_FOREGROUND_IGNORED, TERMINAL_READ_MAX_SCROLLBACK,
-    TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit, TerminalForeground, TerminalId,
-    TerminalKind, TerminalOutput, TerminalScreenText, TerminalSearchMatch, TerminalSearchResult,
-    TerminalStatus, TerminalSummary,
+    MAX_RUNNING_SHELLS, MAX_TERMINAL_URLS, TERMINAL_FOREGROUND_IGNORED,
+    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TerminalEvent, TerminalExit,
+    TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
+    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
 };
 pub use chain::{
     ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, DelegatedItem,
@@ -326,6 +327,115 @@ pub trait OtApi {
     /// it has tabs open, and closes them once it is not. Never starts a browser.
     #[method(name = "browser.checkGrant")]
     async fn browser_check_grant(&self, grant: String) -> RpcResult<bool>;
+
+    // A thread's browser tabs (plan 01a27bad): pages the user opens beside a chat, which `otd`
+    // opens in the dedicated profile's browser and streams over its own DevTools connection. A
+    // paired phone may call these, as the user's own device; agents may not. A tab is kept (its
+    // address, title, place and whether it is selected) until it is closed or its thread is
+    // archived or deleted, and opens in the browser lazily, when it is streamed. Any http or https
+    // address opens: `browser.allowedSites` limits agents, not the user.
+
+    /// A thread's tabs, in order. `NOT_FOUND` for an unknown chat.
+    #[method(name = "browser.tabs.list", param_kind = map)]
+    async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs>;
+
+    /// Add a tab at the end of the thread's tabs, selected, showing `url` (http or https). It
+    /// opens in the browser when it is streamed. `INVALID` for another scheme; `NOT_FOUND` for an
+    /// unknown, archived or deleted chat.
+    #[method(name = "browser.tabs.open", param_kind = map)]
+    async fn browser_tabs_open(&self, chat_id: ChatId, url: String) -> RpcResult<BrowserTab>;
+
+    /// Close a tab, in the browser too. The next tab, else the one before, becomes selected when
+    /// it was. Returns the thread's tabs.
+    #[method(name = "browser.tabs.close", param_kind = map)]
+    async fn browser_tabs_close(&self, tab_id: BrowserTabId) -> RpcResult<BrowserTabs>;
+
+    /// Make a tab the thread's selected one. Returns the thread's tabs.
+    #[method(name = "browser.tabs.select", param_kind = map)]
+    async fn browser_tabs_select(&self, tab_id: BrowserTabId) -> RpcResult<BrowserTabs>;
+
+    /// Move a tab to `index` among its thread's tabs (clamped to the end). Returns the tabs.
+    #[method(name = "browser.tabs.move", param_kind = map)]
+    async fn browser_tabs_move(&self, tab_id: BrowserTabId, index: u32) -> RpcResult<BrowserTabs>;
+
+    /// Load `url` (http or https) in a tab: in the browser when it is open there, and where it
+    /// opens next either way.
+    #[method(name = "browser.tabs.navigate", param_kind = map)]
+    async fn browser_tabs_navigate(&self, tab_id: BrowserTabId, url: String) -> RpcResult<()>;
+
+    /// Go back one page; nothing when there is none. Opens the tab in the browser if it is not.
+    #[method(name = "browser.tabs.back", param_kind = map)]
+    async fn browser_tabs_back(&self, tab_id: BrowserTabId) -> RpcResult<()>;
+
+    /// Go forward one page; nothing when there is none. Opens the tab in the browser if it is not.
+    #[method(name = "browser.tabs.forward", param_kind = map)]
+    async fn browser_tabs_forward(&self, tab_id: BrowserTabId) -> RpcResult<()>;
+
+    /// Load the tab's page again. Opens the tab in the browser if it is not.
+    #[method(name = "browser.tabs.reload", param_kind = map)]
+    async fn browser_tabs_reload(&self, tab_id: BrowserTabId) -> RpcResult<()>;
+
+    /// Stop the tab's page loading; nothing when the tab is not open in the browser.
+    #[method(name = "browser.tabs.stop", param_kind = map)]
+    async fn browser_tabs_stop(&self, tab_id: BrowserTabId) -> RpcResult<()>;
+
+    /// Mouse, wheel, key or text input for a tab shown in `viewport`, whose points are mapped to
+    /// the page's. `INVALID` when the tab is not open in the browser: stream it first.
+    #[method(name = "browser.tabs.input", param_kind = map)]
+    async fn browser_tabs_input(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        input: BrowserInput,
+    ) -> RpcResult<()>;
+
+    /// A stream's area changed (the pane was resized, or moved to another screen): the page is
+    /// laid out to it and frames come at its size. `viewer` is from the stream's `attached`.
+    #[method(name = "browser.tabs.resize", param_kind = map)]
+    async fn browser_tabs_resize(
+        &self,
+        tab_id: BrowserTabId,
+        viewer: u64,
+        viewport: BrowserViewport,
+    ) -> RpcResult<()>;
+
+    /// Find on page (⌘F): highlight every case-insensitive match of `query` on the tab's page and
+    /// in its same-origin frames, mark match `index` (counted from 0 through the frames, the page
+    /// first; past the last, the first) and scroll it into view. An empty `query` clears the
+    /// highlights, as a navigation does. `INVALID` when the tab is not open in the browser (an
+    /// empty query is then a no-op).
+    #[method(name = "browser.tabs.find", param_kind = map)]
+    async fn browser_tabs_find(
+        &self,
+        tab_id: BrowserTabId,
+        query: String,
+        index: u32,
+    ) -> RpcResult<BrowserFound>;
+
+    /// Follow a thread's tabs: the list now, then again on every change (see [`BrowserTabs`]).
+    #[subscription(
+        name = "browser.tabs.subscribe" => "browser.tabs.changed",
+        unsubscribe = "browser.tabs.unsubscribe",
+        item = BrowserTabs,
+        param_kind = map
+    )]
+    async fn browser_tabs_subscribe(&self, chat_id: ChatId) -> SubscriptionResult;
+
+    /// Show a tab: opens it in the browser if it is not (lazily, after a restart), then sends
+    /// [`BrowserTabStream`] items. The page is screencast only while some stream of it is open,
+    /// at the largest of their sizes. Refused, with the reason, when the browser cannot be
+    /// reached (none installed, or one runs on the profile for signing in).
+    #[subscription(
+        name = "browser.tabs.stream" => "browser.tabs.frame",
+        unsubscribe = "browser.tabs.unstream",
+        item = BrowserTabStream,
+        param_kind = map
+    )]
+    async fn browser_tabs_stream(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+    ) -> SubscriptionResult;
 
     /// The embedding model: whether its files are on disk, its size, the pinned revision and
     /// source, and the fetch's progress when one is running.

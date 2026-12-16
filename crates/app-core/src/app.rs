@@ -104,6 +104,7 @@ use crate::window_tabs_file::SavedWindows;
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
+mod browser_pane_wiring;
 mod browser_wiring;
 mod context_wiring;
 mod dock;
@@ -596,6 +597,13 @@ pub enum Intent {
     /// the clean ones, prune branches.
     ScheduledWorktrees {
         input: crate::scheduled_worktrees::ScheduledWorktreeInput,
+    },
+    /// In a thread's Browser pane (plan 01a27bad). `chat_id` is the thread the pane is drawn
+    /// for: input for another thread's pane is dropped, and `Show` moves the pane to its thread.
+    /// `None` (a shortcut) is the pane on screen.
+    BrowserPane {
+        chat_id: Option<String>,
+        input: crate::browser_pane::BrowserPaneInput,
     },
     /// On settings → Terminal: something in the shell rows (plan 01a2445b).
     TerminalSettings {
@@ -1371,6 +1379,12 @@ pub enum Intent {
     OpenUrl {
         url: String,
     },
+    /// Open `url` in a new tab of the Browser pane of the thread on screen, showing the pane
+    /// (beside the chat in a wide window): a running dev server's Open, a local link in a terminal
+    /// (plan 01a27bad). With no thread on screen it opens in the system browser instead.
+    OpenInBrowserPane {
+        url: String,
+    },
     /// Raise a fixed set of sample toasts, one of each kind plus one waiting behind them
     /// (`OT_APP_TOASTS=sample`, for screenshots of both apps).
     ShowSampleToasts,
@@ -1617,6 +1631,8 @@ pub enum Event {
     /// A repository's loop commands were read or written.
     LoopValidation(loop_validation::Event),
     RepositoryBrowser(repository_browser::Event),
+    /// A thread's browser tabs, a tab's stream, or a change's answer (plan 01a27bad).
+    BrowserPane(crate::browser_pane::BrowserPaneEvent),
     /// The terminals of project actions: the list, the focused one's output, a run's answer.
     Terminal(terminal::Event),
     /// A repository's checkouts loaded.
@@ -2209,6 +2225,8 @@ pub struct App {
     /// What each thread showed when it was left: the header's Chat / Changes switch and the split.
     /// Kept for the app session; a thread not listed shows Chat.
     thread_panes: std::collections::HashMap<ChatId, crate::chat_changes::ThreadPane>,
+    /// The Browser pane of the thread it was last shown for (plan 01a27bad).
+    browser_pane: crate::browser_pane::BrowserPaneModel,
     /// Project actions and the checkouts they run in (plan 69db36ec).
     actions: Actions,
     /// The actions editor of the repository the user last changed something in.
@@ -2375,6 +2393,7 @@ impl App {
             composer_focus: 0,
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
+            browser_pane: crate::browser_pane::BrowserPaneModel::default(),
             actions: Actions::default(),
             actions_settings: None,
             loop_validation: None,
@@ -2677,6 +2696,7 @@ impl App {
             Event::Actions(event) => self.actions_event(event),
             Event::LoopValidation(event) => self.loop_validation_event(event),
             Event::RepositoryBrowser(event) => self.repository_browser_event(event),
+            Event::BrowserPane(event) => self.browser_pane_event(event),
             Event::Terminal(event) => {
                 let mut effects = self.terminals.update(event);
                 effects.extend(self.first_shell());
@@ -5002,6 +5022,7 @@ impl App {
                     Vec::new()
                 }
             }
+            Intent::OpenInBrowserPane { url } => self.open_in_browser_pane(url),
             Intent::SetQuery { query } => {
                 self.update(Event::Search(search::Event::QueryChanged(query)))
             }
@@ -5556,6 +5577,7 @@ impl App {
                 self.remember_thread_pane();
                 effects
             }
+            Intent::BrowserPane { chat_id, input } => self.browser_pane_intent(chat_id, input),
             Intent::Changes { input } => {
                 let effects = self.conversation_intent(conversation::Event::Changes {
                     chat_id: None,
@@ -6455,6 +6477,7 @@ impl App {
             view.drawer = self.composer.drawer(home);
         }
         view.drawer_open = self.composer.drawer_open(self.width);
+        view.browser = self.browser_pane_view(view.chat_id.as_deref());
         let actions = self.drawer_actions();
         if let Some(drawer) = &mut view.drawer {
             drawer.actions = actions;
@@ -6519,9 +6542,8 @@ impl App {
         // The split is the wide layout's: a narrow window shows the changes on their own.
         if self.width != WidthClass::Wide {
             view.changes.can_split = false;
-            if view.changes.pane == crate::chat_changes::ThreadPane::Split {
-                view.changes.pane = crate::chat_changes::ThreadPane::Changes;
-            }
+            // A split shows its side pane alone: Changes or Browser.
+            view.changes.pane = view.changes.pane.narrow();
         }
         // The open review takes the drawer's side of the window; the drawer returns on close.
         if view.changes.review.is_some() {
@@ -6578,6 +6600,7 @@ impl App {
             allowed: conversation
                 .and_then(ConversationScreen::session)
                 .map_or(&[][..], |session| session.allowed.as_slice()),
+            dev_servers: self.thread_dev_servers(),
         }));
     }
 
@@ -7453,7 +7476,7 @@ mod tests {
 
     #[test]
     fn each_thread_remembers_its_view_and_a_narrow_window_shows_a_split_as_changes() {
-        use crate::chat_changes::{ChangesInput, ThreadPane};
+        use crate::chat_changes::{ChangesInput, SidePane, ThreadPane};
         use ot_client::domain::ChatId;
 
         let pane = |app: &App| match app.view().screen {
@@ -7476,7 +7499,7 @@ mod tests {
             &mut app,
             Intent::Changes {
                 input: ChangesInput::SetPane {
-                    pane: ThreadPane::Split,
+                    pane: SidePane::Changes.split(),
                 },
             },
         );
@@ -7495,7 +7518,7 @@ mod tests {
             },
         );
         open(&mut app, first);
-        assert_eq!(pane(&app), (ThreadPane::Split, true));
+        assert_eq!(pane(&app), (SidePane::Changes.split(), true));
         open(&mut app, second);
         assert_eq!(pane(&app).0, ThreadPane::Changes);
 
@@ -7504,6 +7527,17 @@ mod tests {
             width: WidthClass::Narrow,
         }));
         assert_eq!(pane(&app), (ThreadPane::Changes, false));
+
+        // A browser split, likewise, shows the browser alone.
+        intent(
+            &mut app,
+            Intent::Changes {
+                input: ChangesInput::SetPane {
+                    pane: SidePane::Browser.split(),
+                },
+            },
+        );
+        assert_eq!(pane(&app), (ThreadPane::Browser, false));
     }
 
     #[test]

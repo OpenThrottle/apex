@@ -15,11 +15,14 @@
 //!   re-attaches for a fresh snapshot.
 //! - [`TerminalRegistry`]: terminals by id, each with a caller-supplied opaque key. Finished terminals
 //!   are kept until dismissed or replaced, up to a cap.
+//! - Local URLs (plan 01a27bad): [`Terminal::local_urls`] lists the dev servers a terminal printed,
+//!   found by [`local_urls`] on the parsed screen.
 //!
 //! Spawning and the registry's `start` need a running tokio runtime (the PTY reader and the child
 //! waiter are blocking threads from `spawn_blocking`).
 
 mod error;
+mod links;
 mod pty;
 mod read;
 mod registry;
@@ -29,6 +32,7 @@ mod search;
 mod snapshot;
 
 pub use error::TerminalError;
+pub use links::{MAX_LOCAL_URLS, is_local_url, local_urls};
 pub use pty::{
     Attach, Clear, ExitStatus, Foreground, Launch, Terminal, TerminalId, TerminalSpec,
     TerminalState,

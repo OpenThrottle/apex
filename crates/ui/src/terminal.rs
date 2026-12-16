@@ -32,6 +32,7 @@ use std::rc::Rc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dioxus::prelude::*;
+use ot_app_core::dev_servers::terminal_link_intent;
 use ot_app_core::driver::Controller;
 use ot_app_core::terminal::{ChordAction, terminal_chords};
 use ot_app_core::{
@@ -198,9 +199,48 @@ const theme = (v) => {
   ansiNames.forEach((name, i) => { t[name] = v.ansi[i]; });
   return t;
 };
+// A click on a link asks the app to open it: a local one in the thread's Browser pane, another web
+// address in the system browser (app-core's `terminal_link_intent` decides). OSC 8 links come
+// through `linkHandler`; the dev-server URLs the daemon found are marked by the provider below.
+const openLink = (event, url) => { event?.preventDefault?.(); dioxus.send({ k: 'link', url }); };
 const term = new window.Terminal({
   theme: theme(shown()), fontSize: shown().fontSize, fontFamily: shown().fontStack,
   cursorBlink: false, cursorInactiveStyle: 'none', scrollback: 5000, disableStdin: true, allowProposedApi: false,
+  linkHandler: { activate: openLink, allowNonHttpProtocols: false },
+});
+// The terminal's local URLs as the daemon found them on its parsed screen (plan 01a27bad).
+let urls = [];
+// A buffer row's text and the cell column of each of its characters (a wide one covers two cells).
+const rowText = (line) => {
+  let text = '';
+  const cols = [];
+  for (let x = 0; x < line.length; x++) {
+    const cell = line.getCell(x);
+    if (!cell || cell.getWidth() === 0) continue;
+    const chars = cell.getChars() || ' ';
+    text += chars;
+    for (let i = 0; i < chars.length; i++) cols.push(x);
+  }
+  return { text, cols };
+};
+term.registerLinkProvider({
+  provideLinks(y, callback) {
+    const line = urls.length ? term.buffer.active.getLine(y - 1) : undefined;
+    if (!line) { callback(undefined); return; }
+    const { text, cols } = rowText(line);
+    const links = [];
+    for (const url of urls) {
+      for (let at = text.indexOf(url); at >= 0; at = text.indexOf(url, at + url.length)) {
+        links.push({
+          text: url,
+          range: { start: { x: cols[at] + 1, y }, end: { x: cols[at + url.length - 1] + 1, y } },
+          decorations: { underline: true, pointerCursor: true },
+          activate: openLink,
+        });
+      }
+    }
+    callback(links.length ? links : undefined);
+  },
 });
 const fit = new window.FitAddon.FitAddon();
 term.loadAddon(fit);
@@ -408,6 +448,8 @@ while (true) {
   } else if (message.k === 'look') {
     look = message;
     retheme();
+  } else if (message.k === 'urls') {
+    urls = message.urls || [];
   }
 }
 ";
@@ -483,6 +525,8 @@ enum Heard {
     },
     /// ⌘K while the widget had the keyboard.
     Clear,
+    /// A click on a link: an OSC 8 target or a local URL the daemon found.
+    Link(String),
     /// A hop the widget stamped (`OT_TERMINAL_TIMING`).
     Timing,
 }
@@ -498,6 +542,7 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
             cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
         }),
         "clear" => Some(Heard::Clear),
+        "link" => Some(Heard::Link(message.get("url")?.as_str()?.to_owned())),
         "timing" => {
             if timing() {
                 eprintln!(
@@ -1046,6 +1091,11 @@ fn TerminalPane(
                         Some(Heard::Clear) => send(Intent::ClearTerminal {
                             terminal_id: id.clone(),
                         }),
+                        Some(Heard::Link(url)) => {
+                            if let Some(intent) = terminal_link_intent(&url) {
+                                send(intent);
+                            }
+                        }
                         Some(Heard::Timing) | None => {}
                     }
                 }
@@ -1057,6 +1107,12 @@ fn TerminalPane(
         use_effect(use_reactive!(|view| {
             pull();
             let _ = &view;
+        }));
+    }
+    {
+        let urls = view.urls.clone();
+        use_effect(use_reactive!(|urls| {
+            let _ = widget.send(serde_json::json!({ "k": "urls", "urls": urls }));
         }));
     }
     {
@@ -1142,6 +1198,7 @@ mod tests {
             can_restart: true,
             restart_disabled_reason: None,
             stale: false,
+            urls: Vec::new(),
         }
     }
 

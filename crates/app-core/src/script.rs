@@ -26,7 +26,13 @@
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
 //! `feedbackbrowser` drive the open "Report a bug" sheet (open it with `palettetype:`);
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
-//! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row.
+//! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
+//! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
+//! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
+//! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma).
+//! Once the pane shows a page, `browserfind` opens its find bar (as ⌘F does), `findtype:<text>`
+//! types in it, and `findnext` and `findprev` step through the matches (↵ and ⇧↵).
+//! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
 //!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
 //! `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
@@ -123,6 +129,8 @@ pub enum Field {
     PlansFilter,
     Commander,
     ScheduleName,
+    /// The Browser pane's find bar (`findtype:`), once `browserfind` opened it.
+    BrowserFind,
 }
 
 impl Field {
@@ -133,6 +141,7 @@ impl Field {
             Self::PlansFilter => "#plans-filter",
             Self::Commander => ".cmd-input",
             Self::ScheduleName => "#schedule-name",
+            Self::BrowserFind => "#browser-find",
         }
     }
 }
@@ -241,6 +250,16 @@ enum Step {
     OpenCommander,
     /// Open the composer's model picker, as the model chip does.
     ModelPicker,
+    /// Show this under the open thread's header, as its switch and split button do.
+    Pane(crate::chat_changes::ThreadPane),
+    /// Open this address in a new tab of the thread's Browser pane, once the pane shows.
+    BrowserOpen(String),
+    /// Click Open on the `n`th (1-based) row of the thread's Running dev servers (plan 01a27bad),
+    /// once the properties column lists that many.
+    DevServer(usize),
+    /// Find on the Browser pane's page, once it shows a frame: open the bar (`browserfind`, as
+    /// ⌘F does) or step to the next or previous match (`findnext`, `findprev`, as ↵ and ⇧↵ do).
+    BrowserFind(crate::browser_pane::BrowserPaneInput),
     /// Tap a list screen's View button (the narrow toolbar's sheet).
     ViewSheet,
     /// A page gesture on the nth element of a selector (`rowtab`, `rowmenu`, `menuitem`, …).
@@ -661,6 +680,37 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         ),
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
+        "pane" => {
+            use crate::chat_changes::{SidePane, ThreadPane};
+            let pane = match arg {
+                "chat" => ThreadPane::Chat,
+                "changes" => ThreadPane::Changes,
+                "browser" => ThreadPane::Browser,
+                "split" => SidePane::Changes.split(),
+                "browsersplit" => SidePane::Browser.split(),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: show chat, changes, browser, split or browsersplit"
+                    ));
+                }
+            };
+            one(Step::Pane(pane))
+        }
+        "browseropen" if !arg.is_empty() => one(Step::BrowserOpen(arg.to_owned())),
+        "devserver" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::DevServer(n)),
+            _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
+        },
+        "browserfind" => one(Step::BrowserFind(
+            crate::browser_pane::BrowserPaneInput::OpenFind,
+        )),
+        "findnext" => one(Step::BrowserFind(
+            crate::browser_pane::BrowserPaneInput::FindNext,
+        )),
+        "findprev" => one(Step::BrowserFind(
+            crate::browser_pane::BrowserPaneInput::FindPrevious,
+        )),
+        "findtype" => typing(Field::BrowserFind, Vec::new()),
         "viewsheet" => one(Step::ViewSheet),
         "rowclick" | "rowtab" | "rowwindow" | "rowmiddle" | "rowmenu" | "rowmenukey"
         | "planwindow" | "planmenu" => {
@@ -899,6 +949,15 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
     }
 }
 
+/// The thread on screen: on its own, or beside the Threads list.
+fn open_thread(view: &AppView) -> Option<&crate::conversation::ChatView> {
+    match &view.screen {
+        ScreenView::Chat { view, .. } => Some(view),
+        ScreenView::ChatList { selected, .. } => selected.as_ref(),
+        _ => None,
+    }
+}
+
 /// The task screen's Changes tab, when a task is on screen.
 fn task_changes(view: &AppView) -> Option<&TaskChangesView> {
     match &view.screen {
@@ -1132,6 +1191,9 @@ impl Step {
                     Field::ScheduleName => {
                         matches!(view.screen, ScreenView::ScheduleEditor { .. })
                     }
+                    Field::BrowserFind => {
+                        open_thread(view).is_some_and(|chat| chat.browser.find.is_some())
+                    }
                 };
                 if ready {
                     Act::Page(PageStep::Type {
@@ -1149,6 +1211,9 @@ impl Step {
                     (Field::ScheduleName, ScreenView::ScheduleEditor { view, .. }) => {
                         Some(&view.name)
                     }
+                    (Field::BrowserFind, _) => open_thread(view)
+                        .and_then(|chat| chat.browser.find.as_ref())
+                        .map(|find| &find.query),
                     _ => None,
                 };
                 if shown == Some(text) {
@@ -1163,6 +1228,52 @@ impl Step {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::Pane(pane) => match open_thread(view) {
+                Some(chat) if chat.changes.visible => Act::Send(
+                    vec![Intent::Changes {
+                        input: ChangesInput::SetPane { pane: *pane },
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a started thread on screen".to_owned()),
+            },
+            Self::BrowserOpen(url) => match open_thread(view) {
+                Some(chat) if chat.changes.pane.shows_browser() => Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: crate::browser_pane::BrowserPaneInput::OpenUrl { url: url.clone() },
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a thread showing its Browser pane".to_owned()),
+            },
+            Self::DevServer(n) => {
+                let listed = open_thread(view)
+                    .and_then(|chat| chat.drawer.as_ref())
+                    .and_then(|drawer| drawer.properties.as_ref())
+                    .map_or(0, |properties| properties.dev_servers.len());
+                if listed >= *n {
+                    Act::Page(PageStep::Gesture {
+                        selector: ".dev-server .link".to_owned(),
+                        nth: *n,
+                        gesture: Gesture::Click,
+                    })
+                } else {
+                    Act::NotYet(format!(
+                        "{n} running dev servers listed (there are {listed})"
+                    ))
+                }
+            }
+            Self::BrowserFind(input) => match open_thread(view) {
+                Some(chat) if chat.browser.frame.is_some() => Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: input.clone(),
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a Browser pane showing a page".to_owned()),
+            },
             Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
             Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
                 selector: selector.clone(),
@@ -1883,6 +1994,52 @@ mod tests {
         assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
         let script = Script::parse("modelpicker").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::ModelPicker);
+    }
+
+    #[test]
+    fn pane_and_browseropen_name_a_thread_pane_and_an_address() {
+        use crate::chat_changes::{SidePane, ThreadPane};
+        let script =
+            Script::parse("pane:browser,pane:browsersplit,browseropen:http://127.0.0.1:8000/")
+                .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Pane(ThreadPane::Browser),
+                &Step::Pane(SidePane::Browser.split()),
+                &Step::BrowserOpen("http://127.0.0.1:8000/".to_owned()),
+            ]
+        );
+        assert!(Script::parse("pane:sideways").is_err());
+        assert!(Script::parse("browseropen").is_err());
+        assert_eq!(
+            Script::parse("devserver:2")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::DevServer(2)
+        );
+        assert!(Script::parse("devserver:0").is_err());
+        assert!(Script::parse("devserver").is_err());
+
+        let script = Script::parse("browserfind,findtype:ab,findnext,findprev")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        use crate::browser_pane::BrowserPaneInput as Find;
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserFind(Find::OpenFind),
+                &Step::Type(Field::BrowserFind, "a".to_owned()),
+                &Step::Sleep(KEYSTROKE),
+                &Step::Type(Field::BrowserFind, "ab".to_owned()),
+                &Step::Echo(Field::BrowserFind, "ab".to_owned()),
+                &Step::BrowserFind(Find::FindNext),
+                &Step::BrowserFind(Find::FindPrevious),
+            ]
+        );
+        assert!(Script::parse("findtype").is_err());
     }
 
     #[test]

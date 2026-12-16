@@ -23,6 +23,12 @@
 //! macOS, where Ctrl+F belongs to the shell) opens the terminal's find bar while the panel has the
 //! focus, ahead of the chat filter's Cmd+F.
 //!
+//! A thread's Browser pane (plan 01a27bad): Cmd+L focuses its address bar while the pane is on
+//! screen, and Cmd+T and Cmd+W open and close one of its tabs while the keyboard is in the pane
+//! (the menu's New Tab and Close ask [`crate::browser_pane_has_focus`] first); elsewhere they stay
+//! the window's. Cmd+F while the keyboard is in the pane opens its find bar over the page, ahead
+//! of the chat filter's Cmd+F.
+//!
 //! The window's tabs (plan 01a2785b): Cmd+T opens a copy of the active tab, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
 //! one closed, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
@@ -145,6 +151,29 @@ window.addEventListener('keydown', (event) => {
       && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')) {
     claim(event, event.code === 'ArrowLeft' ? 'tab-previous' : 'tab-next');
     return;
+  }
+  // A thread's Browser pane (plan 01a27bad): Cmd+L focuses its address bar while it is on screen;
+  // Cmd+T and Cmd+W open and close its tabs while the keyboard is in it, and the window's otherwise.
+  if (cmd && !ctrl && !event.altKey && !event.shiftKey) {
+    const code = event.code || '';
+    const address = document.getElementById('browser-address');
+    if (code === 'KeyL' && address && !within('.term-host')) {
+      event.preventDefault();
+      event.stopPropagation();
+      address.focus();
+      address.select();
+      return;
+    }
+    if (code === 'KeyF' && within('.browser-pane')) {
+      if (!event.repeat) claim(event, 'browser-find');
+      else event.preventDefault();
+      return;
+    }
+    if ((code === 'KeyT' || code === 'KeyW') && within('.browser-pane')) {
+      if (!event.repeat) claim(event, code === 'KeyT' ? 'browser-new-tab' : 'browser-close-tab');
+      else event.preventDefault();
+      return;
+    }
   }
   if (cmd && !ctrl && !event.altKey) {
     const code = event.code || '';
@@ -302,6 +331,30 @@ pub fn close_window_tab() {
     window_tab("tab-close", WindowTabInput::Close { id: None });
 }
 
+/// Opens a tab in the Browser pane that has the keyboard (Cmd+T there): its address bar, empty
+/// and focused. Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn new_browser_tab() {
+    send_once(
+        "browser-new-tab",
+        Intent::BrowserPane {
+            chat_id: None,
+            input: ot_app_core::browser_pane::BrowserPaneInput::NewTab,
+        },
+    );
+}
+
+/// Closes the selected tab of the Browser pane that has the keyboard (Cmd+W there). Safe to call
+/// twice for one press, like [`toggle_sidebar`].
+pub fn close_browser_tab() {
+    send_once(
+        "browser-close-tab",
+        Intent::BrowserPane {
+            chat_id: None,
+            input: ot_app_core::browser_pane::BrowserPaneInput::CloseSelected,
+        },
+    );
+}
+
 /// Brings back the tab closed last (Shift+Cmd+T). Safe to call twice for one press.
 pub fn reopen_window_tab() {
     window_tab("tab-reopen", WindowTabInput::Reopen);
@@ -417,6 +470,12 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "needs-you-next" => next_needs_you(),
                 "close-terminal" => close_focused_terminal(),
                 "tab-close" => close_window_tab(),
+                "browser-new-tab" => new_browser_tab(),
+                "browser-close-tab" => close_browser_tab(),
+                "browser-find" => send_outside(Intent::BrowserPane {
+                    chat_id: None,
+                    input: ot_app_core::browser_pane::BrowserPaneInput::OpenFind,
+                }),
                 "tab-new" => new_window_tab(),
                 "tab-reopen" => reopen_window_tab(),
                 "tab-next" => next_window_tab(),

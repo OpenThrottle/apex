@@ -90,14 +90,17 @@ async fn event_for(
                 TerminalEvent::Exited { id, .. }
                 | TerminalEvent::Dismissed { id }
                 | TerminalEvent::Busy { id, .. }
-                | TerminalEvent::Retitled { id, .. } => id,
+                | TerminalEvent::Retitled { id, .. }
+                | TerminalEvent::Urls { id, .. } => id,
             };
-            // Busy and title changes are asserted by their own tests; the rest follow the
+            // Busy, title and URL changes are asserted by their own tests; the rest follow the
             // lifecycle.
             if about == id
                 && !matches!(
                     event,
-                    TerminalEvent::Busy { .. } | TerminalEvent::Retitled { .. }
+                    TerminalEvent::Busy { .. }
+                        | TerminalEvent::Retitled { .. }
+                        | TerminalEvent::Urls { .. }
                 )
             {
                 return Ok(event);
@@ -341,6 +344,57 @@ async fn a_shell_retitles_when_its_program_sets_a_title_or_takes_the_foreground(
             .iter()
             .any(|t| t.id == shell.id && t.title == "live title")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shell_lists_the_local_urls_it_prints_until_it_exits() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let mut events = client.terminals_subscribe().await?;
+    let shell = client.terminals_open(None).await?;
+    assert!(shell.urls.is_empty());
+
+    // Coloured as Vite prints it, beside an address that is not local.
+    client
+        .terminals_input(
+            shell.id.clone(),
+            Base64Bytes(
+                b"printf 'Local: http://localhost:\\033[1m5173\\033[22m/ Network: http://10.0.0.2:5173/\\n'\n"
+                    .to_vec(),
+            ),
+        )
+        .await?;
+    let urls = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let event = events
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
+            // The echo of the typed line comes first, with the escapes as typed.
+            if let TerminalEvent::Urls { id, urls } = event
+                && id == shell.id
+                && urls.iter().any(|u| u == "http://localhost:5173/")
+            {
+                return anyhow::Ok(urls);
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("no urls event in time"))??;
+    assert!(urls.iter().all(|u| !u.contains("10.0.0.2")), "{urls:?}");
+    let listed = client.terminals_list().await?;
+    assert!(listed.iter().any(|t| t.id == shell.id && t.urls == urls));
+
+    // A failed shell stays listed, with no URLs: nothing serves them any more.
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"exit 3\n".to_vec()))
+        .await?;
+    let exited = event_for(&mut events, &shell.id).await?;
+    assert!(matches!(exited, TerminalEvent::Exited { .. }), "{exited:?}");
+    let listed = client.terminals_list().await?;
+    assert!(listed.iter().any(|t| t.id == shell.id && t.urls.is_empty()));
     Ok(())
 }
 

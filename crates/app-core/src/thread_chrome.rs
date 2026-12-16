@@ -16,6 +16,7 @@ use crate::PropertyRowView;
 use crate::chat_changes::{ChangesInput, ChangesView};
 use crate::chat_list::RowAction;
 use crate::common::Tone;
+use crate::dev_servers::DevServerRowView;
 use crate::drawer::{ContextView, SessionView};
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
@@ -372,6 +373,9 @@ pub struct ThreadPropertiesView {
     pub review: Option<ToolbarActionView>,
     /// "Allowed in this thread": the rules the user made, oldest first; none draws no section.
     pub allowed: Vec<AllowedRuleView>,
+    /// "Running dev servers" (plan 01a27bad): the local URLs the thread's running terminals
+    /// printed, each with Open; none draws no section.
+    pub dev_servers: Vec<DevServerRowView>,
     pub keys: Vec<PropertyRowView>,
 }
 
@@ -391,6 +395,8 @@ pub struct PropertiesInput<'a> {
     pub can_stop: bool,
     /// The thread's "always allow" rules.
     pub allowed: &'a [ChatRule],
+    /// The thread's running dev servers ([`crate::dev_servers::rows`]).
+    pub dev_servers: Vec<DevServerRowView>,
 }
 
 /// The properties column's rows.
@@ -523,6 +529,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         files,
         review,
         allowed,
+        dev_servers: input.dev_servers.clone(),
         keys,
     }
 }
@@ -868,6 +875,7 @@ mod tests {
             changes: &changes,
             can_stop: true,
             allowed: &[],
+            dev_servers: Vec::new(),
         });
         let rows: Vec<(&str, &str)> = view
             .rows
@@ -923,6 +931,7 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed,
+            dev_servers: Vec::new(),
         };
         let view = properties(&input(&rules));
         let listed: Vec<(&str, &str)> = view
@@ -966,6 +975,7 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            dev_servers: Vec::new(),
         });
         assert!(view.rows.iter().all(|r| r.muted));
         assert!(view.branch.is_none() && view.keys.is_empty());
@@ -997,6 +1007,7 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            dev_servers: Vec::new(),
         });
         let work: Vec<(&str, &str)> = view
             .work
@@ -1030,6 +1041,7 @@ mod tests {
             changes: &changes,
             can_stop: false,
             allowed: &[],
+            dev_servers: Vec::new(),
         });
         assert_eq!(none.work.len(), 1);
         assert_eq!(none.work[0].value, "Not opened yet");
@@ -1053,6 +1065,7 @@ mod tests {
             changes: &many,
             can_stop: false,
             allowed: &[],
+            dev_servers: Vec::new(),
         });
         assert_eq!(view.files.len(), CHANGED_FILES_SHOWN);
         assert_eq!(

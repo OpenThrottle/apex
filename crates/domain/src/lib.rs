@@ -103,9 +103,9 @@ pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, ChainId, ChatGroupId, ChatId,
-    ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId, IdParseError, JobId, LoopId,
-    McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
+    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserTabId, ChainId, ChatGroupId,
+    ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId, IdParseError, JobId,
+    LoopId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
     RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId, TaskId,
     TaskReviewCommentId, TaskReviewId,
 };

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_browser_tabs SET selected = 1 WHERE id = ?1 AND chat_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a67db75153e2274d4b67f13ee02f8f62063042fca8c8392a1be7dccbff555529"
+}

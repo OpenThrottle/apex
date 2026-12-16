@@ -156,6 +156,8 @@ struct State {
     local_models: ot_client::LocalEndpointState,
     /// The demo's browser: installed or not, and running or not (nothing is ever launched).
     browser: DemoBrowser,
+    /// Every thread's browser tabs, in order (plan 01a27bad).
+    browser_tabs: Vec<ot_client::BrowserTab>,
     /// The outside agents connected to the demo daemon (no `ot-mcp` ever signs in here).
     agent_clients: Vec<ot_client::domain::AgentClient>,
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
@@ -461,6 +463,7 @@ impl MemoryDaemon {
                     textgen: demo_textgen(),
                     local_models: demo_local_models(),
                     browser: DemoBrowser::default(),
+                    browser_tabs: Vec::new(),
                     agent_clients: demo_agent_clients(),
                     path: ot_client::PathInfo {
                         effective: "/usr/bin:/bin".to_owned(),
@@ -2883,6 +2886,130 @@ impl AppClient for MemoryDaemon {
         Ok(demo_browser_status(&state))
     }
 
+    async fn subscribe_browser_tabs(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<crate::client::BrowserTabsStream> {
+        self.reach()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _sent = tx.send(demo_browser_tabs(&self.state(), chat_id));
+        Ok(rx)
+    }
+
+    async fn stream_browser_tab(
+        &self,
+        tab_id: ot_client::domain::BrowserTabId,
+        _viewport: ot_client::BrowserViewport,
+    ) -> Fallible<crate::client::BrowserTabStreamItems> {
+        self.reach()?;
+        let state = self.state();
+        let Some(tab) = state.browser_tabs.iter().find(|tab| tab.id == tab_id) else {
+            return Err(ClientFailure::new(FailureKind::NotFound, "no such tab"));
+        };
+        // The demo opens no browser: the tab is attached, with its address, and never draws.
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _sent = tx.send(ot_client::BrowserTabStream::Attached { viewer: 1 });
+        let _sent = tx.send(ot_client::BrowserTabStream::State {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            live: ot_client::BrowserTabLive::default(),
+        });
+        Ok(rx)
+    }
+
+    async fn browser_tab_call(
+        &self,
+        call: crate::client::BrowserTabCall,
+    ) -> Fallible<crate::client::BrowserTabAnswer> {
+        use crate::client::{BrowserTabAnswer, BrowserTabCall};
+        self.reach()?;
+        let mut state = self.state();
+        let tabs = &mut state.browser_tabs;
+        let chat_of = |tabs: &[ot_client::BrowserTab], tab_id| {
+            tabs.iter()
+                .find(|tab: &&ot_client::BrowserTab| tab.id == tab_id)
+                .map(|tab| tab.chat_id)
+                .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such tab"))
+        };
+        match call {
+            BrowserTabCall::Open { chat_id, url } => {
+                for tab in tabs.iter_mut().filter(|tab| tab.chat_id == chat_id) {
+                    tab.selected = false;
+                }
+                let tab = ot_client::BrowserTab {
+                    id: ot_client::domain::BrowserTabId::new_v7(),
+                    chat_id,
+                    url,
+                    title: String::new(),
+                    selected: true,
+                    live: None,
+                };
+                tabs.push(tab.clone());
+                Ok(BrowserTabAnswer::Opened(tab))
+            }
+            BrowserTabCall::Close { tab_id } => {
+                let chat_id = chat_of(tabs, tab_id)?;
+                let mine: Vec<_> = tabs.iter().filter(|t| t.chat_id == chat_id).collect();
+                let index = mine.iter().position(|t| t.id == tab_id).unwrap_or_default();
+                let was_selected = mine.get(index).is_some_and(|t| t.selected);
+                let next = mine
+                    .get(index + 1)
+                    .or_else(|| index.checked_sub(1).and_then(|i| mine.get(i)))
+                    .map(|t| t.id);
+                tabs.retain(|tab| tab.id != tab_id);
+                if was_selected {
+                    for tab in tabs.iter_mut() {
+                        if Some(tab.id) == next {
+                            tab.selected = true;
+                        }
+                    }
+                }
+                Ok(BrowserTabAnswer::Tabs(demo_browser_tabs(&state, chat_id)))
+            }
+            BrowserTabCall::Select { tab_id } => {
+                let chat_id = chat_of(tabs, tab_id)?;
+                for tab in tabs.iter_mut().filter(|tab| tab.chat_id == chat_id) {
+                    tab.selected = tab.id == tab_id;
+                }
+                Ok(BrowserTabAnswer::Tabs(demo_browser_tabs(&state, chat_id)))
+            }
+            BrowserTabCall::Navigate { tab_id, url } => {
+                chat_of(tabs, tab_id)?;
+                if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.url = url;
+                }
+                Ok(BrowserTabAnswer::Done)
+            }
+            BrowserTabCall::Back { tab_id }
+            | BrowserTabCall::Forward { tab_id }
+            | BrowserTabCall::Reload { tab_id }
+            | BrowserTabCall::Stop { tab_id }
+            | BrowserTabCall::Input { tab_id, .. }
+            | BrowserTabCall::Resize { tab_id, .. } => {
+                chat_of(tabs, tab_id)?;
+                Ok(BrowserTabAnswer::Done)
+            }
+            // No page here: a query is found once, in the tab's address.
+            BrowserTabCall::Find { tab_id, query, .. } => {
+                chat_of(tabs, tab_id)?;
+                let url = tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab.url.to_lowercase())
+                    .unwrap_or_default();
+                let hit = !query.is_empty() && url.contains(&query.to_lowercase());
+                Ok(BrowserTabAnswer::Found {
+                    tab_id,
+                    found: ot_client::BrowserFound {
+                        count: u32::from(hit),
+                        current: hit.then_some(0),
+                    },
+                    query,
+                })
+            }
+        }
+    }
+
     async fn local_models(&self) -> Fallible<ot_client::LocalEndpointState> {
         self.reach()?;
         Ok(self.state().local_models.clone())
@@ -5297,6 +5424,18 @@ impl Default for DemoBrowser {
             installed: true,
             running: false,
         }
+    }
+}
+
+fn demo_browser_tabs(state: &State, chat_id: ChatId) -> ot_client::BrowserTabs {
+    ot_client::BrowserTabs {
+        chat_id,
+        tabs: state
+            .browser_tabs
+            .iter()
+            .filter(|tab| tab.chat_id == chat_id)
+            .cloned()
+            .collect(),
     }
 }
 

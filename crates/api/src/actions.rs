@@ -92,7 +92,16 @@ pub struct TerminalSummary {
     /// "Open". Always false once it exited.
     #[serde(default)]
     pub busy: bool,
+    /// The local URLs it printed while running (plan 01a27bad): a dev server's
+    /// `http://localhost:5173/`, as printed (`0.0.0.0` included), oldest first, at most
+    /// [`MAX_TERMINAL_URLS`]. Found on its parsed screen, plain text and OSC 8 links alike; kept
+    /// after they scroll away, and empty once it exited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
 }
+
+/// The most local URLs a terminal lists ([`TerminalSummary::urls`]).
+pub const MAX_TERMINAL_URLS: usize = 8;
 
 /// The answer to `terminals.foreground`: whether closing the terminal would kill a job the user
 /// started, so a UI asks first (plan 01a2445b).
@@ -228,7 +237,7 @@ pub enum TerminalOutput {
 }
 
 /// One item of `terminals.subscribe`: a terminal started, ended, was dismissed, flipped between
-/// busy and idle, or changed its title or foreground program. Starts from now:
+/// busy and idle, changed its title or foreground program, or printed a new local URL. Starts from now:
 /// `terminals.list` first, then subscribe.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -248,6 +257,9 @@ pub enum TerminalEvent {
         title: String,
         program: Option<String>,
     },
+    /// The local URLs it printed changed ([`TerminalSummary::urls`]); sent only then, with all of
+    /// them. An exit clears them without this event.
+    Urls { id: TerminalId, urls: Vec<String> },
 }
 
 #[cfg(test)]

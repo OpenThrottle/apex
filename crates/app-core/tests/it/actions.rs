@@ -12,6 +12,7 @@ use ot_app_core::actions::{
     ActionRunState, ActionSuggestionsView, ActionWrite, ActionsInput, ActionsSettings,
     ActionsSettingsView,
 };
+use ot_app_core::chat_changes::SidePane;
 use ot_app_core::domain::{
     ActionSuggestion, ActionSuggestionSource, CheckoutId, ProjectAction, ProjectActionId,
     RepositoryId, UnixMillis,
@@ -641,6 +642,78 @@ async fn the_drawer_shows_each_action_in_the_threads_checkout_and_runs_there() -
         .and_then(|d| d.actions.as_ref())
         .ok_or_else(|| anyhow::anyhow!("actions"))?[0];
     assert_eq!(row.state_label.as_deref(), Some("Failed (2)"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_threads_running_dev_servers_are_listed_and_open_in_its_browser_pane()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.add_action(apex(), "Dev", "npm run dev", None)?;
+    let (controller, frames) = start(&daemon);
+    let view = open_thread(&controller, &frames, "Fix the flaky run screen test").await?;
+    let dev_servers = |v: &AppView| {
+        chat(v)
+            .and_then(|c| c.drawer.as_ref())
+            .and_then(|d| d.properties.as_ref())
+            .map(|p| p.dev_servers.clone())
+            .unwrap_or_default()
+    };
+    assert!(dev_servers(&view).is_empty());
+    let view = frames
+        .until("the actions section", |v| {
+            chat(v)
+                .and_then(|c| c.drawer.as_ref())
+                .is_some_and(|d| d.actions.is_some())
+        })
+        .await?;
+    let action_id = chat(&view)
+        .and_then(|c| c.drawer.as_ref())
+        .and_then(|d| d.actions.as_ref())
+        .and_then(|a| a.first())
+        .map(|a| a.action_id.clone())
+        .ok_or_else(|| anyhow::anyhow!("no action"))?;
+    controller.intent(Intent::RunAction { action_id });
+    frames
+        .until("the run", |v| v.terminal_panel.tabs.len() == 1)
+        .await?;
+    let terminal = daemon.terminals_now()[0].id.clone();
+
+    // A server listening on every interface opens as localhost.
+    daemon.terminal_urls(
+        &terminal,
+        &["http://0.0.0.0:5173/", "http://127.0.0.1:9229"],
+    );
+    let view = frames
+        .until("the dev servers", |v| dev_servers(v).len() == 2)
+        .await?;
+    let rows = dev_servers(&view);
+    assert_eq!(rows[0].url, "http://localhost:5173/");
+    assert_eq!(rows[0].source, "Dev");
+    assert_eq!(rows[1].url, "http://127.0.0.1:9229");
+    assert_eq!(rows[0].open.label, "Open");
+
+    controller.intent(rows[0].open.intent.clone());
+    let view = frames
+        .until("the pane with the tab", |v| {
+            chat(v).is_some_and(|c| {
+                c.changes.pane.side() == Some(SidePane::Browser)
+                    && c.browser
+                        .tabs
+                        .iter()
+                        .any(|t| t.url == "http://localhost:5173/")
+            })
+        })
+        .await?;
+    assert!(chat(&view).is_some_and(|c| c.browser.tabs.len() == 1));
+
+    // Once the server's terminal ends, the section is gone.
+    daemon.terminal_exit(&terminal, TerminalExit::Code(0));
+    frames
+        .until("no dev servers", |v| {
+            chat(v).is_some_and(|_| dev_servers(v).is_empty())
+        })
+        .await?;
     Ok(())
 }
 

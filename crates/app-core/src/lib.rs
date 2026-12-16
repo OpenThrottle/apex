@@ -78,6 +78,7 @@ pub mod appearance_preview;
 pub mod attachments;
 pub mod avatars;
 pub mod badge;
+pub mod browser_pane;
 pub mod browser_settings;
 pub mod cache;
 pub mod catalog;
@@ -96,6 +97,7 @@ pub mod connection;
 pub mod control_tip;
 pub mod conversation;
 pub mod detail;
+pub mod dev_servers;
 pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
@@ -230,7 +232,8 @@ pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
     LineCommentView, PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView,
-    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, ThreadPane,
+    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, SidePane,
+    ThreadPane,
 };
 pub use chat_list::{
     BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,

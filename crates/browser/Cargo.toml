@@ -11,8 +11,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The DevTools client (`cdp`): a websocket to the browser's debugging port. Off for `otd`, which only
-# launches the browser; on for `ot-mcp --browser`, which drives it.
+# The DevTools client (`cdp`): a websocket to the browser's debugging port, and the user's streamed
+# tabs on it (`tabs`). On for `otd`, which streams the user's tabs (plan 01a27bad), and for
+# `ot-mcp --browser`, which drives the agents' tabs.
 cdp = ["dep:futures-util", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite"]
 
 [dependencies]

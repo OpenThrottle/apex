@@ -792,6 +792,9 @@ pub struct ChatView {
     /// What the chat changed in each repository, with Commit, Push and Open pull request
     /// (OT plan a2a61f62). Send `Intent::Changes`.
     pub changes: ChangesView,
+    /// The thread's Browser pane (plan 01a27bad), drawn while `changes.pane` shows it. Send
+    /// `Intent::BrowserPane`.
+    pub browser: crate::browser_pane::BrowserPaneView,
     /// The rewind picker, while one is under way. Send `Intent::Rewind`.
     pub rewind: Option<RewindView>,
     /// The thread's repositories: add more, and the queued ones. Send
@@ -3604,6 +3607,7 @@ impl ConversationScreen {
             linked_issues_hint: linked_issues_hint(&linked_issues),
             linked_issues,
             changes: self.changes.view(),
+            browser: crate::browser_pane::BrowserPaneView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
             thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
             worktree_prompts: self.worktree_prompts(),
