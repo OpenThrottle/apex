@@ -41,6 +41,8 @@ pub struct TerminalInfo {
     pub title: Option<String>,
     /// The foreground program of a shell ([`Terminal::foreground_program`]).
     pub program: Option<String>,
+    /// The local URLs it printed while running ([`Terminal::local_urls`]).
+    pub urls: Vec<String>,
 }
 
 impl From<&Terminal> for TerminalInfo {
@@ -56,6 +58,7 @@ impl From<&Terminal> for TerminalInfo {
             busy: t.is_busy(),
             title: t.title(),
             program: t.foreground_program(),
+            urls: t.local_urls(),
         }
     }
 }

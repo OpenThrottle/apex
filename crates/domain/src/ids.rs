@@ -132,6 +132,11 @@ id_type!(
     DeviceId
 );
 id_type!(
+    /// A thread's browser tab's id: a row of `chat_browser_tabs` (plan 01a27bad). It outlives the
+    /// browser's own target id, which changes each time the tab is opened again.
+    BrowserTabId
+);
+id_type!(
     /// An outside-agent client's id: a row of `agent_clients` (OT plan 01a23a7f).
     AgentClientId
 );

@@ -13,6 +13,7 @@ mod appearance;
 mod attachment;
 mod avatar;
 mod badge;
+mod browser_pane;
 mod changes;
 mod chat;
 mod chat_list;
@@ -93,6 +94,7 @@ pub use app_windows::{
     use_window_state, window_active_tab, window_group, window_requests,
 };
 pub use appearance::{AppearancePrefs, use_appearance};
+pub use browser_pane::browser_pane_has_focus;
 pub use commander::{check_dictation_model, toggle_commander};
 pub use connection_state::{
     ConnectionState, DaemonHost, report_daemon_lifecycle, report_daemon_replaced, send_intent,
@@ -127,9 +129,10 @@ pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use script::{set_window_focuser, set_window_opener, set_window_sizer};
 pub use shell::NARROW_MAX_WIDTH;
 pub use shortcuts::{
-    close_focused_terminal, close_window_tab, new_terminal, new_window_tab, next_window_tab,
-    previous_window_tab, reopen_window_tab, terminal_close_confirm_open, terminal_has_focus,
-    terminal_takes_commander_key, toggle_session_details, toggle_sidebar, toggle_terminal,
+    close_browser_tab, close_focused_terminal, close_window_tab, new_browser_tab, new_terminal,
+    new_window_tab, next_window_tab, previous_window_tab, reopen_window_tab,
+    terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
+    toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};

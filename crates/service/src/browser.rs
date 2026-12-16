@@ -1,10 +1,12 @@
 //! `browser.status`, `browser.open`, `browser.ensure` and `browser.clearProfile` (plan 01a25310): the dedicated browser
-//! profile folder, and the one browser `otd` runs on it (see `ot-browser`).
+//! profile folder, and the one browser `otd` runs on it (see `ot-browser`). The user's streamed tabs
+//! (plan 01a27bad) are otd's own DevTools connection to that browser: [`Service::browser_tabs`].
 //!
 //! The folder is the global `browser.location` setting, `~/.openthrottle/browser` unless changed.
 //! Nothing here reads the profile's contents; only `DevToolsActivePort`'s port number is read.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ot_agents::browser_grant::BrowserGrants;
@@ -13,6 +15,7 @@ use ot_api::{
     ApiError, BrowserEndpoint, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus,
     RpcResult,
 };
+use ot_browser::tabs::TabSession;
 use ot_browser::{BrowserHost, Error, Opened};
 
 use crate::Service;
@@ -167,6 +170,30 @@ impl Service {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// The session that streams the user's tabs (plan 01a27bad): the Agents-mode browser started
+    /// as `browser.ensure` does, and otd's own DevTools connection to it. A connection that has
+    /// ended (the browser quit or restarted) is made again; its tabs went with the browser.
+    ///
+    /// # Errors
+    /// `Invalid` when no browser is installed or one runs on the profile without a debugging port
+    /// (signing in), internal when the port does not answer.
+    pub async fn browser_tabs(&self) -> RpcResult<Arc<TabSession>> {
+        let mut slot = self.browser_tabs.lock().await;
+        if let Some(tabs) = slot.as_ref()
+            && tabs.is_open()
+        {
+            return Ok(Arc::clone(tabs));
+        }
+        let endpoint = self.browser_ensure_now(None).await?;
+        let tabs = Arc::new(
+            TabSession::connect_port(endpoint.port)
+                .await
+                .map_err(|err| ApiError::Internal(err.to_string()))?,
+        );
+        *slot = Some(Arc::clone(&tabs));
+        Ok(tabs)
     }
 
     pub(crate) async fn browser_clear_now(&self) -> RpcResult<BrowserStatus> {

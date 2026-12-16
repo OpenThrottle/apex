@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use ot_app_core::{
     ChangeGroupView, ChangesBaseChoice, ChangesInput, ChangesReviewView, ChangesView, DiffHunkView,
     DiffLineKindView, Intent, LineCommentView, ReviewCommentView, ReviewFileView,
-    ReviewRepositoryView, StepDirection, ThreadPane, Tone, UnderlineTabView,
+    ReviewRepositoryView, SidePane, StepDirection, ThreadPane, Tone, UnderlineTabView,
 };
 
 use crate::common::{Banner, Icon, open_url, send};
@@ -46,15 +46,30 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
     if !view.visible {
         return rsx! {};
     }
-    let on_changes = view.pane != ThreadPane::Chat;
-    let split = view.pane == ThreadPane::Split;
+    let on_changes = view.pane.shows_changes();
+    let on_browser = view.pane.shows_browser();
+    let on_chat = !on_changes && !on_browser;
+    let split = view.pane.is_split();
+    // The split button puts the pane on show beside the chat: the browser when it shows, else
+    // the changes.
+    let side = if on_browser {
+        SidePane::Browser
+    } else {
+        SidePane::Changes
+    };
+    let split_tip = match (view.can_split, side) {
+        (true, SidePane::Changes) => "Show changes beside the chat",
+        (true, SidePane::Browser) => "Show the browser beside the chat",
+        (false, SidePane::Changes) => "Widen the window to show changes beside the chat",
+        (false, SidePane::Browser) => "Widen the window to show the browser beside the chat",
+    };
     let has_stat = view.additions > 0 || view.deletions > 0;
     rsx! {
         div { class: "pane-switch", role: "group", aria_label: "Show",
             div { class: "segmented pane-segments",
                 button {
-                    class: if on_changes { "seg" } else { "seg selected" },
-                    aria_pressed: "{!on_changes}",
+                    class: if on_chat { "seg selected" } else { "seg" },
+                    aria_pressed: "{on_chat}",
                     onclick: move |_| changes(ChangesInput::SetPane { pane: ThreadPane::Chat }),
                     "Chat"
                 }
@@ -73,6 +88,13 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
                     }
                 }
                 button {
+                    class: if on_browser { "seg selected" } else { "seg" },
+                    aria_pressed: "{on_browser}",
+                    "data-tip": "Pages beside this thread",
+                    onclick: move |_| changes(ChangesInput::SetPane { pane: ThreadPane::Browser }),
+                    "Browser"
+                }
+                button {
                     class: if terminal_open { "seg pressed" } else { "seg" },
                     aria_pressed: "{terminal_open}",
                     "data-tip": if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
@@ -86,11 +108,11 @@ pub fn PaneSwitch(view: ChangesView, terminal_open: bool, terminal_running: u32)
             button {
                 class: if split { "icon-btn pressed" } else { "icon-btn" },
                 aria_pressed: "{split}",
-                aria_label: "Show changes beside the chat",
-                "data-tip": if view.can_split { "Show changes beside the chat" } else { "Widen the window to show changes beside the chat" },
+                aria_label: split_tip,
+                "data-tip": split_tip,
                 disabled: !view.can_split,
                 onclick: move |_| changes(ChangesInput::SetPane {
-                    pane: if split { ThreadPane::Chat } else { ThreadPane::Split },
+                    pane: if split { ThreadPane::Chat } else { side.split() },
                 }),
                 Icon { d: ICON_SPLIT }
             }

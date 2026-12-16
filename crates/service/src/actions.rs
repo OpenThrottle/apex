@@ -190,11 +190,13 @@ fn summary_of(info: &TerminalInfo, meta: Option<Meta>) -> TerminalSummary {
             .map_or_else(ot_api::domain::UnixMillis::now, ot_api::domain::UnixMillis),
         status: status_of(info.state.clone()),
         busy: info.busy,
+        urls: info.urls.clone(),
     }
 }
 
 /// Sends a [`TerminalEvent::Busy`] each time `terminal` flips between busy and idle, and a
-/// [`TerminalEvent::Retitled`] each time its title or foreground program changes, until it exits.
+/// [`TerminalEvent::Retitled`] each time its title or foreground program changes, and a
+/// [`TerminalEvent::Urls`] each time it prints a new local URL, until it exits.
 /// It reads the state on a slow tick and, shortly after input or output (debounced), so a typed
 /// command shows at once without a read per byte.
 async fn watch_busy(
@@ -205,6 +207,7 @@ async fn watch_busy(
     events: broadcast::Sender<TerminalEvent>,
 ) {
     let mut shown = (started_title.clone(), terminal.foreground_program());
+    let mut urls = terminal.local_urls();
     let mut tick = tokio::time::interval(BUSY_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -223,13 +226,23 @@ async fn watch_busy(
                 busy,
             });
         }
-        // Naming a program may read its process, so it stays off the async threads.
+        // Naming a program may read its process, and finding URLs reads the screen, so both stay
+        // off the async threads.
         let read = terminal.clone();
-        let Ok((title, program)) =
-            tokio::task::spawn_blocking(move || (read.title(), read.foreground_program())).await
+        let Ok((title, program, now_urls)) = tokio::task::spawn_blocking(move || {
+            (read.title(), read.foreground_program(), read.local_urls())
+        })
+        .await
         else {
             continue;
         };
+        if now_urls != urls && terminal.is_running() {
+            urls = now_urls;
+            let _ = events.send(TerminalEvent::Urls {
+                id: id.clone(),
+                urls: urls.clone(),
+            });
+        }
         let now = (title.unwrap_or_else(|| started_title.clone()), program);
         if now != shown {
             shown = now.clone();

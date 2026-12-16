@@ -1,0 +1,213 @@
+//! A thread's running dev servers (plan 01a27bad): the local URLs its terminals printed, as the
+//! properties column lists them under **Running dev servers**, each with an Open that shows it in
+//! the thread's Browser pane.
+//!
+//! The daemon finds the URLs on each terminal's parsed screen and drops them when the terminal
+//! exits (`TerminalSummary::urls`). Here they become rows: running terminals only, each URL once,
+//! and `0.0.0.0` (where a server listens, not an address a browser reaches) written as
+//! `localhost`.
+
+use ot_client::{TerminalStatus, TerminalSummary};
+
+use crate::Intent;
+use crate::browser_pane::{host_name, host_of, is_local};
+use crate::route_toolbar::ToolbarActionView;
+
+/// The section's heading in the properties column.
+pub const DEV_SERVERS_TITLE: &str = "Running dev servers";
+
+/// One running dev server in the properties column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevServerRowView {
+    /// The URL as it opens (`http://localhost:5173/`), drawn in mono.
+    pub url: String,
+    /// The terminal that printed it: the action's name or the tab's title (`dev`, `zsh · apex`).
+    pub source: String,
+    /// "Open": the URL in the thread's Browser pane.
+    pub open: ToolbarActionView,
+}
+
+/// The URL as a browser on this machine opens it: a `0.0.0.0` host (a server listening on every
+/// interface) becomes `localhost`; anything else is kept as it is.
+#[must_use]
+pub fn browsable_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let host = host_name(authority);
+    if host != "0.0.0.0" {
+        return url.to_owned();
+    }
+    format!("{scheme}://localhost{}{tail}", &authority[host.len()..])
+}
+
+/// Whether `url` is an http or https address on this machine (`localhost`, `*.localhost`,
+/// `127.x`, `0.0.0.0`, `[::1]`): a link the terminal panel opens in the Browser pane.
+#[must_use]
+pub fn is_local_link(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && host_of(&lower)
+            .map(host_name)
+            .is_some_and(|host| !host.is_empty() && is_local(host))
+}
+
+/// What a click on a link in a terminal does: a local address opens in the thread's Browser pane,
+/// another web address in the system browser, anything else (`file:`, `mailto:`) nothing.
+#[must_use]
+pub fn terminal_link_intent(url: &str) -> Option<Intent> {
+    let url = url.trim();
+    if is_local_link(url) {
+        return Some(Intent::OpenInBrowserPane {
+            url: url.to_owned(),
+        });
+    }
+    let lower = url.to_ascii_lowercase();
+    let web = lower.starts_with("https://") || lower.starts_with("http://");
+    let has_host = host_of(&lower).is_some_and(|authority| !host_name(authority).is_empty());
+    (web && has_host).then(|| Intent::OpenUrl {
+        url: url.to_owned(),
+    })
+}
+
+/// The rows of `terminals` (each with the title the UI gives it), in their order: the URLs of the
+/// running ones, each once by the URL it opens.
+#[must_use]
+pub fn rows<'a>(
+    terminals: impl IntoIterator<Item = (&'a TerminalSummary, String)>,
+) -> Vec<DevServerRowView> {
+    let mut rows: Vec<DevServerRowView> = Vec::new();
+    for (terminal, source) in terminals {
+        if terminal.status != TerminalStatus::Running {
+            continue;
+        }
+        for url in &terminal.urls {
+            let url = browsable_url(url);
+            if rows.iter().any(|row| row.url == url) {
+                continue;
+            }
+            rows.push(DevServerRowView {
+                open: ToolbarActionView::new(
+                    "Open",
+                    Intent::OpenInBrowserPane { url: url.clone() },
+                ),
+                url,
+                source: source.clone(),
+            });
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::{TerminalExit, TerminalId, TerminalKind};
+
+    use super::*;
+
+    #[test]
+    fn zero_zero_zero_zero_becomes_localhost_and_nothing_else_changes() {
+        for (url, want) in [
+            ("http://0.0.0.0:8000/", "http://localhost:8000/"),
+            ("http://0.0.0.0", "http://localhost"),
+            ("https://0.0.0.0:8443/a?b#c", "https://localhost:8443/a?b#c"),
+            ("http://localhost:5173/", "http://localhost:5173/"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+            ("http://[::1]:4000/", "http://[::1]:4000/"),
+            ("http://app.localhost:1355/", "http://app.localhost:1355/"),
+            ("not a url", "not a url"),
+        ] {
+            assert_eq!(browsable_url(url), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn local_links_open_in_the_pane_and_others_in_the_browser() {
+        let pane = |url: &str| {
+            Some(Intent::OpenInBrowserPane {
+                url: url.to_owned(),
+            })
+        };
+        let browser = |url: &str| {
+            Some(Intent::OpenUrl {
+                url: url.to_owned(),
+            })
+        };
+        assert_eq!(
+            terminal_link_intent("http://localhost:3000/"),
+            pane("http://localhost:3000/")
+        );
+        assert_eq!(
+            terminal_link_intent("http://0.0.0.0:8080"),
+            pane("http://0.0.0.0:8080")
+        );
+        assert_eq!(
+            terminal_link_intent("https://docs.rs/"),
+            browser("https://docs.rs/")
+        );
+        assert_eq!(terminal_link_intent("file:///tmp/a.txt"), None);
+        assert_eq!(terminal_link_intent("http://"), None);
+    }
+
+    fn terminal(title: &str, urls: &[&str], running: bool) -> (TerminalSummary, String) {
+        let summary = TerminalSummary {
+            id: TerminalId(title.to_owned()),
+            kind: TerminalKind::Action,
+            title: title.to_owned(),
+            program: None,
+            action_id: None,
+            checkout_id: None,
+            command: String::new(),
+            cwd: "/".to_owned(),
+            started_at: ot_client::domain::UnixMillis(0),
+            status: if running {
+                TerminalStatus::Running
+            } else {
+                TerminalStatus::Exited {
+                    exit: TerminalExit::Code(0),
+                }
+            },
+            busy: running,
+            urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+        };
+        (summary, title.to_owned())
+    }
+
+    #[test]
+    fn rows_list_running_terminals_urls_once_each_with_open() {
+        let web = terminal(
+            "web",
+            &["http://localhost:5173/", "http://0.0.0.0:9229"],
+            true,
+        );
+        let api = terminal(
+            "api",
+            &["http://localhost:9229", "http://127.0.0.1:8000"],
+            true,
+        );
+        let ended = terminal("old", &["http://localhost:1111"], false);
+        let all = [&web, &api, &ended];
+        let rows = rows(all.iter().map(|(t, title)| (t, title.clone())));
+        let urls: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| (r.url.as_str(), r.source.as_str()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("http://localhost:5173/", "web"),
+                ("http://localhost:9229", "web"),
+                ("http://127.0.0.1:8000", "api"),
+            ]
+        );
+        assert_eq!(rows[1].open.label, "Open");
+        assert_eq!(
+            rows[1].open.intent,
+            Intent::OpenInBrowserPane {
+                url: "http://localhost:9229".to_owned()
+            }
+        );
+    }
+}

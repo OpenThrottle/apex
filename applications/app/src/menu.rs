@@ -332,13 +332,25 @@ pub(crate) fn is_close_tab(event: &MenuEvent) -> bool {
 /// The window-tab action a Window menu event asks for, if it is one (Close Tab aside).
 pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
     match event.id().as_ref() {
-        NEW_TAB => Some(ot_ui::new_window_tab),
+        NEW_TAB => Some(new_tab),
         REOPEN_TAB => Some(ot_ui::reopen_window_tab),
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
         MOVE_TAB => Some(move_tab_to_new_window),
         _ => None,
     }
+}
+
+/// File → New Tab (Cmd+T): a tab in the thread's Browser pane while the keyboard is in it, else a
+/// window tab.
+fn new_tab() {
+    dioxus::prelude::spawn(async {
+        if ot_ui::browser_pane_has_focus().await {
+            ot_ui::new_browser_tab();
+        } else {
+            ot_ui::new_window_tab();
+        }
+    });
 }
 
 /// Window → Move Tab to New Window: the front window's active tab, with its back and forward.

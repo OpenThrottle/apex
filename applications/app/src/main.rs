@@ -897,7 +897,8 @@ pub(crate) fn Root() -> Element {
             } else if let Some(action) = menu::tab_action(event) {
                 action();
             } else if menu::is_close_tab(event) {
-                // Cmd+W: the focused terminal's tab while a terminal has the keyboard, else the
+                // Cmd+W: the focused terminal's tab while a terminal has the keyboard, the Browser
+                // pane's tab while it has the keyboard, else the
                 // window's active tab, or the window on its last tab (hidden, for the first window
                 // on macOS). Nothing while a busy shell's close asks.
                 spawn(async move {
@@ -906,6 +907,8 @@ pub(crate) fn Root() -> Element {
                     }
                     if ot_ui::terminal_has_focus().await {
                         ot_ui::close_focused_terminal();
+                    } else if ot_ui::browser_pane_has_focus().await {
+                        ot_ui::close_browser_tab();
                     } else {
                         windows::close_tab_or_window(key);
                     }

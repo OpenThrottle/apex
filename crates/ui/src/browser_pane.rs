@@ -1,0 +1,613 @@
+//! A thread's Browser pane (plan 01a27bad): the pages the user opened beside a chat, streamed
+//! from the dedicated profile's browser by `otd`. A tab strip with + and ×, Back, Forward, Reload
+//! or Stop, the address bar, the bot-check banner and the page's latest frame, drawn at the pane's
+//! size. Everything shown comes from the `BrowserPaneView`; this file draws it and sends intents.
+//!
+//! **Input.** One page script ([`PAGE_INPUT`]) listens on the frame: it reports the frame's size
+//! and the screen's scale, and turns mouse, wheel, keys and text into `BrowserInput`s, in frame
+//! points, which go to app-core as they are. Keys go through a hidden text field that takes the
+//! focus when the frame is clicked, so an input method composes there and its text is sent once
+//! committed, and a paste arrives as text.
+//!
+//! **Touch** (a phone or a tablet). A tap is a click, two quick taps a double-click; a drag
+//! scrolls the page with wheel events, and keeps going for a moment after a flick; a long press
+//! is a right-click. The page never scrolls or zooms the app itself. The keyboard button in the
+//! bar (shown only for a coarse pointer) brings the on-screen keyboard up or down: it has to be
+//! the page script that focuses the field, inside the tap, or iOS keeps the keyboard down. Its
+//! text arrives through the same field, so it is sent as `Input.insertText`.
+//!
+//! **Frame size.** The frame is the pane's size in points at the screen's scale, at most 2: a 3×
+//! phone gets 2× frames, which look the same at arm's length and weigh half as much over the
+//! paired connection.
+//!
+//! **Shortcuts.** ⌘L focuses the address bar while the pane is on screen; ⌘T and ⌘W open and
+//! close one of its tabs while the keyboard is in the pane, and the window's tabs otherwise
+//! (`shortcuts.rs` and the app's menu ask [`browser_pane_has_focus`]). ⌘F while the keyboard is in
+//! the pane opens the find bar over the page ([`FindBar`]); elsewhere it keeps its meaning.
+
+use dioxus::prelude::*;
+use ot_app_core::Intent;
+use ot_app_core::browser_pane::{
+    BrowserFindView, BrowserInput, BrowserPaneInput, BrowserPaneView, BrowserViewport,
+};
+use ot_app_core::driver::Controller;
+
+use crate::common::Icon;
+
+const ICON_BACK: &str = "M15 6l-6 6 6 6";
+const ICON_FORWARD: &str = "M9 6l6 6-6 6";
+const ICON_RELOAD: &str = "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5";
+const ICON_STOP: &str = "M7 7l10 10M17 7L7 17";
+const ICON_PLUS: &str = "M12 5v14M5 12h14";
+const ICON_CLOSE: &str = "M7 7l10 10M17 7L7 17";
+const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z";
+const ICON_UP: &str = "M6 15l6-6 6 6";
+const ICON_DOWN: &str = "M6 9l6 6 6-6";
+const ICON_KEYBOARD: &str = "M3 7h18v10H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
+const ICON_SHIELD: &str = "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6zM12 8v5M12 16h.01";
+
+/// The id of the address bar: ⌘L focuses it.
+pub(crate) const ADDRESS_ID: &str = "browser-address";
+
+/// The id of the find bar's field.
+const FIND_ID: &str = "browser-find";
+
+/// Reports the frame's size and turns input on it into `BrowserInput`s (see the module docs).
+/// `__VIEW__`, `__KEYS__` and `__KEYBOARD__` are the ids of the frame, of its hidden text field
+/// and of the bar's keyboard button.
+const PAGE_INPUT: &str = r"
+let view, keys, keyboard;
+while (!(view = document.getElementById('__VIEW__')) || !(keys = document.getElementById('__KEYS__'))
+  || !(keyboard = document.getElementById('__KEYBOARD__'))) {
+  await new Promise((done) => requestAnimationFrame(done));
+}
+const send = (message) => dioxus.send(message);
+const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+const at = (e) => { const r = view.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const BUTTONS = ['left', 'middle', 'right', 'back', 'forward'];
+const button = (e) => BUTTONS[e.button] || 'none';
+const held = (e) => (e.buttons & 1) ? 'left' : (e.buttons & 4) ? 'middle' : (e.buttons & 2) ? 'right' : 'none';
+// The size the page is laid out to, in points, and the screen's scale.
+let last = '';
+const size = () => {
+  const r = view.getBoundingClientRect();
+  const viewport = { width: Math.round(r.width), height: Math.round(r.height), scale: Math.min(window.devicePixelRatio || 1, 2) };
+  const text = JSON.stringify(viewport);
+  if (viewport.width > 0 && viewport.height > 0 && text !== last) {
+    last = text;
+    send({ viewport });
+  }
+};
+new ResizeObserver(size).observe(view);
+matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', size);
+size();
+const input = (input) => send({ input });
+// The find bar sits over the frame: what happens in it is its own.
+const bar = (e) => !!(e.target && e.target.closest && e.target.closest('.bp-find'));
+view.addEventListener('mousedown', (e) => {
+  if (e.target === keys || bar(e)) return;
+  e.preventDefault();
+  keys.focus({ preventScroll: true });
+  input({ kind: 'mouse', event: 'press', ...at(e), button: button(e), clickCount: e.detail || 1, modifiers: mods(e) });
+});
+view.addEventListener('contextmenu', (e) => e.preventDefault());
+// A press inside the frame is released wherever the pointer goes.
+window.addEventListener('mouseup', (e) => {
+  if (document.activeElement !== keys && (!view.contains(e.target) || bar(e))) return;
+  input({ kind: 'mouse', event: 'release', ...at(e), button: button(e), clickCount: e.detail || 1, modifiers: mods(e) });
+});
+// Moves: at most one a frame.
+let moved = null;
+view.addEventListener('mousemove', (e) => {
+  if (bar(e)) return;
+  const first = moved === null;
+  moved = { kind: 'mouse', event: 'move', ...at(e), button: held(e), clickCount: 0, modifiers: mods(e) };
+  if (first) requestAnimationFrame(() => { input(moved); moved = null; });
+});
+view.addEventListener('wheel', (e) => {
+  if (bar(e)) return;
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? view.clientHeight : 1;
+  input({ kind: 'wheel', ...at(e), deltaX: e.deltaX * unit, deltaY: e.deltaY * unit, modifiers: mods(e) });
+}, { passive: false });
+// Touch. One finger only: a second one ends what the first was doing.
+const TAP_SLOP = 10, LONG_PRESS = 500, DOUBLE_TAP = 300;
+let touch = null, lastTap = null, fling = 0;
+const point = (t) => at(t);
+const click = (p, button, clickCount) => {
+  input({ kind: 'mouse', event: 'press', ...p, button, clickCount, modifiers: 0 });
+  input({ kind: 'mouse', event: 'release', ...p, button, clickCount, modifiers: 0 });
+};
+// A drag's scroll, sent at most once a frame.
+let pending = null;
+const scroll = (p, dx, dy) => {
+  const first = pending === null;
+  pending = pending ? { ...p, dx: pending.dx + dx, dy: pending.dy + dy } : { ...p, dx, dy };
+  if (first) requestAnimationFrame(() => {
+    const s = pending; pending = null;
+    if (s.dx || s.dy) input({ kind: 'wheel', x: s.x, y: s.y, deltaX: s.dx, deltaY: s.dy, modifiers: 0 });
+  });
+};
+view.addEventListener('touchstart', (e) => {
+  if (e.target === keys || bar(e)) return;
+  e.preventDefault();
+  cancelAnimationFrame(fling);
+  if (touch) clearTimeout(touch.timer);
+  if (e.touches.length !== 1) { touch = null; return; }
+  const p = point(e.touches[0]);
+  touch = { start: p, last: p, time: e.timeStamp, velocity: { x: 0, y: 0 }, dragging: false, pressed: false };
+  const mine = touch;
+  touch.timer = setTimeout(() => {
+    if (touch !== mine || mine.dragging) return;
+    mine.pressed = true;
+    click(mine.start, 'right', 1);
+  }, LONG_PRESS);
+}, { passive: false });
+view.addEventListener('touchmove', (e) => {
+  if (!touch || bar(e)) return;
+  e.preventDefault();
+  if (e.touches.length !== 1 || touch.pressed) return;
+  const p = point(e.touches[0]);
+  if (!touch.dragging && Math.hypot(p.x - touch.start.x, p.y - touch.start.y) < TAP_SLOP) return;
+  touch.dragging = true;
+  clearTimeout(touch.timer);
+  const dx = touch.last.x - p.x, dy = touch.last.y - p.y;
+  const dt = Math.max(e.timeStamp - touch.time, 1);
+  touch.velocity = { x: dx / dt, y: dy / dt };
+  touch.last = p; touch.time = e.timeStamp;
+  scroll(p, dx, dy);
+}, { passive: false });
+view.addEventListener('touchend', (e) => {
+  if (!touch || bar(e)) return;
+  e.preventDefault();
+  const done = touch; touch = null;
+  clearTimeout(done.timer);
+  if (e.touches.length > 0 || done.pressed) return;
+  if (done.dragging) {
+    // A flick goes on for a moment, slowing down; a finger that stopped before lifting does not.
+    let v = e.timeStamp - done.time > 100 ? { x: 0, y: 0 } : done.velocity;
+    const step = () => {
+      if (Math.hypot(v.x, v.y) < 0.05) return;
+      scroll(done.last, v.x * 16, v.y * 16);
+      v = { x: v.x * 0.95, y: v.y * 0.95 };
+      fling = requestAnimationFrame(step);
+    };
+    fling = requestAnimationFrame(step);
+    return;
+  }
+  const again = lastTap && e.timeStamp - lastTap.time < DOUBLE_TAP
+    && Math.hypot(done.start.x - lastTap.at.x, done.start.y - lastTap.at.y) < TAP_SLOP * 2;
+  click(done.start, 'left', again ? 2 : 1);
+  lastTap = again ? null : { at: done.start, time: e.timeStamp };
+}, { passive: false });
+view.addEventListener('touchcancel', () => {
+  if (touch) clearTimeout(touch.timer);
+  touch = null;
+});
+// The keyboard button: brings the on-screen keyboard up (the hidden field focused, inside the
+// tap) or puts it away. A press on it never takes the focus from the field.
+keyboard.addEventListener('mousedown', (e) => e.preventDefault());
+keyboard.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+const toggleKeyboard = () => {
+  if (document.activeElement === keys) keys.blur();
+  else keys.focus({ preventScroll: true });
+};
+keyboard.addEventListener('touchend', (e) => { e.preventDefault(); toggleKeyboard(); }, { passive: false });
+keyboard.addEventListener('click', toggleKeyboard);
+// Keys. The page's own shortcuts (⌘W, ⌘T, ⌘L, ⌘K…) are claimed before this sees them; ⌘V pastes
+// into the field, which sends the text.
+const key = (e, event, text) => ({ kind: 'key', event, key: e.key, code: e.code, text, keyCode: e.keyCode || undefined, modifiers: mods(e) });
+keys.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyV') return;
+  e.preventDefault();
+  const typed = e.key.length === 1 && !e.metaKey && !e.ctrlKey;
+  if (typed) input(key(e, 'down', e.key));
+  else if (e.key === 'Enter') input(key(e, 'down', '\r'));
+  else input(key(e, 'rawDown'));
+});
+keys.addEventListener('keyup', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  input(key(e, 'up'));
+});
+keys.addEventListener('compositionend', (e) => {
+  if (e.data) input({ kind: 'text', text: e.data });
+  keys.value = '';
+});
+keys.addEventListener('input', (e) => {
+  if (e.isComposing) return;
+  if (keys.value) input({ kind: 'text', text: keys.value });
+  keys.value = '';
+});
+await new Promise(() => {});
+";
+
+fn pane(chat_id: Option<String>, input: BrowserPaneInput) {
+    let controller: Controller = consume_context();
+    controller.intent(Intent::BrowserPane { chat_id, input });
+}
+
+/// Whether the keyboard is in the Browser pane, so ⌘T and ⌘W act on its tabs rather than the
+/// window's.
+pub async fn browser_pane_has_focus() -> bool {
+    let mut ask = document::eval(
+        "const a = document.activeElement; dioxus.send(!!(a && a.closest && a.closest('.browser-pane')));",
+    );
+    ask.recv::<bool>().await.unwrap_or(false)
+}
+
+/// The pane of thread `chat_id`. Keyed by the thread: a new thread's pane is a new component.
+#[component]
+pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
+    let controller: Controller = use_context();
+    let ids = use_hook(|| {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (
+            format!("bp-view-{n}"),
+            format!("bp-keys-{n}"),
+            format!("bp-keyboard-{n}"),
+        )
+    });
+    let (view_id, keys_id, keyboard_id) = ids.clone();
+    // The frame's size and the input on it, from the page script, until the pane goes.
+    {
+        let chat_id = chat_id.clone();
+        let (view_id, keys_id, keyboard_id) = ids.clone();
+        use_future(move || {
+            let chat_id = chat_id.clone();
+            let script = PAGE_INPUT
+                .replace("__VIEW__", &view_id)
+                .replace("__KEYS__", &keys_id)
+                .replace("__KEYBOARD__", &keyboard_id);
+            async move {
+                let mut listener = document::eval(&script);
+                let mut shown = false;
+                while let Ok(message) = listener.recv::<serde_json::Value>().await {
+                    let input = if let Some(viewport) = message.get("viewport") {
+                        let Some(viewport) = viewport_of(viewport) else {
+                            continue;
+                        };
+                        if std::mem::replace(&mut shown, true) {
+                            BrowserPaneInput::Resize { viewport }
+                        } else {
+                            BrowserPaneInput::Show { viewport }
+                        }
+                    } else if let Some(input) = message.get("input") {
+                        match serde_json::from_value::<BrowserInput>(input.clone()) {
+                            Ok(input) => BrowserPaneInput::Page { input },
+                            Err(_) => continue,
+                        }
+                    } else {
+                        continue;
+                    };
+                    pane(Some(chat_id.clone()), input);
+                }
+            }
+        });
+    }
+    // Gone from the screen: stop the tabs and the stream.
+    {
+        let chat_id = chat_id.clone();
+        use_drop(move || {
+            controller.intent(Intent::BrowserPane {
+                chat_id: Some(chat_id),
+                input: BrowserPaneInput::Hide,
+            });
+        });
+    }
+    // ⌘L, the strip's + and ⌘T focus the address bar.
+    let focus = view.focus_address;
+    use_effect(use_reactive!(|focus| {
+        if focus > 0 {
+            document::eval(&format!(
+                "const a = document.getElementById('{ADDRESS_ID}'); if (a) {{ a.focus(); a.select(); }}"
+            ));
+        }
+    }));
+
+    let id = chat_id.clone();
+    let send = move |input: BrowserPaneInput| pane(Some(id.clone()), input);
+    let frame_src = view
+        .frame
+        .as_ref()
+        .map(|frame| format!("data:image/jpeg;base64,{}", frame.data));
+    let placeholder = if view.empty_message.is_some() {
+        view.empty_message.clone()
+    } else if view.selected.is_some() && view.frame.is_none() {
+        Some("Loading\u{2026}".to_owned())
+    } else {
+        None
+    };
+    let reload_or_stop = if view.can_stop {
+        ("Stop", ICON_STOP, BrowserPaneInput::Stop)
+    } else {
+        ("Reload", ICON_RELOAD, BrowserPaneInput::Reload)
+    };
+    rsx! {
+        section { class: "browser-pane", aria_label: "Browser",
+            div { class: "bp-tabs", role: "tablist", aria_label: "Browser tabs",
+                for tab in view.tabs.clone() {
+                    div {
+                        key: "{tab.id}",
+                        class: if tab.selected { "bp-tab active" } else { "bp-tab" },
+                        role: "tab",
+                        tabindex: if tab.selected { "0" } else { "-1" },
+                        aria_selected: "{tab.selected}",
+                        title: "{tab.url}",
+                        onclick: {
+                            let send = send.clone();
+                            let tab_id = tab.id.clone();
+                            move |_| send(BrowserPaneInput::SelectTab { tab_id: tab_id.clone() })
+                        },
+                        span { class: if tab.loading { "bp-tab-icon loading" } else { "bp-tab-icon" },
+                            Icon { d: ICON_GLOBE }
+                        }
+                        span { class: "bp-tab-title", "{tab.title}" }
+                        button {
+                            class: "bp-tab-close",
+                            tabindex: "-1",
+                            aria_label: "Close {tab.title}",
+                            "data-tip": "Close tab",
+                            onclick: {
+                                let send = send.clone();
+                                let tab_id = tab.id.clone();
+                                move |event: MouseEvent| {
+                                    event.stop_propagation();
+                                    send(BrowserPaneInput::CloseTab { tab_id: tab_id.clone() });
+                                }
+                            },
+                            Icon { d: ICON_CLOSE }
+                        }
+                    }
+                }
+                button {
+                    class: "bp-new",
+                    aria_label: "New tab",
+                    "data-tip": "New tab ({crate::shortcuts::tab_key_hint(\"T\")})",
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::NewTab)
+                    },
+                    Icon { d: ICON_PLUS }
+                }
+            }
+            div { class: "bp-bar", role: "toolbar", aria_label: "Page",
+                button {
+                    class: "icon-btn",
+                    aria_label: "Back",
+                    "data-tip": "Back",
+                    disabled: !view.can_go_back,
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::Back)
+                    },
+                    Icon { d: ICON_BACK }
+                }
+                button {
+                    class: "icon-btn",
+                    aria_label: "Forward",
+                    "data-tip": "Forward",
+                    disabled: !view.can_go_forward,
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::Forward)
+                    },
+                    Icon { d: ICON_FORWARD }
+                }
+                button {
+                    class: "icon-btn",
+                    aria_label: reload_or_stop.0,
+                    "data-tip": reload_or_stop.0,
+                    disabled: view.selected.is_none(),
+                    onclick: {
+                        let send = send.clone();
+                        let input = reload_or_stop.2.clone();
+                        move |_| send(input.clone())
+                    },
+                    Icon { d: reload_or_stop.1 }
+                }
+                input {
+                    id: ADDRESS_ID,
+                    class: if view.address_error.is_some() { "field bp-address invalid" } else { "field bp-address" },
+                    r#type: "text",
+                    aria_label: "Address",
+                    placeholder: "Search or type an address",
+                    "data-tip": "Address ({crate::shortcuts::tab_key_hint(\"L\")})",
+                    spellcheck: "false",
+                    autocomplete: "off",
+                    autocapitalize: "off",
+                    value: "{view.address}",
+                    oninput: {
+                        let send = send.clone();
+                        move |event: FormEvent| send(BrowserPaneInput::SetAddress { text: event.value() })
+                    },
+                    onkeydown: {
+                        let send = send.clone();
+                        move |event: KeyboardEvent| match event.key() {
+                            Key::Enter => {
+                                event.prevent_default();
+                                send(BrowserPaneInput::CommitAddress);
+                            }
+                            Key::Escape => send(BrowserPaneInput::CancelAddress),
+                            _ => {}
+                        }
+                    },
+                }
+                // Touch only (CSS hides it for a fine pointer); the page script handles the tap.
+                button {
+                    id: "{keyboard_id}",
+                    class: "icon-btn bp-keyboard",
+                    aria_label: "Keyboard",
+                    "data-tip": "Show or hide the keyboard",
+                    disabled: view.frame.is_none(),
+                    Icon { d: ICON_KEYBOARD }
+                }
+            }
+            if let Some(error) = &view.address_error {
+                div { class: "caption bp-note", "{error}" }
+            }
+            if let Some(error) = &view.error {
+                div { class: "banner t-danger bp-banner", role: "alert",
+                    span { class: "bp-banner-text", "{error}" }
+                    button {
+                        class: "btn",
+                        onclick: {
+                            let send = send.clone();
+                            move |_| send(BrowserPaneInput::DismissError)
+                        },
+                        "Dismiss"
+                    }
+                }
+            }
+            if let Some(check) = &view.bot_check {
+                div { class: "banner t-warning bp-banner", role: "status",
+                    Icon { d: ICON_SHIELD }
+                    span { class: "bp-banner-text", "{check.message}" }
+                    button {
+                        class: "btn",
+                        onclick: {
+                            let send = send.clone();
+                            move |_| send(BrowserPaneInput::OpenSignInWindow)
+                        },
+                        "{check.action_label}"
+                    }
+                }
+            }
+            div { id: "{view_id}", class: "bp-view",
+                if let Some(src) = frame_src {
+                    img { class: "bp-frame", src, alt: "", draggable: "false" }
+                }
+                if let Some(text) = placeholder {
+                    div { class: "bp-placeholder", "{text}" }
+                }
+                if let Some(find) = view.find.clone() {
+                    FindBar { find, chat_id: chat_id.clone(), keys_id: keys_id.clone() }
+                }
+                textarea {
+                    id: "{keys_id}",
+                    class: "bp-keys",
+                    aria_label: "Page",
+                    tabindex: if view.frame.is_some() { "0" } else { "-1" },
+                    autocomplete: "off",
+                    spellcheck: "false",
+                }
+            }
+        }
+    }
+}
+
+/// The find bar over the page (⌘F): the field, the count, previous and next, and close. The field
+/// keeps its own draft so typing never waits on a view; each change searches from the first match.
+#[component]
+fn FindBar(find: BrowserFindView, chat_id: String, keys_id: String) -> Element {
+    let mut draft = use_signal(|| find.query.clone());
+    let focus = find.focus;
+    // Every ⌘F puts the keyboard in the field, its text selected.
+    use_effect(use_reactive!(|focus| {
+        let _ = focus;
+        document::eval(&format!(
+            "requestAnimationFrame(() => {{ const f = document.getElementById('{FIND_ID}'); \
+             if (f) {{ f.focus(); f.select(); }} }});"
+        ));
+    }));
+    let send = move |input: BrowserPaneInput| pane(Some(chat_id.clone()), input);
+    // Closed: the keyboard goes back to the page.
+    let close = {
+        let send = send.clone();
+        move || {
+            send(BrowserPaneInput::CloseFind);
+            document::eval(&format!(
+                "const k = document.getElementById('{keys_id}'); if (k) k.focus({{ preventScroll: true }});"
+            ));
+        }
+    };
+    let status_class = if find.count_label == "No matches" {
+        "bp-find-count none"
+    } else {
+        "bp-find-count"
+    };
+    rsx! {
+        div { class: "bp-find", role: "search",
+            input {
+                id: FIND_ID,
+                class: "bp-find-input",
+                r#type: "text",
+                aria_label: "{find.placeholder}",
+                placeholder: "{find.placeholder}",
+                spellcheck: "false",
+                autocomplete: "off",
+                value: "{draft}",
+                oninput: {
+                    let send = send.clone();
+                    move |event: FormEvent| {
+                        draft.set(event.value());
+                        send(BrowserPaneInput::SetFindQuery { text: event.value() });
+                    }
+                },
+                onkeydown: {
+                    let send = send.clone();
+                    let close = close.clone();
+                    move |event: KeyboardEvent| {
+                        event.stop_propagation();
+                        match event.key() {
+                            Key::Enter => {
+                                event.prevent_default();
+                                send(if event.modifiers().shift() {
+                                    BrowserPaneInput::FindPrevious
+                                } else {
+                                    BrowserPaneInput::FindNext
+                                });
+                            }
+                            Key::Escape => {
+                                event.prevent_default();
+                                close();
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            }
+            span { class: "{status_class}", aria_live: "polite", "{find.count_label}" }
+            button {
+                class: "icon-btn",
+                aria_label: "{find.previous_label}",
+                "data-tip": "{find.previous_label}",
+                disabled: !find.can_step,
+                onclick: {
+                    let send = send.clone();
+                    move |_| send(BrowserPaneInput::FindPrevious)
+                },
+                Icon { d: ICON_UP }
+            }
+            button {
+                class: "icon-btn",
+                aria_label: "{find.next_label}",
+                "data-tip": "{find.next_label}",
+                disabled: !find.can_step,
+                onclick: {
+                    let send = send.clone();
+                    move |_| send(BrowserPaneInput::FindNext)
+                },
+                Icon { d: ICON_DOWN }
+            }
+            button {
+                class: "icon-btn",
+                aria_label: "{find.close_label}",
+                "data-tip": "{find.close_label}",
+                onclick: move |_| close(),
+                Icon { d: ICON_CLOSE }
+            }
+        }
+    }
+}
+
+/// A `{ width, height, scale }` the page script measured.
+fn viewport_of(value: &serde_json::Value) -> Option<BrowserViewport> {
+    let number = |name: &str| value.get(name).and_then(serde_json::Value::as_f64);
+    Some(BrowserViewport {
+        width: number("width")?,
+        height: number("height")?,
+        scale: number("scale").unwrap_or(1.0),
+    })
+}

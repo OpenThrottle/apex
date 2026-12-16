@@ -33,8 +33,10 @@ pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
     AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, AgentWork, AttachmentData, BROWSER_GRANT_ENV,
-    Base64Bytes, BrowserInstall, BrowserLocation, BrowserOpened, BrowserStatus, CHAT_PAGE_DEFAULT,
-    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
+    Base64Bytes, BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation,
+    BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserStatus, BrowserTab, BrowserTabLive,
+    BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
+    CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,
     ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
@@ -78,10 +80,10 @@ pub use ot_api::{
     TerminalSummary, TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState,
     TextGenTest, TextGenUpdate, TextGeneration, TurnSettings, UsageCostByType, UsageSummary,
     VcsRow, VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise,
-    cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of, id_resolve_limit,
-    item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit, schedule_runs_limit,
-    skill_calls_limit, summarize_scheduled_worktrees,
+    WorktreeRemoval, WorktreeSettingsState, browser_modifiers, chat_page_limit, chat_turns_limit,
+    check_advertise, cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of,
+    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
+    schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
 };
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 

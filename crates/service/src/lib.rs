@@ -12,6 +12,7 @@ mod attachments;
 mod auto_settle;
 mod browser;
 mod browser_sites;
+mod browser_tabs;
 mod chain_runner;
 mod chat_git;
 mod chat_repositories;
@@ -475,6 +476,12 @@ pub struct Service {
     /// Repository discovery in project root folders, and the watchers that keep it current (OT
     /// plan a2a61f62).
     discovery: Arc<discovery::Discovery>,
+    /// The user's streamed browser tabs (plan 01a27bad): otd's own DevTools connection to the
+    /// profile's browser, made on first use and again after the browser restarts.
+    browser_tabs: Arc<tokio::sync::Mutex<Option<Arc<ot_browser::tabs::TabSession>>>>,
+    /// A thread's kept browser tabs that are open in that browser now, and who follows them
+    /// (`browser.tabs.*`, plan 01a27bad).
+    user_tabs: Arc<browser_tabs::UserTabs>,
 }
 
 impl Service {
@@ -625,6 +632,8 @@ impl Service {
                 ot_git::Git::new("git"),
                 discovery::WATCH_DEBOUNCE,
             )),
+            browser_tabs: Arc::default(),
+            user_tabs: Arc::default(),
         })
     }
 

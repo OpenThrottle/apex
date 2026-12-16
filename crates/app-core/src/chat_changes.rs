@@ -74,7 +74,8 @@ impl ChangesBaseChoice {
     }
 }
 
-/// What a thread shows under its header: the switch's Chat and Changes, or both side by side.
+/// What a thread shows under its header: the switch's Chat, Changes and Browser, or the chat with
+/// Changes or Browser beside it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThreadPane {
     /// The transcript and the composer.
@@ -82,8 +83,80 @@ pub enum ThreadPane {
     Chat,
     /// The changes on their own: the file list, the diff and the commit bar.
     Changes,
-    /// The changes beside the chat (a wide window only; a narrow one shows Changes).
-    Split,
+    /// The thread's browser tabs on their own (plan 01a27bad, [`crate::browser_pane`]).
+    Browser,
+    /// `side` beside the chat (a wide window only; a narrow one shows `side` alone).
+    Split { side: SidePane },
+}
+
+/// What a split shows beside the chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidePane {
+    #[default]
+    Changes,
+    Browser,
+}
+
+impl SidePane {
+    /// This pane on its own, taking the whole thread.
+    #[must_use]
+    pub const fn alone(self) -> ThreadPane {
+        match self {
+            Self::Changes => ThreadPane::Changes,
+            Self::Browser => ThreadPane::Browser,
+        }
+    }
+
+    /// This pane beside the chat.
+    #[must_use]
+    pub const fn split(self) -> ThreadPane {
+        ThreadPane::Split { side: self }
+    }
+}
+
+impl ThreadPane {
+    /// The pane shown instead of, or beside, the chat; `None` for the chat alone.
+    #[must_use]
+    pub const fn side(self) -> Option<SidePane> {
+        match self {
+            Self::Chat => None,
+            Self::Changes => Some(SidePane::Changes),
+            Self::Browser => Some(SidePane::Browser),
+            Self::Split { side } => Some(side),
+        }
+    }
+
+    /// The chat shows, alone or in a split.
+    #[must_use]
+    pub const fn shows_chat(self) -> bool {
+        matches!(self, Self::Chat | Self::Split { .. })
+    }
+
+    /// The changes show, alone or beside the chat.
+    #[must_use]
+    pub const fn shows_changes(self) -> bool {
+        matches!(self.side(), Some(SidePane::Changes))
+    }
+
+    /// The browser shows, alone or beside the chat.
+    #[must_use]
+    pub const fn shows_browser(self) -> bool {
+        matches!(self.side(), Some(SidePane::Browser))
+    }
+
+    #[must_use]
+    pub const fn is_split(self) -> bool {
+        matches!(self, Self::Split { .. })
+    }
+
+    /// What a narrow window draws: a split becomes its side pane alone; anything else is kept.
+    #[must_use]
+    pub const fn narrow(self) -> Self {
+        match self {
+            Self::Split { side } => side.alone(),
+            other => other,
+        }
+    }
 }
 
 /// What the user can do in the changes panel. A UI sends these through `Intent::Changes`.
@@ -391,12 +464,12 @@ pub struct ChangesView {
     pub shipping: bool,
     /// "Ship all", or "Shipping…" while it runs.
     pub ship_all_label: String,
-    /// The changes show (`pane` is Changes or Split). It is the app's state, so the toolbar and a
+    /// The changes show (`pane` is Changes, or a split with Changes beside the chat). It is the app's state, so the toolbar and a
     /// changed file can open them.
     pub open: bool,
     /// What the thread shows under its header; the app remembers it per thread.
     pub pane: ThreadPane,
-    /// The split button works: a wide window. A narrow one draws a split as Changes.
+    /// The split button works: a wide window. A narrow one draws a split as its side pane alone.
     pub can_split: bool,
     /// The Changes view: tabs, the file list by repository and directory, and the selected
     /// file's diff. Present while the changes show.
@@ -820,14 +893,17 @@ impl ChatChangesModel {
 
     /// The changes show.
     const fn open(&self) -> bool {
-        !matches!(self.pane, ThreadPane::Chat)
+        self.pane.shows_changes()
     }
 
-    /// Open the changes, keeping a split.
+    /// Open the changes, keeping a split: a split with the browser beside the chat shows the
+    /// changes there instead.
     const fn show(&mut self) {
-        if matches!(self.pane, ThreadPane::Chat) {
-            self.pane = ThreadPane::Changes;
-        }
+        self.pane = match self.pane {
+            ThreadPane::Chat | ThreadPane::Browser => ThreadPane::Changes,
+            ThreadPane::Split { .. } => SidePane::Changes.split(),
+            ThreadPane::Changes => ThreadPane::Changes,
+        };
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -1314,7 +1390,10 @@ impl ChatChangesModel {
             }
             ChangesInput::SetOpen { open } => {
                 if !open {
-                    self.pane = ThreadPane::Chat;
+                    // Closing the changes leaves a browser where it is.
+                    if self.open() {
+                        self.pane = ThreadPane::Chat;
+                    }
                 } else if self.chat_id.is_some() {
                     self.show();
                 }
@@ -2622,7 +2701,7 @@ mod tests {
         input(
             &mut model,
             ChangesInput::SetPane {
-                pane: ThreadPane::Split,
+                pane: SidePane::Changes.split(),
             },
         );
         input(
@@ -2635,7 +2714,7 @@ mod tests {
         let block = model.take_comment().expect("the reference");
         assert_eq!(block, "> a.rs:2\n>     b();");
         // Beside the chat, the changes stay where they are.
-        assert_eq!(model.pane(), ThreadPane::Split);
+        assert_eq!(model.pane(), SidePane::Changes.split());
     }
 
     #[test]
@@ -2654,22 +2733,45 @@ mod tests {
         input(
             &mut model,
             ChangesInput::SetPane {
-                pane: ThreadPane::Split,
+                pane: SidePane::Changes.split(),
             },
         );
         // The toolbar's Changes and a changed file open the changes without undoing a split.
         input(&mut model, ChangesInput::SetOpen { open: true });
-        assert_eq!(model.pane(), ThreadPane::Split);
+        assert_eq!(model.pane(), SidePane::Changes.split());
         input(&mut model, ChangesInput::SetOpen { open: false });
         assert_eq!(model.pane(), ThreadPane::Chat);
         assert!(model.view().review.is_none());
+
+        // The browser is a pane of its own, alone or beside the chat; closing the changes leaves
+        // it, and opening the changes from a browser split keeps the split.
+        input(
+            &mut model,
+            ChangesInput::SetPane {
+                pane: ThreadPane::Browser,
+            },
+        );
+        assert!(!model.view().open && model.view().review.is_none());
+        input(&mut model, ChangesInput::SetOpen { open: false });
+        assert_eq!(model.pane(), ThreadPane::Browser);
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        assert_eq!(model.pane(), ThreadPane::Changes);
+        input(
+            &mut model,
+            ChangesInput::SetPane {
+                pane: SidePane::Browser.split(),
+            },
+        );
+        assert!(model.pane().shows_browser() && model.pane().shows_chat());
+        input(&mut model, ChangesInput::SetOpen { open: true });
+        assert_eq!(model.pane(), SidePane::Changes.split());
 
         // A thread not started has only its chat.
         let mut new = ChatChangesModel::new(None);
         new.update(Event::Input(ChangesInput::SetPane {
             pane: ThreadPane::Changes,
         }));
-        new.restore_pane(ThreadPane::Split);
+        new.restore_pane(SidePane::Changes.split());
         assert_eq!(new.pane(), ThreadPane::Chat);
     }
 

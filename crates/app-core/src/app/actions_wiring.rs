@@ -12,6 +12,7 @@ use crate::actions::{
 };
 use crate::chat_prefs::WidthClass;
 use crate::common::OFFLINE_REASON;
+use crate::dev_servers::DevServerRowView;
 use crate::effect::Effect;
 use crate::slash_commands::SlashEntry;
 use crate::terminal::{Labels, TerminalPanelView};
@@ -23,7 +24,7 @@ fn terminal_id(id: String) -> ot_client::TerminalId {
 impl App {
     /// A thread is on screen: the one open beside the chat list (wide) or over it (narrow), or
     /// a plan's chat dock.
-    fn thread_on_screen(&self) -> bool {
+    pub(super) fn thread_on_screen(&self) -> bool {
         if self.conversation.is_none() {
             return false;
         }
@@ -356,14 +357,34 @@ impl App {
         ))
     }
 
-    /// The bottom panel, its tabs named after the actions and checkouts.
-    pub(super) fn terminal_panel_view(&self) -> TerminalPanelView {
-        let title = |t: &TerminalSummary| match t.action_id.and_then(|id| self.actions.action(id)) {
-            // The action's name as it is now, renamed or not.
+    /// A terminal's name: its action's as it is now (renamed or not), else its title, else its
+    /// command's first line.
+    fn terminal_title(&self, t: &TerminalSummary) -> String {
+        match t.action_id.and_then(|id| self.actions.action(id)) {
             Some(action) => action.name.clone(),
             None if !t.title.is_empty() => t.title.clone(),
             None => first_line(&t.command),
-        };
+        }
+    }
+
+    /// The properties column's Running dev servers (plan 01a27bad): the local URLs printed by the
+    /// running terminals in the checkouts of the thread on screen, its actions' and its shells'.
+    pub(super) fn thread_dev_servers(&self) -> Vec<DevServerRowView> {
+        let targets = self.thread_targets();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        crate::dev_servers::rows(
+            self.terminals
+                .summaries()
+                .filter(|t| t.checkout_id.is_some_and(|id| targets.contains(&id)))
+                .map(|t| (t, self.terminal_title(t))),
+        )
+    }
+
+    /// The bottom panel, its tabs named after the actions and checkouts.
+    pub(super) fn terminal_panel_view(&self) -> TerminalPanelView {
+        let title = |t: &TerminalSummary| self.terminal_title(t);
         let subtitle = |t: &TerminalSummary| {
             t.checkout_id
                 .and_then(|id| self.actions.checkout(id))

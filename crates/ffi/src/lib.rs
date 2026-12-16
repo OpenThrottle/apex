@@ -14,10 +14,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::Control;
+use ot_app_core::browser_pane::{
+    BotCheckView, BrowserFindView, BrowserFrame, BrowserPaneInput, BrowserPaneView, BrowserTabView,
+};
 use ot_app_core::charts::{
     BarSegment, ChartPoint, HoverPoint, PathCommand, ProportionBar, SeriesPath, Tick,
     TimeSeriesChart, TooltipSide, XLabel,
 };
+use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, FeedbackKind, HideReason, IntervalUnit, IssuePriorityRank,
     IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort, UsageRange, Weekday,
@@ -174,10 +178,10 @@ use ot_app_core::{
     LineCommentView, ProjectFoldersView, PullRequestLinkView, ReviewCommentView, ReviewDirView,
     ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
     RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
-    RewindView, RewoundRepoView, ThreadPane, ThreadRepositoriesInput, ThreadRepositoriesView,
-    ThreadRepositoryChipView, ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
-    WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView, WorktreePromptView,
-    WorktreeRepositoryView,
+    RewindView, RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput,
+    ThreadRepositoriesView, ThreadRepositoryChipView, ThreadRepositoryChoiceView,
+    ThreadRepositoryPickerView, WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView,
+    WorktreePromptView, WorktreeRepositoryView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -225,6 +229,10 @@ use ot_app_core::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
+};
+use ot_client::{
+    BrowserInput as BrowserPageInput, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind,
+    BrowserViewport,
 };
 
 uniffi::setup_scaffolding!();
@@ -776,7 +784,14 @@ pub enum ChangesInput {
 pub enum ThreadPane {
     Chat,
     Changes,
-    Split,
+    Browser,
+    Split { side: SidePane },
+}
+
+#[uniffi::remote(Enum)]
+pub enum SidePane {
+    Changes,
+    Browser,
 }
 
 #[uniffi::remote(Enum)]
@@ -1555,6 +1570,10 @@ pub enum Intent {
     Browser {
         input: BrowserInput,
     },
+    BrowserPane {
+        chat_id: Option<String>,
+        input: BrowserPaneInput,
+    },
     AgentClients {
         input: AgentClientsInput,
     },
@@ -1991,6 +2010,9 @@ pub enum Intent {
     OpenRunWorktree,
     OpenThreadWorktree,
     OpenUrl {
+        url: String,
+    },
+    OpenInBrowserPane {
         url: String,
     },
     ShowSampleToasts,
@@ -3796,6 +3818,7 @@ pub struct ComposerView {
 pub struct ChatView {
     pub archived: Option<ArchivedBarView>,
     pub changes: ChangesView,
+    pub browser: BrowserPaneView,
     pub rewind: Option<RewindView>,
     pub thread_repositories: ThreadRepositoriesView,
     pub worktree_prompts: Vec<WorktreePromptView>,
@@ -4291,6 +4314,7 @@ pub struct TerminalView {
     pub can_restart: bool,
     pub restart_disabled_reason: Option<String>,
     pub stale: bool,
+    pub urls: Vec<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -4851,7 +4875,15 @@ pub struct ThreadPropertiesView {
     pub files: Vec<ChangedFileRowView>,
     pub review: Option<ToolbarActionView>,
     pub allowed: Vec<AllowedRuleView>,
+    pub dev_servers: Vec<DevServerRowView>,
     pub keys: Vec<PropertyRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct DevServerRowView {
+    pub url: String,
+    pub source: String,
+    pub open: ToolbarActionView,
 }
 
 #[uniffi::remote(Record)]
@@ -9636,6 +9668,149 @@ pub struct TextGenSettingsView {
     pub recent_title: String,
     pub recent: Vec<TextGenRowView>,
     pub recent_empty: String,
+    pub error: Option<String>,
+}
+
+/// A thread's Browser pane: see `ot_app_core::browser_pane`.
+#[uniffi::remote(Enum)]
+pub enum BrowserPaneInput {
+    Show { viewport: BrowserViewport },
+    Hide,
+    Resize { viewport: BrowserViewport },
+    SetAddress { text: String },
+    CommitAddress,
+    CancelAddress,
+    FocusAddress,
+    NewTab,
+    OpenUrl { url: String },
+    SelectTab { tab_id: String },
+    CloseTab { tab_id: String },
+    CloseSelected,
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    Page { input: BrowserPageInput },
+    OpenFind,
+    SetFindQuery { text: String },
+    FindNext,
+    FindPrevious,
+    CloseFind,
+    OpenSignInWindow,
+    DismissError,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserViewport {
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserPageInput {
+    Mouse {
+        event: BrowserMouseKind,
+        x: f64,
+        y: f64,
+        button: BrowserMouseButton,
+        click_count: u32,
+        modifiers: u32,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        modifiers: u32,
+    },
+    Key {
+        event: BrowserKeyKind,
+        key: String,
+        code: String,
+        text: Option<String>,
+        key_code: Option<u32>,
+        modifiers: u32,
+    },
+    Text {
+        text: String,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserMouseKind {
+    Move,
+    Press,
+    Release,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserMouseButton {
+    None,
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserKeyKind {
+    Down,
+    Up,
+    RawDown,
+    Char,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserFrame {
+    pub data: String,
+    pub page_width: f64,
+    pub page_height: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserTabView {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub selected: bool,
+    pub loading: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BotCheckView {
+    pub message: String,
+    pub action_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserFindView {
+    pub query: String,
+    pub count_label: String,
+    pub can_step: bool,
+    pub focus: u64,
+    pub placeholder: String,
+    pub next_label: String,
+    pub previous_label: String,
+    pub close_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserPaneView {
+    pub tabs: Vec<BrowserTabView>,
+    pub selected: Option<String>,
+    pub address: String,
+    pub address_error: Option<String>,
+    pub focus_address: u64,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub loading: bool,
+    pub can_stop: bool,
+    pub frame: Option<BrowserFrame>,
+    pub bot_check: Option<BotCheckView>,
+    pub find: Option<BrowserFindView>,
+    pub empty_message: Option<String>,
     pub error: Option<String>,
 }
 

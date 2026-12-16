@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_browser_tabs SET url = ?2, title = ?3, updated_at = ?4\n             WHERE id = ?1 AND (url <> ?2 OR title <> ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f0e33d976c89a87ac62938acb1aa4c106658b766d364550ecfa41b178194c972"
+}

@@ -226,6 +226,8 @@ struct Inner {
     /// The name of the last foreground group leader looked up, so a steady program costs no
     /// lookup per read.
     program: Mutex<Option<(i32, Option<String>)>>,
+    /// The local URLs found so far ([`Terminal::local_urls`]), oldest first.
+    urls: Mutex<Vec<String>>,
 }
 
 /// Who holds a terminal's foreground ([`Terminal::foreground`]).
@@ -374,6 +376,7 @@ impl Terminal {
             exit,
             activity: Notify::new(),
             program: Mutex::new(None),
+            urls: Mutex::new(Vec::new()),
         });
 
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
@@ -682,6 +685,22 @@ impl Terminal {
     /// [`crate::ScreenText`]. `scrollback` is capped at the history kept.
     pub fn read_screen(&self, scrollback: usize) -> crate::ScreenText {
         self.with_screen(|screen| crate::read::read(screen, scrollback))
+    }
+
+    /// The local URLs it printed (a dev server's `http://localhost:5173/`, see [`crate::links`]),
+    /// oldest first, at most [`crate::MAX_LOCAL_URLS`]. Each call reads the screen and the last
+    /// lines above it and adds what is new, so a URL stays listed after it scrolls away, for as
+    /// long as the terminal runs. Empty once it exited.
+    #[must_use]
+    pub fn local_urls(&self) -> Vec<String> {
+        if !self.is_running() {
+            lock(&self.inner.urls).clear();
+            return Vec::new();
+        }
+        let found = self.with_screen(crate::links::scan);
+        let mut urls = lock(&self.inner.urls);
+        crate::links::merge(&mut urls, found);
+        urls.clone()
     }
 
     /// Runs `f` on the parsed screen, under the lock the reader feeds it under.

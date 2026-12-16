@@ -205,6 +205,74 @@ pub type TerminalEventStream = mpsc::UnboundedReceiver<TerminalEvent>;
 /// One terminal's output (`terminals.subscribeOutput`): a snapshot, then data, then its exit.
 pub type TerminalOutputStream = mpsc::UnboundedReceiver<TerminalOutput>;
 
+/// A thread's browser tabs as they change (`browser.tabs.subscribe`, plan 01a27bad).
+pub type BrowserTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserTabs>;
+
+/// One tab's stream (`browser.tabs.stream`): attached, its state, frames, closed.
+pub type BrowserTabStreamItems = mpsc::UnboundedReceiver<ot_client::BrowserTabStream>;
+
+/// A change to a thread's browser tabs (plan 01a27bad), one `browser.tabs.*` method each.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrowserTabCall {
+    Open {
+        chat_id: ChatId,
+        url: String,
+    },
+    Close {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Select {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Navigate {
+        tab_id: ot_client::domain::BrowserTabId,
+        url: String,
+    },
+    Back {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Forward {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Reload {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Stop {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    Input {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+        input: ot_client::BrowserInput,
+    },
+    Resize {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewer: u64,
+        viewport: ot_client::BrowserViewport,
+    },
+    Find {
+        tab_id: ot_client::domain::BrowserTabId,
+        query: String,
+        index: u32,
+    },
+}
+
+/// What a [`BrowserTabCall`] answered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrowserTabAnswer {
+    Done,
+    /// The thread's tabs after a close or a select.
+    Tabs(ot_client::BrowserTabs),
+    /// The tab `Open` made.
+    Opened(ot_client::BrowserTab),
+    /// What `Find` found, for that tab and query.
+    Found {
+        tab_id: ot_client::domain::BrowserTabId,
+        query: String,
+        found: ot_client::BrowserFound,
+    },
+}
+
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
     fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
@@ -583,6 +651,22 @@ pub trait AppClient: Send + Sync + 'static {
     fn clear_browser_profile(
         &self,
     ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browser.tabs.subscribe`: a thread's tabs now and on every change (plan 01a27bad).
+    fn subscribe_browser_tabs(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<BrowserTabsStream>> + Send;
+    /// `browser.tabs.stream`: show a tab at `viewport`, opening it in the browser if need be.
+    fn stream_browser_tab(
+        &self,
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+    ) -> impl Future<Output = Fallible<BrowserTabStreamItems>> + Send;
+    /// One of the other `browser.tabs.*` methods.
+    fn browser_tab_call(
+        &self,
+        call: BrowserTabCall,
+    ) -> impl Future<Output = Fallible<BrowserTabAnswer>> + Send;
     /// `agentClient.list`: the outside agents connected to otd (OT plan 01a23a7f).
     fn agent_clients(&self) -> impl Future<Output = Fallible<Vec<AgentClient>>> + Send;
     /// `agentClient.issuer`: where browser sign-in is served; `None` when it is off.
@@ -2442,6 +2526,94 @@ impl AppClient for ot_client::Client {
         OtApiClient::browser_clear_profile(self)
             .await
             .map_err(failure)
+    }
+
+    async fn subscribe_browser_tabs(&self, chat_id: ChatId) -> Fallible<BrowserTabsStream> {
+        let mut items = OtApiClient::browser_tabs_subscribe(self, chat_id)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn stream_browser_tab(
+        &self,
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+    ) -> Fallible<BrowserTabStreamItems> {
+        let mut items = OtApiClient::browser_tabs_stream(self, tab_id, viewport)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn browser_tab_call(&self, call: BrowserTabCall) -> Fallible<BrowserTabAnswer> {
+        let done = |result: Result<(), _>| result.map(|()| BrowserTabAnswer::Done);
+        match call {
+            BrowserTabCall::Open { chat_id, url } => {
+                OtApiClient::browser_tabs_open(self, chat_id, url)
+                    .await
+                    .map(BrowserTabAnswer::Opened)
+            }
+            BrowserTabCall::Close { tab_id } => OtApiClient::browser_tabs_close(self, tab_id)
+                .await
+                .map(BrowserTabAnswer::Tabs),
+            BrowserTabCall::Select { tab_id } => OtApiClient::browser_tabs_select(self, tab_id)
+                .await
+                .map(BrowserTabAnswer::Tabs),
+            BrowserTabCall::Navigate { tab_id, url } => {
+                done(OtApiClient::browser_tabs_navigate(self, tab_id, url).await)
+            }
+            BrowserTabCall::Back { tab_id } => {
+                done(OtApiClient::browser_tabs_back(self, tab_id).await)
+            }
+            BrowserTabCall::Forward { tab_id } => {
+                done(OtApiClient::browser_tabs_forward(self, tab_id).await)
+            }
+            BrowserTabCall::Reload { tab_id } => {
+                done(OtApiClient::browser_tabs_reload(self, tab_id).await)
+            }
+            BrowserTabCall::Stop { tab_id } => {
+                done(OtApiClient::browser_tabs_stop(self, tab_id).await)
+            }
+            BrowserTabCall::Input {
+                tab_id,
+                viewport,
+                input,
+            } => done(OtApiClient::browser_tabs_input(self, tab_id, viewport, input).await),
+            BrowserTabCall::Resize {
+                tab_id,
+                viewer,
+                viewport,
+            } => done(OtApiClient::browser_tabs_resize(self, tab_id, viewer, viewport).await),
+            BrowserTabCall::Find {
+                tab_id,
+                query,
+                index,
+            } => OtApiClient::browser_tabs_find(self, tab_id, query.clone(), index)
+                .await
+                .map(|found| BrowserTabAnswer::Found {
+                    tab_id,
+                    query,
+                    found,
+                }),
+        }
+        .map_err(failure)
     }
 
     async fn agent_clients(&self) -> Fallible<Vec<AgentClient>> {

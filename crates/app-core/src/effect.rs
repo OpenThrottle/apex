@@ -1312,6 +1312,9 @@ pub enum Effect {
         action_id: ProjectActionId,
         checkout_id: CheckoutId,
     },
+    /// The thread's Browser pane (plan 01a27bad): follow its tabs, stream one, change them or
+    /// open the sign-in window. Answers come back as `Event::BrowserPane`.
+    BrowserPane(crate::browser_pane::BrowserPaneCommand),
     /// `terminals.open`: the login shell in this checkout's folder, or the home folder.
     OpenTerminal {
         checkout_id: Option<CheckoutId>,

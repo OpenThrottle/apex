@@ -10,10 +10,11 @@ use ot_app_core::{
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
     AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
-    PermissionOutcome, QuestionOutcome, SessionDividerView, StatusStripView, StripState,
+    PermissionOutcome, QuestionOutcome, SessionDividerView, SidePane, StatusStripView, StripState,
     ThreadPane, Tone, TurnItemView, TurnView,
 };
 
+use crate::browser_pane::BrowserPane;
 use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
@@ -67,10 +68,10 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     }));
     // The header's switch: the chat, the changes on their own, or the changes beside the chat
     // (app-core sends the review only while the changes show, and a split only on a wide window).
-    let pane = if view.changes.review.is_some() {
-        view.changes.pane
-    } else {
+    let pane = if view.changes.pane.shows_changes() && view.changes.review.is_none() {
         ThreadPane::Chat
+    } else {
+        view.changes.pane
     };
     // A thread not started is the new thread page, not an empty conversation.
     if let Some(page) = view.new_thread.clone() {
@@ -96,7 +97,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             }
             RepositoryPickerDialog { view: view.thread_repositories.clone() }
             match pane {
-                ThreadPane::Split => rsx! {
+                ThreadPane::Split { side: SidePane::Changes } => rsx! {
                     div { class: "review",
                         section { class: "review-convo", aria_label: "Conversation",
                             Thread { view: thread }
@@ -108,6 +109,20 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 ThreadPane::Changes => rsx! {
                     div { class: "review",
                         ChangesScreen { view: view.changes.clone() }
+                    }
+                },
+                ThreadPane::Split { side: SidePane::Browser } => rsx! {
+                    div { class: "review",
+                        section { class: "review-convo", aria_label: "Conversation",
+                            Thread { view: thread }
+                            ThreadFoot { view: view.clone(), online, key_: key.clone(), style: ComposerStyle::ThreadRow }
+                        }
+                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone() }
+                    }
+                },
+                ThreadPane::Browser => rsx! {
+                    div { class: "review",
+                        BrowserPane { key: "{key}", view: view.browser.clone(), chat_id: key.clone() }
                     }
                 },
                 ThreadPane::Chat => rsx! {

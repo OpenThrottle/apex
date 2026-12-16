@@ -4,6 +4,7 @@
 //! starts the plan's run and waits until the task is in review: its commit is the diff, and the
 //! run's worktree and branch are the task's refs. Every id is fixed, so a scenario opens the task by
 //! a known id, and a second run on the same sandbox finds everything in place and changes nothing.
+//! With `--browser` it also points the browser profile (`browser.location`) at that folder.
 //!
 //! Hidden from `--help`: it is repository tooling, not something a user runs. It only talks to the
 //! daemon it is pointed at (`--socket`).
@@ -16,7 +17,7 @@ use clap::Args as ClapArgs;
 use ot_client::OtApiClient;
 use ot_client::domain::{
     CheckoutId, ContextKind, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository,
-    NewTask, PlanId, ProjectId, RunStatus, TaskId,
+    NewTask, PlanId, ProjectId, RunStatus, SettingKey, SettingsScope, TaskId,
 };
 use serde_json::json;
 
@@ -40,6 +41,10 @@ pub(crate) struct Args {
     /// The fixture git repository (a folder with a commit on `main` and an `origin` remote).
     #[arg(long)]
     repo: PathBuf,
+    /// The browser profile's folder (`browser.location`), so a scenario that opens a page never
+    /// uses the user's own profile.
+    #[arg(long)]
+    browser: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
@@ -50,6 +55,17 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         .build()?;
     runtime.block_on(async {
         let client = connect(&socket).await?;
+        if let Some(browser) = &args.browser {
+            let browser = std::path::absolute(browser)?;
+            client
+                .settings_set(
+                    SettingsScope::Global,
+                    SettingKey::BrowserLocation,
+                    json!(browser.display().to_string()),
+                )
+                .await
+                .context("setting the browser profile's folder")?;
+        }
         let (project, plan, task, repository): (ProjectId, PlanId, TaskId, String) = (
             PROJECT.parse()?,
             PLAN.parse()?,

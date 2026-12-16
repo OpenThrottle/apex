@@ -14,6 +14,8 @@
 pub mod cdp;
 mod discover;
 mod host;
+#[cfg(feature = "cdp")]
+pub mod tabs;
 
 pub use discover::{Browser, Environment, Os, SystemFinder, candidates};
 pub use host::{

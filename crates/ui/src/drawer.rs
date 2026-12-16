@@ -3,6 +3,7 @@
 //! only draws.
 
 use dioxus::prelude::*;
+use ot_app_core::dev_servers::DEV_SERVERS_TITLE;
 use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
@@ -110,6 +111,29 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                                     move |_| send(intent.clone())
                                 },
                                 "{copy.label}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !properties.dev_servers.is_empty() {
+            Section { title: DEV_SERVERS_TITLE,
+                for server in properties.dev_servers.iter().cloned() {
+                    {
+                        let intent = server.open.intent.clone();
+                        rsx! {
+                            div { key: "{server.url}", class: "dev-server",
+                                div { class: "dev-server-text",
+                                    span { class: "dev-server-url mono", title: "{server.url}", "{server.url}" }
+                                    span { class: "dev-server-source caption", title: "{server.source}", "{server.source}" }
+                                }
+                                button {
+                                    class: "link",
+                                    aria_label: "Open {server.url} in the browser pane",
+                                    onclick: move |_| send(intent.clone()),
+                                    "{server.open.label}"
+                                }
                             }
                         }
                     }

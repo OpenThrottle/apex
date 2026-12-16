@@ -164,6 +164,7 @@ impl ActionState {
             status: TerminalStatus::Running,
             busy: true,
             program: None,
+            urls: Vec::new(),
         };
         self.scrollback.insert(
             summary.id.clone(),
@@ -195,6 +196,7 @@ impl ActionState {
             status: TerminalStatus::Running,
             busy: false,
             program: None,
+            urls: Vec::new(),
         };
         self.scrollback
             .insert(summary.id.clone(), format!("{folder} % ").into_bytes());
@@ -240,6 +242,22 @@ impl ActionState {
         });
     }
 
+    /// A running terminal printed a new local URL, as the daemon's watcher reports it.
+    fn set_urls(&mut self, id: &TerminalId, urls: &[&str]) {
+        let Some(terminal) = self.terminals.iter_mut().find(|t| t.id == *id) else {
+            return;
+        };
+        if terminal.status != TerminalStatus::Running || terminal.urls == urls {
+            return;
+        }
+        terminal.urls = urls.iter().map(|u| (*u).to_owned()).collect();
+        let urls = terminal.urls.clone();
+        self.broadcast(&TerminalEvent::Urls {
+            id: id.clone(),
+            urls,
+        });
+    }
+
     fn remove(&mut self, id: &TerminalId) {
         self.terminals.retain(|t| t.id != *id);
         self.scrollback.remove(id);
@@ -254,6 +272,7 @@ impl ActionState {
         }
         terminal.status = TerminalStatus::Exited { exit: exit.clone() };
         terminal.busy = false;
+        terminal.urls.clear();
         let summary = terminal.clone();
         self.broadcast(&TerminalEvent::Exited {
             id: id.clone(),
@@ -947,6 +966,12 @@ impl MemoryDaemon {
     /// event the daemon sends.
     pub fn terminal_retitled(&self, id: &TerminalId, title: &str, program: Option<&str>) {
         self.state().actions_state.set_title(id, title, program);
+    }
+
+    /// A running terminal prints local URLs (all it has printed so far), with the event the daemon
+    /// sends.
+    pub fn terminal_urls(&self, id: &TerminalId, urls: &[&str]) {
+        self.state().actions_state.set_urls(id, urls);
     }
 
     /// End a running terminal's process with `exit`.

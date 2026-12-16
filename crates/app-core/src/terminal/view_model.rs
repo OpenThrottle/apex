@@ -103,6 +103,9 @@ pub struct TerminalView {
     pub restart_disabled_reason: Option<String>,
     /// The daemon cannot be reached: what is shown may be out of date.
     pub stale: bool,
+    /// The local URLs it printed (plan 01a27bad), as printed: the widget makes each a link that
+    /// opens in the thread's Browser pane (`Intent::OpenInBrowserPane`).
+    pub urls: Vec<String>,
 }
 
 /// One terminal's model.
@@ -185,6 +188,10 @@ impl TerminalViewModel {
         self.summary.program = program;
     }
 
+    pub(crate) fn set_urls(&mut self, urls: Vec<String>) {
+        self.summary.urls = urls;
+    }
+
     pub(crate) const fn set_busy(&mut self, busy: bool) {
         self.summary.busy = busy;
     }
@@ -221,6 +228,8 @@ impl TerminalViewModel {
     pub(crate) fn set_exit(&mut self, exit: TerminalExit) {
         self.summary.status = TerminalStatus::Exited { exit };
         self.summary.busy = false;
+        // The daemon drops an ended terminal's URLs: nothing serves them any more.
+        self.summary.urls.clear();
         self.stopping = false;
     }
 
@@ -430,6 +439,7 @@ impl TerminalViewModel {
             can_restart: self.online,
             restart_disabled_reason: offline,
             stale: !self.online,
+            urls: self.summary.urls.clone(),
         }
     }
 }
@@ -478,6 +488,7 @@ mod tests {
             status: TerminalStatus::Running,
             busy: false,
             program: None,
+            urls: Vec::new(),
         };
         TerminalViewModel::new(summary, &TerminalBuffers::new())
     }

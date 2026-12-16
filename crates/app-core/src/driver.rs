@@ -23,10 +23,13 @@ use crate::add_repository;
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::attachments::{AttachmentImage, AttachmentImages};
 use crate::avatars::{self, AvatarCache, AvatarImage};
+use crate::browser_pane::{BrowserPaneCommand, BrowserPaneEvent};
 use crate::cache;
 use crate::chat_list;
 use crate::chat_prefs;
-use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
+use crate::client::{
+    AppClient, BrowserTabAnswer, BrowserTabCall, Connector, RemoteConnector, UnixConnector,
+};
 use crate::commander;
 use crate::commander_prefs;
 use crate::composer;
@@ -395,6 +398,12 @@ struct Shared<K: Connector> {
     dictation_usage_write: Mutex<()>,
     /// Typed bytes on their way to the daemon, in the order typed ([`send_terminal_input`]).
     terminal_input: mpsc::UnboundedSender<(TerminalId, Vec<u8>)>,
+    /// The Browser pane's thread tabs and its selected tab's stream (plan 01a27bad).
+    browser_tabs_stream: Mutex<Option<AbortHandle>>,
+    browser_tab_stream: Mutex<Option<AbortHandle>>,
+    /// The pane's calls on their way to the daemon, in order ([`send_browser_calls`]): a press
+    /// never overtakes the move before it, nor a release its press.
+    browser_calls: mpsc::UnboundedSender<BrowserTabCall>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -414,6 +423,8 @@ impl<K: Connector> Shared<K> {
             &self.schedule_list_stream,
             &self.terminal_list_stream,
             &self.terminal_output_stream,
+            &self.browser_tabs_stream,
+            &self.browser_tab_stream,
             &self.clone_stream,
             &self.model_stream,
         ] {
@@ -1100,6 +1111,7 @@ impl<K: Connector> Shared<K> {
             Effect::TerminalInput { terminal_id, data } => {
                 let _ = self.terminal_input.send((terminal_id, data));
             }
+            Effect::BrowserPane(command) => self.browser_pane(command),
             other => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
@@ -1110,6 +1122,164 @@ impl<K: Connector> Shared<K> {
                 });
             }
         }
+    }
+}
+
+impl<K: Connector> Shared<K> {
+    /// The Browser pane's commands (plan 01a27bad): its two streams here, the sign-in window on a
+    /// task of its own, and every other call through the ordered queue.
+    fn browser_pane(self: &Arc<Self>, command: BrowserPaneCommand) {
+        let call = match command {
+            BrowserPaneCommand::SubscribeTabs { chat_id } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_browser_tabs(chat_id).await {
+                        Err(failure) => out.send(Event::BrowserPane(BrowserPaneEvent::Failed {
+                            message: failure.message,
+                        })),
+                        Ok(mut lists) => {
+                            while let Some(tabs) = lists.recv().await {
+                                out.send(Event::BrowserPane(BrowserPaneEvent::Tabs(tabs)));
+                            }
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.browser_tabs_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+                return;
+            }
+            BrowserPaneCommand::UnsubscribeTabs => {
+                if let Some(handle) = lock(&self.browser_tabs_stream).take() {
+                    handle.abort();
+                }
+                return;
+            }
+            BrowserPaneCommand::Stream {
+                tab_id,
+                generation,
+                viewport,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.stream_browser_tab(tab_id, viewport).await {
+                        Err(failure) => {
+                            out.send(Event::BrowserPane(BrowserPaneEvent::StreamFailed {
+                                generation,
+                                message: failure.message,
+                            }));
+                        }
+                        Ok(mut items) => {
+                            while let Some(item) = items.recv().await {
+                                out.send(Event::BrowserPane(BrowserPaneEvent::Stream {
+                                    generation,
+                                    item,
+                                }));
+                            }
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.browser_tab_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+                return;
+            }
+            BrowserPaneCommand::Unstream => {
+                if let Some(handle) = lock(&self.browser_tab_stream).take() {
+                    handle.abort();
+                }
+                return;
+            }
+            BrowserPaneCommand::OpenSignInWindow => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    if let Err(failure) = client.open_browser().await {
+                        out.send(Event::BrowserPane(BrowserPaneEvent::Failed {
+                            message: failure.message,
+                        }));
+                    }
+                });
+                return;
+            }
+            BrowserPaneCommand::Open { chat_id, url } => BrowserTabCall::Open { chat_id, url },
+            BrowserPaneCommand::Close { tab_id } => BrowserTabCall::Close { tab_id },
+            BrowserPaneCommand::Select { tab_id } => BrowserTabCall::Select { tab_id },
+            BrowserPaneCommand::Navigate { tab_id, url } => {
+                BrowserTabCall::Navigate { tab_id, url }
+            }
+            BrowserPaneCommand::Back { tab_id } => BrowserTabCall::Back { tab_id },
+            BrowserPaneCommand::Forward { tab_id } => BrowserTabCall::Forward { tab_id },
+            BrowserPaneCommand::Reload { tab_id } => BrowserTabCall::Reload { tab_id },
+            BrowserPaneCommand::Stop { tab_id } => BrowserTabCall::Stop { tab_id },
+            BrowserPaneCommand::Input {
+                tab_id,
+                viewport,
+                input,
+            } => BrowserTabCall::Input {
+                tab_id,
+                viewport,
+                input,
+            },
+            BrowserPaneCommand::Resize {
+                tab_id,
+                viewer,
+                viewport,
+            } => BrowserTabCall::Resize {
+                tab_id,
+                viewer,
+                viewport,
+            },
+            BrowserPaneCommand::Find {
+                tab_id,
+                query,
+                index,
+            } => BrowserTabCall::Find {
+                tab_id,
+                query,
+                index,
+            },
+        };
+        let _ = self.browser_calls.send(call);
+    }
+}
+
+/// Makes the Browser pane's calls one at a time, in the order asked (plan 01a27bad), and reports
+/// each answer. A call made with no connection is dropped. Ends when the driver does.
+async fn send_browser_calls<K: Connector>(
+    shared: Weak<Shared<K>>,
+    mut calls: mpsc::UnboundedReceiver<BrowserTabCall>,
+) {
+    while let Some(call) = calls.recv().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(client) = shared.client() else {
+            continue;
+        };
+        let out = shared.out.clone();
+        // Not held across the call: the driver may end while the daemon answers.
+        drop(shared);
+        let event = match client.browser_tab_call(call).await {
+            Ok(BrowserTabAnswer::Done) => continue,
+            Ok(BrowserTabAnswer::Tabs(tabs)) => BrowserPaneEvent::Tabs(tabs),
+            Ok(BrowserTabAnswer::Opened(tab)) => BrowserPaneEvent::TabOpened(tab),
+            Ok(BrowserTabAnswer::Found {
+                tab_id,
+                query,
+                found,
+            }) => BrowserPaneEvent::Found {
+                tab_id,
+                query,
+                found,
+            },
+            Err(failure) => BrowserPaneEvent::Failed {
+                message: failure.message,
+            },
+        };
+        out.send(Event::BrowserPane(event));
     }
 }
 
@@ -1306,6 +1476,7 @@ async fn run<K: Connector>(
     // The avatar images the cache directory already holds: badges show them at once, stale.
     app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
     let (terminal_input, typed) = mpsc::unbounded_channel();
+    let (browser_calls, browser_queue) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         connector,
         options,
@@ -1328,8 +1499,12 @@ async fn run<K: Connector>(
         commander_prefs_write: Mutex::new(()),
         dictation_usage_write: Mutex::new(()),
         terminal_input,
+        browser_tabs_stream: Mutex::new(None),
+        browser_tab_stream: Mutex::new(None),
+        browser_calls,
     });
     tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
+    tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));
     if let Some(plan_id) = open_run {
         // Offline at this point: it only builds the screen.
         app.update(Event::Intent(Intent::OpenRun {

@@ -229,6 +229,37 @@ const SCENARIOS: &[Scenario] = &[
                  ctxtitle:Mockup,ctxsave,sleep:800,shot:saved",
     },
     Scenario {
+        name: "browser-pane",
+        about: "the fixture thread's Browser pane: empty, a local page streamed in it, then beside the chat",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 shot:browser-empty,browseropen:{page},sleep:6000,shot:browser-page,\
+                 pane:browsersplit,sleep:2500,shot:browser-split",
+    },
+    Scenario {
+        name: "dev-servers",
+        about: "a dev server started in the fixture thread's terminal: listed under Running dev servers, then opened in its Browser pane",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:6000,panel:180,\
+                 termsend:python3 -m http.server 47613 --bind 0.0.0.0\\n,sleep:6000,\
+                 shot:dev-servers,devserver:1,sleep:10000,shot:dev-server-open",
+    },
+    Scenario {
+        name: "browser-find",
+        about: "find on page in the Browser pane: matches in the page and its same-origin frame, stepped through",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
+                 browseropen:{page},sleep:6000,browserfind,sleep:500,findtype:frame,sleep:1500,\
+                 shot:find-first,findnext,sleep:1500,shot:find-in-frame,findtype:framez,sleep:1500,\
+                 shot:find-none",
+    },
+    Scenario {
         name: "review-round-trip",
         about: "comment on a diff line, send it, wait for the scripted fix turn, approve",
         open_task: true,
@@ -444,6 +475,39 @@ fn grant_process() -> String {
     }
 }
 
+/// The page `{page}` opens: a fixed HTML document served from a loopback port until xtask exits.
+const PAGE: &str = "<!doctype html><html><head><meta charset=utf-8><title>Fixture dev server</title>\
+<style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;margin:0;color:#1f2933;background:#f5f7fa}\
+header{background:#3b5bdb;color:#fff;padding:24px 32px}main{padding:24px 32px}\
+.card{background:#fff;border-radius:8px;padding:16px 20px;margin:0 0 16px;box-shadow:0 1px 3px #0002}\
+button{font:inherit;padding:8px 16px;border-radius:6px;border:0;background:#3b5bdb;color:#fff}</style></head>\
+<body><header><h1>Fixture dev server</h1><p>Served on this machine for cargo xtask verify-app.</p></header>\
+<main><div class=card><h2>It works</h2><p>This page is streamed from the dedicated browser profile.</p>\
+<button>A button</button></div><div class=card><label>Type here <input placeholder=Text></label></div>\
+<div class=card><h2>A frame</h2><iframe title=Frame style='width:100%;height:120px;border:1px solid #d0d7de;border-radius:6px' \
+srcdoc='<body style=\"font:16px system-ui;margin:12px\"><p>This card is inside a same-origin frame.</p></body>'></iframe></div></main>\
+</body></html>";
+
+/// Serve [`PAGE`] on a loopback port, on a thread of its own; its address.
+fn serve_page() -> anyhow::Result<String> {
+    use std::io::{Read, Write};
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").context("serving the fixture page")?;
+    let address = format!("http://{}/", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                PAGE.len()
+            );
+        }
+    });
+    Ok(address)
+}
+
 fn drive(
     root: &Path,
     sandbox: &Sandbox,
@@ -458,12 +522,16 @@ fn drive(
     fs::create_dir_all(&markers)?;
     let log_path = sandbox.dir.join("app.log");
     let log = fs::File::create(&log_path).context("creating the app's log")?;
-    // `{root}` is this worktree, for a fixture file a scenario hands to the app.
-    let script = options
+    // `{root}` is this worktree, for a fixture file a scenario hands to the app; `{page}` a page
+    // served on this machine, for the Browser pane to open without the network.
+    let mut script = options
         .script
         .as_deref()
         .unwrap_or(scenario.script)
         .replace("{root}", &root.to_string_lossy());
+    if script.contains("{page}") {
+        script = script.replace("{page}", &serve_page()?);
+    }
     let Seeded { plan, task, .. } = &sandbox.seeded;
 
     let mut launch = Command::new(app);
