@@ -691,6 +691,7 @@ mod tests {
             ],
             thread: None,
             settings_return: Vec::new(),
+            pinned: false,
             history: None,
         }
     }

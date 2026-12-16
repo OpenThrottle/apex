@@ -55,7 +55,8 @@
 //! `closetab:<n>` select and close the window's nth tab, and `opentab:<n>` opens the nth row of
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
-//! Tab), whose items `menuitem:<n>` clicks. `settingspage:<n>` opens the nth page of Settings
+//! Tab, Show Beside Current Tab), whose items `menuitem:<n>` clicks, and `focuspane` clicks the
+//! split view's other pane to focus it. `settingspage:<n>` opens the nth page of Settings
 //! (7 is MCP & Skills).
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
@@ -822,6 +823,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
+        // The split view's other pane, which a click only focuses (plan 01a2785b).
+        "focuspane" => one(Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)),
         "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),
         "settingspage" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
@@ -2367,6 +2370,15 @@ mod tests {
             }
         }
         panic!("the script never finished");
+    }
+
+    #[test]
+    fn focuspane_clicks_the_split_views_other_pane() {
+        let script = Script::parse("focuspane").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            script.steps[0].1,
+            Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)
+        );
     }
 
     #[test]

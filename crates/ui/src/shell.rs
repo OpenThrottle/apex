@@ -441,60 +441,22 @@ fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool)
     }
 }
 
+/// One page: its header and its screen. A split draws two (plan 01a2785b); each is built from
+/// its own tab's view, with the window's tabs from the focused one's.
 #[component]
-pub fn Shell(view: AppView) -> Element {
-    use_tip_host();
+fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
     let on_schedules = matches!(
         view.screen,
         ScreenView::Scheduled { .. }
             | ScreenView::ScheduleDetail { .. }
             | ScreenView::ScheduleEditor { .. }
     );
-    let mut wide = use_signal(|| true);
-    use_context_provider(|| Wide(wide));
-    let mut roomy = use_signal(|| true);
-    use_context_provider(|| crate::common::Roomy(roomy));
-    use_context_provider(|| crate::common::InspectorFold {
-        folded: Signal::new(false),
-        width: Signal::new(crate::inspector::INSPECTOR_WIDTH),
-    });
-    use_future(move || async move {
-        let mut listener = document::eval(ROOMY_LISTENER);
-        while let Ok(now) = listener.recv::<bool>().await {
-            roomy.set(now);
-        }
-    });
-    use_effect(|| {
-        document::eval(crate::common::PAN_SCRIPT);
-    });
-    use_future(move || async move {
-        let mut listener = document::eval(WIDE_LISTENER);
-        while let Ok(now) = listener.recv::<bool>().await {
-            wide.set(now);
-            send(Intent::SetWidthClass {
-                width: if now {
-                    WidthClass::Wide
-                } else {
-                    WidthClass::Narrow
-                },
-            });
-        }
-    });
     // The chat on screen, if any: a narrow window shows it only once opened.
     let shown = match &view.screen {
         ScreenView::Chat { view, .. } => Some(view),
         _ => None,
     };
-    let (can_new, can_stop) = match &view.screen {
-        ScreenView::ChatList { view, .. } => (view.can_write, false),
-        ScreenView::Chat { view, list } => (list.can_write, view.can_stop),
-        _ => (false, false),
-    };
     let can_drawer = shown.is_some();
-    let can_dictate = shown.is_some_and(|chat| {
-        let dictation = &chat.composer.dictation;
-        dictation.can_start || dictation.can_stop
-    });
     let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
     // A thread's toolbar rides on its chat view (the chat list and the other screens carry
     // theirs on the app view).
@@ -537,19 +499,10 @@ pub fn Shell(view: AppView) -> Element {
     };
     // The switch carries the terminal's toggle, so the header leaves its own out.
     let terminal_in_switch = shown.is_some_and(|chat| chat.changes.visible);
-    let review_open = shown.is_some_and(|chat| chat.changes.review.is_some());
-    let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
-    let on_task = matches!(view.screen, ScreenView::TaskDetail { .. });
-    let on_detail = on_task || matches!(view.screen, ScreenView::PlanDetail { .. });
-    let dock_expanded = match &view.screen {
-        ScreenView::PlanDetail { view } => view.dock.expanded,
-        ScreenView::TaskDetail { view } => view.dock.expanded,
-        _ => false,
-    };
     // A plan, task or schedule detail has an inspector: its own scroll column, so the content
     // does not scroll.
     let inspector = match &view.screen {
@@ -584,6 +537,204 @@ pub fn Shell(view: AppView) -> Element {
     };
     let online = view.connection.online;
     let loops = view.loops.clone();
+    rsx! {
+        Header {
+            sidebar_hidden: view.sidebar_hidden,
+            title: view.title.clone(),
+            can_go_back: view.can_go_back,
+            can_go_history_back: view.can_go_history_back,
+            can_go_forward: view.can_go_forward,
+            connection: view.connection.clone(),
+            drawer: can_drawer.then_some(drawer_open),
+            inspector,
+            terminal_open: view.terminal_panel.open,
+            terminal_running: view.terminal_panel.running_count,
+            terminal_in_switch,
+            toolbar,
+            toolbar_extra,
+            open_tabs,
+        }
+        ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
+        div { class: "{content_class}", "data-pan": "",
+            match view.screen {
+                ScreenView::Plans { view } => rsx! { plans::PlansScreen { view, loops } },
+                ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online, loops: loops.clone() } },
+                ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view, online } },
+                ScreenView::Run { view } => rsx! { run::RunScreen { view } },
+                ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
+                ScreenView::ProjectDetail { view } => rsx! { projects::ProjectDetailScreen { view } },
+                ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
+                ScreenView::Repositories { view } => rsx! { repositories::RepositoriesScreen { view } },
+                ScreenView::RepositoryDetail { view } => rsx! { repositories::RepositoryDetailScreen { view } },
+                ScreenView::Skills { view } => rsx! { crate::skill_library::SkillsScreen { view } },
+                ScreenView::SkillPage { view } => rsx! { crate::skill_library::SkillPageScreen { view } },
+                ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
+                ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
+                ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
+                ScreenView::Loops => rsx! { crate::loops::LoopsScreen { view: loops.clone() } },
+                ScreenView::LoopDetail => rsx! { crate::loops::LoopDetailScreen { view: loops.clone() } },
+                ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view, loops: loops.clone() } },
+                ScreenView::ChatList { view, .. } => rsx! {
+                    ChatsLayout { list: Some(view), chat: None, online }
+                },
+                ScreenView::Chat { view, .. } => rsx! {
+                    ChatsLayout { list: None, chat: Some(view), online }
+                },
+                ScreenView::Scheduled { view } => rsx! {
+                    ScheduledLayout {
+                        list: view,
+                        detail: None,
+                        editor: None,
+                        online,
+                    }
+                },
+                ScreenView::ScheduleDetail { view, list } => rsx! {
+                    ScheduledLayout {
+                        list,
+                        detail: Some(view),
+                        editor: None,
+                        online,
+                    }
+                },
+                ScreenView::ScheduleEditor { view, list, detail } => rsx! {
+                    ScheduledLayout { list, detail, editor: Some(view), online }
+                },
+            }
+        }
+    }
+}
+
+/// A split (plan 01a2785b): the window's two chosen tabs side by side, below the one strip, each
+/// with its own header. The focused pane is the live one (the app's active tab); the other is its
+/// tab as it stands, under a shield that focuses it on a click. A thread beside the focused one
+/// cannot be drawn (the app has one conversation), so it shows a card to click instead.
+/// The split's other pane as a whole app view: the window's, with that pane's page and header.
+fn beside_view(view: &AppView, beside: ot_app_core::BesidePaneView) -> AppView {
+    let mut other = view.clone();
+    other.screen = beside.screen;
+    other.title = beside.title;
+    other.can_go_back = beside.can_go_back;
+    other.can_go_history_back = beside.can_go_history_back;
+    other.can_go_forward = beside.can_go_forward;
+    other.problem = beside.problem;
+    other.toolbar = beside.toolbar;
+    other.beside = None;
+    other
+}
+
+#[component]
+fn SplitPanes(view: AppView, split: ot_app_core::SplitView) -> Element {
+    let first_focused = split.focused == split.first;
+    let other_id = if first_focused {
+        split.second.clone()
+    } else {
+        split.first.clone()
+    };
+    let other_title = view
+        .open_tabs
+        .tabs
+        .iter()
+        .find(|tab| tab.id == other_id)
+        .map(|tab| tab.title.clone())
+        .unwrap_or_default();
+    let focused = rsx! {
+        div { class: "pane focused", "data-pane": "{split.focused}",
+            Pane { view: view.clone(), open_tabs: view.open_tabs.clone() }
+        }
+    };
+    let focus_id = other_id.clone();
+    let other = rsx! {
+        div { class: "pane", "data-pane": "{other_id}",
+            if let Some(beside) = view.beside.clone() {
+                Pane { view: beside_view(&view, *beside), open_tabs: view.open_tabs.clone() }
+            } else {
+                div { class: "pane-card",
+                    h1 { class: "title", "{other_title}" }
+                    p { class: "muted", "Click to show this thread." }
+                }
+            }
+            button {
+                class: "pane-shield",
+                aria_label: "Focus {other_title}",
+                onclick: move |_| {
+                    send(Intent::WindowTab {
+                        input: ot_app_core::WindowTabInput::FocusPane { id: focus_id.clone() },
+                    });
+                },
+            }
+        }
+    };
+    rsx! {
+        div { class: "split",
+            if first_focused {
+                {focused}
+                div { class: "split-divider", role: "separator", aria_orientation: "vertical" }
+                {other}
+            } else {
+                {other}
+                div { class: "split-divider", role: "separator", aria_orientation: "vertical" }
+                {focused}
+            }
+        }
+    }
+}
+
+#[component]
+pub fn Shell(view: AppView) -> Element {
+    use_tip_host();
+    let mut wide = use_signal(|| true);
+    use_context_provider(|| Wide(wide));
+    let mut roomy = use_signal(|| true);
+    use_context_provider(|| crate::common::Roomy(roomy));
+    use_context_provider(|| crate::common::InspectorFold {
+        folded: Signal::new(false),
+        width: Signal::new(crate::inspector::INSPECTOR_WIDTH),
+    });
+    use_future(move || async move {
+        let mut listener = document::eval(ROOMY_LISTENER);
+        while let Ok(now) = listener.recv::<bool>().await {
+            roomy.set(now);
+        }
+    });
+    use_effect(|| {
+        document::eval(crate::common::PAN_SCRIPT);
+    });
+    use_future(move || async move {
+        let mut listener = document::eval(WIDE_LISTENER);
+        while let Ok(now) = listener.recv::<bool>().await {
+            wide.set(now);
+            send(Intent::SetWidthClass {
+                width: if now {
+                    WidthClass::Wide
+                } else {
+                    WidthClass::Narrow
+                },
+            });
+        }
+    });
+    // The chat on screen, if any: a narrow window shows it only once opened.
+    let shown = match &view.screen {
+        ScreenView::Chat { view, .. } => Some(view),
+        _ => None,
+    };
+    let (can_new, can_stop) = match &view.screen {
+        ScreenView::ChatList { view, .. } => (view.can_write, false),
+        ScreenView::Chat { view, list } => (list.can_write, view.can_stop),
+        _ => (false, false),
+    };
+    let can_dictate = shown.is_some_and(|chat| {
+        let dictation = &chat.composer.dictation;
+        dictation.can_start || dictation.can_stop
+    });
+    let review_open = shown.is_some_and(|chat| chat.changes.review.is_some());
+    let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
+    let on_task = matches!(view.screen, ScreenView::TaskDetail { .. });
+    let on_detail = on_task || matches!(view.screen, ScreenView::PlanDetail { .. });
+    let dock_expanded = match &view.screen {
+        ScreenView::PlanDetail { view } => view.dock.expanded,
+        ScreenView::TaskDetail { view } => view.dock.expanded,
+        _ => false,
+    };
     let commander = view.commander.clone();
     let context_attach = view.context_attach.clone();
     let feedback = view.feedback.clone();
@@ -635,68 +786,10 @@ pub fn Shell(view: AppView) -> Element {
             }
             div { class: "main",
                 crate::window_tabs::WindowTabStrip { view: view.open_tabs.clone() }
-                Header {
-                    sidebar_hidden: view.sidebar_hidden,
-                    title: view.title.clone(),
-                    can_go_back: view.can_go_back,
-                    can_go_history_back: view.can_go_history_back,
-                    can_go_forward: view.can_go_forward,
-                    connection: view.connection.clone(),
-                    drawer: can_drawer.then_some(drawer_open),
-                    inspector,
-                    terminal_open: view.terminal_panel.open,
-                    terminal_running: view.terminal_panel.running_count,
-                    terminal_in_switch,
-                    toolbar,
-                    toolbar_extra,
-                    open_tabs: view.open_tabs.clone(),
-                }
-                ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
-                div { class: "{content_class}", "data-pan": "",
-                    match view.screen {
-                        ScreenView::Plans { view } => rsx! { plans::PlansScreen { view, loops } },
-                        ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online, loops: loops.clone() } },
-                        ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view, online } },
-                        ScreenView::Run { view } => rsx! { run::RunScreen { view } },
-                        ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
-                        ScreenView::ProjectDetail { view } => rsx! { projects::ProjectDetailScreen { view } },
-                        ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
-                        ScreenView::Repositories { view } => rsx! { repositories::RepositoriesScreen { view } },
-                        ScreenView::RepositoryDetail { view } => rsx! { repositories::RepositoryDetailScreen { view } },
-                        ScreenView::Skills { view } => rsx! { crate::skill_library::SkillsScreen { view } },
-                        ScreenView::SkillPage { view } => rsx! { crate::skill_library::SkillPageScreen { view } },
-                        ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
-                        ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
-                        ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
-                        ScreenView::Loops => rsx! { crate::loops::LoopsScreen { view: loops.clone() } },
-                        ScreenView::LoopDetail => rsx! { crate::loops::LoopDetailScreen { view: loops.clone() } },
-                        ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view, loops: loops.clone() } },
-                        ScreenView::ChatList { view, .. } => rsx! {
-                            ChatsLayout { list: Some(view), chat: None, online }
-                        },
-                        ScreenView::Chat { view, .. } => rsx! {
-                            ChatsLayout { list: None, chat: Some(view), online }
-                        },
-                        ScreenView::Scheduled { view } => rsx! {
-                            ScheduledLayout {
-                                list: view,
-                                detail: None,
-                                editor: None,
-                                online,
-                            }
-                        },
-                        ScreenView::ScheduleDetail { view, list } => rsx! {
-                            ScheduledLayout {
-                                list,
-                                detail: Some(view),
-                                editor: None,
-                                online,
-                            }
-                        },
-                        ScreenView::ScheduleEditor { view, list, detail } => rsx! {
-                            ScheduledLayout { list, detail, editor: Some(view), online }
-                        },
-                    }
+                if let (true, Some(split)) = (wide(), view.open_tabs.split.clone()) {
+                    SplitPanes { view: view.clone(), split }
+                } else {
+                    Pane { view: view.clone(), open_tabs: view.open_tabs.clone() }
                 }
                 crate::terminal::TerminalPanel { panel: terminal_panel }
             }
@@ -795,6 +888,9 @@ fn Header(
                 h1 { class: "title", "{title}" }
             }
             if !wide() {
+                if open_tabs.split.is_some() {
+                    crate::window_tabs::SplitSwitch { view: open_tabs.clone() }
+                }
                 crate::window_tabs::NarrowTabsButton { view: open_tabs }
             }
             if let Some(open) = drawer {

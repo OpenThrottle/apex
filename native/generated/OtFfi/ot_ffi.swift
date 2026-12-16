@@ -5582,10 +5582,11 @@ public struct AppView: Equatable, Hashable {
     public var toolbar: RouteToolbarView?
     public var contextAttach: ContextAttachView?
     public var feedback: FeedbackSheetView?
+    public var beside: BesidePaneView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(screen: ScreenView, title: String, tab: Tab, sidebarTab: Tab, tabs: [TabEntry], openTabs: OpenTabsView, livePlans: [LivePlanView], liveThreads: [LiveThreadView], loops: LoopsView, canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, pageScroll: PageScrollView, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?, contextAttach: ContextAttachView?, feedback: FeedbackSheetView?) {
+    public init(screen: ScreenView, title: String, tab: Tab, sidebarTab: Tab, tabs: [TabEntry], openTabs: OpenTabsView, livePlans: [LivePlanView], liveThreads: [LiveThreadView], loops: LoopsView, canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, pageScroll: PageScrollView, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?, contextAttach: ContextAttachView?, feedback: FeedbackSheetView?, beside: BesidePaneView?) {
         self.screen = screen
         self.title = title
         self.tab = tab
@@ -5611,6 +5612,7 @@ public struct AppView: Equatable, Hashable {
         self.toolbar = toolbar
         self.contextAttach = contextAttach
         self.feedback = feedback
+        self.beside = beside
     }
 
     
@@ -5653,7 +5655,8 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
                 toastOverflow: FfiConverterUInt32.read(from: &buf), 
                 toolbar: FfiConverterOptionTypeRouteToolbarView.read(from: &buf), 
                 contextAttach: FfiConverterOptionTypeContextAttachView.read(from: &buf), 
-                feedback: FfiConverterOptionTypeFeedbackSheetView.read(from: &buf)
+                feedback: FfiConverterOptionTypeFeedbackSheetView.read(from: &buf), 
+                beside: FfiConverterOptionTypeBesidePaneView.read(from: &buf)
         )
     }
 
@@ -5683,6 +5686,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
         FfiConverterOptionTypeRouteToolbarView.write(value.toolbar, into: &buf)
         FfiConverterOptionTypeContextAttachView.write(value.contextAttach, into: &buf)
         FfiConverterOptionTypeFeedbackSheetView.write(value.feedback, into: &buf)
+        FfiConverterOptionTypeBesidePaneView.write(value.beside, into: &buf)
     }
 }
 
@@ -6491,6 +6495,83 @@ public func FfiConverterTypeBarSegment_lift(_ buf: RustBuffer) throws -> BarSegm
 #endif
 @Sendable public func FfiConverterTypeBarSegment_lower(_ value: BarSegment) -> RustBuffer {
     return FfiConverterTypeBarSegment.lower(value)
+}
+
+
+/**
+ * The split's other pane: see `ot_app_core::BesidePaneView`.
+ */
+public struct BesidePaneView: Equatable, Hashable {
+    public var screen: ScreenView
+    public var title: String
+    public var canGoBack: Bool
+    public var canGoHistoryBack: Bool
+    public var canGoForward: Bool
+    public var problem: ScreenProblem?
+    public var toolbar: RouteToolbarView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(screen: ScreenView, title: String, canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, problem: ScreenProblem?, toolbar: RouteToolbarView?) {
+        self.screen = screen
+        self.title = title
+        self.canGoBack = canGoBack
+        self.canGoHistoryBack = canGoHistoryBack
+        self.canGoForward = canGoForward
+        self.problem = problem
+        self.toolbar = toolbar
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BesidePaneView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBesidePaneView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BesidePaneView {
+        return
+            try BesidePaneView(
+                screen: FfiConverterTypeScreenView.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                canGoBack: FfiConverterBool.read(from: &buf), 
+                canGoHistoryBack: FfiConverterBool.read(from: &buf), 
+                canGoForward: FfiConverterBool.read(from: &buf), 
+                problem: FfiConverterOptionTypeScreenProblem.read(from: &buf), 
+                toolbar: FfiConverterOptionTypeRouteToolbarView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BesidePaneView, into buf: inout [UInt8]) {
+        FfiConverterTypeScreenView.write(value.screen, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.canGoBack, into: &buf)
+        FfiConverterBool.write(value.canGoHistoryBack, into: &buf)
+        FfiConverterBool.write(value.canGoForward, into: &buf)
+        FfiConverterOptionTypeScreenProblem.write(value.problem, into: &buf)
+        FfiConverterOptionTypeRouteToolbarView.write(value.toolbar, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBesidePaneView_lift(_ buf: RustBuffer) throws -> BesidePaneView {
+    return try FfiConverterTypeBesidePaneView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBesidePaneView_lower(_ value: BesidePaneView) -> RustBuffer {
+    return FfiConverterTypeBesidePaneView.lower(value)
 }
 
 
@@ -24988,15 +25069,17 @@ public struct OpenTabView: Equatable, Hashable {
     public var title: String
     public var state: OpenTabState
     public var active: Bool
+    public var pinned: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: OpenTabKind, title: String, state: OpenTabState, active: Bool) {
+    public init(id: String, kind: OpenTabKind, title: String, state: OpenTabState, active: Bool, pinned: Bool) {
         self.id = id
         self.kind = kind
         self.title = title
         self.state = state
         self.active = active
+        self.pinned = pinned
     }
 
     
@@ -25019,7 +25102,8 @@ public struct FfiConverterTypeOpenTabView: FfiConverterRustBuffer {
                 kind: FfiConverterTypeOpenTabKind.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 state: FfiConverterTypeOpenTabState.read(from: &buf), 
-                active: FfiConverterBool.read(from: &buf)
+                active: FfiConverterBool.read(from: &buf), 
+                pinned: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -25029,6 +25113,7 @@ public struct FfiConverterTypeOpenTabView: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterTypeOpenTabState.write(value.state, into: &buf)
         FfiConverterBool.write(value.active, into: &buf)
+        FfiConverterBool.write(value.pinned, into: &buf)
     }
 }
 
@@ -25055,13 +25140,15 @@ public struct OpenTabsView: Equatable, Hashable {
     public var tabs: [OpenTabView]
     public var count: UInt32
     public var needsYou: Bool
+    public var split: SplitView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(tabs: [OpenTabView], count: UInt32, needsYou: Bool) {
+    public init(tabs: [OpenTabView], count: UInt32, needsYou: Bool, split: SplitView?) {
         self.tabs = tabs
         self.count = count
         self.needsYou = needsYou
+        self.split = split
     }
 
     
@@ -25082,7 +25169,8 @@ public struct FfiConverterTypeOpenTabsView: FfiConverterRustBuffer {
             try OpenTabsView(
                 tabs: FfiConverterSequenceTypeOpenTabView.read(from: &buf), 
                 count: FfiConverterUInt32.read(from: &buf), 
-                needsYou: FfiConverterBool.read(from: &buf)
+                needsYou: FfiConverterBool.read(from: &buf), 
+                split: FfiConverterOptionTypeSplitView.read(from: &buf)
         )
     }
 
@@ -25090,6 +25178,7 @@ public struct FfiConverterTypeOpenTabsView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeOpenTabView.write(value.tabs, into: &buf)
         FfiConverterUInt32.write(value.count, into: &buf)
         FfiConverterBool.write(value.needsYou, into: &buf)
+        FfiConverterOptionTypeSplitView.write(value.split, into: &buf)
     }
 }
 
@@ -43272,6 +43361,67 @@ public func FfiConverterTypeSourceControlView_lift(_ buf: RustBuffer) throws -> 
 #endif
 @Sendable public func FfiConverterTypeSourceControlView_lower(_ value: SourceControlView) -> RustBuffer {
     return FfiConverterTypeSourceControlView.lower(value)
+}
+
+
+/**
+ * Two tabs side by side: see `ot_app_core::SplitView`.
+ */
+public struct SplitView: Equatable, Hashable {
+    public var first: String
+    public var second: String
+    public var focused: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(first: String, second: String, focused: String) {
+        self.first = first
+        self.second = second
+        self.focused = focused
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SplitView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSplitView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SplitView {
+        return
+            try SplitView(
+                first: FfiConverterString.read(from: &buf), 
+                second: FfiConverterString.read(from: &buf), 
+                focused: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SplitView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.first, into: &buf)
+        FfiConverterString.write(value.second, into: &buf)
+        FfiConverterString.write(value.focused, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSplitView_lift(_ buf: RustBuffer) throws -> SplitView {
+    return try FfiConverterTypeSplitView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSplitView_lower(_ value: SplitView) -> RustBuffer {
+    return FfiConverterTypeSplitView.lower(value)
 }
 
 
@@ -74446,6 +74596,16 @@ public enum WindowTabInput: Equatable, Hashable {
     )
     case `open`(target: TabTarget, background: Bool
     )
+    case pin(id: String
+    )
+    case unpin(id: String
+    )
+    case showBeside(id: String
+    )
+    case focusPane(id: String
+    )
+    case focusOtherPane
+    case endSplit
 
 
 
@@ -74489,6 +74649,22 @@ public struct FfiConverterTypeWindowTabInput: FfiConverterRustBuffer {
         
         case 9: return .`open`(target: try FfiConverterTypeTabTarget.read(from: &buf), background: try FfiConverterBool.read(from: &buf)
         )
+        
+        case 10: return .pin(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .unpin(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .showBeside(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 13: return .focusPane(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .focusOtherPane
+        
+        case 15: return .endSplit
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -74540,6 +74716,34 @@ public struct FfiConverterTypeWindowTabInput: FfiConverterRustBuffer {
             FfiConverterTypeTabTarget.write(target, into: &buf)
             FfiConverterBool.write(background, into: &buf)
             
+        
+        case let .pin(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .unpin(id):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .showBeside(id):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .focusPane(id):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case .focusOtherPane:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .endSplit:
+            writeInt(&buf, Int32(15))
+        
         }
     }
 }
@@ -75711,6 +75915,30 @@ fileprivate struct FfiConverterOptionTypeAvatarRef: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAvatarRef.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBesidePaneView: FfiConverterRustBuffer {
+    typealias SwiftType = BesidePaneView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBesidePaneView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBesidePaneView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -78831,6 +79059,30 @@ fileprivate struct FfiConverterOptionTypeSkillReaderView: FfiConverterRustBuffer
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSkillReaderView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSplitView: FfiConverterRustBuffer {
+    typealias SwiftType = SplitView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSplitView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSplitView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

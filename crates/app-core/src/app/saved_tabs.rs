@@ -163,6 +163,7 @@ fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
         } else {
             Vec::new()
         },
+        pinned: tab.pinned,
         history: None,
     }
 }
@@ -204,6 +205,7 @@ pub(super) fn moving_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> Sav
 pub(super) fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
     let mut tab = WindowTab::on(id, load_stack(&saved.stack));
     tab.restored = true;
+    tab.pinned = saved.pinned;
     if let Some(history) = &saved.history {
         tab.history = History {
             back: load_steps(&history.back),
@@ -233,12 +235,19 @@ impl App {
             .collect();
         let active = self.window_tabs.active_index();
         tabs.insert(active, save_tab(&self.tab, self.thread_on_show()));
+        let split = self.window_tabs.split().and_then(|beside| {
+            self.window_tabs
+                .ids(self.tab.id)
+                .iter()
+                .position(|id| *id == beside)
+        });
         SavedWindows {
             version: VERSION,
             windows: vec![SavedWindow {
                 tabs,
                 active,
                 sidebar_hidden: self.sidebar_hidden,
+                split,
                 ..SavedWindow::default()
             }],
             last_used: 0,
@@ -303,6 +312,12 @@ impl App {
         let active = window.active.min(tabs.len() - 1);
         self.tab = tabs.remove(active);
         self.window_tabs = WindowTabs::restored(tabs, active, next_id);
+        // Tab ids are positions from 1: a split whose tab is gone shows the one alone.
+        let beside = window
+            .split
+            .filter(|at| *at != active && *at < window.tabs.len())
+            .and_then(|at| u64::try_from(at + 1).ok());
+        self.window_tabs.set_split(beside);
         if self.tab.stack == [Route::Plans] {
             // Where a launch starts anyway.
             return;

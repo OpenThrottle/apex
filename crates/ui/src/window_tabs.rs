@@ -109,6 +109,7 @@ fn drop_tab(this: AppWindow, drag: TabDrag, to: usize) {
 /// A plan (or one of its tasks or runs): a page with a folded corner.
 const ICON_PLAN: &str = "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h4";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
+const ICON_PIN: &str = "M9 4h6l-1 6l3 3v2H7v-2l3-3zM12 15v6";
 const ICON_CLOSE: &str = "M7 7l10 10M17 7L7 17";
 const ICON_CHEVRON: &str = "M6 9l6 6l6-6";
 
@@ -237,6 +238,7 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
             }
         }
     });
+    let split = view.split.clone();
     let tabs = view.tabs;
     let count = tabs.len();
     let drawn = shown(&tabs, fit());
@@ -286,16 +288,28 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                         if lone {
                             class.push_str(" lone");
                         }
+                        if tab.pinned {
+                            class.push_str(" pinned");
+                        }
+                        // The split's other tab is drawn as active too; the focused one is `active`.
+                        let beside = !tab.active
+                            && split.as_ref().is_some_and(|s| s.first == tab.id || s.second == tab.id);
+                        if beside {
+                            class.push_str(" beside");
+                        }
+                        let divider = !tab.pinned && at > 0 && tabs[at - 1].pinned;
                         if over() == Some(at) && drag.read().as_deref() != Some(id.as_str()) {
                             class.push_str(" drop-over");
                         }
                         rsx! {
+                            if divider {
+                                div { class: "wtab-divider", role: "separator", aria_hidden: "true" }
+                            }
                             div {
-                                key: "{tab.id}",
                                 class: "{class}",
                                 role: "tab",
                                 id: "wtab-{tab.id}",
-                                aria_selected: "{tab.active}",
+                                aria_selected: "{tab.active || beside}",
                                 aria_label: "{name}",
                                 tabindex: if tab.active { "0" } else { "-1" },
                                 "data-tip": "{tab.title}",
@@ -337,6 +351,21 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                                                 event.prevent_default();
                                                 close(&id);
                                                 document::eval(FOCUS_ACTIVE);
+                                                None
+                                            }
+                                            // The menu key or ⇧F10: the tab's menu, at the tab.
+                                            Key::ContextMenu | Key::F10 if event.key() == Key::ContextMenu || event.modifiers().shift() => {
+                                                event.prevent_default();
+                                                let id = id.clone();
+                                                spawn(async move {
+                                                    let mut at = document::eval(
+                                                        "const r = document.getElementById('wtab-' + await dioxus.recv())?.getBoundingClientRect(); dioxus.send(r ? [r.left, r.bottom] : [0, 0]);",
+                                                    );
+                                                    let _ = at.send(id.clone());
+                                                    if let Ok([x, y]) = at.recv::<[f64; 2]>().await {
+                                                        menu.set(Some((id, x, y)));
+                                                    }
+                                                });
                                                 None
                                             }
                                             _ => None,
@@ -400,11 +429,13 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                                     over.set(None);
                                 },
                                 TabIcon { d: kind_icon(tab.kind) }
-                                span { class: "wtab-title", "{tab.title}" }
+                                if !tab.pinned {
+                                    span { class: "wtab-title", "{tab.title}" }
+                                }
                                 if let Some((dot, _)) = state_dot(tab.state) {
                                     span { class: "{dot}", aria_hidden: "true" }
                                 }
-                                if !lone {
+                                if !lone && !tab.pinned {
                                     button {
                                         class: "wtab-close",
                                         tabindex: "-1",
@@ -448,6 +479,9 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                     y,
                     on_close: move |()| menu.set(None),
                     TabMenuItems {
+                        pinned: tabs.iter().any(|tab| tab.id == id && tab.pinned),
+                        active: tabs.iter().any(|tab| tab.id == id && tab.active),
+                        split: split.is_some(),
                         id,
                         windows,
                         closable: !lone,
@@ -465,12 +499,63 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
     }
 }
 
-/// A tab's right-click menu: Move Tab to New Window (with several windows) and Close Tab.
+/// A tab's right-click menu: Pin Tab or Unpin Tab, Move Tab to New Window (with several windows) and Close Tab.
 #[component]
-fn TabMenuItems(id: String, windows: bool, closable: bool, on_done: EventHandler<()>) -> Element {
+fn TabMenuItems(
+    id: String,
+    pinned: bool,
+    active: bool,
+    split: bool,
+    windows: bool,
+    closable: bool,
+    on_done: EventHandler<()>,
+) -> Element {
     let close_id = id.clone();
+    let beside_id = id.clone();
+    let pin_id = id.clone();
     let this = use_this_window();
     rsx! {
+        button {
+            role: "menuitem",
+            onclick: move |_| {
+                on_done.call(());
+                if pinned {
+                    window_tab(WindowTabInput::Unpin { id: pin_id.clone() });
+                } else {
+                    window_tab(WindowTabInput::Pin { id: pin_id.clone() });
+                }
+            },
+            span { class: "menu-label", if pinned { "Unpin Tab" } else { "Pin Tab" } }
+        }
+        if !active {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    window_tab(WindowTabInput::ShowBeside { id: beside_id.clone() });
+                },
+                span { class: "menu-label", "Show Beside Current Tab" }
+            }
+        }
+        if split {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    window_tab(WindowTabInput::FocusOtherPane);
+                },
+                span { class: "menu-label", "Focus Other Pane" }
+                span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"\u{2325}O\")}" }
+            }
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    window_tab(WindowTabInput::EndSplit);
+                },
+                span { class: "menu-label", "End Split View" }
+            }
+        }
         if windows {
             button {
                 role: "menuitem",
@@ -527,8 +612,8 @@ fn OverflowButton(tabs: Vec<OpenTabView>, count: usize, needs_you: bool) -> Elem
         .into_iter()
         .filter(|tab| needle.is_empty() || tab.title.to_lowercase().contains(&needle))
         .collect();
-    // The ones that need the user first; otherwise the strip's order.
-    rows.sort_by_key(|tab| tab.state != OpenTabState::NeedsYou);
+    // Pinned first, then the ones that need the user; otherwise the strip's order.
+    rows.sort_by_key(|tab| (!tab.pinned, tab.state != OpenTabState::NeedsYou));
     let label = if needs_you {
         format!("All {count} tabs, one needs you")
     } else {
@@ -614,11 +699,16 @@ fn TabRows(rows: Vec<OpenTabView>, closable: bool, onpick: EventHandler<()>) -> 
                                 },
                                 TabIcon { d: kind_icon(tab.kind) }
                                 span { class: "wtab-title", "{tab.title}" }
+                                if tab.pinned {
+                                    span { class: "wtab-pin-mark", "data-tip": "Pinned",
+                                        TabIcon { d: ICON_PIN }
+                                    }
+                                }
                                 if let Some((dot, _)) = state_dot(tab.state) {
                                     span { class: "{dot}", aria_hidden: "true" }
                                 }
                             }
-                            if closable {
+                            if closable && !tab.pinned {
                                 button {
                                     class: "wtab-close",
                                     aria_label: "Close {tab.title}",
@@ -626,6 +716,43 @@ fn TabRows(rows: Vec<OpenTabView>, closable: bool, onpick: EventHandler<()>) -> 
                                     TabIcon { d: ICON_CLOSE }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A narrow window's switch between the two tabs of a split (plan 01a2785b): the split is not
+/// drawn there, one page is, and this picks which. The focused tab's segment is pressed.
+#[component]
+pub(crate) fn SplitSwitch(view: OpenTabsView) -> Element {
+    let Some(split) = view.split.clone() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "split-switch", role: "group", aria_label: "Split view",
+            for id in [split.first.clone(), split.second.clone()] {
+                {
+                    let title = view
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.id == id)
+                        .map(|tab| tab.title.clone())
+                        .unwrap_or_default();
+                    let pressed = id == split.focused;
+                    rsx! {
+                        button {
+                            key: "{id}",
+                            class: if pressed { "split-switch-seg pressed" } else { "split-switch-seg" },
+                            aria_pressed: "{pressed}",
+                            onclick: move |_| {
+                                if !pressed {
+                                    window_tab(WindowTabInput::FocusPane { id: id.clone() });
+                                }
+                            },
+                            "{title}"
                         }
                     }
                 }
@@ -715,6 +842,7 @@ mod tests {
                 title: format!("Tab {at}"),
                 state: OpenTabState::None,
                 active: at == active,
+                pinned: false,
             })
             .collect()
     }

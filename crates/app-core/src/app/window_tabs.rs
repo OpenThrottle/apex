@@ -50,6 +50,21 @@ pub enum WindowTabInput {
     /// leaves the active tab as it was, its stack, history and scroll included; otherwise the
     /// new tab is selected. A target that opens nothing (see [`TabTarget`]) adds no tab.
     Open { target: TabTarget, background: bool },
+    /// Pin a tab: it moves to the end of the pinned tabs, which sit before the others. ⌘W skips
+    /// a pinned tab; closing it from its menu (`Close` with its id) still works.
+    Pin { id: String },
+    /// Unpin a tab: it moves to the start of the other tabs.
+    Unpin { id: String },
+    /// Show a tab beside the current one ("Show Beside Current Tab"): a split of the two, with
+    /// focus on the chosen tab. Replaces a split already there. The current tab itself, or an
+    /// unknown id, does nothing.
+    ShowBeside { id: String },
+    /// Focus a pane of the split by its tab's id: back, forward, ⌘W and the sidebar follow it.
+    FocusPane { id: String },
+    /// Focus the split's other pane (the shortcut). Nothing without a split.
+    FocusOtherPane,
+    /// End the split: both tabs stay open and the focused one shows alone.
+    EndSplit,
 }
 
 /// One tab: a navigation stack with its own history and scroll.
@@ -74,6 +89,8 @@ pub(super) struct WindowTab {
     /// Brought back from the last launch and not moved since: a plan, thread, schedule, project
     /// or repository on it that turns out gone sends it back to its list.
     pub(super) restored: bool,
+    /// Pinned: sorts before the unpinned tabs, and the close-tab key skips it.
+    pub(super) pinned: bool,
 }
 
 impl WindowTab {
@@ -117,6 +134,9 @@ pub(super) struct WindowTabs {
     active: usize,
     /// The id the next new tab takes.
     next_id: u64,
+    /// A split (plan 01a2785b): the tab shown beside the active one. The active tab is always
+    /// the focused pane, so back, forward and ⌘W act on it without knowing of the split.
+    split: Option<u64>,
     /// Closed tabs, the newest last, with the position each had.
     closed: Vec<(usize, WindowTab)>,
 }
@@ -128,6 +148,7 @@ impl Default for WindowTabs {
             active: 0,
             // `WindowTab::first` is 1.
             next_id: 2,
+            split: None,
             closed: Vec::new(),
         }
     }
@@ -140,8 +161,18 @@ impl WindowTabs {
             active: active.min(others.len()),
             others,
             next_id,
+            split: None,
             closed: Vec::new(),
         }
+    }
+
+    /// The tab shown beside the active one, when there is a split.
+    pub(super) const fn split(&self) -> Option<u64> {
+        self.split
+    }
+
+    pub(super) const fn set_split(&mut self, beside: Option<u64>) {
+        self.split = beside;
     }
 
     /// How many tabs are open, the active one included.
@@ -185,6 +216,15 @@ fn with_all<R>(
     let mut active = tabs.active;
     let out = f(&mut all, &mut active, tabs);
     let active = active.min(all.len().saturating_sub(1));
+    // Pinned tabs come first, each group in its own order.
+    let active_id = all
+        .get(active.min(all.len().saturating_sub(1)))
+        .map(|t| t.id);
+    all.sort_by_key(|t| !t.pinned);
+    let active = active_id
+        .and_then(|id| all.iter().position(|t| t.id == id))
+        .unwrap_or(active)
+        .min(all.len().saturating_sub(1));
     *tab = all.remove(active);
     tabs.others = all;
     tabs.active = active;
@@ -199,6 +239,7 @@ impl App {
             WindowTabInput::New => self.new_window_tab(),
             WindowTabInput::Close { id } => {
                 let id = match id {
+                    None if self.tab.pinned => None,
                     None => Some(self.tab.id),
                     Some(id) => self.window_tab_id(&id),
                 };
@@ -236,6 +277,32 @@ impl App {
                     self.open_window_tab(place, background);
                 }
             }
+            WindowTabInput::ShowBeside { id } => {
+                if let (Some(at), Some(chosen)) =
+                    (self.window_tab_index(&id), self.window_tab_id(&id))
+                    && chosen != self.tab.id
+                {
+                    // The chosen tab is selected below; the split then keeps the tab left.
+                    self.window_tabs.split = Some(chosen);
+                    self.select_window_tab(at);
+                }
+            }
+            WindowTabInput::FocusPane { id } => {
+                if let (Some(at), Some(id)) = (self.window_tab_index(&id), self.window_tab_id(&id))
+                    && self.window_tabs.split == Some(id)
+                {
+                    self.select_window_tab(at);
+                }
+            }
+            WindowTabInput::FocusOtherPane => {
+                let beside = self.window_tabs.split.map(|id| id.to_string());
+                if let Some(at) = beside.and_then(|id| self.window_tab_index(&id)) {
+                    self.select_window_tab(at);
+                }
+            }
+            WindowTabInput::EndSplit => self.window_tabs.split = None,
+            WindowTabInput::Pin { id } => self.set_window_tab_pinned(&id, true),
+            WindowTabInput::Unpin { id } => self.set_window_tab_pinned(&id, false),
             WindowTabInput::Move { id, to } => {
                 if let Some(from) = self.window_tab_index(&id) {
                     let to = usize::try_from(to).unwrap_or(usize::MAX);
@@ -248,7 +315,24 @@ impl App {
                 }
             }
         }
+        self.reconcile_split(before);
         self.entered_if_switched(before, Vec::new())
+    }
+
+    /// After a change to the tabs, `before` having been active: keep the split valid. A split
+    /// with a tab gone ends. The active tab is the focused pane: when it is the other pane, the
+    /// panes swap; when it is neither (a tab chosen from outside), it takes the focused pane's
+    /// place and the other pane stays.
+    fn reconcile_split(&mut self, before: u64) {
+        let Some(beside) = self.window_tabs.split else {
+            return;
+        };
+        let ids = self.window_tabs.ids(self.tab.id);
+        if !ids.contains(&beside) || beside == self.tab.id && !ids.contains(&before) {
+            self.window_tabs.split = None;
+        } else if beside == self.tab.id {
+            self.window_tabs.split = Some(before);
+        }
     }
 
     /// After a change to the tabs: `effects`, and when the active tab is no longer `before`,
@@ -267,6 +351,42 @@ impl App {
         effects
     }
 
+    /// The app as a UI draws it, with the split's other pane filled in (plan 01a2785b): that
+    /// tab swapped in for a moment, so its screen is built from its own route.
+    pub fn view_split(&mut self) -> super::AppView {
+        let mut view = self.view();
+        view.beside = self.beside_view().map(Box::new);
+        view
+    }
+
+    fn beside_view(&mut self) -> Option<super::BesidePaneView> {
+        let beside = self.window_tabs.split?;
+        let at = self
+            .window_tabs
+            .others
+            .iter()
+            .position(|t| t.id == beside)?;
+        let other = &self.window_tabs.others[at];
+        // The one conversation is the focused tab's: a thread beside it cannot be drawn.
+        let thread = matches!(other.stack.last(), Some(Route::Chat))
+            || other.thread.is_some() && matches!(other.stack.last(), Some(Route::Chats));
+        if thread {
+            return None;
+        }
+        std::mem::swap(&mut self.tab, &mut self.window_tabs.others[at]);
+        let view = self.view();
+        std::mem::swap(&mut self.tab, &mut self.window_tabs.others[at]);
+        Some(super::BesidePaneView {
+            screen: view.screen,
+            title: view.title,
+            can_go_back: view.can_go_back,
+            can_go_history_back: view.can_go_history_back,
+            can_go_forward: view.can_go_forward,
+            problem: view.problem,
+            toolbar: view.toolbar,
+        })
+    }
+
     /// Take in a tab another window gave up (`WindowEvent::TakeTab`), with its back and
     /// forward, at position `to` (past the end is last), and select it.
     pub(super) fn take_window_tab(&mut self, saved: &SavedTab, to: u32) -> Vec<Effect> {
@@ -281,6 +401,7 @@ impl App {
             all.insert(at, tab);
             *active = at;
         });
+        self.reconcile_split(before);
         self.entered_if_switched(before, Vec::new())
     }
 
@@ -295,6 +416,7 @@ impl App {
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
         let effects = self.give_up_tab(id, to);
+        self.reconcile_split(before);
         self.entered_if_switched(before, effects)
     }
 
@@ -306,6 +428,7 @@ impl App {
         let Some(id) = id else {
             return Vec::new();
         };
+        self.end_split_with(id);
         if self.window_tabs.len() < 2 {
             let tab = moving_tab(&self.tab, self.tab.thread);
             let fresh = self.window_tabs.next_id;
@@ -370,10 +493,43 @@ impl App {
         });
     }
 
+    /// Pin or unpin the tab `id` names: pinned goes to the end of the pinned tabs, unpinned to
+    /// the start of the others. Does nothing when it is already so.
+    fn set_window_tab_pinned(&mut self, id: &str, pinned: bool) {
+        let Some(from) = self.window_tab_index(id) else {
+            return;
+        };
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            if all[from].pinned == pinned {
+                return;
+            }
+            let active_id = all[*active].id;
+            let mut moved = all.remove(from);
+            moved.pinned = pinned;
+            let at = all.iter().filter(|t| t.pinned).count();
+            all.insert(at, moved);
+            *active = all.iter().position(|t| t.id == active_id).unwrap_or(0);
+        });
+    }
+
+    /// The tab `id` leaves the window or closes: a split it was in ends.
+    fn end_split_with(&mut self, id: u64) {
+        if id == self.tab.id || self.window_tabs.split == Some(id) {
+            self.window_tabs.split = None;
+        }
+    }
+
     fn close_window_tab(&mut self, id: u64) {
         if self.window_tabs.len() < 2 {
             return;
         }
+        // Closing either tab of a split ends it and leaves the other one showing.
+        let partner = if id == self.tab.id {
+            self.window_tabs.split
+        } else {
+            None
+        };
+        self.end_split_with(id);
         with_all(&mut self.tab, &mut self.window_tabs, |all, active, tabs| {
             let Some(at) = all.iter().position(|t| t.id == id) else {
                 return;
@@ -385,6 +541,9 @@ impl App {
             tabs.closed.push((at, closed));
             if tabs.closed.len() > CLOSED_CAP {
                 tabs.closed.remove(0);
+            }
+            if let Some(at) = partner.and_then(|p| all.iter().position(|t| t.id == p)) {
+                *active = at;
             }
         });
     }
@@ -519,6 +678,294 @@ mod tests {
 
     fn open_section(app: &mut App, tab: Tab) {
         intent(app, Intent::OpenTab { tab });
+    }
+
+    fn pin(app: &mut App, id: u64) {
+        tabs(app, Input::Pin { id: id.to_string() });
+    }
+
+    fn unpin(app: &mut App, id: u64) {
+        tabs(app, Input::Unpin { id: id.to_string() });
+    }
+
+    fn four_tabs() -> App {
+        let mut app = app();
+        for _ in 0..3 {
+            tabs(&mut app, Input::New);
+        }
+        select(&mut app, 1);
+        app
+    }
+
+    #[test]
+    fn pinning_moves_a_tab_to_the_end_of_the_pinned_group_and_unpinning_to_the_start_of_the_rest() {
+        let mut app = four_tabs();
+        pin(&mut app, 3);
+        assert_eq!(
+            order(&app),
+            (vec![3, 1, 2, 4], 1),
+            "the active tab stays active"
+        );
+        pin(&mut app, 4);
+        assert_eq!(order(&app).0, vec![3, 4, 1, 2]);
+        pin(&mut app, 1);
+        assert_eq!(order(&app).0, vec![3, 4, 1, 2]);
+        unpin(&mut app, 3);
+        assert_eq!(
+            order(&app).0,
+            vec![4, 1, 3, 2],
+            "the start of the others, after 4 and 1"
+        );
+        unpin(&mut app, 3);
+        assert_eq!(order(&app).0, vec![4, 1, 3, 2], "already unpinned");
+        let view = app.view().open_tabs;
+        let pinned: Vec<bool> = view.tabs.iter().map(|t| t.pinned).collect();
+        assert_eq!(pinned, [true, true, false, false]);
+    }
+
+    #[test]
+    fn pinned_tabs_stay_first_when_others_open_or_move() {
+        let mut app = four_tabs();
+        pin(&mut app, 2);
+        select(&mut app, 2);
+        tabs(&mut app, Input::New);
+        assert_eq!(
+            order(&app).0,
+            vec![2, 5, 1, 3, 4],
+            "a new tab opens after the pinned ones"
+        );
+        tabs(
+            &mut app,
+            Input::Move {
+                id: "4".to_owned(),
+                to: 0,
+            },
+        );
+        assert_eq!(order(&app).0, vec![2, 4, 5, 1, 3]);
+        tabs(
+            &mut app,
+            Input::Move {
+                id: "2".to_owned(),
+                to: 3,
+            },
+        );
+        assert_eq!(order(&app).0[0], 2, "a pinned tab does not leave the group");
+    }
+
+    #[test]
+    fn the_close_key_skips_a_pinned_tab_but_its_menu_closes_it() {
+        let mut app = four_tabs();
+        pin(&mut app, 1);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(order(&app), (vec![1, 2, 3, 4], 0));
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("1".to_owned()),
+            },
+        );
+        assert_eq!(order(&app).0, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn a_pinned_tab_is_saved_and_comes_back_pinned() {
+        let mut app = four_tabs();
+        pin(&mut app, 3);
+        let saved = app.saved_tabs();
+        let json = serde_json::to_string(&saved).expect("saved");
+        let saved = serde_json::from_str(&json).expect("loaded");
+        let mut again = App::new(AppConfig::default(), None, 0);
+        again.restore_tabs(saved);
+        let view = again.view().open_tabs;
+        let pinned: Vec<bool> = view.tabs.iter().map(|t| t.pinned).collect();
+        assert_eq!(pinned, [true, false, false, false]);
+    }
+
+    fn show_beside(app: &mut App, id: u64) {
+        tabs(app, Input::ShowBeside { id: id.to_string() });
+    }
+
+    fn split(app: &App) -> Option<(String, String, String)> {
+        app.view()
+            .open_tabs
+            .split
+            .map(|s| (s.first, s.second, s.focused))
+    }
+
+    fn pair(a: u64, b: u64, focused: u64) -> Option<(String, String, String)> {
+        Some((a.to_string(), b.to_string(), focused.to_string()))
+    }
+
+    #[test]
+    fn showing_a_tab_beside_the_current_one_splits_with_focus_on_the_chosen_one() {
+        let mut app = four_tabs();
+        show_beside(&mut app, 3);
+        assert_eq!(split(&app), pair(1, 3, 3));
+        assert_eq!(order(&app).0, vec![1, 2, 3, 4], "no tab moves");
+        assert_eq!(app.tab.id, 3);
+        show_beside(&mut app, 3);
+        show_beside(&mut app, 99);
+        assert_eq!(split(&app), pair(1, 3, 3), "itself or unknown: nothing");
+
+        focus(&mut app, 1);
+        assert_eq!(split(&app), pair(1, 3, 1));
+        tabs(&mut app, Input::FocusOtherPane);
+        assert_eq!(split(&app), pair(1, 3, 3));
+        tabs(&mut app, Input::FocusPane { id: "2".to_owned() });
+        assert_eq!(split(&app), pair(1, 3, 3), "not a pane: ignored");
+
+        show_beside(&mut app, 4);
+        assert_eq!(split(&app), pair(3, 4, 4), "replaces the split");
+        tabs(&mut app, Input::EndSplit);
+        assert_eq!(split(&app), None);
+        assert_eq!(order(&app), (vec![1, 2, 3, 4], 3), "both stay open");
+    }
+
+    fn focus(app: &mut App, id: u64) {
+        tabs(app, Input::FocusPane { id: id.to_string() });
+    }
+
+    #[test]
+    fn the_sidebar_back_and_forward_follow_the_focused_pane() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        open_plan(&mut app, plan_id);
+        tabs(&mut app, Input::New);
+        open_section(&mut app, Tab::Repositories);
+        open_section(&mut app, Tab::Usage);
+        select(&mut app, 1);
+        show_beside(&mut app, 2);
+        assert_eq!(app.view().sidebar_tab, Tab::Usage, "the chosen pane");
+
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.tab.stack, [Route::Repositories], "back in pane 2 only");
+        focus(&mut app, 1);
+        assert_eq!(app.view().sidebar_tab, Tab::Plans);
+        assert!(app.view().can_go_history_back, "pane 1's own history");
+        assert!(!app.view().can_go_forward, "pane 2's forward is not its");
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+        focus(&mut app, 2);
+        assert_eq!(app.tab.stack, [Route::Repositories], "kept its place");
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(app.tab.stack, [Route::Usage]);
+    }
+
+    #[test]
+    fn choosing_a_tab_outside_the_split_shows_it_in_the_focused_pane() {
+        let mut app = four_tabs();
+        show_beside(&mut app, 2);
+        select(&mut app, 4);
+        assert_eq!(split(&app), pair(1, 4, 4), "tab 4 took the focused pane, 2");
+        tabs(&mut app, Input::SelectAt { position: 3 });
+        assert_eq!(split(&app), pair(1, 3, 3));
+        select(&mut app, 1);
+        assert_eq!(split(&app), pair(1, 3, 1), "a pane: just focus");
+        tabs(&mut app, Input::New);
+        assert_eq!(app.tab.id, 5);
+        assert_eq!(split(&app), pair(5, 3, 5), "a new tab too");
+    }
+
+    #[test]
+    fn closing_either_tab_of_a_split_ends_it_and_shows_the_other() {
+        let mut app = four_tabs();
+        show_beside(&mut app, 3);
+        // The close key acts on the focused pane (3).
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(split(&app), None);
+        assert_eq!(order(&app), (vec![1, 2, 4], 0), "the other tab shows");
+        assert_eq!(app.tab.id, 1);
+
+        show_beside(&mut app, 4);
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("1".to_owned()),
+            },
+        );
+        assert_eq!(split(&app), None);
+        assert_eq!(app.tab.id, 4, "closing the unfocused pane's partner");
+        assert_eq!(order(&app).0, vec![2, 4]);
+
+        show_beside(&mut app, 2);
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("4".to_owned()),
+            },
+        );
+        assert_eq!(app.tab.id, 2, "the focused pane closed from the strip");
+        assert_eq!(split(&app), None);
+
+        let mut app = four_tabs();
+        show_beside(&mut app, 4);
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("2".to_owned()),
+            },
+        );
+        assert_eq!(split(&app), pair(1, 4, 4), "another tab: the split stays");
+    }
+
+    #[test]
+    fn a_pinned_focused_pane_is_not_closed_by_the_key() {
+        let mut app = four_tabs();
+        pin(&mut app, 3);
+        show_beside(&mut app, 3);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(split(&app), pair(3, 1, 3), "pinned: skipped");
+        assert_eq!(order(&app).0.len(), 4);
+        focus(&mut app, 1);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(split(&app), None);
+        assert_eq!(app.tab.id, 3);
+    }
+
+    #[test]
+    fn a_split_ends_when_one_of_its_tabs_moves_to_another_window() {
+        let mut app = grouped();
+        for _ in 0..2 {
+            tabs(&mut app, Input::New);
+        }
+        show_beside(&mut app, 1);
+        assert_eq!(split(&app), pair(1, 3, 1));
+        move_out(&mut app, Some(3), TabDestination::NewWindow { at: None });
+        assert_eq!(split(&app), None);
+    }
+
+    #[test]
+    fn a_split_is_saved_and_comes_back_and_one_with_a_missing_tab_is_one_tab() {
+        let mut app = four_tabs();
+        show_beside(&mut app, 3);
+        let saved = app.saved_tabs();
+        let json = serde_json::to_string(&saved).expect("saved");
+        let read: crate::window_tabs_file::SavedWindows =
+            serde_json::from_str(&json).expect("loaded");
+        let mut again = App::new(AppConfig::default(), None, 0);
+        again.restore_tabs(read.clone());
+        assert_eq!(split(&again), pair(1, 3, 3));
+
+        let mut gone = read.clone();
+        gone.windows[0].split = Some(9);
+        let mut again = App::new(AppConfig::default(), None, 0);
+        again.restore_tabs(gone);
+        assert_eq!(split(&again), None, "no such tab");
+        assert_eq!(again.view().open_tabs.count, 4);
+
+        let mut same = read;
+        let active = same.windows[0].active;
+        same.windows[0].split = Some(active);
+        let mut again = App::new(AppConfig::default(), None, 0);
+        again.restore_tabs(same);
+        assert_eq!(split(&again), None, "the active tab beside itself");
+
+        let mut plain = four_tabs();
+        assert!(
+            !serde_json::to_string(&plain.saved_tabs())
+                .expect("saved")
+                .contains("split")
+        );
+        let _ = plain.take_tabs_to_save();
     }
 
     #[test]

@@ -1557,7 +1557,7 @@ async fn run<K: Connector>(
         shared.perform(effect);
     }
     // What the cache held shows at once, stale, while the connection is made.
-    sink.render(app.view());
+    sink.render(app.view_split());
     *lock(&active_tab) = Some(app.active_saved_tab());
     shared.reconnect();
 
@@ -1649,7 +1649,7 @@ async fn run<K: Connector>(
             _ = frame.tick(), if dirty || streamed => {
                 if dirty || rendered.elapsed() >= STREAM_FRAME {
                     tracing::debug!(target: "ot_timing", hop = "driver.view_start");
-                    let view = app.view();
+                    let view = app.view_split();
                     tracing::debug!(target: "ot_timing", hop = "driver.view_built");
                     // Most events change something; some change nothing on screen (a load that
                     // brought the same rows, a status poll). Pushing one of those still costs the
@@ -1678,7 +1678,7 @@ async fn run<K: Connector>(
             () = tokio::time::sleep_until(echo_due.unwrap_or(rendered)), if echo_due.is_some() => {
                 // Typing paused: bring the UI's copy of the echoed text up to date.
                 echo_due = None;
-                let view = app.view();
+                let view = app.view_split();
                 sink.render(view.clone());
                 last_pushed = Some(view);
                 rendered = tokio::time::Instant::now();

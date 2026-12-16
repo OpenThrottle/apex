@@ -60,6 +60,8 @@ pub struct OpenTabView {
     pub title: String,
     pub state: OpenTabState,
     pub active: bool,
+    /// Pinned tabs sit first in the strip, as an icon only.
+    pub pinned: bool,
 }
 
 /// The window's tabs, in order, for the strip and the narrow window's tabs button.
@@ -70,6 +72,19 @@ pub struct OpenTabsView {
     pub count: u32,
     /// Some tab needs the user: the button's (and the overflow button's) dot.
     pub needs_you: bool,
+    /// Two tabs shown side by side, when there is a split.
+    pub split: Option<SplitView>,
+}
+
+/// A split: two of the window's tabs side by side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitView {
+    /// The left pane's tab (the one earlier in the strip).
+    pub first: String,
+    /// The right pane's tab.
+    pub second: String,
+    /// The pane last clicked: `first` or `second`. The sidebar and the keys follow it.
+    pub focused: String,
 }
 
 /// What a tab's page is about: what its title and state follow.
@@ -366,6 +381,7 @@ impl App {
             title,
             state,
             active,
+            pinned: tab.pinned,
         }
     }
 
@@ -378,7 +394,24 @@ impl App {
             .collect();
         let at = self.window_tabs.active_index().min(tabs.len());
         tabs.insert(at, self.open_tab_view(&self.tab, true));
+        let split = self.window_tabs.split().and_then(|beside| {
+            let active = self.tab.id;
+            let beside = beside.to_string();
+            let active_at = tabs.iter().position(|t| t.active)?;
+            let beside_at = tabs.iter().position(|t| t.id == beside)?;
+            let (first, second) = if beside_at < active_at {
+                (beside, active.to_string())
+            } else {
+                (active.to_string(), beside)
+            };
+            Some(SplitView {
+                first,
+                second,
+                focused: active.to_string(),
+            })
+        });
         OpenTabsView {
+            split,
             count: u32::try_from(tabs.len()).unwrap_or(u32::MAX),
             needs_you: tabs.iter().any(|t| t.state == OpenTabState::NeedsYou),
             tabs,

@@ -31,7 +31,7 @@
 //!
 //! The window's tabs (plan 01a2785b): Cmd+T opens a copy of the active tab, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
-//! one closed, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
+//! one closed, Cmd+Option+O moves focus to a split view's other pane, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
 //! Cmd+Option+Left / Right step to the next and previous. Off macOS Ctrl stands for Cmd, and a
 //! focused terminal keeps those Ctrl keys for its shell, as it keeps Ctrl+K.
 //!
@@ -150,6 +150,12 @@ window.addEventListener('keydown', (event) => {
   if (cmd && !ctrl && event.altKey && !event.shiftKey && !shellKeys
       && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')) {
     claim(event, event.code === 'ArrowLeft' ? 'tab-previous' : 'tab-next');
+    return;
+  }
+  // Cmd+Option+O moves focus to the split view's other pane (plan 01a2785b); nothing without a split.
+  if (cmd && !ctrl && event.altKey && !event.shiftKey && event.code === 'KeyO' && !shellKeys) {
+    if (!event.repeat) claim(event, 'pane-other');
+    else event.preventDefault();
     return;
   }
   // A thread's Browser pane (plan 01a27bad): Cmd+L focuses its address bar while it is on screen;
@@ -389,6 +395,11 @@ pub fn previous_window_tab() {
     window_tab("tab-previous", WindowTabInput::Previous);
 }
 
+/// Moves focus to the split view's other pane (Cmd+Option+O). Safe to call twice for one press.
+fn focus_other_pane() {
+    window_tab("pane-other", WindowTabInput::FocusOtherPane);
+}
+
 /// Selects the tab at `position`, 1 to 9 (Cmd+1…Cmd+9; 9 is the last).
 fn select_window_tab_at(position: u32) {
     const KEYS: [&str; 9] = [
@@ -498,6 +509,7 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "tab-reopen" => reopen_window_tab(),
                 "tab-next" => next_window_tab(),
                 "tab-previous" => previous_window_tab(),
+                "pane-other" => focus_other_pane(),
                 "terminal-find" => send_outside(Intent::OpenTerminalSearch),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,
