@@ -234,6 +234,14 @@ impl MemoryDaemon {
         }
     }
 
+    /// Forget a checkout altogether, as the daemon does once its folder is deleted (for tests).
+    pub fn remove_checkout(&self, checkout_id: CheckoutId) {
+        let mut guard = self.state();
+        let state = &mut *guard;
+        state.chat.checkouts_mut().retain(|c| c.id != checkout_id);
+        state.checkouts.retain(|c| c.id != checkout_id);
+    }
+
     /// Mark a chat checkout's folder gone (or back), as a rescan would.
     pub fn set_checkout_missing(&self, checkout_id: CheckoutId, missing: bool) {
         let mut guard = self.state();
