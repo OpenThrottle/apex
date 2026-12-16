@@ -55,6 +55,10 @@ pub struct SavedWindow {
     /// It was maximized (zoomed): it comes back so, and returns to `frame` when un-zoomed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub maximized: bool,
+    /// A split: the index into `tabs` of the tab shown beside the active one. One that names no
+    /// tab, or the active one, is ignored: the active tab is shown alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<usize>,
 }
 
 /// A window's place and size, in points: its top left in the desktop's coordinates, as the
@@ -134,6 +138,9 @@ pub struct SavedTab {
     /// The stack under Settings, when the tab is on Settings ("Back to app").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_return: Vec<SavedRoute>,
+    /// Pinned: it sits with the pinned tabs and the close-tab key skips it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     /// Its back and forward, while the tab moves to another window (Move Tab to New Window, a
     /// tab dragged out). Never written: the file keeps no history.
     #[serde(skip)]
@@ -252,6 +259,7 @@ mod tests {
                             chat_id: Some("c".to_owned()),
                         }),
                         settings_return: Vec::new(),
+                        pinned: false,
                         history: None,
                     },
                 ],
@@ -312,6 +320,7 @@ mod tests {
                 height: 800,
             }),
             maximized: true,
+            split: None,
         });
         saved.last_used = 1;
         save(dir.path(), &saved)?;

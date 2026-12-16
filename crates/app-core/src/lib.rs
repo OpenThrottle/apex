@@ -214,8 +214,8 @@ pub use agent_clients_settings::{
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
-    App, AppConfig, AppView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView,
-    PageScrollView, ScreenView, Tab, TabEntry, TabTarget, WindowTabInput,
+    App, AppConfig, AppView, BesidePaneView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView,
+    OpenTabsView, PageScrollView, ScreenView, SplitView, Tab, TabEntry, TabTarget, WindowTabInput,
 };
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,

@@ -118,7 +118,7 @@ mod tab_targets;
 pub(crate) mod toasts;
 mod watch;
 mod window_tabs;
-pub use open_tabs::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView};
+pub use open_tabs::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView};
 pub use tab_targets::TabTarget;
 use toasts::{copy_text_effects, sample_toasts};
 pub use window_tabs::WindowTabInput;
@@ -2108,6 +2108,23 @@ pub struct AppView {
     pub context_attach: Option<ContextAttachView>,
     /// The "Report a bug" / "Request a feature" sheet, drawn over any screen while it is open.
     pub feedback: Option<crate::feedback::FeedbackSheetView>,
+    /// The split's other pane, as its own tab shows it (plan 01a2785b). `None` without a split,
+    /// and for a tab on a thread: the app has one conversation, the focused pane's, so the UI
+    /// draws a card that focuses the pane instead. Set by [`App::view_split`], never by `view`.
+    pub beside: Option<Box<BesidePaneView>>,
+}
+
+/// What differs in the split's other pane from the app view around it: its page and its header's
+/// back, forward and title (plan 01a2785b). The sidebar, connection and terminal are the window's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BesidePaneView {
+    pub screen: ScreenView,
+    pub title: String,
+    pub can_go_back: bool,
+    pub can_go_history_back: bool,
+    pub can_go_forward: bool,
+    pub problem: Option<ScreenProblem>,
+    pub toolbar: Option<RouteToolbarView>,
 }
 
 /// Where the page on show should be scrolled (plan 01a25804). `seq` counts navigations: when it
@@ -6830,6 +6847,7 @@ impl App {
                 .feedback
                 .sheet()
                 .map(crate::feedback::FeedbackSheet::view),
+            beside: None,
         }
     }
 

@@ -171,6 +171,9 @@ use ot_app_core::{
     NewIssueSheetView, PickerRowView, PickerView,
 };
 use ot_app_core::{
+    BesidePaneView, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView,
+};
+use ot_app_core::{
     BlockNoticeView, DriverStatView, FactView, LineSegmentView, OutputBlockView, OutputLineView,
     RaceCandidateView, RaceView, RacesView, RailGroupView, RailRowView, RailView,
 };
@@ -228,7 +231,6 @@ use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
 };
-use ot_app_core::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
@@ -571,6 +573,7 @@ pub struct OpenTabView {
     pub title: String,
     pub state: OpenTabState,
     pub active: bool,
+    pub pinned: bool,
 }
 
 /// The window's open tabs: see `ot_app_core::OpenTabsView`.
@@ -579,6 +582,15 @@ pub struct OpenTabsView {
     pub tabs: Vec<OpenTabView>,
     pub count: u32,
     pub needs_you: bool,
+    pub split: Option<SplitView>,
+}
+
+/// Two tabs side by side: see `ot_app_core::SplitView`.
+#[uniffi::remote(Record)]
+pub struct SplitView {
+    pub first: String,
+    pub second: String,
+    pub focused: String,
 }
 
 /// One live plan under Plans in the sidebar: see `ot_app_core::LivePlanView`.
@@ -5969,6 +5981,12 @@ pub enum WindowTabInput {
     Reopen,
     Move { id: String, to: u32 },
     Open { target: TabTarget, background: bool },
+    Pin { id: String },
+    Unpin { id: String },
+    ShowBeside { id: String },
+    FocusPane { id: String },
+    FocusOtherPane,
+    EndSplit,
 }
 
 /// Something a tab can be opened on: see `ot_app_core::TabTarget`.
@@ -10611,6 +10629,19 @@ pub struct AppView {
     pub toolbar: Option<RouteToolbarView>,
     pub context_attach: Option<ContextAttachView>,
     pub feedback: Option<FeedbackSheetView>,
+    pub beside: Option<Box<BesidePaneView>>,
+}
+
+/// The split's other pane: see `ot_app_core::BesidePaneView`.
+#[uniffi::remote(Record)]
+pub struct BesidePaneView {
+    pub screen: ScreenView,
+    pub title: String,
+    pub can_go_back: bool,
+    pub can_go_history_back: bool,
+    pub can_go_forward: bool,
+    pub problem: Option<ScreenProblem>,
+    pub toolbar: Option<RouteToolbarView>,
 }
 
 /// What a toast is about: see `ot_app_core::ToastTone`.

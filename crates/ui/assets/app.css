@@ -221,6 +221,10 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 }
 .wtab:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
 .wtab.drop-over { box-shadow: inset 2px 0 0 var(--ot-color-tone-active); }
+/* Pinned: the icon and the state dot only, narrower than any tab; a thin divider after the last. */
+.wtab.pinned { flex: none; min-width: 0; justify-content: center; padding: 0 var(--ot-space-sm); }
+.wtab-divider { flex: none; align-self: center; width: 1px; height: 55%; margin: 0 var(--ot-space-xs); background: var(--ot-color-border); }
+.wtab-pin-mark { flex: none; display: flex; color: var(--ot-color-text-muted); }
 .wtab-icon { flex: none; width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
 .wtab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Running: the active tone with a halo. */
@@ -3479,3 +3483,33 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .view-reset { margin-top: var(--ot-space-xs); border-top: 1px solid var(--ot-color-border); border-radius: 0 0 var(--ot-radius-md) var(--ot-radius-md); color: var(--ot-color-tone-active); }
 .feedback-disclosure { display: inline-flex; align-items: center; gap: var(--ot-space-xs); align-self: flex-start; padding: var(--ot-space-xs) var(--ot-space-sm); border: none; background: none; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .feedback-details { margin: 0; padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); color: var(--ot-color-text-muted); font-family: var(--ot-font-mono, monospace); font-size: var(--ot-font-size-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Split view (plan 01a2785b): two tabs side by side below the one strip, a thin divider between. */
+.split { flex: 1; min-height: 0; display: flex; }
+.pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.split-divider { flex: none; width: 1px; background: var(--ot-color-border); }
+/* The focused pane is marked by its header's underline; the other pane's header has only the border. */
+.pane.focused > .header { box-shadow: inset 0 -2px 0 var(--ot-color-tone-active); }
+/* One sidebar toggle for the window: the left pane's. */
+.split-divider ~ .pane .sidebar-toggle { display: none; }
+.wtabs + .split > .pane > .header { padding-top: var(--ot-space-md); }
+/* A click on the other pane only focuses it: it lies over the page, which waits for the focus. */
+.pane-shield { position: absolute; inset: 0; z-index: 2; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.pane-shield:hover { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-wash) * 100%), transparent); }
+.pane-shield:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
+.pane-card { padding: var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+/* The split's other tab in the strip: drawn as active, the focused one carries the accent. */
+.wtab.beside {
+  height: calc(var(--ot-layout-window-tab) + 1px);
+  margin-bottom: -1px;
+  border-color: var(--ot-color-border);
+  background: var(--ot-color-surface);
+  color: var(--ot-color-text);
+}
+.wtab.active { box-shadow: inset 0 2px 0 var(--ot-color-tone-active); }
+.wtab.beside { box-shadow: inset 0 2px 0 var(--ot-color-border); }
+/* A narrow window's switch between the split's two tabs. */
+.split-switch { flex: 0 1 auto; min-width: 0; display: flex; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); overflow: hidden; }
+.split-switch-seg { min-width: 0; max-width: 8em; padding: var(--ot-space-xxs) var(--ot-space-sm); border: 0; background: transparent; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-switch-seg + .split-switch-seg { border-left: 1px solid var(--ot-color-border); }
+.split-switch-seg.pressed { background: color-mix(in srgb, var(--ot-color-tone-active) 14%, transparent); color: var(--ot-color-text); }
