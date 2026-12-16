@@ -5,6 +5,9 @@
 //! The launcher's View menu carries the shortcuts it can (Cmd =, Cmd −, Cmd 0) and calls
 //! [`zoom`]. Cmd + (Cmd Shift =) matches no menu key equivalent, so the page listens for that one
 //! itself, the way browsers accept both.
+//!
+//! While the keyboard is in a thread's Browser pane, the same keys zoom its page instead
+//! ([`zoom_text_or_page`]).
 
 use std::path::{Path, PathBuf};
 
@@ -85,6 +88,15 @@ document.addEventListener('keydown', (event) => {
 await new Promise(() => {});
 ";
 
+/// A text-size step, or the Browser pane's page zoom while the keyboard is in the pane.
+pub async fn zoom_text_or_page(scale: Signal<TextScale>, step: TextZoom) {
+    if crate::browser_pane_has_focus().await {
+        crate::shortcuts::zoom_browser_page(step);
+    } else {
+        zoom(scale, step);
+    }
+}
+
 /// The text size, loaded from `prefs` (if given) once, applied to the page whenever it changes
 /// and saved back. Call it once, above the views; step it with [`zoom`].
 pub fn use_text_scale(prefs: Option<PathBuf>) -> Signal<TextScale> {
@@ -116,7 +128,7 @@ pub fn use_text_scale(prefs: Option<PathBuf>) -> Signal<TextScale> {
         let mut listener = document::eval(PLUS_LISTENER);
         while let Ok(message) = listener.recv::<String>().await {
             if message == "increase" {
-                zoom(scale, TextZoom::Increase);
+                zoom_text_or_page(scale, TextZoom::Increase).await;
             }
         }
     });

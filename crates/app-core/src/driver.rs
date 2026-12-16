@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use ot_client::domain::{PlanId, UnixMillis};
+use ot_client::domain::{BrowserTabId, PlanId, UnixMillis};
 use ot_client::{TerminalId, TerminalOutput};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::AbortHandle;
@@ -404,6 +404,8 @@ struct Shared<K: Connector> {
     /// The pane's calls on their way to the daemon, in order ([`send_browser_calls`]): a press
     /// never overtakes the move before it, nor a release its press.
     browser_calls: mpsc::UnboundedSender<BrowserTabCall>,
+    /// The Browser pane's open preview tunnels, by tab and port (a paired client's only).
+    preview_tunnels: Mutex<HashMap<(BrowserTabId, u16), ot_client::PreviewTunnel>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1192,6 +1194,43 @@ impl<K: Connector> Shared<K> {
                 }
                 return;
             }
+            BrowserPaneCommand::OpenTunnel { tab_id, port } => {
+                let Some(endpoint) = self.connector.tunnel_endpoint() else {
+                    self.out
+                        .send(Event::BrowserPane(BrowserPaneEvent::TunnelFailed {
+                            tab_id,
+                            port,
+                            message: "this app reaches the daemon on its own machine".to_owned(),
+                        }));
+                    return;
+                };
+                let shared = Arc::clone(self);
+                tokio::spawn(async move {
+                    let event = match ot_client::open_preview_tunnel(&endpoint, tab_id, port).await
+                    {
+                        Ok(tunnel) => {
+                            let origin = tunnel.origin();
+                            lock(&shared.preview_tunnels).insert((tab_id, port), tunnel);
+                            BrowserPaneEvent::TunnelOpened {
+                                tab_id,
+                                port,
+                                origin,
+                            }
+                        }
+                        Err(err) => BrowserPaneEvent::TunnelFailed {
+                            tab_id,
+                            port,
+                            message: err.to_string(),
+                        },
+                    };
+                    shared.out.send(Event::BrowserPane(event));
+                });
+                return;
+            }
+            BrowserPaneCommand::CloseTunnel { tab_id, port } => {
+                lock(&self.preview_tunnels).remove(&(tab_id, port));
+                return;
+            }
             BrowserPaneCommand::OpenSignInWindow => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
@@ -1502,6 +1541,7 @@ async fn run<K: Connector>(
         browser_tabs_stream: Mutex::new(None),
         browser_tab_stream: Mutex::new(None),
         browser_calls,
+        preview_tunnels: Mutex::default(),
     });
     tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
     tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));

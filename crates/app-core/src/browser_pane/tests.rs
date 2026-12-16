@@ -6,6 +6,8 @@ const PANE: BrowserViewport = BrowserViewport {
     width: 800.0,
     height: 600.0,
     scale: 2.0,
+    mobile: false,
+    color_scheme: None,
 };
 
 fn tab(chat_id: ChatId, url: &str, selected: bool) -> BrowserTab {
@@ -821,4 +823,1038 @@ fn find_resets_on_navigation_and_closes_on_another_tab_or_hiding() {
             BrowserPaneCommand::UnsubscribeTabs
         ]
     );
+}
+
+/// A shown pane on the daemon's machine (native drawing available) of a thread with a local tab
+/// `dev` (selected) and a public one `docs`.
+fn shown_native() -> (BrowserPaneModel, ChatId, BrowserTab, BrowserTab) {
+    let chat = ChatId::new_v7();
+    let mut model = BrowserPaneModel::new(Some(chat));
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeEngine {
+                available: true,
+                host_name: Some("studio".to_owned()),
+            }
+        )
+        .is_empty()
+    );
+    let (dev, docs) = (
+        tab(chat, "http://localhost:3000/", true),
+        tab(chat, "https://docs.example/", false),
+    );
+    input(&mut model, BrowserPaneInput::Show { viewport: PANE });
+    // The local tab is the app's to draw: nothing is streamed.
+    assert!(tabs(&mut model, chat, &[dev.clone(), docs.clone()]).is_empty());
+    (model, chat, dev, docs)
+}
+
+#[test]
+fn a_local_tab_is_drawn_natively_and_a_public_one_streams() {
+    let (mut model, _, dev, docs) = shown_native();
+    let view = model.view();
+    assert!(view.native);
+    assert_eq!(view.engine_label.as_deref(), Some("Local"));
+    assert!(!view.loading, "no frame to wait for");
+    assert_eq!(
+        view.tabs.iter().map(|t| t.native).collect::<Vec<_>>(),
+        [true, false]
+    );
+
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::SelectTab {
+                tab_id: docs.id.to_string(),
+            }
+        ),
+        vec![
+            BrowserPaneCommand::Select { tab_id: docs.id },
+            BrowserPaneCommand::Stream {
+                tab_id: docs.id,
+                generation: 1,
+                viewport: PANE,
+            },
+        ]
+    );
+    assert!(!model.view().native);
+    assert_eq!(
+        model.view().engine_label.as_deref(),
+        Some("Signed-in profile")
+    );
+    // Back on the local tab: the stream stops.
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::SelectTab {
+                tab_id: dev.id.to_string(),
+            }
+        ),
+        vec![
+            BrowserPaneCommand::Select { tab_id: dev.id },
+            BrowserPaneCommand::Unstream,
+        ]
+    );
+}
+
+#[test]
+fn without_native_drawing_every_tab_streams() {
+    let (model, ..) = shown();
+    assert!(!model.view().native);
+    let chat = ChatId::new_v7();
+    let mut model = BrowserPaneModel::new(Some(chat));
+    input(&mut model, BrowserPaneInput::Show { viewport: PANE });
+    let dev = tab(chat, "http://localhost:3000/", true);
+    assert_eq!(
+        tabs(&mut model, chat, std::slice::from_ref(&dev)),
+        vec![BrowserPaneCommand::Stream {
+            tab_id: dev.id,
+            generation: 1,
+            viewport: PANE,
+        }]
+    );
+    assert!(!model.view().tabs[0].native);
+}
+
+#[test]
+fn the_webview_reports_its_page_and_the_bar_drives_it() {
+    let (mut model, _, dev, _) = shown_native();
+    let id = dev.id.to_string();
+    // A link inside the dev server: shown, and kept with the daemon.
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeState {
+                tab_id: id.clone(),
+                url: "http://localhost:3000/about".to_owned(),
+                title: "About".to_owned(),
+                loading: true,
+                can_go_back: true,
+                can_go_forward: false,
+            }
+        ),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: dev.id,
+            url: "http://localhost:3000/about".to_owned(),
+        }]
+    );
+    let view = model.view();
+    assert_eq!(view.address, "http://localhost:3000/about");
+    assert_eq!(view.tabs[0].title, "About");
+    assert!(view.loading && view.can_stop && view.can_go_back && !view.can_go_forward);
+    // The same page again (its load finished): nothing to keep.
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeState {
+                tab_id: id.clone(),
+                url: "http://localhost:3000/about".to_owned(),
+                title: "About".to_owned(),
+                loading: false,
+                can_go_back: true,
+                can_go_forward: false,
+            }
+        )
+        .is_empty()
+    );
+    // The daemon's list (no title for a page it never opened) keeps the webview's title.
+    let kept = BrowserTab {
+        url: "http://localhost:3000/about".to_owned(),
+        ..dev.clone()
+    };
+    tabs(&mut model, dev.chat_id, std::slice::from_ref(&kept));
+    assert_eq!(model.view().tabs[0].title, "About");
+
+    // Back, Forward, Reload, Stop and a typed local address are the webview's, in order.
+    for page in [
+        BrowserPaneInput::Back,
+        BrowserPaneInput::Forward,
+        BrowserPaneInput::Reload,
+        BrowserPaneInput::Stop,
+    ] {
+        assert!(input(&mut model, page).is_empty());
+    }
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "localhost:3000/new".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: dev.id,
+            url: "http://localhost:3000/new".to_owned(),
+        }]
+    );
+    let requests = model.view().native_requests;
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.action.clone())
+            .collect::<Vec<_>>(),
+        [
+            BrowserNativeAction::Back,
+            BrowserNativeAction::Forward,
+            BrowserNativeAction::Reload,
+            BrowserNativeAction::Stop,
+            BrowserNativeAction::Load {
+                url: "http://localhost:3000/new".to_owned(),
+            },
+        ]
+    );
+    assert!(requests.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+    assert!(requests.iter().all(|r| r.tab_id == id));
+}
+
+#[test]
+fn typing_a_public_address_moves_a_native_tab_to_the_profile_and_back() {
+    let (mut model, _, dev, _) = shown_native();
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "github.com".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![
+            BrowserPaneCommand::Navigate {
+                tab_id: dev.id,
+                url: "https://github.com".to_owned(),
+            },
+            BrowserPaneCommand::Stream {
+                tab_id: dev.id,
+                generation: 1,
+                viewport: PANE,
+            },
+        ]
+    );
+    assert!(!model.view().native);
+    assert!(model.view().native_requests.is_empty());
+
+    // A streamed page that redirects to a local address (a sign-in's callback) stays streamed.
+    model.update(BrowserPaneEvent::Stream {
+        generation: 1,
+        item: BrowserTabStream::State {
+            url: "http://localhost:3000/callback".to_owned(),
+            title: String::new(),
+            live: BrowserTabLive::default(),
+        },
+    });
+    assert!(!model.view().native);
+
+    // Typing a local address brings it back.
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "localhost:3000".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![
+            BrowserPaneCommand::Navigate {
+                tab_id: dev.id,
+                url: "http://localhost:3000".to_owned(),
+            },
+            BrowserPaneCommand::Unstream,
+        ]
+    );
+    assert!(model.view().native);
+}
+
+#[test]
+fn a_webview_that_cannot_be_made_falls_back_to_a_streamed_tab() {
+    let (mut model, chat, dev, _) = shown_native();
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeFailed {
+                tab_id: dev.id.to_string(),
+                message: "no child webviews on Wayland".to_owned(),
+            }
+        ),
+        vec![BrowserPaneCommand::Stream {
+            tab_id: dev.id,
+            generation: 1,
+            viewport: PANE,
+        }]
+    );
+    let view = model.view();
+    assert!(!view.native && !view.tabs[0].native);
+    assert_eq!(view.engine_label.as_deref(), Some("Signed-in profile"));
+    assert!(
+        view.error
+            .is_some_and(|e| e.contains("no child webviews on Wayland"))
+    );
+    // Said once; and it stays streamed when the list comes again or an address is typed.
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeFailed {
+                tab_id: dev.id.to_string(),
+                message: "again".to_owned(),
+            }
+        )
+        .is_empty()
+    );
+    assert!(tabs(&mut model, chat, std::slice::from_ref(&dev)).is_empty());
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "localhost:4000".to_owned(),
+        },
+    );
+    input(&mut model, BrowserPaneInput::CommitAddress);
+    assert!(!model.view().native);
+    // A late report from the gone webview changes nothing.
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeState {
+                tab_id: dev.id.to_string(),
+                url: "http://localhost:3000/x".to_owned(),
+                title: "X".to_owned(),
+                loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+            }
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn stream_selected_sends_a_native_tab_to_the_profile() {
+    let (mut model, _, dev, _) = shown_native();
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::StreamSelected),
+        vec![BrowserPaneCommand::Stream {
+            tab_id: dev.id,
+            generation: 1,
+            viewport: PANE,
+        }]
+    );
+    assert!(!model.view().native);
+    assert!(model.view().error.is_none());
+    assert!(input(&mut model, BrowserPaneInput::StreamSelected).is_empty());
+}
+
+/// A shown pane on a paired client that loads local pages through the preview tunnel, of a
+/// thread with a local tab `dev` (selected) and a public one `docs`. `dev`'s tunnel was asked for.
+fn shown_tunneled() -> (BrowserPaneModel, ChatId, BrowserTab, BrowserTab) {
+    let chat = ChatId::new_v7();
+    let mut model = BrowserPaneModel::new(Some(chat));
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::TunnelEngine { available: true }
+        )
+        .is_empty()
+    );
+    let (dev, docs) = (
+        tab(chat, "http://localhost:5173/app?x=1", true),
+        tab(chat, "https://docs.example/", false),
+    );
+    input(&mut model, BrowserPaneInput::Show { viewport: PANE });
+    assert_eq!(
+        tabs(&mut model, chat, &[dev.clone(), docs.clone()]),
+        vec![BrowserPaneCommand::OpenTunnel {
+            tab_id: dev.id,
+            port: 5173,
+        }]
+    );
+    (model, chat, dev, docs)
+}
+
+#[test]
+fn a_local_client_loads_localhost_directly_and_never_tunnels() {
+    let (model, ..) = shown_native();
+    let view = model.view();
+    assert_eq!(
+        view.tabs[0].native_url.as_deref(),
+        Some("http://localhost:3000/")
+    );
+    assert_eq!(view.tabs[1].native_url, None);
+    assert!(model.tunnels.is_empty());
+}
+
+#[test]
+fn a_paired_client_loads_a_local_tab_through_its_tunnel() {
+    let (mut model, _, dev, _) = shown_tunneled();
+    // Until the tunnel opens there is nothing to load: the pane waits.
+    let view = model.view();
+    assert!(view.native && view.loading);
+    assert_eq!(view.tabs[0].native_url, None);
+    assert_eq!(
+        view.engine_detail.as_deref(),
+        Some(
+            "Drawn by this device's own webview, from the host through its preview tunnel. \
+             Sign-ins from the browser profile do not apply."
+        )
+    );
+    // An answer for another port is not this tunnel's.
+    model.update(BrowserPaneEvent::TunnelOpened {
+        tab_id: dev.id,
+        port: 9999,
+        origin: "http://127.0.0.1:1".to_owned(),
+    });
+    assert_eq!(model.view().tabs[0].native_url, None);
+    assert!(
+        model
+            .update(BrowserPaneEvent::TunnelOpened {
+                tab_id: dev.id,
+                port: 5173,
+                origin: "http://127.0.0.1:61234".to_owned(),
+            })
+            .is_empty()
+    );
+    let view = model.view();
+    assert!(!view.loading);
+    assert_eq!(
+        view.tabs[0].native_url.as_deref(),
+        Some("http://127.0.0.1:61234/app?x=1")
+    );
+    // The address bar keeps the host's address.
+    assert_eq!(view.address, "http://localhost:5173/app?x=1");
+
+    // The webview's reports are mapped back to the host's address.
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeState {
+                tab_id: dev.id.to_string(),
+                url: "http://127.0.0.1:61234/about#team".to_owned(),
+                title: "About".to_owned(),
+                loading: false,
+                can_go_back: true,
+                can_go_forward: false,
+            }
+        ),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: dev.id,
+            url: "http://localhost:5173/about#team".to_owned(),
+        }]
+    );
+    assert_eq!(model.view().address, "http://localhost:5173/about#team");
+
+    // A typed address on the same port loads through the tunnel.
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "localhost:5173/new".to_owned(),
+        },
+    );
+    input(&mut model, BrowserPaneInput::CommitAddress);
+    assert_eq!(
+        model
+            .view()
+            .native_requests
+            .last()
+            .map(|r| r.action.clone()),
+        Some(BrowserNativeAction::Load {
+            url: "http://127.0.0.1:61234/new".to_owned(),
+        })
+    );
+
+    // Another port needs its own tunnel: the old one closes and the load waits for the new one.
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "localhost:6006".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![
+            BrowserPaneCommand::Navigate {
+                tab_id: dev.id,
+                url: "http://localhost:6006".to_owned(),
+            },
+            BrowserPaneCommand::CloseTunnel {
+                tab_id: dev.id,
+                port: 5173,
+            },
+            BrowserPaneCommand::OpenTunnel {
+                tab_id: dev.id,
+                port: 6006,
+            },
+        ]
+    );
+    let view = model.view();
+    assert_eq!(view.tabs[0].native_url, None);
+    assert!(view.native_requests.iter().all(|r| r.action
+        != BrowserNativeAction::Load {
+            url: "http://localhost:6006".to_owned(),
+        }));
+    model.update(BrowserPaneEvent::TunnelOpened {
+        tab_id: dev.id,
+        port: 6006,
+        origin: "http://127.0.0.1:61300".to_owned(),
+    });
+    assert_eq!(
+        model.view().tabs[0].native_url.as_deref(),
+        Some("http://127.0.0.1:61300")
+    );
+}
+
+#[test]
+fn an_https_local_tab_and_a_failed_tunnel_stream_from_the_profile() {
+    let chat = ChatId::new_v7();
+    let mut model = BrowserPaneModel::new(Some(chat));
+    input(
+        &mut model,
+        BrowserPaneInput::TunnelEngine { available: true },
+    );
+    input(&mut model, BrowserPaneInput::Show { viewport: PANE });
+    // The tunnel speaks plain HTTP: an https dev server is streamed.
+    let secure = tab(chat, "https://localhost:8443/", true);
+    assert_eq!(
+        tabs(&mut model, chat, std::slice::from_ref(&secure)),
+        vec![BrowserPaneCommand::Stream {
+            tab_id: secure.id,
+            generation: 1,
+            viewport: PANE,
+        }]
+    );
+
+    let (mut model, _, dev, _) = shown_tunneled();
+    assert_eq!(
+        model.update(BrowserPaneEvent::TunnelFailed {
+            tab_id: dev.id,
+            port: 5173,
+            message: "the fingerprint is not valid".to_owned(),
+        }),
+        vec![BrowserPaneCommand::Stream {
+            tab_id: dev.id,
+            generation: 1,
+            viewport: PANE,
+        }]
+    );
+    let view = model.view();
+    assert!(!view.native && !view.tabs[0].native);
+    assert!(
+        view.error
+            .as_deref()
+            .is_some_and(|e| e.contains("preview tunnel")),
+        "{view:?}"
+    );
+}
+
+#[test]
+fn a_closed_tab_or_another_thread_closes_its_tunnel() {
+    let (mut model, chat, dev, docs) = shown_tunneled();
+    let docs = BrowserTab {
+        selected: true,
+        ..docs
+    };
+    assert_eq!(
+        tabs(&mut model, chat, std::slice::from_ref(&docs)),
+        vec![
+            BrowserPaneCommand::Stream {
+                tab_id: docs.id,
+                generation: 1,
+                viewport: PANE,
+            },
+            BrowserPaneCommand::CloseTunnel {
+                tab_id: dev.id,
+                port: 5173,
+            },
+        ]
+    );
+
+    let (mut model, _, dev, _) = shown_tunneled();
+    let commands = model.retarget(Some(ChatId::new_v7()));
+    assert!(
+        commands.contains(&BrowserPaneCommand::CloseTunnel {
+            tab_id: dev.id,
+            port: 5173,
+        }),
+        "{commands:?}"
+    );
+    // The new thread's pane still tunnels.
+    assert!(model.engine_host.via_tunnel());
+}
+
+fn preset(id: &str) -> BrowserPaneInput {
+    BrowserPaneInput::SetViewport {
+        choice: BrowserViewportChoice::Preset { id: id.to_owned() },
+    }
+}
+
+#[test]
+fn a_preset_lays_the_streamed_page_out_as_that_device_and_rotation_swaps_its_sides() {
+    let (mut model, chat, a, b) = shown();
+    model.update(BrowserPaneEvent::Stream {
+        generation: 1,
+        item: BrowserTabStream::Attached { viewer: 3 },
+    });
+    let phone = BrowserViewport {
+        width: 375.0,
+        height: 667.0,
+        scale: 2.0,
+        mobile: true,
+        color_scheme: None,
+    };
+    assert_eq!(
+        input(&mut model, preset("iphone-se")),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 3,
+            viewport: phone,
+        }]
+    );
+    let view = model.view();
+    assert_eq!(view.viewport.label, "iPhone SE");
+    assert_eq!(view.viewport.size_label.as_deref(), Some("375 \u{d7} 667"));
+    assert!(view.viewport.can_rotate);
+    assert!(
+        view.viewport
+            .options
+            .iter()
+            .any(|option| option.selected && option.label == "iPhone SE")
+    );
+    // 667 + 2 × 16 does not fit 600: shrunk to fit, centred.
+    let device = view.device.expect("a sized page");
+    assert!(device.zoom < 1.0 && !device.resizable);
+    assert!((device.height - (600.0 - 32.0)).abs() < 1e-9);
+    assert!((device.x - (800.0 - device.width) / 2.0).abs() < 1e-9);
+
+    // Input on the drawn page is in the page's own points.
+    let click = BrowserInput::Mouse {
+        event: BrowserMouseKind::Press,
+        x: device.x + 10.0 * device.zoom,
+        y: device.y + 20.0 * device.zoom,
+        button: BrowserMouseButton::Left,
+        click_count: 1,
+        modifiers: 0,
+    };
+    let sent = input(&mut model, BrowserPaneInput::Page { input: click });
+    let [
+        BrowserPaneCommand::Input {
+            viewport,
+            input: BrowserInput::Mouse { x, y, .. },
+            ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("one input: {sent:?}");
+    };
+    assert_eq!(*viewport, phone);
+    assert!((x - 10.0).abs() < 1e-9 && (y - 20.0).abs() < 1e-9);
+
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::RotateViewport),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 3,
+            viewport: BrowserViewport {
+                width: 667.0,
+                height: 375.0,
+                ..phone
+            },
+        }]
+    );
+    assert_eq!(
+        model.view().viewport.size_label.as_deref(),
+        Some("667 \u{d7} 375")
+    );
+
+    // Per tab: b was seen before the choice, so it still fills the pane.
+    let commands = input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    assert!(commands.contains(&BrowserPaneCommand::Stream {
+        tab_id: b.id,
+        generation: 2,
+        viewport: PANE,
+    }));
+    assert_eq!(model.view().viewport.label, "Fill");
+    assert_eq!(model.view().device, None);
+
+    // A new tab of the thread starts on its last choice.
+    let c = tab(chat, "https://c.example/", true);
+    let commands = model.update(BrowserPaneEvent::TabOpened(c.clone()));
+    assert!(commands.contains(&BrowserPaneCommand::Stream {
+        tab_id: c.id,
+        generation: 3,
+        viewport: BrowserViewport {
+            width: 667.0,
+            height: 375.0,
+            ..phone
+        },
+    }));
+
+    // Fill again: the pane's size.
+    model.update(BrowserPaneEvent::Stream {
+        generation: 3,
+        item: BrowserTabStream::Attached { viewer: 4 },
+    });
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::SetViewport {
+                choice: BrowserViewportChoice::Fill
+            }
+        ),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: c.id,
+            viewer: 4,
+            viewport: PANE,
+        }]
+    );
+    assert!(!model.view().viewport.can_rotate);
+}
+
+#[test]
+fn freeform_starts_at_the_page_size_and_its_handles_resize_it() {
+    let (mut model, _, a, _) = shown();
+    model.update(BrowserPaneEvent::Stream {
+        generation: 1,
+        item: BrowserTabStream::Attached { viewer: 1 },
+    });
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::ResizeViewport {
+                width: 300.0,
+                height: 300.0
+            }
+        )
+        .is_empty(),
+        "only a freeform viewport is dragged"
+    );
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::SetViewport {
+                choice: BrowserViewportChoice::Freeform
+            }
+        ),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 1,
+            viewport: BrowserViewport {
+                width: 768.0,
+                height: 568.0,
+                ..PANE
+            },
+        }],
+        "the pane's size inside the handles' margin, at the screen's scale"
+    );
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::ResizeViewport {
+                width: 500.4,
+                height: 20.0
+            }
+        ),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 1,
+            viewport: BrowserViewport {
+                width: 500.0,
+                height: 120.0,
+                ..PANE
+            },
+        }]
+    );
+    let device = model.view().device.expect("sized");
+    assert!(device.resizable);
+    assert_eq!(device.size_label, "500 \u{d7} 120");
+    assert_eq!((device.width, device.zoom), (500.0, 1.0));
+}
+
+#[test]
+fn a_native_tab_is_placed_at_its_preset_without_a_stream() {
+    let chat = ChatId::new_v7();
+    let mut model = BrowserPaneModel::new(Some(chat));
+    input(
+        &mut model,
+        BrowserPaneInput::NativeEngine {
+            available: true,
+            host_name: None,
+        },
+    );
+    input(&mut model, BrowserPaneInput::Show { viewport: PANE });
+    let local = tab(chat, "http://localhost:5173/", true);
+    assert!(tabs(&mut model, chat, std::slice::from_ref(&local)).is_empty());
+    assert!(input(&mut model, preset("ipad-mini")).is_empty());
+    let view = model.view();
+    assert!(view.native);
+    let device = view.device.expect("sized");
+    assert_eq!(device.size_label, "744 \u{d7} 1133");
+    assert!(device.zoom < 1.0);
+    assert!(input(&mut model, preset("no-such-device")).is_empty());
+    assert_eq!(model.view().viewport.label, "iPad mini");
+}
+
+fn attached(model: &mut BrowserPaneModel) {
+    model.update(BrowserPaneEvent::Stream {
+        generation: 1,
+        item: BrowserTabStream::Attached { viewer: 1 },
+    });
+}
+
+#[test]
+fn zoom_changes_one_tab_and_lays_its_page_out_as_a_browser_zoom_would() {
+    let (mut model, _, a, b) = shown();
+    attached(&mut model);
+    assert_eq!(model.view().zoom_label, None);
+    assert!((model.view().page_zoom - 1.0).abs() < f64::EPSILON);
+    // ⌘+: 110%, the page laid out narrower at a larger scale, the frame the same size.
+    let zoomed = BrowserViewport {
+        width: 800.0 / 1.1,
+        height: 600.0 / 1.1,
+        scale: 2.0 * 1.1,
+        ..PANE
+    };
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::ZoomIn),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 1,
+            viewport: zoomed,
+        }]
+    );
+    assert_eq!(model.view().zoom_label.as_deref(), Some("110%"));
+    input(&mut model, BrowserPaneInput::ZoomIn);
+    let zoomed = BrowserViewport {
+        width: 640.0,
+        height: 480.0,
+        scale: 2.5,
+        ..PANE
+    };
+    // A click in pane points lands on the page's own points.
+    let click = |x: f64, y: f64| BrowserInput::Mouse {
+        event: BrowserMouseKind::Press,
+        x,
+        y,
+        button: BrowserMouseButton::Left,
+        click_count: 1,
+        modifiers: 0,
+    };
+    assert_eq!(
+        input(
+            &mut model,
+            BrowserPaneInput::Page {
+                input: click(125.0, 250.0)
+            }
+        ),
+        vec![BrowserPaneCommand::Input {
+            tab_id: a.id,
+            viewport: zoomed,
+            input: click(100.0, 200.0),
+        }]
+    );
+    // The other tab is at the default.
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    assert_eq!(model.view().zoom_label, None);
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: a.id.to_string(),
+        },
+    );
+    assert_eq!(model.view().zoom_label.as_deref(), Some("125%"));
+    // ⌘- three times, then ⌘0: back to the default.
+    input(&mut model, BrowserPaneInput::ZoomOut);
+    input(&mut model, BrowserPaneInput::ZoomOut);
+    input(&mut model, BrowserPaneInput::ZoomOut);
+    assert_eq!(model.view().zoom_label.as_deref(), Some("90%"));
+    input(&mut model, BrowserPaneInput::ResetZoom);
+    assert_eq!(model.view().zoom_label, None);
+}
+
+#[test]
+fn the_default_zoom_opens_every_tab_and_a_zoomed_one_keeps_its_own() {
+    let (mut model, _, a, b) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ZoomOut);
+    let commands = model.set_page_defaults(PageDefaults {
+        zoom: 125,
+        ..PageDefaults::default()
+    });
+    assert!(commands.is_empty(), "the selected tab has its own zoom");
+    assert_eq!(model.view().zoom_label.as_deref(), Some("90%"));
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    let view = model.view();
+    assert_eq!(view.zoom_label.as_deref(), Some("125%"));
+    assert!((view.page_zoom - 1.25).abs() < 1e-9);
+    // ⌘0 is the default zoom, not 100%.
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: a.id.to_string(),
+        },
+    );
+    input(&mut model, BrowserPaneInput::ResetZoom);
+    assert_eq!(model.view().zoom_label.as_deref(), Some("125%"));
+}
+
+#[test]
+fn pages_see_the_apps_scheme_unless_the_setting_names_one() {
+    let (mut model, _, a, _) = shown();
+    attached(&mut model);
+    // The UI reports the app in dark: pages follow it.
+    let dark_app = BrowserViewport {
+        color_scheme: Some(BrowserColorScheme::Dark),
+        ..PANE
+    };
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::Resize { viewport: dark_app }),
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewer: 1,
+            viewport: dark_app,
+        }]
+    );
+    assert_eq!(model.view().page_dark, Some(true));
+    // Set to light: the stream is told, and native pages too.
+    let light = model.set_page_defaults(PageDefaults {
+        color_scheme: PageColorScheme::Light,
+        ..PageDefaults::default()
+    });
+    assert_eq!(
+        light,
+        vec![BrowserPaneCommand::Resize {
+            tab_id: a.id,
+            viewport: BrowserViewport {
+                color_scheme: Some(BrowserColorScheme::Light),
+                ..PANE
+            },
+            viewer: 1,
+        }]
+    );
+    assert_eq!(model.view().page_dark, Some(false));
+    // Following an app that follows the system: no scheme of its own.
+    model.set_page_defaults(PageDefaults::default());
+    input(&mut model, BrowserPaneInput::Resize { viewport: PANE });
+    assert_eq!(model.view().page_dark, None);
+}
+
+#[test]
+fn text_that_is_not_an_address_is_searched_with_the_chosen_engine() {
+    let (mut model, chat, a, _) = shown();
+    assert_eq!(
+        model.view().address_placeholder,
+        "Search Google or type an address"
+    );
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "rust borrow checker".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: a.id,
+            url: "https://www.google.com/search?q=rust+borrow+checker".to_owned(),
+        }]
+    );
+    model.set_page_defaults(PageDefaults {
+        search: ot_client::domain::SearchEngine::Preset("duckduckgo"),
+        new_window: NewWindowTarget::SameTab,
+        ..PageDefaults::default()
+    });
+    assert_eq!(
+        model.view().address_placeholder,
+        "Search DuckDuckGo or type an address"
+    );
+    input(&mut model, BrowserPaneInput::NewTab);
+    input(
+        &mut model,
+        BrowserPaneInput::SetAddress {
+            text: "tokio".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::CommitAddress),
+        vec![BrowserPaneCommand::Open {
+            chat_id: chat,
+            url: "https://duckduckgo.com/?q=tokio".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_native_tab_is_given_its_zoom() {
+    let (mut model, _, _, _) = shown_native();
+    input(&mut model, BrowserPaneInput::ZoomIn);
+    input(&mut model, BrowserPaneInput::ZoomIn);
+    let view = model.view();
+    assert!(view.native);
+    assert!((view.page_zoom - 1.25).abs() < 1e-9);
+    assert_eq!(view.zoom_label.as_deref(), Some("125%"));
+}
+
+#[test]
+fn a_native_pages_new_window_opens_a_tab_or_stays_in_its_own() {
+    let (mut model, chat, dev, _) = shown_native();
+    let new_window = |model: &mut BrowserPaneModel, url: &str| {
+        input(
+            model,
+            BrowserPaneInput::NewWindow {
+                tab_id: dev.id.to_string(),
+                url: url.to_owned(),
+            },
+        )
+    };
+    // By default, a new tab.
+    assert_eq!(
+        new_window(&mut model, "http://localhost:3000/help"),
+        vec![BrowserPaneCommand::Open {
+            chat_id: chat,
+            url: "http://localhost:3000/help".to_owned(),
+        }]
+    );
+    // "Same tab": the tab's webview loads it and the daemon keeps the address.
+    model.set_page_defaults(PageDefaults {
+        new_window: NewWindowTarget::SameTab,
+        ..PageDefaults::default()
+    });
+    assert_eq!(
+        new_window(&mut model, "http://localhost:3000/help"),
+        vec![BrowserPaneCommand::Navigate {
+            tab_id: dev.id,
+            url: "http://localhost:3000/help".to_owned(),
+        }]
+    );
+    let view = model.view();
+    assert_eq!(view.address, "http://localhost:3000/help");
+    assert!(view.native_requests.iter().any(|request| request.action
+        == BrowserNativeAction::Load {
+            url: "http://localhost:3000/help".to_owned()
+        }));
+    // A public page in the same tab moves it to the profile, which streams it.
+    let commands = new_window(&mut model, "https://docs.example/a");
+    assert_eq!(
+        commands.first(),
+        Some(&BrowserPaneCommand::Navigate {
+            tab_id: dev.id,
+            url: "https://docs.example/a".to_owned(),
+        })
+    );
+    assert!(commands.iter().any(
+        |command| matches!(command, BrowserPaneCommand::Stream { tab_id, .. } if *tab_id == dev.id)
+    ));
+    // Not an address: nothing.
+    assert!(new_window(&mut model, "javascript:alert(1)").is_empty());
 }

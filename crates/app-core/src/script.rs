@@ -32,6 +32,11 @@
 //! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma).
 //! Once the pane shows a page, `browserfind` opens its find bar (as ⌘F does), `findtype:<text>`
 //! types in it, and `findnext` and `findprev` step through the matches (↵ and ⇧↵).
+//! `browserstreamed` sends the selected tab, once the app's own webview draws it (a local page on
+//! the daemon's machine), to the streamed profile instead, where find on page works.
+//! `viewportmenu` opens the pane's viewport menu; `viewport:<fill|freeform|preset id>` lays the
+//! selected tab out to that (`iphone-se`, `ipad-mini`: `browser_viewport::PRESETS`),
+//! `viewportrotate` rotates it and `viewportsize:<w>x<h>` drags a freeform one to that size.
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
 //!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
@@ -209,6 +214,9 @@ pub enum Gesture {
     Enter { new_tab: bool },
     /// ⇧⌘↵ (Ctrl+Shift+Return off macOS) in the element: open in a new window.
     NewWindowEnter,
+    /// Scroll the element to the top of its scrolling box (`reveal:<selector>`), for a shot of
+    /// what is below the fold.
+    Reveal,
 }
 
 /// What a UI does next.
@@ -260,6 +268,17 @@ enum Step {
     /// Find on the Browser pane's page, once it shows a frame: open the bar (`browserfind`, as
     /// ⌘F does) or step to the next or previous match (`findnext`, `findprev`, as ↵ and ⇧↵ do).
     BrowserFind(crate::browser_pane::BrowserPaneInput),
+    /// Draw the selected Browser tab from the profile, once the app's own webview draws it
+    /// (`browserstreamed`).
+    BrowserStreamed,
+    /// Size the selected Browser tab's viewport (`viewport:`, `viewportrotate`, `viewportsize:`)
+    /// or zoom its page (`browserzoom:in|out|reset`, as ⌘+, ⌘- and ⌘0 in the pane do), once the
+    /// pane has a selected tab.
+    BrowserViewport(crate::browser_pane::BrowserPaneInput),
+    /// Pick an option of Settings › Browser › Pages (`pagedefault:<row>:<id>`, the row `zoom`,
+    /// `scheme`, `newwindow` or `search`, the option's id such as `125`, `dark`, `sameTab` or
+    /// `duckduckgo`), once the section has read them.
+    BrowserPageDefault(crate::browser_settings::BrowserPageRow, String),
     /// Tap a list screen's View button (the narrow toolbar's sheet).
     ViewSheet,
     /// A page gesture on the nth element of a selector (`rowtab`, `rowmenu`, `menuitem`, …).
@@ -711,6 +730,71 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             crate::browser_pane::BrowserPaneInput::FindPrevious,
         )),
         "findtype" => typing(Field::BrowserFind, Vec::new()),
+        "browserstreamed" => one(Step::BrowserStreamed),
+        "viewportmenu" => one(Step::Gesture(
+            ".bp-viewport-btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "viewport" => {
+            use crate::browser_pane::BrowserViewportChoice as Choice;
+            let choice = match arg {
+                "fill" => Choice::Fill,
+                "freeform" => Choice::Freeform,
+                id if crate::browser_viewport::preset(id).is_some() => {
+                    Choice::Preset { id: id.to_owned() }
+                }
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: fill, freeform or a preset's id (such as iphone-se)"
+                    ));
+                }
+            };
+            one(Step::BrowserViewport(
+                crate::browser_pane::BrowserPaneInput::SetViewport { choice },
+            ))
+        }
+        "browserzoom" => {
+            use crate::browser_pane::BrowserPaneInput as Pane;
+            let input = match arg {
+                "in" => Pane::ZoomIn,
+                "out" => Pane::ZoomOut,
+                "reset" => Pane::ResetZoom,
+                _ => return Err(format!("`{raw}`: zoom in, out or reset")),
+            };
+            one(Step::BrowserViewport(input))
+        }
+        "pagedefault" => {
+            use crate::browser_settings::BrowserPageRow as Row;
+            let (row, id) = arg.split_once(':').unwrap_or((arg, ""));
+            let row = match row {
+                "zoom" => Row::Zoom,
+                "scheme" => Row::ColorScheme,
+                "newwindow" => Row::NewWindow,
+                "search" => Row::Search,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: pick a row (zoom, scheme, newwindow or search) and an option"
+                    ));
+                }
+            };
+            if id.is_empty() {
+                return Err(format!("`{raw}`: name the option after the row"));
+            }
+            one(Step::BrowserPageDefault(row, id.to_owned()))
+        }
+        "viewportrotate" => one(Step::BrowserViewport(
+            crate::browser_pane::BrowserPaneInput::RotateViewport,
+        )),
+        "viewportsize" => match arg
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+        {
+            Some((width, height)) => one(Step::BrowserViewport(
+                crate::browser_pane::BrowserPaneInput::ResizeViewport { width, height },
+            )),
+            None => Err(format!("`{raw}`: a size such as 600x800")),
+        },
         "viewsheet" => one(Step::ViewSheet),
         "rowclick" | "rowtab" | "rowwindow" | "rowmiddle" | "rowmenu" | "rowmenukey"
         | "planwindow" | "planmenu" => {
@@ -737,6 +821,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
         },
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
+        "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
         "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),
         "settingspage" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
@@ -1273,6 +1358,38 @@ impl Step {
                     None,
                 ),
                 _ => Act::NotYet("a Browser pane showing a page".to_owned()),
+            },
+            Self::BrowserStreamed => match open_thread(view) {
+                Some(chat) if chat.browser.native => Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: crate::browser_pane::BrowserPaneInput::StreamSelected,
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a Browser pane drawing a local page natively".to_owned()),
+            },
+            Self::BrowserViewport(input) => match open_thread(view) {
+                Some(chat) if chat.browser.viewport.enabled => Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: input.clone(),
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a Browser pane with a selected tab".to_owned()),
+            },
+            Self::BrowserPageDefault(row, id) => match &view.screen {
+                ScreenView::Settings { view } if view.browser.pages.can_change => Act::Send(
+                    vec![Intent::Browser {
+                        input: crate::browser_settings::BrowserInput::ChoosePageOption {
+                            row: *row,
+                            id: id.clone(),
+                        },
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("Settings › Browser with its Pages rows read".to_owned()),
             },
             Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
             Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
@@ -2040,6 +2157,68 @@ mod tests {
             ]
         );
         assert!(Script::parse("findtype").is_err());
+        assert_eq!(
+            Script::parse("browserstreamed")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::BrowserStreamed
+        );
+
+        let script = Script::parse(
+            "viewportmenu,viewport:iphone-se,viewportrotate,viewport:freeform,viewportsize:600x400,viewport:fill",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        use crate::browser_pane::BrowserViewportChoice as Choice;
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(".bp-viewport-btn".to_owned(), 1, Gesture::Click),
+                &Step::BrowserViewport(Find::SetViewport {
+                    choice: Choice::Preset {
+                        id: "iphone-se".to_owned()
+                    }
+                }),
+                &Step::BrowserViewport(Find::RotateViewport),
+                &Step::BrowserViewport(Find::SetViewport {
+                    choice: Choice::Freeform
+                }),
+                &Step::BrowserViewport(Find::ResizeViewport {
+                    width: 600.0,
+                    height: 400.0
+                }),
+                &Step::BrowserViewport(Find::SetViewport {
+                    choice: Choice::Fill
+                }),
+            ]
+        );
+        assert!(Script::parse("viewport:nokia").is_err());
+        let script = Script::parse("browserzoom:in,browserzoom:reset,pagedefault:zoom:125")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserViewport(Find::ZoomIn),
+                &Step::BrowserViewport(Find::ResetZoom),
+                &Step::BrowserPageDefault(
+                    crate::browser_settings::BrowserPageRow::Zoom,
+                    "125".to_owned()
+                ),
+            ]
+        );
+        assert!(Script::parse("browserzoom:sideways").is_err());
+        assert_eq!(
+            Script::parse("reveal:#settings-pages")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::Gesture("#settings-pages".to_owned(), 1, Gesture::Reveal)
+        );
+        assert!(Script::parse("pagedefault:zoom").is_err());
+        assert!(Script::parse("pagedefault:font:serif").is_err());
+        assert!(Script::parse("viewportsize:600").is_err());
     }
 
     #[test]

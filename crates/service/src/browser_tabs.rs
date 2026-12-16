@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::types::ErrorObjectOwned;
-use ot_api::domain::{BrowserTabId, ChatId};
+use ot_api::domain::{BrowserTabId, ChatId, NewWindowTarget, SettingKey, new_window_target};
 use ot_api::{
     ApiError, BrowserFound, BrowserInput, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind,
     BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, RpcResult,
@@ -124,6 +124,10 @@ fn viewport(viewport: BrowserViewport) -> RpcResult<Viewport> {
         width: viewport.width,
         height: viewport.height,
         scale: viewport.scale,
+        mobile: viewport.mobile,
+        dark: viewport
+            .color_scheme
+            .map(|scheme| scheme == ot_api::BrowserColorScheme::Dark),
     })
 }
 
@@ -137,13 +141,26 @@ async fn watch_tab(
     target: String,
     mut state: watch::Receiver<TabState>,
 ) {
+    // New windows the page opened before this watch are not this watch's to open.
+    let mut popups_seen = state.borrow().popup_count;
     loop {
-        let (url, title, closed) = {
+        let (url, title, closed, popups) = {
             let now = state.borrow_and_update();
-            (now.url.clone(), now.title.clone(), now.closed)
+            let new = usize::try_from(now.popup_count - popups_seen).unwrap_or(usize::MAX);
+            popups_seen = now.popup_count;
+            let popups: Vec<String> = now
+                .popups
+                .iter()
+                .skip(now.popups.len().saturating_sub(new))
+                .cloned()
+                .collect();
+            (now.url.clone(), now.title.clone(), now.closed, popups)
         };
         if closed {
             break;
+        }
+        if !popups.is_empty() {
+            open_popups(&store, &tabs, id, chat_id, &target, popups).await;
         }
         if http_url(&url).is_ok()
             && let Err(err) = store.set_browser_tab_page(id, &url, &title).await
@@ -162,6 +179,49 @@ async fn watch_tab(
         }
     }
     let _ = tabs.changed.send(chat_id);
+}
+
+/// Open the pages a tab asked for in new windows where `browser.newWindowTarget` says: each in a
+/// new tab of the chat, selected, or the last one in the tab itself.
+async fn open_popups(
+    store: &Store,
+    tabs: &UserTabs,
+    id: BrowserTabId,
+    chat_id: ChatId,
+    target: &str,
+    urls: Vec<String>,
+) {
+    let target_setting = store
+        .resolve_setting(SettingKey::BrowserNewWindowTarget, None)
+        .await
+        .map(|resolved| new_window_target(&resolved.value))
+        .unwrap_or_default();
+    match target_setting {
+        NewWindowTarget::SameTab => {
+            let Some(url) = urls.last() else {
+                return;
+            };
+            let session = tabs
+                .live
+                .lock()
+                .await
+                .get(&id)
+                .map(|open| Arc::clone(&open.session));
+            if let Some(session) = session
+                && let Err(err) = session.navigate(target, url).await
+            {
+                tracing::warn!(%err, "could not open a new window's page in its tab");
+            }
+        }
+        NewWindowTarget::NewTab => {
+            for url in urls {
+                if let Err(err) = store.add_browser_tab(chat_id, &url).await {
+                    tracing::warn!(%err, "could not open a new window's page in a new tab");
+                }
+            }
+            let _ = tabs.changed.send(chat_id);
+        }
+    }
 }
 
 impl Service {

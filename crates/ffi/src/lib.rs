@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use ot_app_core::Control;
 use ot_app_core::browser_pane::{
-    BotCheckView, BrowserFindView, BrowserFrame, BrowserPaneInput, BrowserPaneView, BrowserTabView,
+    BotCheckView, BrowserDeviceView, BrowserFindView, BrowserFrame, BrowserNativeAction,
+    BrowserNativeRequest, BrowserPaneInput, BrowserPaneView, BrowserTabView, BrowserViewportChoice,
+    BrowserViewportOption, BrowserViewportView,
 };
 use ot_app_core::charts::{
     BarSegment, ChartPoint, HoverPoint, PathCommand, ProportionBar, SeriesPath, Tick,
@@ -42,7 +44,8 @@ use ot_app_core::{
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
     AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
     AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState, AvatarImage,
-    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserConfirmView, BrowserInput,
+    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserChoiceRowView, BrowserChoiceView,
+    BrowserConfirmView, BrowserCustomSearchView, BrowserInput, BrowserPageRow, BrowserPagesView,
     BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
@@ -231,8 +234,8 @@ use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
 use ot_client::{
-    BrowserInput as BrowserPageInput, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind,
-    BrowserViewport,
+    BrowserColorScheme, BrowserInput as BrowserPageInput, BrowserKeyKind, BrowserMouseButton,
+    BrowserMouseKind, BrowserViewport,
 };
 
 uniffi::setup_scaffolding!();
@@ -9674,30 +9677,134 @@ pub struct TextGenSettingsView {
 /// A thread's Browser pane: see `ot_app_core::browser_pane`.
 #[uniffi::remote(Enum)]
 pub enum BrowserPaneInput {
-    Show { viewport: BrowserViewport },
+    Show {
+        viewport: BrowserViewport,
+    },
     Hide,
-    Resize { viewport: BrowserViewport },
-    SetAddress { text: String },
+    Resize {
+        viewport: BrowserViewport,
+    },
+    SetAddress {
+        text: String,
+    },
     CommitAddress,
     CancelAddress,
     FocusAddress,
     NewTab,
-    OpenUrl { url: String },
-    SelectTab { tab_id: String },
-    CloseTab { tab_id: String },
+    OpenUrl {
+        url: String,
+    },
+    NewWindow {
+        tab_id: String,
+        url: String,
+    },
+    SelectTab {
+        tab_id: String,
+    },
+    CloseTab {
+        tab_id: String,
+    },
     CloseSelected,
     Back,
     Forward,
     Reload,
     Stop,
-    Page { input: BrowserPageInput },
+    Page {
+        input: BrowserPageInput,
+    },
     OpenFind,
-    SetFindQuery { text: String },
+    SetFindQuery {
+        text: String,
+    },
     FindNext,
     FindPrevious,
     CloseFind,
     OpenSignInWindow,
     DismissError,
+    NativeEngine {
+        available: bool,
+        host_name: Option<String>,
+    },
+    TunnelEngine {
+        available: bool,
+    },
+    NativeState {
+        tab_id: String,
+        url: String,
+        title: String,
+        loading: bool,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    NativeFailed {
+        tab_id: String,
+        message: String,
+    },
+    StreamSelected,
+    SetViewport {
+        choice: BrowserViewportChoice,
+    },
+    RotateViewport,
+    ResizeViewport {
+        width: f64,
+        height: f64,
+    },
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserViewportChoice {
+    Fill,
+    Freeform,
+    Preset { id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserViewportView {
+    pub label: String,
+    pub size_label: Option<String>,
+    pub options: Vec<BrowserViewportOption>,
+    pub can_rotate: bool,
+    pub rotate_label: String,
+    pub enabled: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserViewportOption {
+    pub choice: BrowserViewportChoice,
+    pub label: String,
+    pub detail: Option<String>,
+    pub selected: bool,
+    pub group_start: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserDeviceView {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub zoom: f64,
+    pub size_label: String,
+    pub resizable: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserNativeAction {
+    Load { url: String },
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserNativeRequest {
+    pub seq: u64,
+    pub tab_id: String,
+    pub action: BrowserNativeAction,
 }
 
 #[uniffi::remote(Record)]
@@ -9705,6 +9812,14 @@ pub struct BrowserViewport {
     pub width: f64,
     pub height: f64,
     pub scale: f64,
+    pub mobile: bool,
+    pub color_scheme: Option<BrowserColorScheme>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserColorScheme {
+    Light,
+    Dark,
 }
 
 #[uniffi::remote(Enum)]
@@ -9776,6 +9891,8 @@ pub struct BrowserTabView {
     pub url: String,
     pub selected: bool,
     pub loading: bool,
+    pub native: bool,
+    pub native_url: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -9812,6 +9929,17 @@ pub struct BrowserPaneView {
     pub find: Option<BrowserFindView>,
     pub empty_message: Option<String>,
     pub error: Option<String>,
+    pub native: bool,
+    pub engine_label: Option<String>,
+    pub engine_detail: Option<String>,
+    pub native_requests: Vec<BrowserNativeRequest>,
+    pub viewport: BrowserViewportView,
+    pub device: Option<BrowserDeviceView>,
+    pub address_placeholder: String,
+    pub zoom_label: Option<String>,
+    pub zoom_reset_label: String,
+    pub page_zoom: f64,
+    pub page_dark: Option<bool>,
 }
 
 /// Settings › Browser: see `ot_app_core::browser_settings`.
@@ -9826,6 +9954,59 @@ pub enum BrowserInput {
     ConfirmClear,
     SiteAdded { text: String },
     SiteRemoved { site: String },
+    ChoosePageOption { row: BrowserPageRow, id: String },
+    SetCustomSearch { text: String },
+    SaveCustomSearch,
+}
+
+#[uniffi::remote(Enum)]
+pub enum BrowserPageRow {
+    Zoom,
+    ColorScheme,
+    NewWindow,
+    Search,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserChoiceRowView {
+    pub row: BrowserPageRow,
+    pub label: String,
+    pub help: String,
+    pub options: Vec<BrowserChoiceView>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserCustomSearchView {
+    pub text: String,
+    pub placeholder: String,
+    pub help: String,
+    pub save_label: String,
+    pub can_save: bool,
+    pub problem: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserPagesView {
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub zoom: BrowserChoiceRowView,
+    pub color_scheme: BrowserChoiceRowView,
+    pub new_window: BrowserChoiceRowView,
+    pub search: BrowserChoiceRowView,
+    pub custom_search: Option<BrowserCustomSearchView>,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -9858,6 +10039,7 @@ pub struct BrowserSettingsView {
     pub loaded: bool,
     pub location: WorktreeTextView,
     pub sites: BrowserSitesView,
+    pub pages: BrowserPagesView,
     pub folder: Option<String>,
     pub installed: bool,
     pub status_label: String,

@@ -120,6 +120,15 @@ mod qr_scan;
 ))]
 mod windows;
 
+#[cfg(any(
+    all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ),
+    all(feature = "mobile", target_os = "ios")
+))]
+mod native_browser;
+
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod daemon_agent;
 
@@ -710,6 +719,16 @@ fn main() {
     ot_ui::set_window_sizer(|width, height| {
         dioxus::desktop::window().set_inner_size(dioxus::desktop::LogicalSize::new(width, height));
     });
+    // Local pages in the Browser pane, drawn by the system webview: on the phone, the host's
+    // through otd's preview tunnel.
+    #[cfg(any(
+        all(
+            feature = "desktop",
+            any(target_os = "macos", target_os = "windows", target_os = "linux")
+        ),
+        all(feature = "mobile", target_os = "ios")
+    ))]
+    ot_ui::set_native_browser_host(native_browser::host());
     // A script's `newwindow` step: what New Window does.
     #[cfg(all(
         feature = "desktop",
@@ -866,7 +885,8 @@ pub(crate) fn Root() -> Element {
             } else if let Some(key) = menu::window_for(event) {
                 windows::show(key);
             } else if let Some(step) = menu::zoom_for(event) {
-                ot_ui::zoom(scale, step);
+                // The Browser pane's page while the keyboard is in it, else the app's text.
+                spawn(ot_ui::zoom_text_or_page(scale, step));
             } else if let Some(back) = menu::history_for(event) {
                 if back {
                     ot_ui::history_back();

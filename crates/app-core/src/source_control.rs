@@ -731,6 +731,10 @@ impl SourceControl {
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
             | SettingKey::BrowserAllowedSites
+            | SettingKey::BrowserPageZoom
+            | SettingKey::BrowserPageColorScheme
+            | SettingKey::BrowserNewWindowTarget
+            | SettingKey::BrowserSearchEngine
             | SettingKey::AttachmentsLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam

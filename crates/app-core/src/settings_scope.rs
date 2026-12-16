@@ -42,6 +42,10 @@ impl ScopedPage {
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
             | SettingKey::BrowserAllowedSites
+            | SettingKey::BrowserPageZoom
+            | SettingKey::BrowserPageColorScheme
+            | SettingKey::BrowserNewWindowTarget
+            | SettingKey::BrowserSearchEngine
             | SettingKey::AttachmentsLocation
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs

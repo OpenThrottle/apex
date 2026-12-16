@@ -38,6 +38,7 @@ mod markdown;
 mod mcp;
 mod mcp_skills;
 mod model_download;
+mod native_browser;
 mod needs_you;
 mod new_thread;
 mod open_in_tab;
@@ -102,7 +103,12 @@ pub use connection_state::{
 };
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
+pub use native_browser::{
+    NativeBrowserHost, NativeEvents, NativePane, NativeRect, NativeTab, set_native_browser_host,
+};
 use ot_app_core::AppView;
+pub use ot_app_core::browser_engine::{BrowserEngine, EngineHost, url_host};
+pub use ot_app_core::browser_pane::{BrowserNativeAction, BrowserNativeRequest, BrowserPaneInput};
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::script::Script;
@@ -135,7 +141,7 @@ pub use shortcuts::{
     toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use terminal::head as terminal_head;
-pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
+pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom, zoom_text_or_page};
 use tokio::sync::{broadcast, mpsc};
 
 // Placeholder edge: tokens reach this crate as generated CSS, not through the Rust API.
@@ -307,6 +313,12 @@ pub fn App(launch: Launch) -> Element {
         let view_changed = (launch.script.is_some() || script::scripted())
             .then(|| Arc::new(tokio::sync::Notify::new()));
         provide_context(terminal::TerminalReady(terminal_ready.clone()));
+        // A local address means the same server to this app as to the daemon (native Browser
+        // tabs) only on the daemon's own machine.
+        provide_context(native_browser::SameMachine(!matches!(
+            launch.source,
+            Source::Remote { .. }
+        )));
         let _guard = runtime().enter();
         let controller = driver::spawn(
             launch.source.clone(),

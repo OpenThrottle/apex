@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::browser_pages::{
+    DEFAULT_PAGE_ZOOM, NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS,
+    check_search_template,
+};
 use crate::{
     DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
     DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource,
@@ -52,6 +56,14 @@ pub enum SettingType {
     SiteList,
     /// A whole number of loop slots, 1 to [`MAX_LOOP_SLOTS`].
     LoopSlots,
+    /// A zoom in percent, one of [`PAGE_ZOOM_LEVELS`].
+    PageZoom,
+    /// One of [`PageColorScheme`]'s string forms.
+    PageColorScheme,
+    /// One of [`NewWindowTarget`]'s string forms.
+    NewWindowTarget,
+    /// A [`SEARCH_PRESETS`] id, or an http or https address with `%s`.
+    SearchEngine,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -73,6 +85,14 @@ pub enum SettingKey {
     BrowserLocation,
     /// The sites an agent's browser may open (global only). Empty allows any site.
     BrowserAllowedSites,
+    /// The zoom a Browser pane tab opens at, in percent (global only).
+    BrowserPageZoom,
+    /// The colour scheme Browser pane pages see (global only).
+    BrowserPageColorScheme,
+    /// Where a link that opens a new window goes: a new pane tab or the same tab (global only).
+    BrowserNewWindowTarget,
+    /// The search engine for address-bar text that is not an address (global only).
+    BrowserSearchEngine,
     /// Where chat image attachments are stored (global only).
     AttachmentsLocation,
     /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
@@ -111,7 +131,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 25] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -125,6 +145,10 @@ impl SettingKey {
         Self::RepositoriesLocation,
         Self::BrowserLocation,
         Self::BrowserAllowedSites,
+        Self::BrowserPageZoom,
+        Self::BrowserPageColorScheme,
+        Self::BrowserNewWindowTarget,
+        Self::BrowserSearchEngine,
         Self::AttachmentsLocation,
         Self::IssuesTracker,
         Self::IssuesLinearTeam,
@@ -152,6 +176,10 @@ impl SettingKey {
             Self::RepositoriesLocation => "repositories.location",
             Self::BrowserLocation => "browser.location",
             Self::BrowserAllowedSites => "browser.allowedSites",
+            Self::BrowserPageZoom => "browser.pageZoom",
+            Self::BrowserPageColorScheme => "browser.pageColorScheme",
+            Self::BrowserNewWindowTarget => "browser.newWindowTarget",
+            Self::BrowserSearchEngine => "browser.searchEngine",
             Self::AttachmentsLocation => "attachments.location",
             Self::IssuesTracker => "issues.tracker",
             Self::IssuesLinearTeam => "issues.linear.team",
@@ -192,6 +220,10 @@ impl SettingKey {
                 SettingType::Location
             }
             Self::BrowserAllowedSites => SettingType::SiteList,
+            Self::BrowserPageZoom => SettingType::PageZoom,
+            Self::BrowserPageColorScheme => SettingType::PageColorScheme,
+            Self::BrowserNewWindowTarget => SettingType::NewWindowTarget,
+            Self::BrowserSearchEngine => SettingType::SearchEngine,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
@@ -213,6 +245,10 @@ impl SettingKey {
             Self::RepositoriesLocation
                 | Self::BrowserLocation
                 | Self::BrowserAllowedSites
+                | Self::BrowserPageZoom
+                | Self::BrowserPageColorScheme
+                | Self::BrowserNewWindowTarget
+                | Self::BrowserSearchEngine
                 | Self::AttachmentsLocation
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
@@ -242,6 +278,14 @@ impl SettingKey {
                 .to_owned(),
             ),
             SettingType::LoopSlots => Value::from(DEFAULT_MAX_CONCURRENT_LOOPS),
+            SettingType::PageZoom => Value::from(DEFAULT_PAGE_ZOOM),
+            SettingType::PageColorScheme => {
+                Value::String(PageColorScheme::default().as_str().to_owned())
+            }
+            SettingType::NewWindowTarget => {
+                Value::String(NewWindowTarget::default().as_str().to_owned())
+            }
+            SettingType::SearchEngine => Value::String(SEARCH_PRESETS[0].id.to_owned()),
         }
     }
 
@@ -342,6 +386,42 @@ impl SettingKey {
                         "must be a whole number from 1 to {MAX_LOOP_SLOTS}"
                     ))
                 }),
+            SettingType::PageZoom => value
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| PAGE_ZOOM_LEVELS.contains(n))
+                .map(Value::from)
+                .ok_or_else(|| {
+                    let levels: Vec<String> =
+                        PAGE_ZOOM_LEVELS.iter().map(ToString::to_string).collect();
+                    bad(&format!("must be one of {}", levels.join(", ")))
+                }),
+            SettingType::PageColorScheme => {
+                let text = text(value)?;
+                PageColorScheme::parse(&text)
+                    .map(|scheme| Value::String(scheme.as_str().to_owned()))
+                    .ok_or_else(|| bad("must be one of app, light, dark"))
+            }
+            SettingType::NewWindowTarget => {
+                let text = text(value)?;
+                NewWindowTarget::parse(&text)
+                    .map(|target| Value::String(target.as_str().to_owned()))
+                    .ok_or_else(|| bad("must be one of newTab, sameTab"))
+            }
+            SettingType::SearchEngine => {
+                let text = text(value)?;
+                if SEARCH_PRESETS.iter().any(|preset| preset.id == text) {
+                    return Ok(Value::String(text));
+                }
+                check_search_template(&text).map_err(|why| {
+                    let ids: Vec<&str> = SEARCH_PRESETS.iter().map(|preset| preset.id).collect();
+                    bad(&format!(
+                        "must be one of {}, or an address that {why}",
+                        ids.join(", ")
+                    ))
+                })?;
+                Ok(Value::String(text))
+            }
             SettingType::Location => {
                 let text = text(value)?;
                 check_location(&text)
@@ -706,6 +786,42 @@ mod tests {
         assert!(site_allowed(&sites, "WWW.Claude.AI."));
         assert!(!site_allowed(&sites, "notclaude.ai"));
         assert!(!site_allowed(&sites, "claude.ai.evil.com"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_browser_page_defaults_are_global_only_and_checked() -> Result<(), SettingError> {
+        let zoom = SettingKey::BrowserPageZoom;
+        assert_eq!(zoom.as_str(), "browser.pageZoom");
+        assert_eq!(zoom.default_value(), json!(100));
+        assert_eq!(zoom.validate(&json!(125))?, json!(125));
+        assert!(zoom.validate(&json!(123)).is_err());
+        assert!(zoom.validate(&json!("125")).is_err());
+        let scheme = SettingKey::BrowserPageColorScheme;
+        assert_eq!(scheme.default_value(), json!("app"));
+        assert_eq!(scheme.validate(&json!(" dark "))?, json!("dark"));
+        assert!(scheme.validate(&json!("sepia")).is_err());
+        let target = SettingKey::BrowserNewWindowTarget;
+        assert_eq!(target.default_value(), json!("newTab"));
+        assert_eq!(target.validate(&json!("sameTab"))?, json!("sameTab"));
+        assert!(target.validate(&json!("window")).is_err());
+        let search = SettingKey::BrowserSearchEngine;
+        assert_eq!(search.default_value(), json!("google"));
+        assert_eq!(search.validate(&json!("kagi"))?, json!("kagi"));
+        assert_eq!(
+            search.validate(&json!("https://s.example/?q=%s"))?,
+            json!("https://s.example/?q=%s")
+        );
+        assert!(search.validate(&json!("https://s.example/")).is_err());
+        assert!(search.validate(&json!("yahoo")).is_err());
+        for key in [zoom, scheme, target, search] {
+            assert!(key.global_only(), "{}", key.as_str());
+            assert!(
+                key.validate_for(&key.default_value(), false).is_err(),
+                "{}",
+                key.as_str()
+            );
+        }
         Ok(())
     }
 

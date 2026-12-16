@@ -6718,6 +6718,134 @@ public func FfiConverterTypeBreadcrumbView_lift(_ buf: RustBuffer) throws -> Bre
 }
 
 
+public struct BrowserChoiceRowView: Equatable, Hashable {
+    public var row: BrowserPageRow
+    public var label: String
+    public var help: String
+    public var options: [BrowserChoiceView]
+    public var busy: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(row: BrowserPageRow, label: String, help: String, options: [BrowserChoiceView], busy: Bool, error: String?) {
+        self.row = row
+        self.label = label
+        self.help = help
+        self.options = options
+        self.busy = busy
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserChoiceRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserChoiceRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserChoiceRowView {
+        return
+            try BrowserChoiceRowView(
+                row: FfiConverterTypeBrowserPageRow.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                help: FfiConverterString.read(from: &buf), 
+                options: FfiConverterSequenceTypeBrowserChoiceView.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserChoiceRowView, into buf: inout [UInt8]) {
+        FfiConverterTypeBrowserPageRow.write(value.row, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.help, into: &buf)
+        FfiConverterSequenceTypeBrowserChoiceView.write(value.options, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserChoiceRowView_lift(_ buf: RustBuffer) throws -> BrowserChoiceRowView {
+    return try FfiConverterTypeBrowserChoiceRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserChoiceRowView_lower(_ value: BrowserChoiceRowView) -> RustBuffer {
+    return FfiConverterTypeBrowserChoiceRowView.lower(value)
+}
+
+
+public struct BrowserChoiceView: Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, label: String, selected: Bool) {
+        self.id = id
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserChoiceView {
+        return
+            try BrowserChoiceView(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserChoiceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserChoiceView_lift(_ buf: RustBuffer) throws -> BrowserChoiceView {
+    return try FfiConverterTypeBrowserChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserChoiceView_lower(_ value: BrowserChoiceView) -> RustBuffer {
+    return FfiConverterTypeBrowserChoiceView.lower(value)
+}
+
+
 public struct BrowserConfirmView: Equatable, Hashable {
     public var heading: String
     public var message: String
@@ -6777,6 +6905,150 @@ public func FfiConverterTypeBrowserConfirmView_lift(_ buf: RustBuffer) throws ->
 #endif
 @Sendable public func FfiConverterTypeBrowserConfirmView_lower(_ value: BrowserConfirmView) -> RustBuffer {
     return FfiConverterTypeBrowserConfirmView.lower(value)
+}
+
+
+public struct BrowserCustomSearchView: Equatable, Hashable {
+    public var text: String
+    public var placeholder: String
+    public var help: String
+    public var saveLabel: String
+    public var canSave: Bool
+    public var problem: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, placeholder: String, help: String, saveLabel: String, canSave: Bool, problem: String?) {
+        self.text = text
+        self.placeholder = placeholder
+        self.help = help
+        self.saveLabel = saveLabel
+        self.canSave = canSave
+        self.problem = problem
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserCustomSearchView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserCustomSearchView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserCustomSearchView {
+        return
+            try BrowserCustomSearchView(
+                text: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                help: FfiConverterString.read(from: &buf), 
+                saveLabel: FfiConverterString.read(from: &buf), 
+                canSave: FfiConverterBool.read(from: &buf), 
+                problem: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserCustomSearchView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterString.write(value.help, into: &buf)
+        FfiConverterString.write(value.saveLabel, into: &buf)
+        FfiConverterBool.write(value.canSave, into: &buf)
+        FfiConverterOptionString.write(value.problem, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserCustomSearchView_lift(_ buf: RustBuffer) throws -> BrowserCustomSearchView {
+    return try FfiConverterTypeBrowserCustomSearchView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserCustomSearchView_lower(_ value: BrowserCustomSearchView) -> RustBuffer {
+    return FfiConverterTypeBrowserCustomSearchView.lower(value)
+}
+
+
+public struct BrowserDeviceView: Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var zoom: Double
+    public var sizeLabel: String
+    public var resizable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Double, y: Double, width: Double, height: Double, zoom: Double, sizeLabel: String, resizable: Bool) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.zoom = zoom
+        self.sizeLabel = sizeLabel
+        self.resizable = resizable
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserDeviceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserDeviceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserDeviceView {
+        return
+            try BrowserDeviceView(
+                x: FfiConverterDouble.read(from: &buf), 
+                y: FfiConverterDouble.read(from: &buf), 
+                width: FfiConverterDouble.read(from: &buf), 
+                height: FfiConverterDouble.read(from: &buf), 
+                zoom: FfiConverterDouble.read(from: &buf), 
+                sizeLabel: FfiConverterString.read(from: &buf), 
+                resizable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserDeviceView, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.x, into: &buf)
+        FfiConverterDouble.write(value.y, into: &buf)
+        FfiConverterDouble.write(value.width, into: &buf)
+        FfiConverterDouble.write(value.height, into: &buf)
+        FfiConverterDouble.write(value.zoom, into: &buf)
+        FfiConverterString.write(value.sizeLabel, into: &buf)
+        FfiConverterBool.write(value.resizable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserDeviceView_lift(_ buf: RustBuffer) throws -> BrowserDeviceView {
+    return try FfiConverterTypeBrowserDeviceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserDeviceView_lower(_ value: BrowserDeviceView) -> RustBuffer {
+    return FfiConverterTypeBrowserDeviceView.lower(value)
 }
 
 
@@ -6916,6 +7188,154 @@ public func FfiConverterTypeBrowserFrame_lift(_ buf: RustBuffer) throws -> Brows
 }
 
 
+public struct BrowserNativeRequest: Equatable, Hashable {
+    public var seq: UInt64
+    public var tabId: String
+    public var action: BrowserNativeAction
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt64, tabId: String, action: BrowserNativeAction) {
+        self.seq = seq
+        self.tabId = tabId
+        self.action = action
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserNativeRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserNativeRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserNativeRequest {
+        return
+            try BrowserNativeRequest(
+                seq: FfiConverterUInt64.read(from: &buf), 
+                tabId: FfiConverterString.read(from: &buf), 
+                action: FfiConverterTypeBrowserNativeAction.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserNativeRequest, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterString.write(value.tabId, into: &buf)
+        FfiConverterTypeBrowserNativeAction.write(value.action, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserNativeRequest_lift(_ buf: RustBuffer) throws -> BrowserNativeRequest {
+    return try FfiConverterTypeBrowserNativeRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserNativeRequest_lower(_ value: BrowserNativeRequest) -> RustBuffer {
+    return FfiConverterTypeBrowserNativeRequest.lower(value)
+}
+
+
+public struct BrowserPagesView: Equatable, Hashable {
+    public var title: String
+    public var explanation: String
+    public var loaded: Bool
+    public var zoom: BrowserChoiceRowView
+    public var colorScheme: BrowserChoiceRowView
+    public var newWindow: BrowserChoiceRowView
+    public var search: BrowserChoiceRowView
+    public var customSearch: BrowserCustomSearchView?
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, explanation: String, loaded: Bool, zoom: BrowserChoiceRowView, colorScheme: BrowserChoiceRowView, newWindow: BrowserChoiceRowView, search: BrowserChoiceRowView, customSearch: BrowserCustomSearchView?, canChange: Bool, disabledReason: String?, error: String?) {
+        self.title = title
+        self.explanation = explanation
+        self.loaded = loaded
+        self.zoom = zoom
+        self.colorScheme = colorScheme
+        self.newWindow = newWindow
+        self.search = search
+        self.customSearch = customSearch
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserPagesView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserPagesView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserPagesView {
+        return
+            try BrowserPagesView(
+                title: FfiConverterString.read(from: &buf), 
+                explanation: FfiConverterString.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                zoom: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
+                colorScheme: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
+                newWindow: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
+                search: FfiConverterTypeBrowserChoiceRowView.read(from: &buf), 
+                customSearch: FfiConverterOptionTypeBrowserCustomSearchView.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserPagesView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.explanation, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterTypeBrowserChoiceRowView.write(value.zoom, into: &buf)
+        FfiConverterTypeBrowserChoiceRowView.write(value.colorScheme, into: &buf)
+        FfiConverterTypeBrowserChoiceRowView.write(value.newWindow, into: &buf)
+        FfiConverterTypeBrowserChoiceRowView.write(value.search, into: &buf)
+        FfiConverterOptionTypeBrowserCustomSearchView.write(value.customSearch, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserPagesView_lift(_ buf: RustBuffer) throws -> BrowserPagesView {
+    return try FfiConverterTypeBrowserPagesView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserPagesView_lower(_ value: BrowserPagesView) -> RustBuffer {
+    return FfiConverterTypeBrowserPagesView.lower(value)
+}
+
+
 public struct BrowserPaneView: Equatable, Hashable {
     public var tabs: [BrowserTabView]
     public var selected: String?
@@ -6931,10 +7351,21 @@ public struct BrowserPaneView: Equatable, Hashable {
     public var find: BrowserFindView?
     public var emptyMessage: String?
     public var error: String?
+    public var native: Bool
+    public var engineLabel: String?
+    public var engineDetail: String?
+    public var nativeRequests: [BrowserNativeRequest]
+    public var viewport: BrowserViewportView
+    public var device: BrowserDeviceView?
+    public var addressPlaceholder: String
+    public var zoomLabel: String?
+    public var zoomResetLabel: String
+    public var pageZoom: Double
+    public var pageDark: Bool?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(tabs: [BrowserTabView], selected: String?, address: String, addressError: String?, focusAddress: UInt64, canGoBack: Bool, canGoForward: Bool, loading: Bool, canStop: Bool, frame: BrowserFrame?, botCheck: BotCheckView?, find: BrowserFindView?, emptyMessage: String?, error: String?) {
+    public init(tabs: [BrowserTabView], selected: String?, address: String, addressError: String?, focusAddress: UInt64, canGoBack: Bool, canGoForward: Bool, loading: Bool, canStop: Bool, frame: BrowserFrame?, botCheck: BotCheckView?, find: BrowserFindView?, emptyMessage: String?, error: String?, native: Bool, engineLabel: String?, engineDetail: String?, nativeRequests: [BrowserNativeRequest], viewport: BrowserViewportView, device: BrowserDeviceView?, addressPlaceholder: String, zoomLabel: String?, zoomResetLabel: String, pageZoom: Double, pageDark: Bool?) {
         self.tabs = tabs
         self.selected = selected
         self.address = address
@@ -6949,6 +7380,17 @@ public struct BrowserPaneView: Equatable, Hashable {
         self.find = find
         self.emptyMessage = emptyMessage
         self.error = error
+        self.native = native
+        self.engineLabel = engineLabel
+        self.engineDetail = engineDetail
+        self.nativeRequests = nativeRequests
+        self.viewport = viewport
+        self.device = device
+        self.addressPlaceholder = addressPlaceholder
+        self.zoomLabel = zoomLabel
+        self.zoomResetLabel = zoomResetLabel
+        self.pageZoom = pageZoom
+        self.pageDark = pageDark
     }
 
     
@@ -6980,7 +7422,18 @@ public struct FfiConverterTypeBrowserPaneView: FfiConverterRustBuffer {
                 botCheck: FfiConverterOptionTypeBotCheckView.read(from: &buf), 
                 find: FfiConverterOptionTypeBrowserFindView.read(from: &buf), 
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
+                error: FfiConverterOptionString.read(from: &buf), 
+                native: FfiConverterBool.read(from: &buf), 
+                engineLabel: FfiConverterOptionString.read(from: &buf), 
+                engineDetail: FfiConverterOptionString.read(from: &buf), 
+                nativeRequests: FfiConverterSequenceTypeBrowserNativeRequest.read(from: &buf), 
+                viewport: FfiConverterTypeBrowserViewportView.read(from: &buf), 
+                device: FfiConverterOptionTypeBrowserDeviceView.read(from: &buf), 
+                addressPlaceholder: FfiConverterString.read(from: &buf), 
+                zoomLabel: FfiConverterOptionString.read(from: &buf), 
+                zoomResetLabel: FfiConverterString.read(from: &buf), 
+                pageZoom: FfiConverterDouble.read(from: &buf), 
+                pageDark: FfiConverterOptionBool.read(from: &buf)
         )
     }
 
@@ -6999,6 +7452,17 @@ public struct FfiConverterTypeBrowserPaneView: FfiConverterRustBuffer {
         FfiConverterOptionTypeBrowserFindView.write(value.find, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.native, into: &buf)
+        FfiConverterOptionString.write(value.engineLabel, into: &buf)
+        FfiConverterOptionString.write(value.engineDetail, into: &buf)
+        FfiConverterSequenceTypeBrowserNativeRequest.write(value.nativeRequests, into: &buf)
+        FfiConverterTypeBrowserViewportView.write(value.viewport, into: &buf)
+        FfiConverterOptionTypeBrowserDeviceView.write(value.device, into: &buf)
+        FfiConverterString.write(value.addressPlaceholder, into: &buf)
+        FfiConverterOptionString.write(value.zoomLabel, into: &buf)
+        FfiConverterString.write(value.zoomResetLabel, into: &buf)
+        FfiConverterDouble.write(value.pageZoom, into: &buf)
+        FfiConverterOptionBool.write(value.pageDark, into: &buf)
     }
 }
 
@@ -7025,6 +7489,7 @@ public struct BrowserSettingsView: Equatable, Hashable {
     public var loaded: Bool
     public var location: WorktreeTextView
     public var sites: BrowserSitesView
+    public var pages: BrowserPagesView
     public var folder: String?
     public var installed: Bool
     public var statusLabel: String
@@ -7043,13 +7508,14 @@ public struct BrowserSettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(anchor: String, title: String, explanation: String, loaded: Bool, location: WorktreeTextView, sites: BrowserSitesView, folder: String?, installed: Bool, statusLabel: String, statusTone: Tone, detail: String, openLabel: String, canOpen: Bool, openDisabledReason: String?, clearLabel: String, canClear: Bool, clearDisabledReason: String?, confirmClear: BrowserConfirmView?, busy: Bool, notice: String?, error: String?) {
+    public init(anchor: String, title: String, explanation: String, loaded: Bool, location: WorktreeTextView, sites: BrowserSitesView, pages: BrowserPagesView, folder: String?, installed: Bool, statusLabel: String, statusTone: Tone, detail: String, openLabel: String, canOpen: Bool, openDisabledReason: String?, clearLabel: String, canClear: Bool, clearDisabledReason: String?, confirmClear: BrowserConfirmView?, busy: Bool, notice: String?, error: String?) {
         self.anchor = anchor
         self.title = title
         self.explanation = explanation
         self.loaded = loaded
         self.location = location
         self.sites = sites
+        self.pages = pages
         self.folder = folder
         self.installed = installed
         self.statusLabel = statusLabel
@@ -7089,6 +7555,7 @@ public struct FfiConverterTypeBrowserSettingsView: FfiConverterRustBuffer {
                 loaded: FfiConverterBool.read(from: &buf), 
                 location: FfiConverterTypeWorktreeTextView.read(from: &buf), 
                 sites: FfiConverterTypeBrowserSitesView.read(from: &buf), 
+                pages: FfiConverterTypeBrowserPagesView.read(from: &buf), 
                 folder: FfiConverterOptionString.read(from: &buf), 
                 installed: FfiConverterBool.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
@@ -7114,6 +7581,7 @@ public struct FfiConverterTypeBrowserSettingsView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.loaded, into: &buf)
         FfiConverterTypeWorktreeTextView.write(value.location, into: &buf)
         FfiConverterTypeBrowserSitesView.write(value.sites, into: &buf)
+        FfiConverterTypeBrowserPagesView.write(value.pages, into: &buf)
         FfiConverterOptionString.write(value.folder, into: &buf)
         FfiConverterBool.write(value.installed, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
@@ -7240,15 +7708,19 @@ public struct BrowserTabView: Equatable, Hashable {
     public var url: String
     public var selected: Bool
     public var loading: Bool
+    public var native: Bool
+    public var nativeUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, url: String, selected: Bool, loading: Bool) {
+    public init(id: String, title: String, url: String, selected: Bool, loading: Bool, native: Bool, nativeUrl: String?) {
         self.id = id
         self.title = title
         self.url = url
         self.selected = selected
         self.loading = loading
+        self.native = native
+        self.nativeUrl = nativeUrl
     }
 
     
@@ -7271,7 +7743,9 @@ public struct FfiConverterTypeBrowserTabView: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 url: FfiConverterString.read(from: &buf), 
                 selected: FfiConverterBool.read(from: &buf), 
-                loading: FfiConverterBool.read(from: &buf)
+                loading: FfiConverterBool.read(from: &buf), 
+                native: FfiConverterBool.read(from: &buf), 
+                nativeUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7281,6 +7755,8 @@ public struct FfiConverterTypeBrowserTabView: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterBool.write(value.selected, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterBool.write(value.native, into: &buf)
+        FfiConverterOptionString.write(value.nativeUrl, into: &buf)
     }
 }
 
@@ -7374,13 +7850,17 @@ public struct BrowserViewport: Equatable, Hashable {
     public var width: Double
     public var height: Double
     public var scale: Double
+    public var mobile: Bool
+    public var colorScheme: BrowserColorScheme?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(width: Double, height: Double, scale: Double) {
+    public init(width: Double, height: Double, scale: Double, mobile: Bool, colorScheme: BrowserColorScheme?) {
         self.width = width
         self.height = height
         self.scale = scale
+        self.mobile = mobile
+        self.colorScheme = colorScheme
     }
 
     
@@ -7401,7 +7881,9 @@ public struct FfiConverterTypeBrowserViewport: FfiConverterRustBuffer {
             try BrowserViewport(
                 width: FfiConverterDouble.read(from: &buf), 
                 height: FfiConverterDouble.read(from: &buf), 
-                scale: FfiConverterDouble.read(from: &buf)
+                scale: FfiConverterDouble.read(from: &buf), 
+                mobile: FfiConverterBool.read(from: &buf), 
+                colorScheme: FfiConverterOptionTypeBrowserColorScheme.read(from: &buf)
         )
     }
 
@@ -7409,6 +7891,8 @@ public struct FfiConverterTypeBrowserViewport: FfiConverterRustBuffer {
         FfiConverterDouble.write(value.width, into: &buf)
         FfiConverterDouble.write(value.height, into: &buf)
         FfiConverterDouble.write(value.scale, into: &buf)
+        FfiConverterBool.write(value.mobile, into: &buf)
+        FfiConverterOptionTypeBrowserColorScheme.write(value.colorScheme, into: &buf)
     }
 }
 
@@ -7425,6 +7909,142 @@ public func FfiConverterTypeBrowserViewport_lift(_ buf: RustBuffer) throws -> Br
 #endif
 @Sendable public func FfiConverterTypeBrowserViewport_lower(_ value: BrowserViewport) -> RustBuffer {
     return FfiConverterTypeBrowserViewport.lower(value)
+}
+
+
+public struct BrowserViewportOption: Equatable, Hashable {
+    public var choice: BrowserViewportChoice
+    public var label: String
+    public var detail: String?
+    public var selected: Bool
+    public var groupStart: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(choice: BrowserViewportChoice, label: String, detail: String?, selected: Bool, groupStart: Bool) {
+        self.choice = choice
+        self.label = label
+        self.detail = detail
+        self.selected = selected
+        self.groupStart = groupStart
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserViewportOption: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserViewportOption: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserViewportOption {
+        return
+            try BrowserViewportOption(
+                choice: FfiConverterTypeBrowserViewportChoice.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                groupStart: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserViewportOption, into buf: inout [UInt8]) {
+        FfiConverterTypeBrowserViewportChoice.write(value.choice, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.groupStart, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserViewportOption_lift(_ buf: RustBuffer) throws -> BrowserViewportOption {
+    return try FfiConverterTypeBrowserViewportOption.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserViewportOption_lower(_ value: BrowserViewportOption) -> RustBuffer {
+    return FfiConverterTypeBrowserViewportOption.lower(value)
+}
+
+
+public struct BrowserViewportView: Equatable, Hashable {
+    public var label: String
+    public var sizeLabel: String?
+    public var options: [BrowserViewportOption]
+    public var canRotate: Bool
+    public var rotateLabel: String
+    public var enabled: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, sizeLabel: String?, options: [BrowserViewportOption], canRotate: Bool, rotateLabel: String, enabled: Bool) {
+        self.label = label
+        self.sizeLabel = sizeLabel
+        self.options = options
+        self.canRotate = canRotate
+        self.rotateLabel = rotateLabel
+        self.enabled = enabled
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BrowserViewportView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserViewportView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserViewportView {
+        return
+            try BrowserViewportView(
+                label: FfiConverterString.read(from: &buf), 
+                sizeLabel: FfiConverterOptionString.read(from: &buf), 
+                options: FfiConverterSequenceTypeBrowserViewportOption.read(from: &buf), 
+                canRotate: FfiConverterBool.read(from: &buf), 
+                rotateLabel: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BrowserViewportView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.sizeLabel, into: &buf)
+        FfiConverterSequenceTypeBrowserViewportOption.write(value.options, into: &buf)
+        FfiConverterBool.write(value.canRotate, into: &buf)
+        FfiConverterString.write(value.rotateLabel, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserViewportView_lift(_ buf: RustBuffer) throws -> BrowserViewportView {
+    return try FfiConverterTypeBrowserViewportView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserViewportView_lower(_ value: BrowserViewportView) -> RustBuffer {
+    return FfiConverterTypeBrowserViewportView.lower(value)
 }
 
 
@@ -52246,6 +52866,72 @@ public func FfiConverterTypeBlock_lift(_ buf: RustBuffer) throws -> Block {
 
 
 
+
+public enum BrowserColorScheme: Equatable, Hashable {
+    
+    case light
+    case dark
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BrowserColorScheme: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserColorScheme: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserColorScheme
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserColorScheme {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .light
+        
+        case 2: return .dark
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BrowserColorScheme, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .light:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .dark:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserColorScheme_lift(_ buf: RustBuffer) throws -> BrowserColorScheme {
+    return try FfiConverterTypeBrowserColorScheme.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserColorScheme_lower(_ value: BrowserColorScheme) -> RustBuffer {
+    return FfiConverterTypeBrowserColorScheme.lower(value)
+}
+
+
+
 /**
  * Settings › Browser: see `ot_app_core::browser_settings`.
  */
@@ -52264,6 +52950,11 @@ public enum BrowserInput: Equatable, Hashable {
     )
     case siteRemoved(site: String
     )
+    case choosePageOption(row: BrowserPageRow, id: String
+    )
+    case setCustomSearch(text: String
+    )
+    case saveCustomSearch
 
 
 
@@ -52305,6 +52996,14 @@ public struct FfiConverterTypeBrowserInput: FfiConverterRustBuffer {
         
         case 9: return .siteRemoved(site: try FfiConverterString.read(from: &buf)
         )
+        
+        case 10: return .choosePageOption(row: try FfiConverterTypeBrowserPageRow.read(from: &buf), id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .setCustomSearch(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .saveCustomSearch
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -52352,6 +53051,21 @@ public struct FfiConverterTypeBrowserInput: FfiConverterRustBuffer {
             writeInt(&buf, Int32(9))
             FfiConverterString.write(site, into: &buf)
             
+        
+        case let .choosePageOption(row,id):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeBrowserPageRow.write(row, into: &buf)
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .setCustomSearch(text):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .saveCustomSearch:
+            writeInt(&buf, Int32(12))
+        
         }
     }
 }
@@ -52621,6 +53335,96 @@ public func FfiConverterTypeBrowserMouseKind_lift(_ buf: RustBuffer) throws -> B
 
 
 
+public enum BrowserNativeAction: Equatable, Hashable {
+    
+    case load(url: String
+    )
+    case back
+    case forward
+    case reload
+    case stop
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BrowserNativeAction: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserNativeAction: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserNativeAction
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserNativeAction {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .load(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .back
+        
+        case 3: return .forward
+        
+        case 4: return .reload
+        
+        case 5: return .stop
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BrowserNativeAction, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .load(url):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case .back:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .forward:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .reload:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .stop:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserNativeAction_lift(_ buf: RustBuffer) throws -> BrowserNativeAction {
+    return try FfiConverterTypeBrowserNativeAction.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserNativeAction_lower(_ value: BrowserNativeAction) -> RustBuffer {
+    return FfiConverterTypeBrowserNativeAction.lower(value)
+}
+
+
+
+
 public enum BrowserPageInput: Equatable, Hashable {
     
     case mouse(event: BrowserMouseKind, x: Double, y: Double, button: BrowserMouseButton, clickCount: UInt32, modifiers: UInt32
@@ -52726,6 +53530,86 @@ public func FfiConverterTypeBrowserPageInput_lift(_ buf: RustBuffer) throws -> B
 
 
 
+
+public enum BrowserPageRow: Equatable, Hashable {
+    
+    case zoom
+    case colorScheme
+    case newWindow
+    case search
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BrowserPageRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserPageRow: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserPageRow
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserPageRow {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .zoom
+        
+        case 2: return .colorScheme
+        
+        case 3: return .newWindow
+        
+        case 4: return .search
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BrowserPageRow, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .zoom:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .colorScheme:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .newWindow:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .search:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserPageRow_lift(_ buf: RustBuffer) throws -> BrowserPageRow {
+    return try FfiConverterTypeBrowserPageRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserPageRow_lower(_ value: BrowserPageRow) -> RustBuffer {
+    return FfiConverterTypeBrowserPageRow.lower(value)
+}
+
+
+
 /**
  * A thread's Browser pane: see `ot_app_core::browser_pane`.
  */
@@ -52744,6 +53628,8 @@ public enum BrowserPaneInput: Equatable, Hashable {
     case focusAddress
     case newTab
     case openUrl(url: String
+    )
+    case newWindow(tabId: String, url: String
     )
     case selectTab(tabId: String
     )
@@ -52764,6 +53650,23 @@ public enum BrowserPaneInput: Equatable, Hashable {
     case closeFind
     case openSignInWindow
     case dismissError
+    case nativeEngine(available: Bool, hostName: String?
+    )
+    case tunnelEngine(available: Bool
+    )
+    case nativeState(tabId: String, url: String, title: String, loading: Bool, canGoBack: Bool, canGoForward: Bool
+    )
+    case nativeFailed(tabId: String, message: String
+    )
+    case streamSelected
+    case setViewport(choice: BrowserViewportChoice
+    )
+    case rotateViewport
+    case resizeViewport(width: Double, height: Double
+    )
+    case zoomIn
+    case zoomOut
+    case resetZoom
 
 
 
@@ -52807,39 +53710,70 @@ public struct FfiConverterTypeBrowserPaneInput: FfiConverterRustBuffer {
         case 9: return .openUrl(url: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .selectTab(tabId: try FfiConverterString.read(from: &buf)
+        case 10: return .newWindow(tabId: try FfiConverterString.read(from: &buf), url: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .closeTab(tabId: try FfiConverterString.read(from: &buf)
+        case 11: return .selectTab(tabId: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .closeSelected
-        
-        case 13: return .back
-        
-        case 14: return .forward
-        
-        case 15: return .reload
-        
-        case 16: return .stop
-        
-        case 17: return .page(input: try FfiConverterTypeBrowserPageInput.read(from: &buf)
+        case 12: return .closeTab(tabId: try FfiConverterString.read(from: &buf)
         )
         
-        case 18: return .openFind
+        case 13: return .closeSelected
         
-        case 19: return .setFindQuery(text: try FfiConverterString.read(from: &buf)
+        case 14: return .back
+        
+        case 15: return .forward
+        
+        case 16: return .reload
+        
+        case 17: return .stop
+        
+        case 18: return .page(input: try FfiConverterTypeBrowserPageInput.read(from: &buf)
         )
         
-        case 20: return .findNext
+        case 19: return .openFind
         
-        case 21: return .findPrevious
+        case 20: return .setFindQuery(text: try FfiConverterString.read(from: &buf)
+        )
         
-        case 22: return .closeFind
+        case 21: return .findNext
         
-        case 23: return .openSignInWindow
+        case 22: return .findPrevious
         
-        case 24: return .dismissError
+        case 23: return .closeFind
+        
+        case 24: return .openSignInWindow
+        
+        case 25: return .dismissError
+        
+        case 26: return .nativeEngine(available: try FfiConverterBool.read(from: &buf), hostName: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 27: return .tunnelEngine(available: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 28: return .nativeState(tabId: try FfiConverterString.read(from: &buf), url: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf), loading: try FfiConverterBool.read(from: &buf), canGoBack: try FfiConverterBool.read(from: &buf), canGoForward: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 29: return .nativeFailed(tabId: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 30: return .streamSelected
+        
+        case 31: return .setViewport(choice: try FfiConverterTypeBrowserViewportChoice.read(from: &buf)
+        )
+        
+        case 32: return .rotateViewport
+        
+        case 33: return .resizeViewport(width: try FfiConverterDouble.read(from: &buf), height: try FfiConverterDouble.read(from: &buf)
+        )
+        
+        case 34: return .zoomIn
+        
+        case 35: return .zoomOut
+        
+        case 36: return .resetZoom
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -52889,68 +53823,132 @@ public struct FfiConverterTypeBrowserPaneInput: FfiConverterRustBuffer {
             FfiConverterString.write(url, into: &buf)
             
         
-        case let .selectTab(tabId):
+        case let .newWindow(tabId,url):
             writeInt(&buf, Int32(10))
             FfiConverterString.write(tabId, into: &buf)
+            FfiConverterString.write(url, into: &buf)
             
         
-        case let .closeTab(tabId):
+        case let .selectTab(tabId):
             writeInt(&buf, Int32(11))
             FfiConverterString.write(tabId, into: &buf)
             
         
-        case .closeSelected:
+        case let .closeTab(tabId):
             writeInt(&buf, Int32(12))
+            FfiConverterString.write(tabId, into: &buf)
+            
         
-        
-        case .back:
+        case .closeSelected:
             writeInt(&buf, Int32(13))
         
         
-        case .forward:
+        case .back:
             writeInt(&buf, Int32(14))
         
         
-        case .reload:
+        case .forward:
             writeInt(&buf, Int32(15))
         
         
-        case .stop:
+        case .reload:
             writeInt(&buf, Int32(16))
         
         
-        case let .page(input):
+        case .stop:
             writeInt(&buf, Int32(17))
+        
+        
+        case let .page(input):
+            writeInt(&buf, Int32(18))
             FfiConverterTypeBrowserPageInput.write(input, into: &buf)
             
         
         case .openFind:
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(19))
         
         
         case let .setFindQuery(text):
-            writeInt(&buf, Int32(19))
+            writeInt(&buf, Int32(20))
             FfiConverterString.write(text, into: &buf)
             
         
         case .findNext:
-            writeInt(&buf, Int32(20))
-        
-        
-        case .findPrevious:
             writeInt(&buf, Int32(21))
         
         
-        case .closeFind:
+        case .findPrevious:
             writeInt(&buf, Int32(22))
         
         
-        case .openSignInWindow:
+        case .closeFind:
             writeInt(&buf, Int32(23))
         
         
-        case .dismissError:
+        case .openSignInWindow:
             writeInt(&buf, Int32(24))
+        
+        
+        case .dismissError:
+            writeInt(&buf, Int32(25))
+        
+        
+        case let .nativeEngine(available,hostName):
+            writeInt(&buf, Int32(26))
+            FfiConverterBool.write(available, into: &buf)
+            FfiConverterOptionString.write(hostName, into: &buf)
+            
+        
+        case let .tunnelEngine(available):
+            writeInt(&buf, Int32(27))
+            FfiConverterBool.write(available, into: &buf)
+            
+        
+        case let .nativeState(tabId,url,title,loading,canGoBack,canGoForward):
+            writeInt(&buf, Int32(28))
+            FfiConverterString.write(tabId, into: &buf)
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(title, into: &buf)
+            FfiConverterBool.write(loading, into: &buf)
+            FfiConverterBool.write(canGoBack, into: &buf)
+            FfiConverterBool.write(canGoForward, into: &buf)
+            
+        
+        case let .nativeFailed(tabId,message):
+            writeInt(&buf, Int32(29))
+            FfiConverterString.write(tabId, into: &buf)
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .streamSelected:
+            writeInt(&buf, Int32(30))
+        
+        
+        case let .setViewport(choice):
+            writeInt(&buf, Int32(31))
+            FfiConverterTypeBrowserViewportChoice.write(choice, into: &buf)
+            
+        
+        case .rotateViewport:
+            writeInt(&buf, Int32(32))
+        
+        
+        case let .resizeViewport(width,height):
+            writeInt(&buf, Int32(33))
+            FfiConverterDouble.write(width, into: &buf)
+            FfiConverterDouble.write(height, into: &buf)
+            
+        
+        case .zoomIn:
+            writeInt(&buf, Int32(34))
+        
+        
+        case .zoomOut:
+            writeInt(&buf, Int32(35))
+        
+        
+        case .resetZoom:
+            writeInt(&buf, Int32(36))
         
         }
     }
@@ -52969,6 +53967,82 @@ public func FfiConverterTypeBrowserPaneInput_lift(_ buf: RustBuffer) throws -> B
 #endif
 @Sendable public func FfiConverterTypeBrowserPaneInput_lower(_ value: BrowserPaneInput) -> RustBuffer {
     return FfiConverterTypeBrowserPaneInput.lower(value)
+}
+
+
+
+
+public enum BrowserViewportChoice: Equatable, Hashable {
+    
+    case fill
+    case freeform
+    case preset(id: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BrowserViewportChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBrowserViewportChoice: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserViewportChoice
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BrowserViewportChoice {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .fill
+        
+        case 2: return .freeform
+        
+        case 3: return .preset(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BrowserViewportChoice, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .fill:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .freeform:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .preset(id):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(id, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBrowserViewportChoice_lift(_ buf: RustBuffer) throws -> BrowserViewportChoice {
+    return try FfiConverterTypeBrowserViewportChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeBrowserViewportChoice_lower(_ value: BrowserViewportChoice) -> RustBuffer {
+    return FfiConverterTypeBrowserViewportChoice.lower(value)
 }
 
 
@@ -74755,6 +75829,54 @@ fileprivate struct FfiConverterOptionTypeBrowserConfirmView: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeBrowserCustomSearchView: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserCustomSearchView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBrowserCustomSearchView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBrowserCustomSearchView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBrowserDeviceView: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserDeviceView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBrowserDeviceView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBrowserDeviceView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeBrowserFindView: FfiConverterRustBuffer {
     typealias SwiftType = BrowserFindView?
 
@@ -78331,6 +79453,30 @@ fileprivate struct FfiConverterOptionTypeAddRepositoryView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeBrowserColorScheme: FfiConverterRustBuffer {
+    typealias SwiftType = BrowserColorScheme?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBrowserColorScheme.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBrowserColorScheme.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeChatTab: FfiConverterRustBuffer {
     typealias SwiftType = ChatTab?
 
@@ -79213,6 +80359,56 @@ fileprivate struct FfiConverterSequenceTypeBarSegment: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeBrowserChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [BrowserChoiceView]
+
+    public static func write(_ value: [BrowserChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBrowserChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BrowserChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BrowserChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBrowserChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBrowserNativeRequest: FfiConverterRustBuffer {
+    typealias SwiftType = [BrowserNativeRequest]
+
+    public static func write(_ value: [BrowserNativeRequest], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBrowserNativeRequest.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BrowserNativeRequest] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BrowserNativeRequest]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBrowserNativeRequest.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBrowserTabView: FfiConverterRustBuffer {
     typealias SwiftType = [BrowserTabView]
 
@@ -79230,6 +80426,31 @@ fileprivate struct FfiConverterSequenceTypeBrowserTabView: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeBrowserTabView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBrowserViewportOption: FfiConverterRustBuffer {
+    typealias SwiftType = [BrowserViewportOption]
+
+    public static func write(_ value: [BrowserViewportOption], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBrowserViewportOption.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BrowserViewportOption] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BrowserViewportOption]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBrowserViewportOption.read(from: &buf))
         }
         return seq
     }

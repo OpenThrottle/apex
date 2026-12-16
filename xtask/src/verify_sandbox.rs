@@ -110,7 +110,14 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
         &socket,
         &log,
         "fake",
-        &["--scripted-driver", "--model-dir", &model_dir],
+        // Phones on a loopback port only: a `remote` scenario pairs the app as one.
+        &[
+            "--scripted-driver",
+            "--model-dir",
+            &model_dir,
+            "--tcp",
+            "127.0.0.1:0",
+        ],
         true,
     )?;
     match seed(&binaries.ot, &socket, &repo, &dir.join("browser")) {

@@ -2753,6 +2753,14 @@ impl App {
                     ) => Some(status.clone()),
                     _ => None,
                 };
+                // The Browser pane applies the page defaults Settings › Browser reads and saves.
+                let pages = matches!(
+                    event,
+                    settings::Event::Browser(
+                        crate::browser_settings::Event::PagesLoaded(_)
+                            | crate::browser_settings::Event::PageWritten(_)
+                    )
+                );
                 let mut effects = match &event {
                     settings::Event::Mcp(mcp_settings::Event::SkillsWriteFailed { failure }) => {
                         self.skill_write_failed(failure)
@@ -2760,6 +2768,10 @@ impl App {
                     _ => Vec::new(),
                 };
                 effects.extend(self.settings.update(event));
+                if pages && let Some(defaults) = self.settings.browser_page_defaults() {
+                    let commands = self.browser_pane.set_page_defaults(defaults.clone());
+                    effects.extend(commands.into_iter().map(Effect::BrowserPane));
+                }
                 if let Some(status) = browser {
                     effects.extend(
                         self.composer

@@ -17,7 +17,7 @@ getrandom.workspace = true
 html2text.workspace = true
 http.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["server", "http1"] }
+hyper = { workspace = true, features = ["server", "client", "http1"] }
 hyper-util.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
 ot-agents.workspace = true

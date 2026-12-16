@@ -379,6 +379,7 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::NewWindowEnter => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::Reveal => "el.scrollIntoView({ block: 'start' });",
                 Gesture::Enter { new_tab: true } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
                 }

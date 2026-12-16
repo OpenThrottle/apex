@@ -1859,6 +1859,13 @@ pub trait AppClient: Send + Sync + 'static {
 pub trait Connector: Send + Sync + 'static {
     type Client: AppClient;
     fn connect(&self) -> impl Future<Output = Fallible<Arc<Self::Client>>> + Send;
+
+    /// Where and as whom a paired client reaches the daemon over the network, for the Browser
+    /// pane's preview tunnels (plan 01a27bad). `None` for a client on otd's own machine, which
+    /// loads local pages directly.
+    fn tunnel_endpoint(&self) -> Option<ot_client::TunnelEndpoint> {
+        None
+    }
 }
 
 fn failure(err: ot_client::ClientError) -> ClientFailure {
@@ -4558,6 +4565,14 @@ impl Connector for RemoteConnector {
             }
         }
         Err(last)
+    }
+
+    fn tunnel_endpoint(&self) -> Option<ot_client::TunnelEndpoint> {
+        Some(ot_client::TunnelEndpoint {
+            addresses: self.addresses.clone(),
+            fingerprint: self.fingerprint.clone(),
+            token: self.token.clone(),
+        })
     }
 }
 

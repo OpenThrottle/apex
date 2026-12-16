@@ -39,15 +39,25 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `windows`: two windows, 1100 × 760: the seeded plan in the first, a second opened with New
   Window (`newwindow`) and moved to Threads (`inwindow:2`), and a shot of each window, the second's
   first (`threads-window`, then `plan-window` after `inwindow:1`).
-- `browser-pane`: the fixture thread's Browser pane: empty, a page served on this machine streamed in
-  it, then beside the chat.
-- `browser-find`: find on page in that pane (⌘F): matches in the page and in its same-origin
-  frame, the next one marked in the frame, and a query with none.
+- `browser-pane`: the fixture thread's Browser pane: empty, a page served on this machine in it
+  (drawn by the app's own webview, as a local page is), then beside the chat.
+- `browser-native`: that local page drawn by the app's own webview: alone, beside the chat, and
+  hidden while ⌘K is open over it.
+- `browser-streamed`: the same page sent to the streamed profile (`browserstreamed`), as when its
+  webview cannot be made.
+- `browser-find`: find on page in that pane (⌘F), on the page sent to the streamed profile: matches
+  in the page and in its same-origin frame, the next one marked in the frame, and a query with none.
+- `browser-viewport`: viewport presets in that pane: the viewport menu,
+  the local page as an iPhone SE in portrait and rotated, the same tab streamed (still rotated, laid
+  out as a mobile page), then a freeform 720 × 480 with its drag handles.
 - `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
   thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
   pane with `devserver:1`.
 - `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
   per-driver win rate and cost.
+- `browser-tunnel`: the app as a paired client of the sandbox daemon, as a phone is (it pairs with
+  `ot pair` and reaches otd over TCP+TLS only): a local page in the fixture thread's Browser pane,
+  drawn by the app's own webview through otd's preview tunnel, alone and beside the chat.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 
@@ -58,7 +68,8 @@ sets one.
 
 Add a `Scenario` to `SCENARIOS` in `xtask/src/verify_app.rs`: a name, a one-line `about`, whether it opens
 the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`), a window size or
-`None` (`window`), and a comma-separated `OT_APP_SCRIPT`. The steps are
+`None` (`window`), whether the app is a paired client over TCP+TLS instead of a local one
+(`remote`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
@@ -74,8 +85,11 @@ window is open, counted in the order they opened from 1, bring it to the front a
 the script there: its view, intents, page steps and `window:` size),
 `planwindow:<n>` and `rowwindow:<n>` (⇧⌘-click the nth plan or thread row: open it in a new
 window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K),
-`browseropen:<url>` (a new tab of the open thread's Browser pane), `browserfind`, `findtype:<text>`,
-`findnext` and `findprev` (the pane's find bar, as ⌘F, typing, ↵ and ⇧↵ do) and
+`browseropen:<url>` (a new tab of the open thread's Browser pane), `browserstreamed` (its selected
+local tab to the streamed profile), `browserfind`, `findtype:<text>`,
+`findnext` and `findprev` (the pane's find bar, as ⌘F, typing, ↵ and ⇧↵ do), `viewportmenu`,
+`viewport:<fill|freeform|preset id>`, `viewportrotate` and `viewportsize:<w>x<h>` (the pane's
+viewport menu, a choice in it, Rotate, and a freeform drag to that size) and
 `shot:<name>`. A capture takes the app's front window, so with several windows put the script in
 the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
 as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in

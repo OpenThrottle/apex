@@ -78,8 +78,11 @@ pub mod appearance_preview;
 pub mod attachments;
 pub mod avatars;
 pub mod badge;
+pub mod browser_engine;
+pub mod browser_pages;
 pub mod browser_pane;
 pub mod browser_settings;
+pub mod browser_viewport;
 pub mod cache;
 pub mod catalog;
 pub mod chat_changes;
@@ -225,8 +228,10 @@ pub use attachments::{
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
+pub use browser_engine::{BrowserEngine, EngineHost};
 pub use browser_settings::{
-    BrowserConfirmView, BrowserInput, BrowserSettingsView, BrowserSitesView,
+    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
+    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserSettingsView, BrowserSitesView,
 };
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,

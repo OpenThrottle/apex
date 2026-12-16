@@ -13,7 +13,7 @@
 //! `Emulation` and `Input` domains, and `Runtime.evaluate` in find's own isolated worlds, and reads a
 //! page's address and title from its navigation history and target info.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -29,6 +29,8 @@ pub use find::Found;
 
 /// JPEG quality of a streamed frame.
 const FRAME_QUALITY: u32 = 80;
+/// How many of a tab's new-window requests [`TabState::popups`] keeps.
+pub const POPUPS_KEPT: usize = 8;
 /// How many frames a slow viewer may fall behind before it skips to the newest.
 const FRAME_BACKLOG: usize = 4;
 
@@ -58,16 +60,25 @@ pub struct TabState {
     /// The page is a bot check ("Just a moment..."), which loops forever in a browser with a
     /// debugging port open: the UI offers the sign-in window instead.
     pub bot_check: bool,
+    /// Pages the tab asked to open in a new window (`target=_blank`, `window.open`), newest last:
+    /// the browser's window for each is closed at once, and the owner opens the address where
+    /// its user wants it. At most [`POPUPS_KEPT`] are kept; `popup_count` counts them all.
+    pub popups: Vec<String>,
+    pub popup_count: u64,
     /// The tab is gone: closed here, closed in the browser, or the connection ended.
     pub closed: bool,
 }
 
 /// The area a viewer shows a tab in, in its points, and its device scale (2 on a Retina screen).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `mobile` lays the page out as a phone or a tablet would.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Viewport {
     pub width: f64,
     pub height: f64,
     pub scale: f64,
+    pub mobile: bool,
+    /// The colour scheme the page sees: dark, light, or `None` for the browser's own.
+    pub dark: Option<bool>,
 }
 
 impl Viewport {
@@ -784,10 +795,15 @@ async fn run(
     mut wants: mpsc::UnboundedReceiver<()>,
 ) {
     let mut cast: Option<Cast> = None;
+    // The colour scheme set on the page; it outlives a screencast.
+    let mut dark: Option<bool> = None;
+    // The new windows this tab opened, already closed.
+    let mut popups: HashSet<String> = HashSet::new();
     loop {
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
+                    catch_popup(&cdp, &tab, &event, &mut popups).await;
                     if !on_event(&cdp, &tab, &event).await {
                         break;
                     }
@@ -802,12 +818,73 @@ async fn run(
                 // Several changes at once need one look.
                 while wants.try_recv().is_ok() {}
                 let wanted = lock(&tab.viewers).cast();
+                if let Some(wanted) = wanted
+                    && wanted.layout.dark != dark
+                {
+                    dark = wanted.layout.dark;
+                    let _ = emulate_scheme(&cdp, &tab.session_id, dark).await;
+                }
                 cast = recast(&cdp, &tab.session_id, cast, wanted).await;
             }
         }
     }
     lock(&tab.task).take();
     tab.finish();
+}
+
+/// Show the page in `dark` (`prefers-color-scheme`), or with the browser's own scheme for `None`.
+async fn emulate_scheme(cdp: &Cdp, session: &str, dark: Option<bool>) -> Result<Value, cdp::Error> {
+    let value = match dark {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => "",
+    };
+    cdp.send(
+        Some(session),
+        "Emulation.setEmulatedMedia",
+        json!({ "features": [{ "name": "prefers-color-scheme", "value": value }] }),
+    )
+    .await
+}
+
+/// A page this tab opened in a new window: close the window and add its address to the tab's
+/// [`TabState::popups`]. A window opened blank is caught once it has an address.
+async fn catch_popup(cdp: &Cdp, tab: &Tab, event: &Event, caught: &mut HashSet<String>) {
+    if event.session_id.is_some()
+        || !matches!(
+            event.method.as_str(),
+            "Target.targetCreated" | "Target.targetInfoChanged"
+        )
+    {
+        return;
+    }
+    let info = |key: &str| {
+        event
+            .params
+            .pointer(&format!("/targetInfo/{key}"))
+            .and_then(Value::as_str)
+    };
+    let (Some(target), Some(url)) = (info("targetId"), info("url")) else {
+        return;
+    };
+    if info("openerId") != Some(&tab.target_id)
+        || info("type") != Some("page")
+        || target == tab.target_id
+        || http_url(url).is_err()
+        || !caught.insert(target.to_owned())
+    {
+        return;
+    }
+    let url = url.to_owned();
+    let _ = cdp
+        .send(None, "Target.closeTarget", json!({ "targetId": target }))
+        .await;
+    tab.update(|state| {
+        state.popups.push(url);
+        let extra = state.popups.len().saturating_sub(POPUPS_KEPT);
+        state.popups.drain(..extra);
+        state.popup_count += 1;
+    });
 }
 
 /// Bring the screencast from `now` to `wanted`, returning what is running after.
@@ -830,7 +907,7 @@ async fn recast(cdp: &Cdp, session: &str, now: Option<Cast>, wanted: Option<Cast
                 "Emulation.setDeviceMetricsOverride",
                 json!({
                     "width": layout.width.round(), "height": layout.height.round(),
-                    "deviceScaleFactor": layout.scale, "mobile": false,
+                    "deviceScaleFactor": layout.scale, "mobile": layout.mobile,
                 }),
             )
             .await;
