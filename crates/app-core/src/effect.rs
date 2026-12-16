@@ -1324,6 +1324,12 @@ pub enum Effect {
     /// The thread's Browser pane (plan 01a27bad): follow its tabs, stream one, change them or
     /// open the sign-in window. Answers come back as `Event::BrowserPane`.
     BrowserPane(crate::browser_pane::BrowserPaneCommand),
+    /// Watch an agent's browser tabs (plan 01a27bad): follow a thread's or run's list, stream
+    /// one. Answers come back as `Event::AgentTabs` for the same slot.
+    AgentTabs {
+        slot: crate::agent_preview::AgentTabsSlot,
+        command: crate::agent_preview::AgentTabsCommand,
+    },
     /// `terminals.open`: the login shell in this checkout's folder, or the home folder.
     OpenTerminal {
         checkout_id: Option<CheckoutId>,

@@ -158,6 +158,14 @@ window.addEventListener('keydown', (event) => {
     else event.preventDefault();
     return;
   }
+  // Cmd+Shift+C picks an element of the Browser pane's page while the keyboard is in the pane,
+  // as a browser's inspector does (plan 01a27bad).
+  if (cmd && !ctrl && !event.altKey && event.shiftKey && event.code === 'KeyC'
+      && within('.browser-pane')) {
+    if (!event.repeat) claim(event, 'browser-pick');
+    else event.preventDefault();
+    return;
+  }
   // A thread's Browser pane (plan 01a27bad): Cmd+L focuses its address bar while it is on screen;
   // Cmd+T and Cmd+W open and close its tabs while the keyboard is in it, and the window's otherwise.
   if (cmd && !ctrl && !event.altKey && !event.shiftKey) {
@@ -504,6 +512,10 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "browser-find" => send_outside(Intent::BrowserPane {
                     chat_id: None,
                     input: ot_app_core::browser_pane::BrowserPaneInput::OpenFind,
+                }),
+                "browser-pick" => send_outside(Intent::BrowserPane {
+                    chat_id: None,
+                    input: ot_app_core::browser_pane::BrowserPaneInput::TogglePicker,
                 }),
                 "tab-new" => new_window_tab(),
                 "tab-reopen" => reopen_window_tab(),

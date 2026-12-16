@@ -20,6 +20,7 @@ use tokio::time::Instant;
 pub use crate::memory::Demo;
 
 use crate::add_repository;
+use crate::agent_preview::{AgentTabsCommand, AgentTabsEvent, AgentTabsSlot, FRAME_INTERVAL};
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::attachments::{AttachmentImage, AttachmentImages};
 use crate::avatars::{self, AvatarCache, AvatarImage};
@@ -28,7 +29,8 @@ use crate::cache;
 use crate::chat_list;
 use crate::chat_prefs;
 use crate::client::{
-    AppClient, BrowserTabAnswer, BrowserTabCall, Connector, RemoteConnector, UnixConnector,
+    AgentTabCall, AppClient, BrowserTabAnswer, BrowserTabCall, Connector, RemoteConnector,
+    UnixConnector,
 };
 use crate::commander;
 use crate::commander_prefs;
@@ -404,6 +406,12 @@ struct Shared<K: Connector> {
     /// The pane's calls on their way to the daemon, in order ([`send_browser_calls`]): a press
     /// never overtakes the move before it, nor a release its press.
     browser_calls: mpsc::UnboundedSender<BrowserTabCall>,
+    /// The agent tabs' follows and streams, by slot (plan 01a27bad): `false` the list, `true` the
+    /// watched tab.
+    agent_tabs_streams: Mutex<HashMap<(AgentTabsSlot, bool), AbortHandle>>,
+    /// Taking control of an agent's tab, handing it back and the input to it, on their way to the
+    /// daemon in order ([`send_agent_tab_calls`]).
+    agent_tab_calls: mpsc::UnboundedSender<(AgentTabsSlot, AgentTabCall)>,
     /// The Browser pane's open preview tunnels, by tab and port (a paired client's only).
     preview_tunnels: Mutex<HashMap<(BrowserTabId, u16), ot_client::PreviewTunnel>>,
 }
@@ -433,6 +441,9 @@ impl<K: Connector> Shared<K> {
             if let Some(handle) = lock(slot).take() {
                 handle.abort();
             }
+        }
+        for (_, handle) in lock(&self.agent_tabs_streams).drain() {
+            handle.abort();
         }
     }
 
@@ -1114,6 +1125,7 @@ impl<K: Connector> Shared<K> {
                 let _ = self.terminal_input.send((terminal_id, data));
             }
             Effect::BrowserPane(command) => self.browser_pane(command),
+            Effect::AgentTabs { slot, command } => self.agent_tabs(slot, command),
             other => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
@@ -1128,6 +1140,112 @@ impl<K: Connector> Shared<K> {
 }
 
 impl<K: Connector> Shared<K> {
+    /// Keep `handle` as `slot`'s list (`stream` false) or stream, ending the one before.
+    fn agent_tabs_task(&self, slot: AgentTabsSlot, stream: bool, handle: Option<AbortHandle>) {
+        let mut tasks = lock(&self.agent_tabs_streams);
+        let old = match handle {
+            Some(handle) => tasks.insert((slot, stream), handle),
+            None => tasks.remove(&(slot, stream)),
+        };
+        if let Some(old) = old {
+            old.abort();
+        }
+    }
+
+    /// The agent tabs' commands (plan 01a27bad): a slot's list and its watched tab's stream, whose
+    /// frames are handed on at most one per [`FRAME_INTERVAL`], the newest.
+    fn agent_tabs(self: &Arc<Self>, slot: AgentTabsSlot, command: AgentTabsCommand) {
+        let send = move |out: &Out, event| out.send(Event::AgentTabs { slot, event });
+        match command {
+            AgentTabsCommand::Subscribe { owner } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_agent_tabs(owner).await {
+                        Err(failure) => send(
+                            &out,
+                            AgentTabsEvent::Failed {
+                                message: failure.message,
+                            },
+                        ),
+                        Ok(mut lists) => {
+                            while let Some(tabs) = lists.recv().await {
+                                send(&out, AgentTabsEvent::Tabs(tabs));
+                            }
+                        }
+                    }
+                });
+                self.agent_tabs_task(slot, false, Some(handle.abort_handle()));
+            }
+            AgentTabsCommand::Unsubscribe => self.agent_tabs_task(slot, false, None),
+            AgentTabsCommand::Stream {
+                owner,
+                target_id,
+                generation,
+                viewport,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    let mut items = match client.stream_agent_tab(owner, target_id, viewport).await
+                    {
+                        Err(failure) => {
+                            send(
+                                &out,
+                                AgentTabsEvent::StreamFailed {
+                                    generation,
+                                    message: failure.message,
+                                },
+                            );
+                            return;
+                        }
+                        Ok(items) => items,
+                    };
+                    let item = |item| AgentTabsEvent::Stream { generation, item };
+                    // The newest frame not handed on yet, and when the last one was.
+                    let mut held = None;
+                    let mut last = Instant::now() - FRAME_INTERVAL;
+                    loop {
+                        let due = last + FRAME_INTERVAL;
+                        tokio::select! {
+                            next = items.recv() => match next {
+                                None => break,
+                                Some(frame @ ot_client::BrowserTabStream::Frame { .. }) => {
+                                    if Instant::now() >= due {
+                                        last = Instant::now();
+                                        held = None;
+                                        send(&out, item(frame));
+                                    } else {
+                                        held = Some(frame);
+                                    }
+                                }
+                                Some(other) => send(&out, item(other)),
+                            },
+                            () = tokio::time::sleep_until(due), if held.is_some() => {
+                                last = Instant::now();
+                                if let Some(frame) = held.take() {
+                                    send(&out, item(frame));
+                                }
+                            }
+                        }
+                    }
+                });
+                self.agent_tabs_task(slot, true, Some(handle.abort_handle()));
+            }
+            AgentTabsCommand::Unstream => self.agent_tabs_task(slot, true, None),
+            AgentTabsCommand::Resize { viewer, viewport } => {
+                let Some(client) = self.client() else { return };
+                tokio::spawn(async move {
+                    // A stream that ended meanwhile has nothing to resize.
+                    let _ = client.resize_agent_tab(viewer, viewport).await;
+                });
+            }
+            AgentTabsCommand::Call(call) => {
+                let _ = self.agent_tab_calls.send((slot, call));
+            }
+        }
+    }
+
     /// The Browser pane's commands (plan 01a27bad): its two streams here, the sign-in window on a
     /// task of its own, and every other call through the ordered queue.
     fn browser_pane(self: &Arc<Self>, command: BrowserPaneCommand) {
@@ -1280,6 +1398,40 @@ impl<K: Connector> Shared<K> {
                 query,
                 index,
             },
+            BrowserPaneCommand::Pick {
+                tab_id,
+                viewport,
+                action,
+                x,
+                y,
+            } => BrowserTabCall::Pick {
+                tab_id,
+                viewport,
+                action,
+                x,
+                y,
+            },
+            BrowserPaneCommand::Capture {
+                tab_id,
+                viewport,
+                x,
+                y,
+                width,
+                height,
+            } => BrowserTabCall::Capture {
+                tab_id,
+                viewport,
+                x,
+                y,
+                width,
+                height,
+            },
+            BrowserPaneCommand::RecordStart { tab_id } => BrowserTabCall::RecordStart { tab_id },
+            BrowserPaneCommand::RecordStop { tab_id } => BrowserTabCall::RecordStop { tab_id },
+            // The app attaches them to the composer; they never come here.
+            BrowserPaneCommand::AttachPageChip(_) | BrowserPaneCommand::AttachRecording { .. } => {
+                return;
+            }
         };
         let _ = self.browser_calls.send(call);
     }
@@ -1301,6 +1453,22 @@ async fn send_browser_calls<K: Connector>(
         let out = shared.out.clone();
         // Not held across the call: the driver may end while the daemon answers.
         drop(shared);
+        // A pick's failure goes to the picker, which says so or tries the next point.
+        let pick = match &call {
+            BrowserTabCall::Pick { tab_id, action, .. } => Some((*tab_id, *action)),
+            _ => None,
+        };
+        // So does a capture's, to the annotator, which attaches the region without its crop.
+        let capture = match &call {
+            BrowserTabCall::Capture { tab_id, .. } => Some(*tab_id),
+            _ => None,
+        };
+        // And a recording's, to the recording, which ends.
+        let record = match &call {
+            BrowserTabCall::RecordStart { tab_id } => Some((*tab_id, true)),
+            BrowserTabCall::RecordStop { tab_id } => Some((*tab_id, false)),
+            _ => None,
+        };
         let event = match client.browser_tab_call(call).await {
             Ok(BrowserTabAnswer::Done) => continue,
             Ok(BrowserTabAnswer::Tabs(tabs)) => BrowserPaneEvent::Tabs(tabs),
@@ -1314,11 +1482,85 @@ async fn send_browser_calls<K: Connector>(
                 query,
                 found,
             },
-            Err(failure) => BrowserPaneEvent::Failed {
-                message: failure.message,
+            Ok(BrowserTabAnswer::Picked {
+                tab_id,
+                action,
+                picked,
+            }) => BrowserPaneEvent::PickAnswered {
+                tab_id,
+                action,
+                answer: Ok(picked),
+            },
+            Ok(BrowserTabAnswer::Captured { tab_id, captured }) => {
+                BrowserPaneEvent::CaptureAnswered {
+                    tab_id,
+                    answer: Ok(captured),
+                }
+            }
+            Ok(BrowserTabAnswer::RecordStarted { tab_id, started }) => {
+                BrowserPaneEvent::RecordStarted {
+                    tab_id,
+                    at_ms: ot_client::domain::UnixMillis::now().0,
+                    answer: Ok(started),
+                }
+            }
+            Ok(BrowserTabAnswer::Recorded { tab_id, recording }) => {
+                BrowserPaneEvent::RecordStopped {
+                    tab_id,
+                    answer: Ok(recording),
+                }
+            }
+            Err(failure) => match (pick, capture, record) {
+                (Some((tab_id, action)), _, _) => BrowserPaneEvent::PickAnswered {
+                    tab_id,
+                    action,
+                    answer: Err(failure.message),
+                },
+                (None, Some(tab_id), _) => BrowserPaneEvent::CaptureAnswered {
+                    tab_id,
+                    answer: Err(failure.message),
+                },
+                (None, None, Some((tab_id, true))) => BrowserPaneEvent::RecordStarted {
+                    tab_id,
+                    at_ms: ot_client::domain::UnixMillis::now().0,
+                    answer: Err(failure.message),
+                },
+                (None, None, Some((tab_id, false))) => BrowserPaneEvent::RecordStopped {
+                    tab_id,
+                    answer: Err(failure.message),
+                },
+                (None, None, None) => BrowserPaneEvent::Failed {
+                    message: failure.message,
+                },
             },
         };
         out.send(Event::BrowserPane(event));
+    }
+}
+
+/// Makes the agent tabs' calls one at a time, in the order asked (plan 01a27bad): a press never
+/// overtakes the move before it. A failure is said on the slot's preview. Ends when the driver does.
+async fn send_agent_tab_calls<K: Connector>(
+    shared: Weak<Shared<K>>,
+    mut calls: mpsc::UnboundedReceiver<(AgentTabsSlot, AgentTabCall)>,
+) {
+    while let Some((slot, call)) = calls.recv().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(client) = shared.client() else {
+            continue;
+        };
+        let out = shared.out.clone();
+        drop(shared);
+        if let Err(failure) = client.agent_tab_call(call).await {
+            out.send(Event::AgentTabs {
+                slot,
+                event: AgentTabsEvent::CallFailed {
+                    message: failure.message,
+                },
+            });
+        }
     }
 }
 
@@ -1516,6 +1758,7 @@ async fn run<K: Connector>(
     app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
     let (terminal_input, typed) = mpsc::unbounded_channel();
     let (browser_calls, browser_queue) = mpsc::unbounded_channel();
+    let (agent_tab_calls, agent_tab_queue) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         connector,
         options,
@@ -1539,12 +1782,18 @@ async fn run<K: Connector>(
         dictation_usage_write: Mutex::new(()),
         terminal_input,
         browser_tabs_stream: Mutex::new(None),
+        agent_tabs_streams: Mutex::new(HashMap::new()),
+        agent_tab_calls,
         browser_tab_stream: Mutex::new(None),
         browser_calls,
         preview_tunnels: Mutex::default(),
     });
     tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
     tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));
+    tokio::spawn(send_agent_tab_calls(
+        Arc::downgrade(&shared),
+        agent_tab_queue,
+    ));
     if let Some(plan_id) = open_run {
         // Offline at this point: it only builds the screen.
         app.update(Event::Intent(Intent::OpenRun {
@@ -1568,7 +1817,7 @@ async fn run<K: Connector>(
     // `dirty`: a change to show at the next frame. `streamed`: only streamed output changed, shown
     // once `STREAM_FRAME` has passed since the last render.
     let (mut dirty, mut streamed, mut persist_pending) = (false, false, false);
-    let mut rendered = tokio::time::Instant::now();
+    let mut rendered = Instant::now();
     let mut ready = ReadyGate::default();
     let mut last_pushed: Option<AppView> = None;
     // When to push a view whose only change is echoed typing (see `adopt_echo`).
@@ -1599,7 +1848,7 @@ async fn run<K: Connector>(
                     seat.taking(&event);
                 }
                 if matches!(event, Event::Window(WindowEvent::SaveWindows)) {
-                    tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
+                    tabs_due = Some(Instant::now() + TABS_SAVE_DELAY);
                 }
                 for effect in app.update(event) {
                     if effect == Effect::Persist {
@@ -1617,7 +1866,7 @@ async fn run<K: Connector>(
                     }
                     if keeps_tabs && cache_dir.is_some() {
                         *lock(&tabs_pending) = Some(tabs);
-                        tabs_due = Some(tokio::time::Instant::now() + TABS_SAVE_DELAY);
+                        tabs_due = Some(Instant::now() + TABS_SAVE_DELAY);
                     }
                 }
                 if let Some((_, hop)) = timed {
@@ -1629,7 +1878,7 @@ async fn run<K: Connector>(
                     if change == BytesChange::Replaced {
                         dirty = true;
                     }
-                    if ready.grew(&id, tokio::time::Instant::now()) {
+                    if ready.grew(&id, Instant::now()) {
                         tracing::debug!(target: "ot_timing", hop = "driver.ready");
                         sink.terminal_bytes_ready(&id);
                     }
@@ -1641,7 +1890,7 @@ async fn run<K: Connector>(
                 }
             }
             () = tokio::time::sleep_until(ready_at.unwrap_or(rendered)), if ready_at.is_some() => {
-                for id in ready.due(tokio::time::Instant::now()) {
+                for id in ready.due(Instant::now()) {
                     tracing::debug!(target: "ot_timing", hop = "driver.ready");
                     sink.terminal_bytes_ready(&id);
                 }
@@ -1668,10 +1917,10 @@ async fn run<K: Connector>(
                         echo_due = None;
                         *lock(&active_tab) = Some(app.active_saved_tab());
                     } else if echoed {
-                        echo_due = Some(tokio::time::Instant::now() + ECHO_QUIET);
+                        echo_due = Some(Instant::now() + ECHO_QUIET);
                     }
                     tracing::debug!(target: "ot_timing", hop = "driver.rendered");
-                    rendered = tokio::time::Instant::now();
+                    rendered = Instant::now();
                     (dirty, streamed) = (false, false);
                 }
             }
@@ -1681,7 +1930,7 @@ async fn run<K: Connector>(
                 let view = app.view_split();
                 sink.render(view.clone());
                 last_pushed = Some(view);
-                rendered = tokio::time::Instant::now();
+                rendered = Instant::now();
             }
             () = tokio::time::sleep_until(tabs_due.unwrap_or(rendered)), if tabs_due.is_some() => {
                 tabs_due = None;

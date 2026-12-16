@@ -2456,7 +2456,7 @@ impl Inner {
                 let granted = self
                     .browser
                     .installed()
-                    .then(|| self.config.mcp.browser_instance_for(sites.clone()))
+                    .then(|| self.config.mcp.browser_instance_for(run.id, sites.clone()))
                     .flatten();
                 match granted {
                     Some((instance, grant)) => {

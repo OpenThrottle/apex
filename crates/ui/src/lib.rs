@@ -8,6 +8,7 @@
 
 mod actions_editor;
 mod agent_clients;
+mod agent_preview;
 mod app_windows;
 mod appearance;
 mod attachment;
@@ -109,6 +110,7 @@ pub use native_browser::{
 use ot_app_core::AppView;
 pub use ot_app_core::browser_engine::{BrowserEngine, EngineHost, url_host};
 pub use ot_app_core::browser_pane::{BrowserNativeAction, BrowserNativeRequest, BrowserPaneInput};
+pub use ot_app_core::domain::{annotate_expression, pick_expression};
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::script::Script;

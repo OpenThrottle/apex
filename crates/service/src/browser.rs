@@ -138,10 +138,11 @@ impl Service {
         &self,
         grant: Option<String>,
     ) -> RpcResult<BrowserEndpoint> {
+        // A thread's grant only names its chat: it has no sites of its own.
         let run_sites = match grant {
-            Some(grant) => Some(self.browser_grants().sites(&grant).ok_or_else(|| {
+            Some(grant) => self.browser_grants().sites(&grant).ok_or_else(|| {
                 ApiError::Invalid("this run's access to the browser has ended".to_owned())
-            })?),
+            })?,
             None => None,
         };
         let (_, folder) = self.browser_location().await?;

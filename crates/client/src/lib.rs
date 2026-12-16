@@ -34,10 +34,13 @@ pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
     AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, AgentWork, AttachmentData, BROWSER_GRANT_ENV,
-    Base64Bytes, BrowserColorScheme, BrowserFound, BrowserInput, BrowserInstall, BrowserKeyKind,
-    BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened, BrowserStatus,
-    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_PAGE_DEFAULT,
-    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
+    Base64Bytes, BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport,
+    BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserFound, BrowserInput,
+    BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind,
+    BrowserOpened, BrowserPickAction, BrowserPickHover, BrowserPicked, BrowserPickedElement,
+    BrowserRecording, BrowserRecordingStarted, BrowserStatus, BrowserTab, BrowserTabLive,
+    BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
+    CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
     CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,
     ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,

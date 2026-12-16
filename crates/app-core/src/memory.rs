@@ -2917,6 +2917,54 @@ impl AppClient for MemoryDaemon {
         Ok(rx)
     }
 
+    async fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> Fallible<crate::client::AgentTabsStream> {
+        self.reach()?;
+        // The demo runs no agent: no tab is ever an agent's.
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _sent = tx.send(ot_client::BrowserAgentTabs {
+            owner,
+            tabs: Vec::new(),
+        });
+        Ok(rx)
+    }
+
+    async fn stream_agent_tab(
+        &self,
+        _owner: ot_client::BrowserAgentOwner,
+        _target_id: String,
+        _viewport: ot_client::BrowserViewport,
+    ) -> Fallible<crate::client::BrowserTabStreamItems> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab",
+        ))
+    }
+
+    async fn resize_agent_tab(
+        &self,
+        _viewer: u64,
+        _viewport: ot_client::BrowserViewport,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab stream",
+        ))
+    }
+
+    async fn agent_tab_call(&self, _call: crate::client::AgentTabCall) -> Fallible<()> {
+        self.reach()?;
+        // The demo runs no agent, so it has no agent tab to take.
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab",
+        ))
+    }
+
     async fn browser_tab_call(
         &self,
         call: crate::client::BrowserTabCall,
@@ -2988,6 +3036,103 @@ impl AppClient for MemoryDaemon {
             | BrowserTabCall::Resize { tab_id, .. } => {
                 chat_of(tabs, tab_id)?;
                 Ok(BrowserTabAnswer::Done)
+            }
+            // No page here: the region is where it was marked, with no crop.
+            BrowserTabCall::Capture {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => {
+                chat_of(tabs, tab_id)?;
+                let url = tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a demo page's small coordinates"
+                )]
+                let captured = ot_client::BrowserCaptured {
+                    url,
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                    width: width.round().max(0.0) as u32,
+                    height: height.round().max(0.0) as u32,
+                    crop: None,
+                };
+                Ok(BrowserTabAnswer::Captured { tab_id, captured })
+            }
+            // No page here: a recording starts, and stops as a short file under the thread.
+            BrowserTabCall::RecordStart { tab_id } => {
+                chat_of(tabs, tab_id)?;
+                Ok(BrowserTabAnswer::RecordStarted {
+                    tab_id,
+                    started: ot_client::BrowserRecordingStarted {
+                        fps: ot_client::domain::DEFAULT_RECORDING_FRAME_RATE,
+                        show_input: true,
+                        max_seconds: 120,
+                    },
+                })
+            }
+            BrowserTabCall::RecordStop { tab_id } => {
+                let chat_id = chat_of(tabs, tab_id)?;
+                Ok(BrowserTabAnswer::Recorded {
+                    tab_id,
+                    recording: ot_client::BrowserRecording {
+                        path: format!(
+                            "/tmp/ot-demo/chats/{chat_id}/recordings/recording-20261216-103105.gif"
+                        ),
+                        duration_ms: 4_000,
+                        frames: 12,
+                        bytes: 48_000,
+                        width: 800,
+                        height: 600,
+                    },
+                })
+            }
+            // No page here: every point is the page's one heading.
+            BrowserTabCall::Pick { tab_id, action, .. } => {
+                chat_of(tabs, tab_id)?;
+                let url = tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                let picked = match action {
+                    ot_client::BrowserPickAction::Hover => ot_client::BrowserPicked {
+                        hover: Some(ot_client::BrowserPickHover {
+                            tag: "h1".to_owned(),
+                            width: 480,
+                            height: 40,
+                        }),
+                        element: None,
+                    },
+                    ot_client::BrowserPickAction::Pick => ot_client::BrowserPicked {
+                        hover: None,
+                        element: Some(ot_client::BrowserPickedElement {
+                            url,
+                            selector: "body > h1".to_owned(),
+                            text: "Demo page".to_owned(),
+                            outer_html: "<h1>Demo page</h1>".to_owned(),
+                            x: 8,
+                            y: 21,
+                            width: 480,
+                            height: 40,
+                            crop: None,
+                        }),
+                    },
+                    ot_client::BrowserPickAction::Clear => ot_client::BrowserPicked::default(),
+                };
+                Ok(BrowserTabAnswer::Picked {
+                    tab_id,
+                    action,
+                    picked,
+                })
             }
             // No page here: a query is found once, in the tab's address.
             BrowserTabCall::Find { tab_id, query, .. } => {

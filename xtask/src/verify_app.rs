@@ -320,6 +320,83 @@ const SCENARIOS: &[Scenario] = &[
                  browseropen:{page},sleep:4000,shot:native,browserstreamed,sleep:12000,shot:streamed",
     },
     Scenario {
+        name: "agent-preview",
+        about: "a thread whose (scripted) agent opened two tabs: its floating preview over the chat, above a grown composer, in a corner, collapsed, its tab picker, then docked in the Browser pane",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:{agentchat},sleep:12000,shot:agent-preview,\
+                 type:Look at the page the agent opened and tell me whether the heading reads well. \
+                 Then check the button below it and the field under that one as well please.,\
+                 sleep:1000,shot:agent-preview-composer,agentpreview:corner:top-left,sleep:1200,\
+                 shot:agent-preview-corner,agentpreview:select:1,sleep:3000,shot:agent-preview-other-tab,\
+                 agentpreview:collapse,sleep:800,shot:agent-preview-collapsed,agentpreview:collapse,\
+                 agentpreview:pane,sleep:4000,shot:agent-preview-pane",
+    },
+    Scenario {
+        name: "agent-control",
+        about: "a thread whose (scripted) agent opened a tab: Take control on its floating preview, the page held (taking input) docked in the Browser pane, then handed back",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:{agentchat},sleep:12000,shot:agent-watching,\
+                 agentpreview:take,sleep:2500,shot:agent-taken,agentpreview:pane,sleep:4000,\
+                 shot:agent-taken-pane,agentpreview:handback,sleep:2500,shot:agent-handed-back",
+    },
+    Scenario {
+        name: "page-chips",
+        about: "the fixture thread's composer with a page element chip and a page region chip, each with its crop",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pagechip:element,\
+                 pagechip:region,sleep:2500,shot:page-chips",
+    },
+    Scenario {
+        name: "browser-picker",
+        about: "the element picker in the Browser pane beside the chat: on over the app's own webview, then on the page sent to the streamed profile, an element hovered with its overlay and picked into the composer",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserpick,sleep:1500,shot:picker-native,\
+                 browserpick,sleep:500,browserstreamed,sleep:6000,browserpick,sleep:500,\
+                 pickhover:120x250,sleep:2500,shot:picker-hover,pickclick:120x250,sleep:4000,\
+                 shot:picker-picked,pane:chat,sleep:2500,shot:picker-chip",
+    },
+    Scenario {
+        name: "browser-record",
+        about: "a screen recording of the page sent to the streamed profile, in the Browser pane beside the chat: the Record button, the recording row counting, then the saved GIF in the composer as an @ mention",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserstreamed,sleep:6000,shot:record-ready,\
+                 browserrecord:start,sleep:3500,shot:record-on,browserrecord:stop,\
+                 browserrecord:saved,sleep:1000,shot:record-saved,pane:chat,sleep:2500,\
+                 shot:record-mention",
+    },
+    Scenario {
+        name: "browser-annotate",
+        about: "region annotations in the Browser pane beside the chat, on the page sent to the streamed profile: a region dragged out with its note popover, a second added, both in the composer as page region chips",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserstreamed,sleep:6000,browserannotate,\
+                 sleep:1000,shot:annotate-on,annotatedrag:16x16-300x80,sleep:1000,\
+                 annotatenote:Make this heading bigger,sleep:1000,shot:annotate-note,annotateadd,\
+                 sleep:2500,annotatedrag:16x120-260x200,sleep:500,annotatenote:Too much padding,\
+                 annotateadd,sleep:2500,shot:annotate-added,browserannotate,sleep:1000,pane:chat,\
+                 sleep:2500,shot:annotate-chips",
+    },
+    Scenario {
         name: "browser-tunnel",
         about: "the app as a paired client of the daemon, as a phone is: a local page in the fixture thread's Browser pane drawn by the app's own webview through otd's preview tunnel, alone and beside the chat",
         open_task: false,
@@ -635,14 +712,47 @@ fn serve_page() -> anyhow::Result<String> {
         for mut stream in listener.incoming().flatten() {
             let mut request = [0_u8; 4096];
             let _ = stream.read(&mut request);
+            // `/docs` is a second page, told apart by its title and heading.
+            let page = if request.starts_with(b"GET /docs") {
+                PAGE.replace("Fixture dev server", "Fixture docs")
+            } else {
+                PAGE.to_owned()
+            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                PAGE.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
             );
         }
     });
     Ok(address)
+}
+
+/// `{agentchat}`: a thread whose agent, the scripted driver with the browser on, opens `page` and
+/// `page`'s `/docs` in tabs of its own and keeps them open (plan 01a27bad); its id.
+fn agent_chat(root: &Path, sandbox: &Sandbox, page: &str) -> anyhow::Result<String> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["thread", "start", "--json", "--driver", "scripted", "--browser", "--socket"])
+        .arg(&sandbox.socket)
+        .arg("--path")
+        // As registered: `/tmp` is `/private/tmp` on macOS.
+        .arg(sandbox.dir.join("fixture/repo").canonicalize()?)
+        .arg(format!("scripted-browse {page} {page}docs"))
+        .output()
+        .with_context(|| format!("running {}", binaries.ot.display()))?;
+    if !output.status.success() {
+        bail!(
+            "ot thread start failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let sent: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("ot thread start did not print JSON")?;
+    sent.get("chatId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .context("ot thread start printed no chatId")
 }
 
 /// For a [`Scenario::remote`] scenario, a pairing code for the app, from `ot pair` on the sandbox
@@ -696,8 +806,13 @@ fn drive(
         .as_deref()
         .unwrap_or(scenario.script)
         .replace("{root}", &root.to_string_lossy());
-    if script.contains("{page}") {
-        script = script.replace("{page}", &serve_page()?);
+    if script.contains("{page}") || script.contains("{agentchat}") {
+        let page = serve_page()?;
+        if script.contains("{agentchat}") {
+            let chat = agent_chat(root, sandbox, &page)?;
+            script = script.replace("{agentchat}", &chat);
+        }
+        script = script.replace("{page}", &page);
     }
     let Seeded { plan, task, .. } = &sandbox.seeded;
 

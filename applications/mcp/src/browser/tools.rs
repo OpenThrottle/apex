@@ -12,7 +12,7 @@ use crate::state::Shared;
 use crate::support::{Outcome, ToolDef, ToolError, ToolResult, tool};
 
 pub(crate) fn tools() -> Vec<ToolDef> {
-    vec![
+    let tools = vec![
         tool::<Open, _, _>(
             "open",
             "Open a web page in a new browser tab of your own and make it the current tab. Only http \
@@ -20,7 +20,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              there are signed in. Waits for the page to load and draw; returns the tab id, final URL \
              and title. A page that shows a bot check is returned as it is. If the user limited the browser to \
              certain sites, a site outside that list is refused with an error naming it; tell the \
-             user which site it was.",
+             user which site it was. With tab, load the page in that tab of yours instead.",
             open,
         ),
         tool::<ReadText, _, _>(
@@ -39,19 +39,20 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<Click, _, _>(
             "click",
             "Click an element (selector, a CSS selector) or a point of the viewport (x and y, in CSS \
-             pixels). The element is scrolled into view first.",
+             pixels). The element is scrolled into view first. Refused in a tab the user has taken \
+             control of: wait for them to hand it back, or work in another tab.",
             click,
         ),
         tool::<TypeText, _, _>(
             "type",
             "Type text into an element (selector, which is focused first) or into whatever has focus. \
-             With submit, press Enter afterwards.",
+             With submit, press Enter afterwards. Refused in a tab the user has taken control of.",
             type_text,
         ),
         tool::<NoArgs, _, _>(
             "list_tabs",
             "List the tabs you opened in this session, with their URL and title. The current one is \
-             marked. No arguments.",
+             marked, and so is one the user has taken control of. No arguments.",
             list_tabs,
         ),
         tool::<TabArg, _, _>(
@@ -65,7 +66,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Close one of your tabs. Tabs you leave open are closed when this session ends.",
             close_tab,
         ),
-    ]
+    ];
+    tools
+        .into_iter()
+        .map(|tool| tool.map_result(with_handed_back))
+        .collect()
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -77,6 +82,9 @@ struct NoArgs {}
 struct Open {
     /// The page to open: an http or https URL.
     url: String,
+    /// The tab id from open or list_tabs to load it in. Default: a new tab.
+    #[serde(default)]
+    tab: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -164,14 +172,63 @@ fn with_blocked(shared: &Shared, mut outcome: Outcome, hosts: &[String]) -> Outc
     outcome
 }
 
+/// `result`, led by a note for each tab the user handed back since the last result (plan
+/// 01a27bad), so the agent knows it may use the tab again and where the user left it.
+fn with_handed_back(shared: &Shared, result: ToolResult) -> ToolResult {
+    let handed = shared.browser().take_handed_back();
+    if handed.is_empty() {
+        return result;
+    }
+    let notes: Vec<String> = handed
+        .iter()
+        .map(|(tab, url)| {
+            format!(
+                "The user handed tab {tab} back to you; it is now on {}. You may use it again.",
+                one_line(url)
+            )
+        })
+        .collect();
+    let notes = notes.join("\n");
+    match result {
+        Ok(mut outcome) => {
+            outcome.text = format!("{notes}\n{}", outcome.text);
+            if let serde_json::Value::Object(data) = &mut outcome.data {
+                let handed: Vec<_> = handed
+                    .iter()
+                    .map(|(tab, url)| json!({ "tab": tab, "url": url }))
+                    .collect();
+                data.insert("handedBack".to_owned(), json!(handed));
+            }
+            Ok(outcome)
+        }
+        Err(err) => Err(ToolError::new(format!("{notes}\n{err}"))),
+    }
+}
+
+/// An address on one line, as page content cannot break out of a note with it.
+fn one_line(url: &str) -> String {
+    url.replace(['\n', '\r'], " ")
+}
+
 fn tab_json(tab: &TabInfo) -> serde_json::Value {
-    json!({ "tab": tab.id, "url": tab.url, "title": tab.title, "current": tab.current })
+    json!({
+        "tab": tab.id, "url": tab.url, "title": tab.title, "current": tab.current,
+        "userHasControl": tab.held,
+    })
 }
 
 async fn open(shared: Arc<Shared>, args: Open) -> ToolResult {
-    let tab = shared.browser().open(&shared, &args.url).await?;
+    let tab = shared
+        .browser()
+        .open(&shared, &args.url, args.tab.as_deref())
+        .await?;
+    let verb = if args.tab.is_some() {
+        "Loaded in"
+    } else {
+        "Opened"
+    };
     let text = format!(
-        "Opened tab {}; it is the current tab.\n{}",
+        "{verb} tab {}; it is the current tab.\n{}",
         tab.id,
         untrusted(&tab.url, &format!("title: {}", tab.title))
     );
@@ -280,11 +337,16 @@ async fn list_tabs(shared: Arc<Shared>, _args: NoArgs) -> ToolResult {
         .iter()
         .map(|tab| {
             format!(
-                "{} {}  {}  {}",
+                "{} {}  {}  {}{}",
                 if tab.current { "*" } else { " " },
                 tab.id,
                 tab.url,
-                tab.title
+                tab.title,
+                if tab.held {
+                    "  [the user has control]"
+                } else {
+                    ""
+                }
             )
         })
         .collect();
@@ -292,8 +354,13 @@ async fn list_tabs(shared: Arc<Shared>, _args: NoArgs) -> ToolResult {
         &shared,
         Outcome::new(
             format!(
-                "{} tab(s); * is the current one.\n{}",
+                "{} tab(s); * is the current one.{}\n{}",
                 tabs.len(),
+                if tabs.iter().any(|tab| tab.held) {
+                    " Leave a tab the user has control of alone until they hand it back."
+                } else {
+                    ""
+                },
                 untrusted_from("open tabs", &lines.join("\n"))
             ),
             json!({ "tabs": tabs.iter().map(tab_json).collect::<Vec<_>>() }),

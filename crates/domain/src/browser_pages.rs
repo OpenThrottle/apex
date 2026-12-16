@@ -14,6 +14,13 @@ pub const PAGE_ZOOM_LEVELS: [u16; 17] = [
 /// The zoom a tab opens at when `browser.pageZoom` is unset.
 pub const DEFAULT_PAGE_ZOOM: u16 = 100;
 
+/// The frame rates a Browser pane recording may be made at (`browser.recordingFrameRate`), in
+/// frames a second.
+pub const RECORDING_FRAME_RATES: [u8; 4] = [5, 10, 15, 24];
+
+/// The frame rate a recording is made at when `browser.recordingFrameRate` is unset.
+pub const DEFAULT_RECORDING_FRAME_RATE: u8 = 10;
+
 /// The colour scheme pages see (`prefers-color-scheme`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageColorScheme {
@@ -232,6 +239,17 @@ pub fn page_zoom(value: &Value) -> u16 {
         .and_then(|n| u16::try_from(n).ok())
         .filter(|n| PAGE_ZOOM_LEVELS.contains(n))
         .unwrap_or(DEFAULT_PAGE_ZOOM)
+}
+
+/// The typed form of a `browser.recordingFrameRate` value, in frames a second;
+/// [`DEFAULT_RECORDING_FRAME_RATE`] when it is not one of [`RECORDING_FRAME_RATES`].
+#[must_use]
+pub fn recording_frame_rate(value: &Value) -> u8 {
+    value
+        .as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|n| RECORDING_FRAME_RATES.contains(n))
+        .unwrap_or(DEFAULT_RECORDING_FRAME_RATE)
 }
 
 /// The typed form of a `browser.pageColorScheme` value.

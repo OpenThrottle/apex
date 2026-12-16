@@ -90,8 +90,15 @@ async fn serve(args: Args) -> anyhow::Result<()> {
     };
     if args.browser {
         let shared = state::Shared::new(socket, token_of(args.token));
-        let grant = std::env::var(ot_client::BROWSER_GRANT_ENV).ok();
-        let run = args.run_grant || grant.is_some();
+        // A run's grant holds the server to the run's sites; a thread's only names the chat its
+        // tabs are reported under (plan 01a27bad). Either way the tabs are reported under it.
+        let grant = std::env::var(ot_client::BROWSER_GRANT_ENV)
+            .ok()
+            .filter(|grant| !grant.trim().is_empty());
+        let run = args.run_grant;
+        if let Some(grant) = &grant {
+            shared.browser().report_as(grant.clone());
+        }
         if run {
             shared.browser().hold_to_grant(grant.unwrap_or_default());
             let watched = Arc::clone(&shared);

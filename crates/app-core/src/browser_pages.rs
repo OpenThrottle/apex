@@ -3,23 +3,29 @@
 //! new window goes, and what the address bar does with text that is not an address (it searches).
 //!
 //! The values are otd's global settings (`browser.pageZoom`, `browser.pageColorScheme`,
-//! `browser.newWindowTarget`, `browser.searchEngine`), edited in Settings › Browser
+//! `browser.newWindowTarget`, `browser.searchEngine`, `browser.agentTabsFloat`, where an
+//! agent's tabs show, and the recording's `browser.recordingFrameRate` and
+//! `browser.recordingShowInput`), edited in Settings › Browser
 //! ([`crate::browser_settings`]) and read into [`PageDefaults`].
 
 use ot_client::SettingEntry;
 use ot_client::domain::{
-    DEFAULT_PAGE_ZOOM, NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SearchEngine,
-    SettingKey, new_window_target, page_color_scheme, page_zoom, search_engine,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, PAGE_ZOOM_LEVELS,
+    PageColorScheme, SearchEngine, SettingKey, new_window_target, page_color_scheme, page_zoom,
+    recording_frame_rate, search_engine,
 };
 
 use crate::browser_pane::{ONLY_WEB, normalize_address};
 
 /// The keys [`PageDefaults`] is read from, in the order Settings › Browser lists them.
-pub const PAGE_KEYS: [SettingKey; 4] = [
+pub const PAGE_KEYS: [SettingKey; 7] = [
     SettingKey::BrowserPageZoom,
     SettingKey::BrowserPageColorScheme,
     SettingKey::BrowserNewWindowTarget,
     SettingKey::BrowserSearchEngine,
+    SettingKey::BrowserAgentTabsFloat,
+    SettingKey::BrowserRecordingFrameRate,
+    SettingKey::BrowserRecordingShowInput,
 ];
 
 /// What every Browser pane tab starts with.
@@ -30,6 +36,13 @@ pub struct PageDefaults {
     pub color_scheme: PageColorScheme,
     pub new_window: NewWindowTarget,
     pub search: SearchEngine,
+    /// A thread agent's new tab floats over the chat as a live preview; off, it opens in the
+    /// thread's Browser pane (`browser.agentTabsFloat`, [`crate::agent_preview`]).
+    pub agent_tabs_float: bool,
+    /// A recording's frames a second (`browser.recordingFrameRate`).
+    pub recording_fps: u8,
+    /// A recording draws key presses and clicks into its frames (`browser.recordingShowInput`).
+    pub recording_show_input: bool,
 }
 
 impl Default for PageDefaults {
@@ -39,6 +52,9 @@ impl Default for PageDefaults {
             color_scheme: PageColorScheme::default(),
             new_window: NewWindowTarget::default(),
             search: SearchEngine::default(),
+            agent_tabs_float: true,
+            recording_fps: DEFAULT_RECORDING_FRAME_RATE,
+            recording_show_input: true,
         }
     }
 }
@@ -55,6 +71,15 @@ impl PageDefaults {
                 self.new_window = new_window_target(&entry.value);
             }
             SettingKey::BrowserSearchEngine => self.search = search_engine(&entry.value),
+            SettingKey::BrowserAgentTabsFloat => {
+                self.agent_tabs_float = entry.value.as_bool().unwrap_or(true);
+            }
+            SettingKey::BrowserRecordingFrameRate => {
+                self.recording_fps = recording_frame_rate(&entry.value);
+            }
+            SettingKey::BrowserRecordingShowInput => {
+                self.recording_show_input = entry.value.as_bool().unwrap_or(true);
+            }
             _ => {}
         }
     }

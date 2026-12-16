@@ -22,6 +22,14 @@
 //! - On a sized viewport (a phone or tablet preset, a freeform size) the webview is that size
 //!   and centred, as `ot_ui` places it; one shrunk to fit is zoomed out by as much, so the page
 //!   is still laid out to the device's width.
+//! - The element picker runs in the page itself: `BrowserNativeAction::Pick` puts the picker's
+//!   script in (it draws its overlay as the pointer moves and takes the click) or takes it out, and
+//!   the element it picks, or Esc, comes back through the page's IPC as `NativePicked`. A
+//!   navigation takes the script and its overlay with the old document.
+//! - Region annotations run in the page the same way: `BrowserNativeAction::Annotate` puts the
+//!   script that draws dragged-out regions in or takes it out, each region drawn (or Esc) comes
+//!   back as `NativeAnnotated`, and `Snapshot` takes a PNG of the region from the webview
+//!   ([`snapshot`]; macOS only), which comes back as `NativeSnapshot`.
 //! - A webview that cannot be made (a Wayland window, a missing WebView2 runtime, a panic in the
 //!   platform code) is reported as `NativeFailed`, and app-core streams that tab instead.
 
@@ -30,6 +38,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 mod appearance;
+mod snapshot;
 
 use platform::tao::window::{Window, WindowId};
 use platform::wry::dpi::{LogicalPosition, LogicalSize};
@@ -173,7 +182,7 @@ fn sync(spec: &NativePane, events: &NativeEvents) {
             if let Some(tab) = pane.tabs.get_mut(&request.tab_id)
                 && request.seq > tab.applied
             {
-                perform(&tab.webview, &request.action);
+                perform(&request.tab_id, tab, &request.action, events);
                 tab.applied = request.seq;
             }
         }
@@ -250,13 +259,42 @@ fn bounds(rect: NativeRect) -> Rect {
     }
 }
 
-fn perform(webview: &WebView, action: &BrowserNativeAction) {
+fn perform(tab_id: &str, tab: &Tab, action: &BrowserNativeAction, events: &NativeEvents) {
+    let webview = &tab.webview;
     let _ = match action {
         BrowserNativeAction::Load { url } => webview.load_url(url),
         BrowserNativeAction::Back => webview.evaluate_script("history.back()"),
         BrowserNativeAction::Forward => webview.evaluate_script("history.forward()"),
         BrowserNativeAction::Reload => webview.reload(),
         BrowserNativeAction::Stop => webview.evaluate_script("window.stop()"),
+        BrowserNativeAction::Pick { on } => {
+            let mode = if *on { "listen" } else { "unlisten" };
+            webview.evaluate_script(&ot_ui::pick_expression(mode, 0.0, 0.0))
+        }
+        BrowserNativeAction::Annotate { on } => {
+            let mode = if *on { "listen" } else { "unlisten" };
+            webview.evaluate_script(&ot_ui::annotate_expression(mode))
+        }
+        BrowserNativeAction::AnnotateDraft { keep } => {
+            let mode = if *keep { "keep" } else { "drop" };
+            webview.evaluate_script(&ot_ui::annotate_expression(mode))
+        }
+        BrowserNativeAction::Snapshot {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            // CSS pixels to the webview's points: its page zoom.
+            let zoom = if tab.zoom > 0.0 { tab.zoom } else { 1.0 };
+            let (events, tab_id) = (events.clone(), tab_id.to_owned());
+            snapshot::take(
+                webview,
+                (x * zoom, y * zoom, width * zoom, height * zoom),
+                move |png| events(BrowserPaneInput::NativeSnapshot { tab_id, png }),
+            );
+            Ok(())
+        }
     };
 }
 
@@ -315,6 +353,22 @@ fn build(
             let Ok(page) = serde_json::from_str::<serde_json::Value>(request.body()) else {
                 return;
             };
+            // Region annotations: a region drawn, or `null` for Esc.
+            if let Some(answer) = page.get("otRegion") {
+                events(BrowserPaneInput::NativeAnnotated {
+                    tab_id: tab_id.clone(),
+                    answer: answer.to_string(),
+                });
+                return;
+            }
+            // The element picker's answer: the picked element, or `null` for Esc.
+            if let Some(answer) = page.get("otPick") {
+                events(BrowserPaneInput::NativePicked {
+                    tab_id: tab_id.clone(),
+                    answer: answer.to_string(),
+                });
+                return;
+            }
             let mut state = state.borrow_mut();
             if let Some(url) = this
                 .get()

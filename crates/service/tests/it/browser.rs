@@ -343,8 +343,9 @@ async fn a_runs_grant_brings_its_sites_until_it_is_dropped() -> anyhow::Result<(
     let module = service.into_rpc();
     set_location(&module, &dir.path().join("profile")).await?;
 
-    let grant = grants.issue(vec!["claude.ai".to_owned()])?;
-    let other = grants.issue(vec!["other.test".to_owned()])?;
+    let run = ot_api::domain::RunId::new_v7();
+    let grant = grants.issue(run, vec!["claude.ai".to_owned()])?;
+    let other = grants.issue(run, vec!["other.test".to_owned()])?;
     let token = grant.token().to_owned();
     let ensured = call(&module, "browser.ensure", json!({ "grant": token })).await?;
     assert_eq!(ensured["runSites"], json!(["claude.ai"]));

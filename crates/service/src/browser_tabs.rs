@@ -23,14 +23,15 @@ use ot_api::{
     BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, RpcResult,
 };
 use ot_browser::tabs::{
-    Key, KeyKind, Mouse, MouseButton, MouseKind, TabError, TabSession, TabState, Viewport, Wheel,
-    http_url,
+    Key, KeyKind, Mouse, MouseButton, MouseKind, TabError, TabSession, TabState, Viewer, Viewport,
+    Wheel, http_url,
 };
 use ot_store::Store;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::AbortHandle;
 
 use crate::Service;
+use crate::browser_record::{Press, key_press};
 use crate::rpc::store_error;
 
 /// The open tabs, the streams' resize channels, and the change feed `browser.tabs.subscribe`
@@ -95,7 +96,7 @@ fn live_of(state: &TabState) -> BrowserTabLive {
     }
 }
 
-fn tab_error(err: TabError) -> ErrorObjectOwned {
+pub(crate) fn tab_error(err: TabError) -> ErrorObjectOwned {
     match err {
         TabError::Url(_) => ApiError::Invalid(err.to_string()),
         TabError::NoTab(_) => {
@@ -112,7 +113,7 @@ fn checked_url(url: &str) -> RpcResult<String> {
     http_url(url).map_err(tab_error)
 }
 
-fn viewport(viewport: BrowserViewport) -> RpcResult<Viewport> {
+pub(crate) fn viewport(viewport: BrowserViewport) -> RpcResult<Viewport> {
     let positive = |side: f64| side.is_finite() && side > 0.0;
     if !(positive(viewport.width) && positive(viewport.height) && positive(viewport.scale)) {
         return Err(ApiError::Invalid(
@@ -247,7 +248,7 @@ impl Service {
     }
 
     /// The tab's session and browser id while it is open in the browser.
-    async fn open_tab(&self, id: BrowserTabId) -> Option<(Arc<TabSession>, String)> {
+    pub(crate) async fn open_tab(&self, id: BrowserTabId) -> Option<(Arc<TabSession>, String)> {
         let live = self.user_tabs.live.lock().await;
         live.get(&id)
             .filter(|open| open.state().is_some())
@@ -317,6 +318,9 @@ impl Service {
     /// A thread was archived or deleted: its kept tabs went with it (a trigger removes the rows),
     /// and its open ones close in the browser.
     pub(crate) async fn close_chat_browser_tabs(&self, chat_id: ChatId) {
+        // The agent's tabs the user held are the agent's again (plan 01a27bad).
+        self.hand_back_agent_tabs(ot_api::BrowserAgentOwner::Chat(chat_id))
+            .await;
         self.close_live_tabs(|_, open| open.chat_id == chat_id)
             .await;
         self.tabs_changed(chat_id);
@@ -455,78 +459,18 @@ impl Service {
             .open_tab(id)
             .await
             .ok_or_else(|| tab_error(TabError::NoTab(id.to_string())))?;
-        let sent = match input {
-            BrowserInput::Mouse {
-                event,
-                x,
-                y,
-                button,
-                click_count,
-                modifiers,
-            } => {
-                let mouse = Mouse {
-                    kind: match event {
-                        BrowserMouseKind::Move => MouseKind::Move,
-                        BrowserMouseKind::Press => MouseKind::Press,
-                        BrowserMouseKind::Release => MouseKind::Release,
-                    },
-                    x,
-                    y,
-                    button: match button {
-                        BrowserMouseButton::None => MouseButton::None,
-                        BrowserMouseButton::Left => MouseButton::Left,
-                        BrowserMouseButton::Middle => MouseButton::Middle,
-                        BrowserMouseButton::Right => MouseButton::Right,
-                        BrowserMouseButton::Back => MouseButton::Back,
-                        BrowserMouseButton::Forward => MouseButton::Forward,
-                    },
-                    click_count,
-                    modifiers,
-                };
-                session.mouse(&target, shown, mouse).await
-            }
-            BrowserInput::Wheel {
-                x,
-                y,
-                delta_x,
-                delta_y,
-                modifiers,
-            } => {
-                let wheel = Wheel {
-                    x,
-                    y,
-                    delta_x,
-                    delta_y,
-                    modifiers,
-                };
-                session.wheel(&target, shown, wheel).await
-            }
-            BrowserInput::Key {
-                event,
-                key,
-                code,
-                text,
-                key_code,
-                modifiers,
-            } => {
-                let key = Key {
-                    kind: match event {
-                        BrowserKeyKind::Down => KeyKind::Down,
-                        BrowserKeyKind::Up => KeyKind::Up,
-                        BrowserKeyKind::RawDown => KeyKind::RawDown,
-                        BrowserKeyKind::Char => KeyKind::Char,
-                    },
-                    key,
-                    code,
-                    text,
-                    key_code,
-                    modifiers,
-                };
-                session.key(&target, &key).await
-            }
-            BrowserInput::Text { text } => session.text(&target, &text).await,
-        };
-        sent.map_err(tab_error)
+        let press = self
+            .recordings
+            .recording(id)
+            .then(|| recorded_press(&session, &target, shown, &input))
+            .flatten();
+        send_input(&session, &target, shown, input)
+            .await
+            .map_err(tab_error)?;
+        if let Some(press) = press {
+            self.recordings.press(id, press);
+        }
+        Ok(())
     }
 
     pub(crate) fn browser_tabs_resize_now(
@@ -607,46 +551,179 @@ impl Service {
             key,
         };
         let sink = pending.accept().await?;
-        let send = |item: &BrowserTabStream| serde_json::value::to_raw_value(item);
-        sink.send(send(&BrowserTabStream::Attached { viewer: key })?)
-            .await?;
-        loop {
-            let snapshot = state.borrow_and_update().clone();
-            if snapshot.closed {
-                break;
-            }
-            sink.send(send(&BrowserTabStream::State {
-                url: snapshot.url.clone(),
-                title: snapshot.title.clone(),
-                live: live_of(&snapshot),
-            })?)
-            .await?;
-            let page_changed = loop {
-                tokio::select! {
-                    () = sink.closed() => return Ok(()),
-                    frame = viewer.frame() => match frame {
-                        Some(frame) => {
-                            sink.send(send(&BrowserTabStream::Frame {
-                                data: frame.data.to_string(),
-                                page_width: frame.page_width,
-                                page_height: frame.page_height,
-                                timestamp: frame.timestamp,
-                            })?)
-                            .await?;
-                        }
-                        None => break false,
-                    },
-                    changed = state.changed() => break changed.is_ok(),
-                    Some(shown) = resized.recv() => viewer.resize(shown),
-                }
-            };
-            if !page_changed {
-                break;
-            }
-        }
-        sink.send(send(&BrowserTabStream::Closed)?).await?;
-        Ok(())
+        relay(
+            &sink,
+            key,
+            &mut state,
+            &mut viewer,
+            &mut resized,
+            std::future::pending(),
+        )
+        .await
     }
+}
+
+/// What a recording of the tab draws for `input`: a mouse press where it lands on the page, a
+/// key going down, typed text; nothing for moves, releases and the wheel.
+fn recorded_press(
+    session: &TabSession,
+    target: &str,
+    shown: Viewport,
+    input: &BrowserInput,
+) -> Option<Press> {
+    match input {
+        BrowserInput::Mouse {
+            event: BrowserMouseKind::Press,
+            x,
+            y,
+            ..
+        } => {
+            let (x, y) = session.page_point(target, shown, *x, *y).ok()?;
+            Some(Press::Click { x, y })
+        }
+        BrowserInput::Key {
+            event: BrowserKeyKind::Down | BrowserKeyKind::RawDown,
+            key,
+            modifiers,
+            ..
+        } => key_press(key, *modifiers),
+        BrowserInput::Text { text } if !text.is_empty() => Some(Press::Text(text.clone())),
+        _ => None,
+    }
+}
+
+/// The user's `input` to the open tab `target`, from a stream of it shown at `shown`.
+pub(crate) async fn send_input(
+    session: &TabSession,
+    target: &str,
+    shown: Viewport,
+    input: BrowserInput,
+) -> Result<(), TabError> {
+    match input {
+        BrowserInput::Mouse {
+            event,
+            x,
+            y,
+            button,
+            click_count,
+            modifiers,
+        } => {
+            let mouse = Mouse {
+                kind: match event {
+                    BrowserMouseKind::Move => MouseKind::Move,
+                    BrowserMouseKind::Press => MouseKind::Press,
+                    BrowserMouseKind::Release => MouseKind::Release,
+                },
+                x,
+                y,
+                button: match button {
+                    BrowserMouseButton::None => MouseButton::None,
+                    BrowserMouseButton::Left => MouseButton::Left,
+                    BrowserMouseButton::Middle => MouseButton::Middle,
+                    BrowserMouseButton::Right => MouseButton::Right,
+                    BrowserMouseButton::Back => MouseButton::Back,
+                    BrowserMouseButton::Forward => MouseButton::Forward,
+                },
+                click_count,
+                modifiers,
+            };
+            session.mouse(target, shown, mouse).await
+        }
+        BrowserInput::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+            modifiers,
+        } => {
+            let wheel = Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+            };
+            session.wheel(target, shown, wheel).await
+        }
+        BrowserInput::Key {
+            event,
+            key,
+            code,
+            text,
+            key_code,
+            modifiers,
+        } => {
+            let key = Key {
+                kind: match event {
+                    BrowserKeyKind::Down => KeyKind::Down,
+                    BrowserKeyKind::Up => KeyKind::Up,
+                    BrowserKeyKind::RawDown => KeyKind::RawDown,
+                    BrowserKeyKind::Char => KeyKind::Char,
+                },
+                key,
+                code,
+                text,
+                key_code,
+                modifiers,
+            };
+            session.key(target, &key).await
+        }
+        BrowserInput::Text { text } => session.text(target, &text).await,
+    }
+}
+
+/// Send a tab's stream to `sink`: `attached` naming `key`, the page's state now and on every
+/// change, and its frames, until the tab closes or `gone` resolves (then `closed`), or the
+/// subscriber leaves. Resizes on `resized` reach the viewer.
+pub(crate) async fn relay(
+    sink: &jsonrpsee::SubscriptionSink,
+    key: u64,
+    state: &mut watch::Receiver<TabState>,
+    viewer: &mut Viewer,
+    resized: &mut mpsc::UnboundedReceiver<Viewport>,
+    gone: impl std::future::Future<Output = ()>,
+) -> SubscriptionResult {
+    tokio::pin!(gone);
+    let send = |item: &BrowserTabStream| serde_json::value::to_raw_value(item);
+    sink.send(send(&BrowserTabStream::Attached { viewer: key })?)
+        .await?;
+    loop {
+        let snapshot = state.borrow_and_update().clone();
+        if snapshot.closed {
+            break;
+        }
+        sink.send(send(&BrowserTabStream::State {
+            url: snapshot.url.clone(),
+            title: snapshot.title.clone(),
+            live: live_of(&snapshot),
+        })?)
+        .await?;
+        let page_changed = loop {
+            tokio::select! {
+                () = sink.closed() => return Ok(()),
+                () = &mut gone => break false,
+                frame = viewer.frame() => match frame {
+                    Some(frame) => {
+                        sink.send(send(&BrowserTabStream::Frame {
+                            data: frame.data.to_string(),
+                            page_width: frame.page_width,
+                            page_height: frame.page_height,
+                            timestamp: frame.timestamp,
+                        })?)
+                        .await?;
+                    }
+                    None => break false,
+                },
+                changed = state.changed() => break changed.is_ok(),
+                Some(shown) = resized.recv() => viewer.resize(shown),
+            }
+        };
+        if !page_changed {
+            break;
+        }
+    }
+    sink.send(send(&BrowserTabStream::Closed)?).await?;
+    Ok(())
 }
 
 /// Drops a stream's resize channel when the stream ends.

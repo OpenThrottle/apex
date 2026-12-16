@@ -131,9 +131,11 @@ async fn connection(stream: tokio::net::TcpStream, seen: Log) {
         let target = on.strip_prefix("S-").unwrap_or_default().to_owned();
         let mut events = Vec::new();
         let result = match method.as_str() {
-            "Target.setDiscoverTargets" | "Page.enable" | "Page.reload" | "Page.stopLoading" => {
-                Some(json!({}))
-            }
+            "Target.setDiscoverTargets"
+            | "Target.detachFromTarget"
+            | "Page.enable"
+            | "Page.reload"
+            | "Page.stopLoading" => Some(json!({})),
             "Target.createTarget" => {
                 targets += 1;
                 Some(json!({ "targetId": format!("T{targets}") }))
@@ -508,6 +510,42 @@ async fn frames_flow_only_while_someone_is_watching() -> TestResult {
         Some("Page.stopScreencast")
     );
     assert_eq!(calls(&log, "Page.startScreencast").len(), 3);
+    reads_nothing_private(&log);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_s_tab_is_watched_without_being_changed_or_closed() -> TestResult {
+    let (tabs, log) = session().await?;
+    // `A1` is a page someone else opened: the fake attaches to any target.
+    tabs.watch("A1").await?;
+    tabs.watch("A1").await?;
+    assert_eq!(calls(&log, "Target.attachToTarget").len(), 1);
+    let mut viewer = tabs.subscribe(
+        "A1",
+        Viewport {
+            dark: Some(true),
+            mobile: true,
+            ..DESKTOP
+        },
+    )?;
+    let started = until_called(&log, "Page.startScreencast", 1).await;
+    assert_eq!(started[0].session.as_deref(), Some("S-A1"));
+    assert_eq!(started[0].params["maxWidth"], 1600);
+    assert!(viewer.frame().await.is_some());
+    // The page keeps the agent's layout and colour scheme.
+    assert!(calls(&log, "Emulation.setDeviceMetricsOverride").is_empty());
+    assert!(calls(&log, "Emulation.setEmulatedMedia").is_empty());
+
+    // Not released while someone watches; once the last viewer is gone, detached, not closed.
+    tabs.release("A1").await;
+    assert!(calls(&log, "Target.detachFromTarget").is_empty());
+    drop(viewer);
+    tabs.release("A1").await;
+    let detached = calls(&log, "Target.detachFromTarget");
+    assert_eq!(detached[0].params["sessionId"], "S-A1");
+    assert!(calls(&log, "Target.closeTarget").is_empty());
+    assert!(tabs.tab_ids().is_empty());
     reads_nothing_private(&log);
     Ok(())
 }

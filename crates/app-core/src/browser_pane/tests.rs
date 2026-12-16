@@ -1,4 +1,7 @@
-use ot_client::{BrowserMouseButton, BrowserMouseKind};
+use ot_client::{
+    BrowserCaptured, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserPickAction,
+    BrowserPicked, BrowserRecording, BrowserRecordingStarted,
+};
 
 use super::*;
 
@@ -1857,4 +1860,977 @@ fn a_native_pages_new_window_opens_a_tab_or_stays_in_its_own() {
     ));
     // Not an address: nothing.
     assert!(new_window(&mut model, "javascript:alert(1)").is_empty());
+}
+
+fn mouse(event: BrowserMouseKind, button: BrowserMouseButton, x: f64, y: f64) -> BrowserPaneInput {
+    BrowserPaneInput::Page {
+        input: BrowserInput::Mouse {
+            event,
+            x,
+            y,
+            button,
+            click_count: u32::from(button != BrowserMouseButton::None),
+            modifiers: 0,
+        },
+    }
+}
+
+fn pick_command(
+    tab_id: BrowserTabId,
+    action: BrowserPickAction,
+    x: f64,
+    y: f64,
+) -> BrowserPaneCommand {
+    BrowserPaneCommand::Pick {
+        tab_id,
+        viewport: PANE,
+        action,
+        x,
+        y,
+    }
+}
+
+fn hovered(
+    model: &mut BrowserPaneModel,
+    tab_id: BrowserTabId,
+    tag: &str,
+) -> Vec<BrowserPaneCommand> {
+    model.update(BrowserPaneEvent::PickAnswered {
+        tab_id,
+        action: BrowserPickAction::Hover,
+        answer: Ok(BrowserPicked {
+            hover: Some(ot_client::BrowserPickHover {
+                tag: tag.to_owned(),
+                width: 120,
+                height: 32,
+            }),
+            element: None,
+        }),
+    })
+}
+
+#[test]
+fn the_picker_needs_an_attached_stream_and_hovers_one_point_at_a_time() {
+    let (mut model, _, a, _) = shown();
+    let view = model.view();
+    assert!(
+        !view.can_pick,
+        "nothing to pick from before the stream is up"
+    );
+    assert_eq!(view.picker_label, "Pick an element (\u{21e7}\u{2318}C)");
+    assert!(input(&mut model, BrowserPaneInput::TogglePicker).is_empty());
+    assert!(model.view().picker.is_none());
+
+    attached(&mut model);
+    assert!(model.view().can_pick);
+    assert!(input(&mut model, BrowserPaneInput::TogglePicker).is_empty());
+    let picker = model.view().picker.expect("the picker is on");
+    assert_eq!(picker.hint, "Click an element to attach it to your message");
+    assert_eq!(picker.hover_label, None);
+
+    // The first move asks for the overlay; the next ones wait, and only the newest is sent.
+    let move_to = |x, y| mouse(BrowserMouseKind::Move, BrowserMouseButton::None, x, y);
+    assert_eq!(
+        input(&mut model, move_to(10.0, 20.0)),
+        vec![pick_command(a.id, BrowserPickAction::Hover, 10.0, 20.0)]
+    );
+    assert!(input(&mut model, move_to(11.0, 21.0)).is_empty());
+    assert!(input(&mut model, move_to(12.0, 22.0)).is_empty());
+    assert_eq!(
+        hovered(&mut model, a.id, "button"),
+        vec![pick_command(a.id, BrowserPickAction::Hover, 12.0, 22.0)]
+    );
+    assert_eq!(
+        model.view().picker.and_then(|p| p.hover_label).as_deref(),
+        Some("button \u{b7} 120 \u{d7} 32")
+    );
+    assert!(hovered(&mut model, a.id, "a").is_empty(), "nothing waiting");
+
+    // The wheel still scrolls the page; a right press and a release are the picker's.
+    let wheel = BrowserPaneInput::Page {
+        input: BrowserInput::Wheel {
+            x: 5.0,
+            y: 5.0,
+            delta_x: 0.0,
+            delta_y: 40.0,
+            modifiers: 0,
+        },
+    };
+    assert!(matches!(
+        input(&mut model, wheel).as_slice(),
+        [BrowserPaneCommand::Input { .. }]
+    ));
+    assert!(
+        input(
+            &mut model,
+            mouse(BrowserMouseKind::Press, BrowserMouseButton::Right, 1.0, 1.0)
+        )
+        .is_empty()
+    );
+    assert!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Release,
+                BrowserMouseButton::Right,
+                1.0,
+                1.0
+            )
+        )
+        .is_empty()
+    );
+
+    // Esc cancels: the overlay comes off the page.
+    let esc = BrowserPaneInput::Page {
+        input: BrowserInput::Key {
+            event: BrowserKeyKind::Down,
+            key: "Escape".to_owned(),
+            code: "Escape".to_owned(),
+            text: None,
+            key_code: Some(27),
+            modifiers: 0,
+        },
+    };
+    assert_eq!(
+        input(&mut model, esc),
+        vec![pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0)]
+    );
+    assert!(model.view().picker.is_none());
+    // Input is the page's again.
+    assert!(matches!(
+        input(&mut model, move_to(1.0, 1.0)).as_slice(),
+        [BrowserPaneCommand::Input { .. }]
+    ));
+}
+
+#[test]
+fn a_click_picks_the_element_and_attaches_it_with_its_crop() {
+    let (mut model, _, a, _) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    assert_eq!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Press,
+                BrowserMouseButton::Left,
+                30.0,
+                40.0
+            )
+        ),
+        vec![pick_command(a.id, BrowserPickAction::Pick, 30.0, 40.0)]
+    );
+    // Once a pick is out, more presses and moves wait for it.
+    assert!(
+        input(
+            &mut model,
+            mouse(BrowserMouseKind::Press, BrowserMouseButton::Left, 1.0, 1.0)
+        )
+        .is_empty()
+    );
+    assert!(
+        input(
+            &mut model,
+            mouse(BrowserMouseKind::Move, BrowserMouseButton::None, 1.0, 1.0)
+        )
+        .is_empty()
+    );
+
+    // Nothing there: still picking.
+    let nothing = model.update(BrowserPaneEvent::PickAnswered {
+        tab_id: a.id,
+        action: BrowserPickAction::Pick,
+        answer: Ok(BrowserPicked::default()),
+    });
+    assert!(nothing.is_empty());
+    assert!(model.view().picker.is_some());
+
+    input(
+        &mut model,
+        mouse(
+            BrowserMouseKind::Press,
+            BrowserMouseButton::Left,
+            30.0,
+            40.0,
+        ),
+    );
+    let element = ot_client::BrowserPickedElement {
+        url: "https://a.example/".to_owned(),
+        selector: "#go".to_owned(),
+        text: "Go".to_owned(),
+        outer_html: "<button id=\"go\">Go</button>".to_owned(),
+        x: 30,
+        y: 40,
+        width: 80,
+        height: 24,
+        crop: Some("iVBORw0K".to_owned()),
+    };
+    let commands = model.update(BrowserPaneEvent::PickAnswered {
+        tab_id: a.id,
+        action: BrowserPickAction::Pick,
+        answer: Ok(BrowserPicked {
+            hover: None,
+            element: Some(element),
+        }),
+    });
+    assert_eq!(
+        commands,
+        vec![
+            pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0),
+            BrowserPaneCommand::AttachPageChip(PageChipInput {
+                context: crate::page_chips::PageContext::Element {
+                    url: "https://a.example/".to_owned(),
+                    selector: "#go".to_owned(),
+                    text: "Go".to_owned(),
+                    outer_html: "<button id=\"go\">Go</button>".to_owned(),
+                },
+                crop: Some(crate::ImageInput {
+                    file_name: String::new(),
+                    mime: "image/png".to_owned(),
+                    bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a],
+                }),
+            }),
+        ]
+    );
+    assert!(
+        model.view().picker.is_none(),
+        "one pick, then the picker is off"
+    );
+
+    // A failed pick says why and stops.
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    input(
+        &mut model,
+        mouse(BrowserMouseKind::Press, BrowserMouseButton::Left, 1.0, 1.0),
+    );
+    model.update(BrowserPaneEvent::PickAnswered {
+        tab_id: a.id,
+        action: BrowserPickAction::Pick,
+        answer: Err("the page script failed".to_owned()),
+    });
+    assert!(model.view().picker.is_none());
+    assert_eq!(
+        model.view().error.as_deref(),
+        Some("The element could not be picked: the page script failed")
+    );
+}
+
+#[test]
+fn picking_ends_and_clears_the_overlay_on_another_tab_a_navigation_or_hiding() {
+    let (mut model, _, a, b) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    let commands = input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    assert_eq!(commands[0], BrowserPaneCommand::Select { tab_id: b.id });
+    assert!(commands.contains(&pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0)));
+    assert!(model.view().picker.is_none());
+
+    // Back on `a`, streamed as generation 2: the page navigates.
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: a.id.to_string(),
+        },
+    );
+    model.update(BrowserPaneEvent::Stream {
+        generation: 3,
+        item: BrowserTabStream::Attached { viewer: 2 },
+    });
+    assert!(model.view().can_pick);
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    let navigated = model.update(BrowserPaneEvent::Stream {
+        generation: 3,
+        item: BrowserTabStream::State {
+            url: "https://a.example/next".to_owned(),
+            title: "Next".to_owned(),
+            live: BrowserTabLive::default(),
+        },
+    });
+    assert_eq!(
+        navigated,
+        vec![pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0)]
+    );
+    assert!(model.view().picker.is_none());
+
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    let hidden = input(&mut model, BrowserPaneInput::Hide);
+    assert_eq!(
+        hidden[0],
+        pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0)
+    );
+    assert!(model.view().picker.is_none());
+}
+
+#[test]
+fn a_native_page_runs_the_picker_itself_and_its_pick_becomes_a_chip() {
+    let (mut model, _, dev, _) = shown_native();
+    assert!(model.view().can_pick);
+    assert!(input(&mut model, BrowserPaneInput::TogglePicker).is_empty());
+    let requests = model.view().native_requests;
+    assert_eq!(
+        requests.last().map(|r| (&r.tab_id, &r.action)),
+        Some((&dev.id.to_string(), &BrowserNativeAction::Pick { on: true }))
+    );
+    // Its pointer is the webview's own: pane input is not the picker's.
+    assert!(
+        input(
+            &mut model,
+            mouse(BrowserMouseKind::Move, BrowserMouseButton::None, 1.0, 1.0)
+        )
+        .is_empty()
+    );
+
+    let answer = r#"{"url":"http://localhost:3000/","chain":[{"tag":"a","nth":2,"count":3},{"tag":"nav","testId":"top","testIdUnique":true,"nth":1,"count":1}],"text":"Docs","outerHtml":"<a>Docs</a>","rect":{"x":1,"y":2,"width":3,"height":4},"clip":null}"#;
+    let commands = input(
+        &mut model,
+        BrowserPaneInput::NativePicked {
+            tab_id: dev.id.to_string(),
+            answer: answer.to_owned(),
+        },
+    );
+    assert_eq!(
+        commands,
+        vec![BrowserPaneCommand::AttachPageChip(PageChipInput {
+            context: crate::page_chips::PageContext::Element {
+                url: "http://localhost:3000/".to_owned(),
+                selector: "[data-testid=\"top\"] > a:nth-of-type(2)".to_owned(),
+                text: "Docs".to_owned(),
+                outer_html: "<a>Docs</a>".to_owned(),
+            },
+            crop: None,
+        })]
+    );
+    assert!(model.view().picker.is_none());
+    assert_eq!(
+        model
+            .view()
+            .native_requests
+            .last()
+            .map(|r| r.action.clone()),
+        Some(BrowserNativeAction::Pick { on: false })
+    );
+
+    // Esc in the page: `null`, no chip.
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativePicked {
+                tab_id: dev.id.to_string(),
+                answer: "null".to_owned(),
+            }
+        )
+        .is_empty()
+    );
+    assert!(model.view().picker.is_none());
+    // A pick nobody asked for is dropped.
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativePicked {
+                tab_id: dev.id.to_string(),
+                answer: answer.to_owned(),
+            }
+        )
+        .is_empty()
+    );
+}
+
+fn drag(model: &mut BrowserPaneModel, from: (f64, f64), to: (f64, f64)) -> Vec<BrowserPaneCommand> {
+    let mut commands = input(
+        model,
+        mouse(
+            BrowserMouseKind::Press,
+            BrowserMouseButton::Left,
+            from.0,
+            from.1,
+        ),
+    );
+    commands.extend(input(
+        model,
+        mouse(BrowserMouseKind::Move, BrowserMouseButton::Left, to.0, to.1),
+    ));
+    commands.extend(input(
+        model,
+        mouse(
+            BrowserMouseKind::Release,
+            BrowserMouseButton::Left,
+            to.0,
+            to.1,
+        ),
+    ));
+    commands
+}
+
+fn escape() -> BrowserPaneInput {
+    BrowserPaneInput::Page {
+        input: BrowserInput::Key {
+            event: BrowserKeyKind::Down,
+            key: "Escape".to_owned(),
+            code: "Escape".to_owned(),
+            text: None,
+            key_code: Some(27),
+            modifiers: 0,
+        },
+    }
+}
+
+fn region_chip(command: &BrowserPaneCommand) -> (&str, crate::page_chips::PageRect, &str, bool) {
+    match command {
+        BrowserPaneCommand::AttachPageChip(PageChipInput {
+            context: crate::page_chips::PageContext::Region { url, rect, note },
+            crop,
+        }) => (url.as_str(), *rect, note.as_str(), crop.is_some()),
+        other => panic!("not a region chip: {other:?}"),
+    }
+}
+
+#[test]
+fn annotating_a_streamed_page_drags_out_regions_and_attaches_each_with_its_crop() {
+    let (mut model, _, a, _) = shown();
+    assert!(input(&mut model, BrowserPaneInput::ToggleAnnotator).is_empty());
+    assert!(model.view().annotator.is_none(), "no stream yet");
+    attached(&mut model);
+    assert_eq!(model.view().annotate_label, "Annotate regions of the page");
+    assert!(input(&mut model, BrowserPaneInput::ToggleAnnotator).is_empty());
+    let annotator = model.view().annotator.expect("annotating");
+    assert_eq!(annotator.hint, "Drag over the page to mark a region");
+    assert_eq!(annotator.added_label, None);
+    assert!(annotator.note.is_none());
+
+    // A drag is the annotator's, not the page's: drawn while it goes, then waiting for its note.
+    assert!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Press,
+                BrowserMouseButton::Left,
+                300.0,
+                200.0
+            )
+        )
+        .is_empty()
+    );
+    assert!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Move,
+                BrowserMouseButton::Left,
+                100.0,
+                120.0
+            )
+        )
+        .is_empty()
+    );
+    let drawing = model.view().annotator.and_then(|a| a.drawing);
+    assert_eq!(
+        drawing,
+        Some(BrowserViewRect {
+            x: 100.0,
+            y: 120.0,
+            width: 200.0,
+            height: 80.0
+        })
+    );
+    assert!(model.view().annotator.and_then(|a| a.note).is_none());
+    assert!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Release,
+                BrowserMouseButton::Left,
+                100.0,
+                120.0
+            )
+        )
+        .is_empty()
+    );
+    let note = model
+        .view()
+        .annotator
+        .and_then(|a| a.note)
+        .expect("its note");
+    assert_eq!(note.title, "Region 1 \u{b7} 200 \u{d7} 80");
+    // Below the region.
+    assert_eq!(note.at, Some(BrowserViewPoint { x: 100.0, y: 208.0 }));
+    assert_eq!(note.focus, 1);
+
+    // The wheel waits while a region waits for its note.
+    let wheel = BrowserPaneInput::Page {
+        input: BrowserInput::Wheel {
+            x: 5.0,
+            y: 5.0,
+            delta_x: 0.0,
+            delta_y: 40.0,
+            modifiers: 0,
+        },
+    };
+    assert!(input(&mut model, wheel.clone()).is_empty());
+
+    input(
+        &mut model,
+        BrowserPaneInput::SetAnnotationNote {
+            text: "Bigger".to_owned(),
+        },
+    );
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::AddAnnotation),
+        vec![BrowserPaneCommand::Capture {
+            tab_id: a.id,
+            viewport: PANE,
+            x: 100.0,
+            y: 120.0,
+            width: 200.0,
+            height: 80.0,
+        }]
+    );
+    let annotator = model.view().annotator.expect("still annotating");
+    assert_eq!(annotator.added_label.as_deref(), Some("1 added"));
+    assert_eq!(annotator.outlines.len(), 1);
+    assert!(annotator.note.is_none() && annotator.drawing.is_none());
+
+    // The crop comes back: the chip goes to the composer.
+    let attached_chip = model.update(BrowserPaneEvent::CaptureAnswered {
+        tab_id: a.id,
+        answer: Ok(BrowserCaptured {
+            url: "https://a.example/".to_owned(),
+            x: 100,
+            y: 1_120,
+            width: 200,
+            height: 80,
+            crop: Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"png",
+            )),
+        }),
+    });
+    assert_eq!(attached_chip.len(), 1);
+    let (url, rect, note, crop) = region_chip(&attached_chip[0]);
+    assert_eq!(url, "https://a.example/");
+    assert_eq!(
+        rect,
+        crate::page_chips::PageRect {
+            x: 100,
+            y: 1_120,
+            width: 200,
+            height: 80
+        }
+    );
+    assert_eq!((note, crop), ("Bigger", true));
+
+    // A second one, whose crop fails: still attached, without one, and the pane says why.
+    drag(&mut model, (10.0, 10.0), (60.0, 50.0));
+    assert_eq!(
+        model.view().annotator.and_then(|a| a.note).map(|n| n.title),
+        Some("Region 2 \u{b7} 50 \u{d7} 40".to_owned())
+    );
+    assert_eq!(input(&mut model, BrowserPaneInput::AddAnnotation).len(), 1);
+    // The page scrolls again: the outlines would be in the wrong place.
+    assert!(matches!(
+        input(&mut model, wheel).as_slice(),
+        [BrowserPaneCommand::Input { .. }]
+    ));
+    assert!(
+        model
+            .view()
+            .annotator
+            .is_some_and(|a| a.outlines.is_empty())
+    );
+    let failed = model.update(BrowserPaneEvent::CaptureAnswered {
+        tab_id: a.id,
+        answer: Err("gone".to_owned()),
+    });
+    let (url, _, note, crop) = region_chip(&failed[0]);
+    assert_eq!((url, note, crop), ("https://a.example/", "", false));
+    assert_eq!(
+        model.view().error.as_deref(),
+        Some("The region could not be captured: gone")
+    );
+
+    // A click draws nothing.
+    drag(&mut model, (10.0, 10.0), (12.0, 11.0));
+    assert!(model.view().annotator.and_then(|a| a.note).is_none());
+}
+
+#[test]
+fn esc_discards_the_waiting_region_then_ends_and_done_adds_it() {
+    let (mut model, _, a, _) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    drag(&mut model, (10.0, 10.0), (110.0, 110.0));
+    assert!(input(&mut model, escape()).is_empty());
+    let annotator = model.view().annotator.expect("still annotating");
+    assert!(annotator.note.is_none() && annotator.drawing.is_none());
+    assert!(input(&mut model, escape()).is_empty());
+    assert!(model.view().annotator.is_none());
+
+    // Done adds the region still waiting for its note.
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    drag(&mut model, (10.0, 10.0), (110.0, 110.0));
+    let done = input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    assert!(matches!(
+        done.as_slice(),
+        [BrowserPaneCommand::Capture { tab_id, .. }] if *tab_id == a.id
+    ));
+    assert!(model.view().annotator.is_none());
+    // Its crop still lands after Done.
+    let chip = model.update(BrowserPaneEvent::CaptureAnswered {
+        tab_id: a.id,
+        answer: Err("gone".to_owned()),
+    });
+    assert_eq!(chip.len(), 1);
+
+    // The picker and the annotator take turns.
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    input(&mut model, BrowserPaneInput::TogglePicker);
+    let view = model.view();
+    assert!(view.annotator.is_none() && view.picker.is_some());
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    let view = model.view();
+    assert!(view.annotator.is_some() && view.picker.is_none());
+}
+
+#[test]
+fn annotating_ends_on_another_tab_or_a_navigation() {
+    let (mut model, _, _, b) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    drag(&mut model, (10.0, 10.0), (110.0, 110.0));
+    input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    assert!(model.view().annotator.is_none());
+    // Nothing was added, so nothing waits for a crop.
+    model.update(BrowserPaneEvent::Stream {
+        generation: 2,
+        item: BrowserTabStream::Attached { viewer: 2 },
+    });
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    assert!(model.view().annotator.is_some());
+    model.update(BrowserPaneEvent::Stream {
+        generation: 2,
+        item: BrowserTabStream::State {
+            url: "https://b.example/next".to_owned(),
+            title: "Next".to_owned(),
+            live: BrowserTabLive::default(),
+        },
+    });
+    assert!(model.view().annotator.is_none());
+}
+
+#[test]
+fn a_native_page_draws_its_regions_and_the_webview_snapshots_each() {
+    let (mut model, _, dev, _) = shown_native();
+    assert!(model.view().can_pick);
+    input(&mut model, BrowserPaneInput::ToggleAnnotator);
+    let last = |model: &BrowserPaneModel| {
+        model
+            .view()
+            .native_requests
+            .last()
+            .map(|request| request.action.clone())
+    };
+    assert_eq!(
+        last(&model),
+        Some(BrowserNativeAction::Annotate { on: true })
+    );
+
+    let region = r#"{"url":"http://localhost:3000/","x":20,"y":30,"width":200,"height":100,"docX":20,"docY":530}"#;
+    input(
+        &mut model,
+        BrowserPaneInput::NativeAnnotated {
+            tab_id: dev.id.to_string(),
+            answer: region.to_owned(),
+        },
+    );
+    let annotator = model.view().annotator.expect("annotating");
+    assert!(annotator.drawing.is_none(), "the page draws its own");
+    let note = annotator.note.expect("its note");
+    assert_eq!(note.at, None, "in the row, as nothing covers the webview");
+    assert_eq!(note.title, "Region 1 \u{b7} 200 \u{d7} 100");
+
+    input(
+        &mut model,
+        BrowserPaneInput::SetAnnotationNote {
+            text: "Align".to_owned(),
+        },
+    );
+    assert!(input(&mut model, BrowserPaneInput::AddAnnotation).is_empty());
+    let requests = model.view().native_requests;
+    let actions: Vec<&BrowserNativeAction> = requests
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(|request| &request.action)
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            &BrowserNativeAction::Snapshot {
+                x: 20.0,
+                y: 30.0,
+                width: 200.0,
+                height: 100.0
+            },
+            &BrowserNativeAction::AnnotateDraft { keep: true },
+        ]
+    );
+    let chip = input(
+        &mut model,
+        BrowserPaneInput::NativeSnapshot {
+            tab_id: dev.id.to_string(),
+            png: Some(b"png".to_vec()),
+        },
+    );
+    let (url, rect, note, crop) = region_chip(&chip[0]);
+    assert_eq!((url, note, crop), ("http://localhost:3000/", "Align", true));
+    assert_eq!(
+        rect,
+        crate::page_chips::PageRect {
+            x: 20,
+            y: 530,
+            width: 200,
+            height: 100
+        }
+    );
+    // No second answer for it.
+    assert!(
+        input(
+            &mut model,
+            BrowserPaneInput::NativeSnapshot {
+                tab_id: dev.id.to_string(),
+                png: None,
+            },
+        )
+        .is_empty()
+    );
+
+    // Esc in the page with nothing waiting ends it, and the script comes out.
+    input(
+        &mut model,
+        BrowserPaneInput::NativeAnnotated {
+            tab_id: dev.id.to_string(),
+            answer: "null".to_owned(),
+        },
+    );
+    assert!(model.view().annotator.is_none());
+    assert_eq!(
+        last(&model),
+        Some(BrowserNativeAction::Annotate { on: false })
+    );
+}
+
+fn started() -> BrowserRecordingStarted {
+    BrowserRecordingStarted {
+        fps: 10,
+        show_input: true,
+        max_seconds: 120,
+    }
+}
+
+fn saved(path: &str) -> BrowserRecording {
+    BrowserRecording {
+        path: path.to_owned(),
+        duration_ms: 3_000,
+        frames: 9,
+        bytes: 40_000,
+        width: 800,
+        height: 600,
+    }
+}
+
+#[test]
+fn recording_needs_an_attached_stream_then_records_until_stop_and_attaches_the_file() {
+    let (mut model, chat, a, _) = shown();
+    assert!(!model.view().can_record, "not before the stream attaches");
+    assert!(input(&mut model, BrowserPaneInput::ToggleRecording).is_empty());
+    attached(&mut model);
+    let view = model.view();
+    assert!(view.can_record);
+    assert_eq!(view.record_label, RECORD_LABEL);
+
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::ToggleRecording),
+        vec![BrowserPaneCommand::RecordStart { tab_id: a.id }]
+    );
+    let starting = model.view();
+    assert!(!starting.can_record);
+    let row = starting
+        .recorder
+        .as_ref()
+        .map(|r| (r.on, r.status.as_str()));
+    assert_eq!(row, Some((false, "Starting the recording\u{2026}")));
+    // Stop while it starts: nothing yet, then it stops as soon as it has started.
+    assert!(input(&mut model, BrowserPaneInput::ToggleRecording).is_empty());
+    assert_eq!(
+        model.update(BrowserPaneEvent::RecordStarted {
+            tab_id: a.id,
+            at_ms: 1_000,
+            answer: Ok(started()),
+        }),
+        vec![BrowserPaneCommand::RecordStop { tab_id: a.id }]
+    );
+    let Some(saving) = model.view().recorder else {
+        panic!("the recording row shows");
+    };
+    assert!(!saving.on);
+    assert_eq!(saving.status, "Saving the recording\u{2026}");
+    let attached_file = model.update(BrowserPaneEvent::RecordStopped {
+        tab_id: a.id,
+        answer: Ok(saved("/data/chats/x/recordings/recording-1.gif")),
+    });
+    assert_eq!(
+        attached_file,
+        vec![BrowserPaneCommand::AttachRecording {
+            chat_id: chat,
+            path: "/data/chats/x/recordings/recording-1.gif".to_owned(),
+        }]
+    );
+    assert!(model.view().recorder.is_none());
+    assert!(model.view().can_record);
+}
+
+#[test]
+fn a_started_recording_counts_from_its_start_and_stop_saves_it() {
+    let (mut model, _, a, _) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ToggleRecording);
+    model.update(BrowserPaneEvent::RecordStarted {
+        tab_id: a.id,
+        at_ms: 5_000,
+        answer: Ok(started()),
+    });
+    let Some(on) = model.view().recorder else {
+        panic!("the recording row shows");
+    };
+    assert!(on.on);
+    assert_eq!(on.started_at_ms, Some(5_000));
+    assert_eq!(on.max_seconds, 120);
+    assert_eq!(
+        on.detail.as_deref(),
+        Some("10 fps \u{b7} keys and clicks shown")
+    );
+    assert_eq!(on.stop_label.as_deref(), Some("Stop"));
+    // Input still goes to the page while recording.
+    assert!(matches!(
+        input(
+            &mut model,
+            mouse(
+                BrowserMouseKind::Press,
+                BrowserMouseButton::Left,
+                10.0,
+                10.0
+            )
+        )
+        .as_slice(),
+        [BrowserPaneCommand::Input { .. }]
+    ));
+
+    assert_eq!(
+        input(&mut model, BrowserPaneInput::RecordingLimitReached),
+        vec![BrowserPaneCommand::RecordStop { tab_id: a.id }]
+    );
+    assert!(input(&mut model, BrowserPaneInput::ToggleRecording).is_empty());
+    let failed = model.update(BrowserPaneEvent::RecordStopped {
+        tab_id: a.id,
+        answer: Err("disk full".to_owned()),
+    });
+    assert!(failed.is_empty());
+    assert_eq!(
+        model.view().error.as_deref(),
+        Some("The recording could not be saved: disk full")
+    );
+}
+
+#[test]
+fn a_recording_that_cannot_start_says_why() {
+    let (mut model, _, a, _) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ToggleRecording);
+    model.update(BrowserPaneEvent::RecordStarted {
+        tab_id: a.id,
+        at_ms: 0,
+        answer: Err("the tab is already being recorded".to_owned()),
+    });
+    assert!(model.view().recorder.is_none());
+    assert_eq!(
+        model.view().error.as_deref(),
+        Some("The recording could not start: the tab is already being recorded")
+    );
+}
+
+#[test]
+fn another_tab_or_another_thread_stops_the_recording_and_its_file_still_goes_to_its_thread() {
+    let (mut model, chat, a, b) = shown();
+    attached(&mut model);
+    input(&mut model, BrowserPaneInput::ToggleRecording);
+    model.update(BrowserPaneEvent::RecordStarted {
+        tab_id: a.id,
+        at_ms: 0,
+        answer: Ok(started()),
+    });
+    let switched = input(
+        &mut model,
+        BrowserPaneInput::SelectTab {
+            tab_id: b.id.to_string(),
+        },
+    );
+    assert!(switched.contains(&BrowserPaneCommand::RecordStop { tab_id: a.id }));
+    assert!(!model.view().can_record, "until the file is saved");
+    model.update(BrowserPaneEvent::RecordStopped {
+        tab_id: a.id,
+        answer: Ok(saved("/r.gif")),
+    });
+
+    // Recording `b`, the pane moves to another thread: it stops, and the file still goes to
+    // this thread's composer.
+    model.update(BrowserPaneEvent::Stream {
+        generation: 2,
+        item: BrowserTabStream::Attached { viewer: 2 },
+    });
+    input(&mut model, BrowserPaneInput::ToggleRecording);
+    model.update(BrowserPaneEvent::RecordStarted {
+        tab_id: b.id,
+        at_ms: 0,
+        answer: Ok(started()),
+    });
+    let moved = model.retarget(Some(ChatId::new_v7()));
+    assert!(moved.contains(&BrowserPaneCommand::RecordStop { tab_id: b.id }));
+    assert_eq!(
+        model.update(BrowserPaneEvent::RecordStopped {
+            tab_id: b.id,
+            answer: Ok(saved("/b.gif")),
+        }),
+        vec![BrowserPaneCommand::AttachRecording {
+            chat_id: chat,
+            path: "/b.gif".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_native_tab_cannot_be_recorded() {
+    let (model, _, _, _) = shown_native();
+    let view = model.view();
+    assert!(view.native);
+    assert!(!view.can_record);
+    assert_eq!(view.record_label, RECORD_NATIVE_LABEL);
+}
+
+#[test]
+fn elapsed_time_shows_minutes_and_seconds() {
+    assert_eq!(elapsed_label(0), "0:00");
+    assert_eq!(elapsed_label(7_900), "0:07");
+    assert_eq!(elapsed_label(90_000), "1:30");
+    assert_eq!(elapsed_label(-5), "0:00");
 }
