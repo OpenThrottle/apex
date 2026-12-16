@@ -1,70 +1,26 @@
-//! MCP Apps against a real server (plans 01a2344c and d8f58049): the `mcp_app_server` example,
+//! MCP Apps against a real server (plans 01a2344c and d8f58049): the `mcp_app_server` bin,
 //! over stdio and over streamable HTTP.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use ot_agents::SecretValue;
 use ot_chat::apps::{AppError, McpApps, ServerSpec};
 use serde_json::{Map, Value, json};
 
-/// How long the apps client waits on a server. It only guards against a hang: a loaded machine
-/// has taken over 30 s to start the example and answer.
+/// How long the apps client waits on a server. It only guards against a hang, so a passing test
+/// never waits it out: a loaded machine has taken over 30 s to start the server and answer.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// The example server: built here (a no-op when it is current), since a test does not build its
-/// package's examples on its own. Cargo reports where it put the executable.
-fn server_bin() -> anyhow::Result<PathBuf> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut build = std::process::Command::new(cargo);
-    build
-        .args([
-            "build",
-            "-q",
-            "-p",
-            "ot-chat",
-            "--example",
-            "mcp_app_server",
-        ])
-        .args(["--message-format", "json"])
-        .current_dir(&root);
-    // Cargo gives a test its package's variables. Passed on, they tell build scripts that watch
-    // them (ring's) to run again, and every test would rebuild the example.
-    for (key, _) in std::env::vars() {
-        let package = [
-            "CARGO_PKG_",
-            "CARGO_MANIFEST_",
-            "CARGO_CRATE_",
-            "CARGO_CFG_",
-        ]
-        .iter()
-        .any(|prefix| key.starts_with(prefix));
-        if package || key == "OUT_DIR" {
-            build.env_remove(key);
-        }
-    }
-    let output = build.output()?;
-    ensure!(
-        output.status.success(),
-        "building the example server failed"
-    );
-    String::from_utf8(output.stdout)?
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|message| {
-            let executable = message.get("executable")?.as_str()?;
-            executable
-                .ends_with("mcp_app_server")
-                .then(|| PathBuf::from(executable))
-        })
-        .context("cargo did not report the example's executable")
+/// The example server: a bin of this package, so cargo builds it with the tests.
+fn server_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_mcp_app_server"))
 }
 
 fn demo() -> anyhow::Result<ServerSpec> {
     Ok(ServerSpec::Stdio {
-        command: server_bin()?.display().to_string(),
+        command: server_bin().display().to_string(),
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
     })
@@ -99,7 +55,7 @@ struct HttpDemo {
 impl HttpDemo {
     async fn start() -> anyhow::Result<Self> {
         use tokio::io::AsyncBufReadExt as _;
-        let mut child = tokio::process::Command::new(server_bin()?)
+        let mut child = tokio::process::Command::new(server_bin())
             .args(["--http", "127.0.0.1:0", "--require-header"])
             .arg(format!("Authorization: {TOKEN}"))
             .stdout(std::process::Stdio::piped())

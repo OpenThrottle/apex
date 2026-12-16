@@ -14,6 +14,13 @@ pub const PAGE_ZOOM_LEVELS: [u16; 17] = [
 /// The zoom a tab opens at when `browser.pageZoom` is unset.
 pub const DEFAULT_PAGE_ZOOM: u16 = 100;
 
+/// The frame rates a Browser pane recording may be made at (`browser.recordingFrameRate`), in
+/// frames a second.
+pub const RECORDING_FRAME_RATES: [u8; 4] = [5, 10, 15, 24];
+
+/// The frame rate a recording is made at when `browser.recordingFrameRate` is unset.
+pub const DEFAULT_RECORDING_FRAME_RATE: u8 = 10;
+
 /// The colour scheme pages see (`prefers-color-scheme`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageColorScheme {
@@ -63,6 +70,36 @@ impl NewWindowTarget {
         match self {
             Self::NewTab => "newTab",
             Self::SameTab => "sameTab",
+        }
+    }
+
+    /// The target a stored string names.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.as_str() == text)
+    }
+}
+
+/// Where a page opened from outside the app lands (plan 01a27bad): a link macOS hands the app as
+/// the default browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OpenedLinkTarget {
+    /// A standalone Browser page in the window's tab strip.
+    #[default]
+    BrowserPage,
+    /// The focused thread's Browser pane, or a Browser page when no thread is on screen.
+    ThreadPane,
+}
+
+impl OpenedLinkTarget {
+    pub const ALL: [Self; 2] = [Self::BrowserPage, Self::ThreadPane];
+
+    /// The stored form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BrowserPage => "browserPage",
+            Self::ThreadPane => "threadPane",
         }
     }
 
@@ -234,6 +271,17 @@ pub fn page_zoom(value: &Value) -> u16 {
         .unwrap_or(DEFAULT_PAGE_ZOOM)
 }
 
+/// The typed form of a `browser.recordingFrameRate` value, in frames a second;
+/// [`DEFAULT_RECORDING_FRAME_RATE`] when it is not one of [`RECORDING_FRAME_RATES`].
+#[must_use]
+pub fn recording_frame_rate(value: &Value) -> u8 {
+    value
+        .as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|n| RECORDING_FRAME_RATES.contains(n))
+        .unwrap_or(DEFAULT_RECORDING_FRAME_RATE)
+}
+
 /// The typed form of a `browser.pageColorScheme` value.
 #[must_use]
 pub fn page_color_scheme(value: &Value) -> PageColorScheme {
@@ -249,6 +297,15 @@ pub fn new_window_target(value: &Value) -> NewWindowTarget {
     value
         .as_str()
         .and_then(NewWindowTarget::parse)
+        .unwrap_or_default()
+}
+
+/// The typed form of a `browser.openedLinkTarget` value.
+#[must_use]
+pub fn opened_link_target(value: &Value) -> OpenedLinkTarget {
+    value
+        .as_str()
+        .and_then(OpenedLinkTarget::parse)
         .unwrap_or_default()
 }
 

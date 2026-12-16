@@ -15,10 +15,11 @@ use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    AttachmentState, BrowserToggleView, ChoiceView, ComposerAttachmentView, ComposerStyle,
-    ComposerView, DictationModelStatus, DictationPhase, DictationView, EffortSliderView,
-    FileIconKind, FileMentionView, Intent, MentionKey, ModelPickerAgentView, ModelPickerView,
-    ModelRowView, QueuedTurnView, SetupCellView, SlashCommandView,
+    AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
+    ComposerAttachmentView, ComposerStyle, ComposerView, DictationModelStatus, DictationPhase,
+    DictationView, EffortSliderView, FileIconKind, FileMentionView, Intent, MentionKey,
+    ModelPickerAgentView, ModelPickerView, ModelRowView, PageChipKind, PageChipView,
+    QueuedTurnView, SetupCellView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images};
@@ -39,6 +40,10 @@ const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+/// A pointer over a page: a page element chip with no crop.
+const ICON_ELEMENT: &str = "M5 3l14 7-6 2-2 6z";
+/// A frame's four corners: a page region chip with no crop.
+const ICON_REGION: &str = "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4";
 const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
@@ -794,10 +799,17 @@ pub fn Composer(
             if !compact && !queued.is_empty() {
                 QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
-            if attach_visible && !composer.attachments.is_empty() {
-                div { class: "attachment-chips", role: "list", aria_label: "Attached images",
-                    for attachment in composer.attachments.iter().cloned() {
-                        AttachmentChip { key: "{attachment.id}", attachment }
+            if (attach_visible && !composer.attachments.is_empty())
+                || (!compact && !composer.page_chips.is_empty())
+            {
+                div { class: "attachment-chips", role: "list", aria_label: "Attached context",
+                    if attach_visible {
+                        for attachment in composer.attachments.iter().cloned() {
+                            AttachmentChip { key: "{attachment.id}", attachment }
+                        }
+                    }
+                    for chip in composer.page_chips.iter().cloned() {
+                        PageChip { key: "{chip.id}", chip }
                     }
                 }
             }
@@ -816,6 +828,9 @@ pub fn Composer(
                 }
                 AccessShield { composer: composer.clone(), disabled: !editable, where_: !in_strip }
                 BrowserButton { browser: composer.browser.clone(), disabled: !editable }
+                if composer.browser_profile.visible {
+                    BrowserProfileChip { picker: composer.browser_profile.clone(), disabled: !editable }
+                }
                 ModelChip { composer: composer.clone(), disabled: !editable }
                 div { class: "composer-actions",
                     DictationButton { dictation: composer.dictation.clone() }
@@ -1260,6 +1275,69 @@ fn BrowserButton(browser: BrowserToggleView, disabled: bool) -> Element {
     }
 }
 
+/// The browser profile beside the Browser switch (plan 01a27bad-f70c), drawn only when there is
+/// more than one: its name, and a popover listing every profile to pick another.
+#[component]
+fn BrowserProfileChip(picker: BrowserProfilePickerView, disabled: bool) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "targets profile-targets",
+            button {
+                class: "model-chip profile-chip",
+                "data-tip": "Browser profile",
+                "data-tip-detail": "{picker.description}",
+                aria_label: "Browser profile: {picker.label}",
+                aria_haspopup: "dialog",
+                aria_expanded: "{open()}",
+                disabled: disabled || !picker.can_change,
+                onclick: move |_| open.toggle(),
+                span { class: "model-chip-name", "{picker.label}" }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "popover access-popover profile-popover",
+                    "data-place": "anchor",
+                    onmounted: move |_| crate::popover_place::place_anchored(),
+                    role: "dialog",
+                    aria_label: "Browser profile",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            open.set(false);
+                        }
+                    },
+                    div { class: "access-levels", role: "radiogroup", aria_label: "Browser profile",
+                        for option in picker.options.iter().cloned() {
+                            button {
+                                key: "{option.id}",
+                                class: if option.selected { "access-level selected" } else { "access-level" },
+                                role: "radio",
+                                aria_checked: option.selected,
+                                onclick: move |_| {
+                                    open.set(false);
+                                    send(Intent::SetChatBrowserProfile { profile_id: Some(option.id.clone()) });
+                                },
+                                span { class: "popover-check", "✓" }
+                                span { class: "access-level-text",
+                                    span { class: "access-level-name", "{option.label}" }
+                                    if !option.detail.is_empty() {
+                                        span { class: "access-level-description", "{option.detail}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "access-place",
+                        span { class: "access-level-description", "{picker.description}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One attached image above the draft: its thumbnail, name and size, and while it uploads a
 /// running bar; a failed upload is drawn in the danger tone with why. The remove button takes it
 /// out whatever its state.
@@ -1299,6 +1377,57 @@ fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
             button {
                 class: "attachment-remove",
                 aria_label: "Remove {name}",
+                "data-tip": "Remove",
+                onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
+                Icon { d: ICON_REMOVE }
+            }
+        }
+    }
+}
+
+/// A page element or page region the user pointed at: its crop (or the kind's icon when it has
+/// none), its label and the page's host. Drawn like an image chip, and removed the same way.
+#[component]
+fn PageChip(chip: PageChipView) -> Element {
+    let (class, status) = match chip.state {
+        AttachmentState::Uploading => ("attachment-chip page-chip uploading", chip.detail.clone()),
+        AttachmentState::Ready => ("attachment-chip page-chip", chip.detail.clone()),
+        AttachmentState::Failed => (
+            "attachment-chip page-chip failed",
+            chip.error
+                .clone()
+                .unwrap_or_else(|| "The screenshot could not be uploaded".to_owned()),
+        ),
+    };
+    let (kind, icon) = match chip.kind {
+        PageChipKind::Element => ("Page element", ICON_ELEMENT),
+        PageChipKind::Region => ("Page region", ICON_REGION),
+    };
+    let title = chip.title.clone();
+    let id = chip.id.clone();
+    rsx! {
+        div {
+            class: "{class}",
+            role: "listitem",
+            "data-tip": "{kind} · {title}",
+            "data-tip-detail": "{chip.tip}",
+            aria_busy: chip.state == AttachmentState::Uploading,
+            match chip.image_key.clone() {
+                Some(image_key) => rsx! { AttachmentThumb { image_key, name: title.clone() } },
+                None => rsx! {
+                    span { class: "attachment-thumb page-chip-icon", aria_hidden: "true", Icon { d: icon } }
+                },
+            }
+            div { class: "attachment-text",
+                span { class: "attachment-name", "{title}" }
+                span { class: "attachment-status", "{status}" }
+            }
+            if chip.state == AttachmentState::Uploading {
+                div { class: "attachment-progress", role: "progressbar", aria_label: "Uploading the screenshot of {title}" }
+            }
+            button {
+                class: "attachment-remove",
+                aria_label: "Remove {kind} {title}",
                 "data-tip": "Remove",
                 onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
                 Icon { d: ICON_REMOVE }

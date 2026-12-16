@@ -27,6 +27,7 @@ mod pr_watch;
 mod prompt;
 mod race;
 mod reaper;
+mod restack;
 mod routing;
 mod runner;
 pub mod screenshots;

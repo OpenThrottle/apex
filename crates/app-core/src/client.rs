@@ -18,14 +18,14 @@ use ot_client::domain::{
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
-    ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatRuleId,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, Loop, LoopId,
-    NewPlan, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink,
-    PlanMessage, PlanPatch, PlanRun, PlanSort, ProjectId, ProjectPatch, QuestionAnswers,
-    Repository, RepositoryId, RepositoryPatch, RuleSpec, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit,
-    UsageRange, WorkStatus,
+    BrowserProfileId, ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
+    ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
+    DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
+    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RuleSpec,
+    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task,
+    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -211,6 +211,54 @@ pub type BrowserTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserTabs>;
 /// One tab's stream (`browser.tabs.stream`): attached, its state, frames, closed.
 pub type BrowserTabStreamItems = mpsc::UnboundedReceiver<ot_client::BrowserTabStream>;
 
+/// A thread's or run's agent tabs as they change (`browser.agentTabs.subscribe`, plan 01a27bad).
+pub type AgentTabsStream = mpsc::UnboundedReceiver<ot_client::BrowserAgentTabs>;
+
+/// The user taking control of an agent's tab, handing it back, or their input to it while held
+/// (plan 01a27bad): one `browser.agentTabs.*` method each.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgentTabCall {
+    TakeControl {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+    },
+    HandBack {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+    },
+    /// Input in the page's own CSS pixels: `viewport` is the page's size.
+    Input {
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+        input: ot_client::BrowserInput,
+    },
+}
+
+// The floats are coordinates and sizes, never NaN.
+impl Eq for AgentTabCall {}
+
+/// A change to the browser profiles (plan 01a27bad-f70c), one `browserProfiles.*` method each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserProfileChange {
+    /// Add a profile in its default folder.
+    Create {
+        name: String,
+    },
+    Rename {
+        id: BrowserProfileId,
+        name: String,
+    },
+    /// Make it what threads that pick none, and loop runs, use.
+    SetDefault {
+        id: BrowserProfileId,
+    },
+    /// Quit its browser, remove its folder and forget it. Never the default profile.
+    Delete {
+        id: BrowserProfileId,
+    },
+}
+
 /// A change to a thread's browser tabs (plan 01a27bad), one `browser.tabs.*` method each.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserTabCall {
@@ -255,6 +303,31 @@ pub enum BrowserTabCall {
         query: String,
         index: u32,
     },
+    /// `browser.tabs.capture`: a region of the page marked for a chip, for its crop.
+    Capture {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    /// `browser.tabs.pick`: the element picker at a point of the page.
+    Pick {
+        tab_id: ot_client::domain::BrowserTabId,
+        viewport: ot_client::BrowserViewport,
+        action: ot_client::BrowserPickAction,
+        x: f64,
+        y: f64,
+    },
+    /// `browser.tabs.recordStart`: record the tab's frames.
+    RecordStart {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
+    /// `browser.tabs.recordStop`: stop and save the recording.
+    RecordStop {
+        tab_id: ot_client::domain::BrowserTabId,
+    },
 }
 
 /// What a [`BrowserTabCall`] answered.
@@ -270,6 +343,27 @@ pub enum BrowserTabAnswer {
         tab_id: ot_client::domain::BrowserTabId,
         query: String,
         found: ot_client::BrowserFound,
+    },
+    /// What `Capture` answered, for that tab.
+    Captured {
+        tab_id: ot_client::domain::BrowserTabId,
+        captured: ot_client::BrowserCaptured,
+    },
+    /// What `Pick` answered, for that tab and action.
+    Picked {
+        tab_id: ot_client::domain::BrowserTabId,
+        action: ot_client::BrowserPickAction,
+        picked: ot_client::BrowserPicked,
+    },
+    /// `RecordStart` began a recording of that tab.
+    RecordStarted {
+        tab_id: ot_client::domain::BrowserTabId,
+        started: ot_client::BrowserRecordingStarted,
+    },
+    /// `RecordStop` saved that tab's recording.
+    Recorded {
+        tab_id: ot_client::domain::BrowserTabId,
+        recording: ot_client::BrowserRecording,
     },
 }
 
@@ -645,12 +739,57 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<ot_client::LocalModelsTest>> + Send;
     /// `browser.status`: the browser profile, the installed browser and whether it runs (plan 01a25310).
     fn browser_status(&self) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
-    /// `browser.open`: open the profile in a visible browser window, to sign in to a site.
-    fn open_browser(&self) -> impl Future<Output = Fallible<ot_client::BrowserOpened>> + Send;
-    /// `browser.clearProfile`: delete the profile's contents (the daemon refuses while it runs).
+    /// `browser.status` for one browser profile (plan 01a27bad-f70c): its folder and whether
+    /// its browser runs.
+    fn browser_profile_status(
+        &self,
+        id: BrowserProfileId,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browser.open`: open a profile (`None`: the default one) in a visible browser window, to
+    /// sign in to a site.
+    fn open_browser(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserOpened>> + Send;
+    /// `browser.clearProfile`: delete a profile's contents (`None`: the default one's). The daemon
+    /// refuses while its browser runs.
     fn clear_browser_profile(
         &self,
+        profile: Option<BrowserProfileId>,
     ) -> impl Future<Output = Fallible<ot_client::BrowserStatus>> + Send;
+    /// `browserProfiles.list`: every browser profile, oldest first, one of them the default.
+    fn browser_profiles(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserProfile>>> + Send;
+    /// `browserProfiles.create`, `rename`, `setDefault` or `delete`; answers with every profile
+    /// as it stands afterwards.
+    fn change_browser_profile(
+        &self,
+        change: BrowserProfileChange,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserProfile>>> + Send;
+    /// `browser.importSources`: the browsers sign-ins can be imported from (plan 01a27bad-f70c).
+    fn browser_import_sources(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserImportSource>>> + Send;
+    /// `browser.importSites`: a source's sites with their cookie counts.
+    fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserImportSites>> + Send;
+    /// `browser.importCookies`: copy the cookies of `hosts` from a source into a browser profile.
+    fn browser_import_cookies(
+        &self,
+        profile: BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    ) -> impl Future<Output = Fallible<ot_client::BrowserImported>> + Send;
+    /// `browser.pages.create`: a new standalone Browser page (plan 01a27bad); its id stands for a
+    /// thread's in `browser.tabs.*`.
+    fn create_browser_page(&self) -> impl Future<Output = Fallible<ChatId>> + Send;
+    /// `browser.pages.remove`: a Browser page and its tabs.
+    fn remove_browser_page(&self, page_id: ChatId) -> impl Future<Output = Fallible<bool>> + Send;
     /// `browser.tabs.subscribe`: a thread's tabs now and on every change (plan 01a27bad).
     fn subscribe_browser_tabs(
         &self,
@@ -667,6 +806,26 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         call: BrowserTabCall,
     ) -> impl Future<Output = Fallible<BrowserTabAnswer>> + Send;
+    /// `browser.agentTabs.subscribe`: a thread's or run's agent tabs now and on every change.
+    fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> impl Future<Output = Fallible<AgentTabsStream>> + Send;
+    /// `browser.agentTabs.stream`: watch one of `owner`'s agent tabs at most at `viewport`.
+    fn stream_agent_tab(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+    ) -> impl Future<Output = Fallible<BrowserTabStreamItems>> + Send;
+    /// `browser.agentTabs.resize` for the stream `viewer` names.
+    fn resize_agent_tab(
+        &self,
+        viewer: u64,
+        viewport: ot_client::BrowserViewport,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// `browser.agentTabs.takeControl`, `handBack` or `input`.
+    fn agent_tab_call(&self, call: AgentTabCall) -> impl Future<Output = Fallible<()>> + Send;
     /// `agentClient.list`: the outside agents connected to otd (OT plan 01a23a7f).
     fn agent_clients(&self) -> impl Future<Output = Fallible<Vec<AgentClient>>> + Send;
     /// `agentClient.issuer`: where browser sign-in is served; `None` when it is off.
@@ -1348,6 +1507,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: ChatId,
         browser: bool,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`).
+    fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile: Option<BrowserProfileId>,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Do one thing to many chats (`chat.bulk`): the answer names those left unchanged.
@@ -2522,15 +2687,113 @@ impl AppClient for ot_client::Client {
     }
 
     async fn browser_status(&self) -> Fallible<ot_client::BrowserStatus> {
-        OtApiClient::browser_status(self).await.map_err(failure)
+        OtApiClient::browser_status(self, None)
+            .await
+            .map_err(failure)
     }
 
-    async fn open_browser(&self) -> Fallible<ot_client::BrowserOpened> {
-        OtApiClient::browser_open(self).await.map_err(failure)
+    async fn browser_profile_status(
+        &self,
+        id: BrowserProfileId,
+    ) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_status(self, Some(id))
+            .await
+            .map_err(failure)
     }
 
-    async fn clear_browser_profile(&self) -> Fallible<ot_client::BrowserStatus> {
-        OtApiClient::browser_clear_profile(self)
+    async fn open_browser(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserOpened> {
+        OtApiClient::browser_open(self, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn clear_browser_profile(
+        &self,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserStatus> {
+        OtApiClient::browser_clear_profile(self, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_profiles(&self) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        OtApiClient::browser_profiles_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn change_browser_profile(
+        &self,
+        change: BrowserProfileChange,
+    ) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        match change {
+            BrowserProfileChange::Create { name } => OtApiClient::browser_profiles_create(
+                self,
+                ot_client::NewBrowserProfile { name, folder: None },
+            )
+            .await
+            .map(drop),
+            BrowserProfileChange::Rename { id, name } => {
+                OtApiClient::browser_profiles_rename(self, id, name)
+                    .await
+                    .map(drop)
+            }
+            BrowserProfileChange::SetDefault { id } => {
+                OtApiClient::browser_profiles_set_default(self, id)
+                    .await
+                    .map(drop)
+            }
+            BrowserProfileChange::Delete { id } => {
+                return OtApiClient::browser_profiles_delete(self, id)
+                    .await
+                    .map_err(failure);
+            }
+        }
+        .map_err(failure)?;
+        OtApiClient::browser_profiles_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_sources(&self) -> Fallible<Vec<ot_client::BrowserImportSource>> {
+        OtApiClient::browser_import_sources(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> Fallible<ot_client::BrowserImportSites> {
+        OtApiClient::browser_import_sites(self, browser, profile)
+            .await
+            .map_err(failure)
+    }
+
+    async fn browser_import_cookies(
+        &self,
+        profile: BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    ) -> Fallible<ot_client::BrowserImported> {
+        OtApiClient::browser_import_cookies(self, Some(profile), browser, source_profile, hosts)
+            .await
+            .map_err(failure)
+    }
+
+    async fn create_browser_page(&self) -> Fallible<ChatId> {
+        OtApiClient::browser_pages_create(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_browser_page(&self, page_id: ChatId) -> Fallible<bool> {
+        OtApiClient::browser_pages_remove(self, page_id)
             .await
             .map_err(failure)
     }
@@ -2567,6 +2830,74 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> Fallible<AgentTabsStream> {
+        let mut items = OtApiClient::browser_agent_tabs_subscribe(self, owner)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn stream_agent_tab(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+        target_id: String,
+        viewport: ot_client::BrowserViewport,
+    ) -> Fallible<BrowserTabStreamItems> {
+        let mut items = OtApiClient::browser_agent_tabs_stream(self, owner, target_id, viewport)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn resize_agent_tab(
+        &self,
+        viewer: u64,
+        viewport: ot_client::BrowserViewport,
+    ) -> Fallible<()> {
+        OtApiClient::browser_agent_tabs_resize(self, viewer, viewport)
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_tab_call(&self, call: AgentTabCall) -> Fallible<()> {
+        match call {
+            AgentTabCall::TakeControl { owner, target_id } => {
+                OtApiClient::browser_agent_tabs_take_control(self, owner, target_id).await
+            }
+            AgentTabCall::HandBack { owner, target_id } => {
+                OtApiClient::browser_agent_tabs_hand_back(self, owner, target_id).await
+            }
+            AgentTabCall::Input {
+                owner,
+                target_id,
+                viewport,
+                input,
+            } => {
+                OtApiClient::browser_agent_tabs_input(self, owner, target_id, viewport, input).await
+            }
+        }
+        .map_err(failure)
     }
 
     async fn browser_tab_call(&self, call: BrowserTabCall) -> Fallible<BrowserTabAnswer> {
@@ -2618,6 +2949,39 @@ impl AppClient for ot_client::Client {
                     tab_id,
                     query,
                     found,
+                }),
+            BrowserTabCall::Capture {
+                tab_id,
+                viewport,
+                x,
+                y,
+                width,
+                height,
+            } => OtApiClient::browser_tabs_capture(self, tab_id, viewport, x, y, width, height)
+                .await
+                .map(|captured| BrowserTabAnswer::Captured { tab_id, captured }),
+            BrowserTabCall::RecordStart { tab_id } => {
+                OtApiClient::browser_tabs_record_start(self, tab_id)
+                    .await
+                    .map(|started| BrowserTabAnswer::RecordStarted { tab_id, started })
+            }
+            BrowserTabCall::RecordStop { tab_id } => {
+                OtApiClient::browser_tabs_record_stop(self, tab_id)
+                    .await
+                    .map(|recording| BrowserTabAnswer::Recorded { tab_id, recording })
+            }
+            BrowserTabCall::Pick {
+                tab_id,
+                viewport,
+                action,
+                x,
+                y,
+            } => OtApiClient::browser_tabs_pick(self, tab_id, viewport, action, x, y)
+                .await
+                .map(|picked| BrowserTabAnswer::Picked {
+                    tab_id,
+                    action,
+                    picked,
                 }),
         }
         .map_err(failure)
@@ -3659,6 +4023,16 @@ impl AppClient for ot_client::Client {
 
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
         OtApiClient::chat_set_browser(self, id, browser)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile: Option<BrowserProfileId>,
+    ) -> Fallible<Chat> {
+        OtApiClient::chat_set_browser_profile(self, id, profile)
             .await
             .map_err(failure)
     }

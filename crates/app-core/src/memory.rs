@@ -156,6 +156,9 @@ struct State {
     local_models: ot_client::LocalEndpointState,
     /// The demo's browser: installed or not, and running or not (nothing is ever launched).
     browser: DemoBrowser,
+    /// The browser profiles (plan 01a27bad-f70c): the original one first, whose browser is
+    /// `browser.running`.
+    browser_profiles: Vec<DemoProfile>,
     /// Every thread's browser tabs, in order (plan 01a27bad).
     browser_tabs: Vec<ot_client::BrowserTab>,
     /// The outside agents connected to the demo daemon (no `ot-mcp` ever signs in here).
@@ -463,6 +466,13 @@ impl MemoryDaemon {
                     textgen: demo_textgen(),
                     local_models: demo_local_models(),
                     browser: DemoBrowser::default(),
+                    browser_profiles: vec![DemoProfile {
+                        id: ot_client::domain::BrowserProfileId::new_v7(),
+                        name: "Default".to_owned(),
+                        is_default: true,
+                        original: true,
+                        running: false,
+                    }],
                     browser_tabs: Vec::new(),
                     agent_clients: demo_agent_clients(),
                     path: ot_client::PathInfo {
@@ -2859,7 +2869,20 @@ impl AppClient for MemoryDaemon {
         Ok(demo_browser_status(&self.state()))
     }
 
-    async fn open_browser(&self) -> Fallible<ot_client::BrowserOpened> {
+    async fn browser_profile_status(
+        &self,
+        id: ot_client::domain::BrowserProfileId,
+    ) -> Fallible<ot_client::BrowserStatus> {
+        self.reach()?;
+        let state = self.state();
+        let index = demo_profile_index(&state, Some(id))?;
+        Ok(demo_profile_status(&state, index))
+    }
+
+    async fn open_browser(
+        &self,
+        profile: Option<ot_client::domain::BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserOpened> {
         self.reach()?;
         let mut state = self.state();
         if !state.browser.installed {
@@ -2867,23 +2890,162 @@ impl AppClient for MemoryDaemon {
                 "no Chromium-based browser is installed: install Google Chrome, Chromium, Microsoft Edge or Brave",
             ));
         }
-        let new_window = state.browser.running;
-        state.browser.running = true;
+        let index = demo_profile_index(&state, profile)?;
+        let new_window = demo_profile_running(&state, index);
+        if state.browser_profiles[index].original {
+            state.browser.running = true;
+        } else {
+            state.browser_profiles[index].running = true;
+        }
         Ok(ot_client::BrowserOpened {
             new_window,
-            status: demo_browser_status(&state),
+            status: demo_profile_status(&state, index),
         })
     }
 
-    async fn clear_browser_profile(&self) -> Fallible<ot_client::BrowserStatus> {
+    async fn clear_browser_profile(
+        &self,
+        profile: Option<ot_client::domain::BrowserProfileId>,
+    ) -> Fallible<ot_client::BrowserStatus> {
         self.reach()?;
         let state = self.state();
-        if state.browser.running {
+        let index = demo_profile_index(&state, profile)?;
+        if demo_profile_running(&state, index) {
             return Err(bad_browser(
                 "the browser is running on this profile: quit it, then try again",
             ));
         }
-        Ok(demo_browser_status(&state))
+        Ok(demo_profile_status(&state, index))
+    }
+
+    async fn browser_profiles(&self) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        self.reach()?;
+        Ok(demo_profiles(&self.state()))
+    }
+
+    async fn change_browser_profile(
+        &self,
+        change: crate::client::BrowserProfileChange,
+    ) -> Fallible<Vec<ot_client::BrowserProfile>> {
+        use crate::client::BrowserProfileChange as Change;
+        self.reach()?;
+        let mut state = self.state();
+        let taken =
+            |state: &State, name: &str, except: Option<ot_client::domain::BrowserProfileId>| {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(bad_browser("a profile needs a name"));
+                }
+                if state
+                    .browser_profiles
+                    .iter()
+                    .any(|p| Some(p.id) != except && p.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(bad_browser(&format!(
+                        "a profile named \"{name}\" already exists"
+                    )));
+                }
+                Ok(name.to_owned())
+            };
+        match change {
+            Change::Create { name } => {
+                let name = taken(&state, &name, None)?;
+                state.browser_profiles.push(DemoProfile {
+                    id: ot_client::domain::BrowserProfileId::new_v7(),
+                    name,
+                    is_default: false,
+                    original: false,
+                    running: false,
+                });
+            }
+            Change::Rename { id, name } => {
+                let name = taken(&state, &name, Some(id))?;
+                let index = demo_profile_index(&state, Some(id))?;
+                state.browser_profiles[index].name = name;
+            }
+            Change::SetDefault { id } => {
+                demo_profile_index(&state, Some(id))?;
+                for profile in &mut state.browser_profiles {
+                    profile.is_default = profile.id == id;
+                }
+            }
+            Change::Delete { id } => {
+                let index = demo_profile_index(&state, Some(id))?;
+                if state.browser_profiles[index].is_default {
+                    return Err(bad_browser("the default profile cannot be deleted"));
+                }
+                state.browser_profiles.remove(index);
+            }
+        }
+        Ok(demo_profiles(&state))
+    }
+
+    async fn browser_import_sources(&self) -> Fallible<Vec<ot_client::BrowserImportSource>> {
+        self.reach()?;
+        // The demo has one browser to import from, with a few made-up sites: no real browser is read.
+        Ok(vec![ot_client::BrowserImportSource {
+            browser: "firefox".to_owned(),
+            browser_name: "Firefox".to_owned(),
+            profile: "demo.default".to_owned(),
+            profile_name: "default".to_owned(),
+        }])
+    }
+
+    async fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> Fallible<ot_client::BrowserImportSites> {
+        self.reach()?;
+        if browser != "firefox" || profile != "demo.default" {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                format!("browser profile {browser}/{profile} not found"),
+            ));
+        }
+        Ok(ot_client::BrowserImportSites {
+            sites: DEMO_IMPORT_SITES
+                .iter()
+                .map(|(host, cookies)| ot_client::BrowserImportSite {
+                    host: (*host).to_owned(),
+                    cookies: *cookies,
+                })
+                .collect(),
+            needs_full_disk_access: false,
+        })
+    }
+
+    async fn browser_import_cookies(
+        &self,
+        profile: ot_client::domain::BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    ) -> Fallible<ot_client::BrowserImported> {
+        let sites = self.browser_import_sites(browser, source_profile).await?;
+        let mut state = self.state();
+        let index = demo_profile_index(&state, Some(profile))?;
+        state.browser_profiles[index].running = true;
+        let copied = sites
+            .sites
+            .iter()
+            .filter(|site| hosts.contains(&site.host))
+            .map(|site| site.cookies)
+            .sum();
+        Ok(ot_client::BrowserImported { copied, skipped: 0 })
+    }
+
+    async fn create_browser_page(&self) -> Fallible<ChatId> {
+        self.reach()?;
+        Ok(ChatId::new_v7())
+    }
+
+    async fn remove_browser_page(&self, page_id: ChatId) -> Fallible<bool> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.browser_tabs.len();
+        state.browser_tabs.retain(|tab| tab.chat_id != page_id);
+        Ok(state.browser_tabs.len() != before)
     }
 
     async fn subscribe_browser_tabs(
@@ -2915,6 +3077,54 @@ impl AppClient for MemoryDaemon {
             live: ot_client::BrowserTabLive::default(),
         });
         Ok(rx)
+    }
+
+    async fn subscribe_agent_tabs(
+        &self,
+        owner: ot_client::BrowserAgentOwner,
+    ) -> Fallible<crate::client::AgentTabsStream> {
+        self.reach()?;
+        // The demo runs no agent: no tab is ever an agent's.
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _sent = tx.send(ot_client::BrowserAgentTabs {
+            owner,
+            tabs: Vec::new(),
+        });
+        Ok(rx)
+    }
+
+    async fn stream_agent_tab(
+        &self,
+        _owner: ot_client::BrowserAgentOwner,
+        _target_id: String,
+        _viewport: ot_client::BrowserViewport,
+    ) -> Fallible<crate::client::BrowserTabStreamItems> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab",
+        ))
+    }
+
+    async fn resize_agent_tab(
+        &self,
+        _viewer: u64,
+        _viewport: ot_client::BrowserViewport,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab stream",
+        ))
+    }
+
+    async fn agent_tab_call(&self, _call: crate::client::AgentTabCall) -> Fallible<()> {
+        self.reach()?;
+        // The demo runs no agent, so it has no agent tab to take.
+        Err(ClientFailure::new(
+            FailureKind::NotFound,
+            "no such agent browser tab",
+        ))
     }
 
     async fn browser_tab_call(
@@ -2988,6 +3198,103 @@ impl AppClient for MemoryDaemon {
             | BrowserTabCall::Resize { tab_id, .. } => {
                 chat_of(tabs, tab_id)?;
                 Ok(BrowserTabAnswer::Done)
+            }
+            // No page here: the region is where it was marked, with no crop.
+            BrowserTabCall::Capture {
+                tab_id,
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => {
+                chat_of(tabs, tab_id)?;
+                let url = tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a demo page's small coordinates"
+                )]
+                let captured = ot_client::BrowserCaptured {
+                    url,
+                    x: x.round() as i32,
+                    y: y.round() as i32,
+                    width: width.round().max(0.0) as u32,
+                    height: height.round().max(0.0) as u32,
+                    crop: None,
+                };
+                Ok(BrowserTabAnswer::Captured { tab_id, captured })
+            }
+            // No page here: a recording starts, and stops as a short file under the thread.
+            BrowserTabCall::RecordStart { tab_id } => {
+                chat_of(tabs, tab_id)?;
+                Ok(BrowserTabAnswer::RecordStarted {
+                    tab_id,
+                    started: ot_client::BrowserRecordingStarted {
+                        fps: ot_client::domain::DEFAULT_RECORDING_FRAME_RATE,
+                        show_input: true,
+                        max_seconds: 120,
+                    },
+                })
+            }
+            BrowserTabCall::RecordStop { tab_id } => {
+                let chat_id = chat_of(tabs, tab_id)?;
+                Ok(BrowserTabAnswer::Recorded {
+                    tab_id,
+                    recording: ot_client::BrowserRecording {
+                        path: format!(
+                            "/tmp/ot-demo/chats/{chat_id}/recordings/recording-20261216-103105.gif"
+                        ),
+                        duration_ms: 4_000,
+                        frames: 12,
+                        bytes: 48_000,
+                        width: 800,
+                        height: 600,
+                    },
+                })
+            }
+            // No page here: every point is the page's one heading.
+            BrowserTabCall::Pick { tab_id, action, .. } => {
+                chat_of(tabs, tab_id)?;
+                let url = tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                let picked = match action {
+                    ot_client::BrowserPickAction::Hover => ot_client::BrowserPicked {
+                        hover: Some(ot_client::BrowserPickHover {
+                            tag: "h1".to_owned(),
+                            width: 480,
+                            height: 40,
+                        }),
+                        element: None,
+                    },
+                    ot_client::BrowserPickAction::Pick => ot_client::BrowserPicked {
+                        hover: None,
+                        element: Some(ot_client::BrowserPickedElement {
+                            url,
+                            selector: "body > h1".to_owned(),
+                            text: "Demo page".to_owned(),
+                            outer_html: "<h1>Demo page</h1>".to_owned(),
+                            x: 8,
+                            y: 21,
+                            width: 480,
+                            height: 40,
+                            crop: None,
+                        }),
+                    },
+                    ot_client::BrowserPickAction::Clear => ot_client::BrowserPicked::default(),
+                };
+                Ok(BrowserTabAnswer::Picked {
+                    tab_id,
+                    action,
+                    picked,
+                })
             }
             // No page here: a query is found once, in the tab's address.
             BrowserTabCall::Find { tab_id, query, .. } => {
@@ -4236,6 +4543,18 @@ impl AppClient for MemoryDaemon {
         self.reach()?;
         self.chat_set_browser_now(id, browser)
     }
+    async fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile: Option<ot_client::domain::BrowserProfileId>,
+    ) -> Fallible<Chat> {
+        self.reach()?;
+        if profile.is_some() {
+            demo_profile_index(&self.state(), profile)?;
+        }
+        self.chat_set_browser_profile_now(id, profile)
+    }
+
     async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_unarchive_now(id)
@@ -5443,22 +5762,111 @@ fn bad_browser(message: &str) -> ClientFailure {
     ClientFailure::new(FailureKind::Invalid, message)
 }
 
+/// A demo browser profile: kept as the store would, plus whether its browser runs.
+#[derive(Clone, Debug)]
+struct DemoProfile {
+    id: ot_client::domain::BrowserProfileId,
+    name: String,
+    is_default: bool,
+    original: bool,
+    /// Only for a profile that is not the original one: the original's is `browser.running`.
+    running: bool,
+}
+
+/// The demo import source's sites and their cookie counts.
+const DEMO_IMPORT_SITES: [(&str, u32); 4] = [
+    ("docs.example.com", 3),
+    ("example.com", 5),
+    ("github.com", 7),
+    ("news.example.org", 2),
+];
+
+/// The profile `id` names, else the default one; `NOT_FOUND` for an unknown id.
+fn demo_profile_index(
+    state: &State,
+    id: Option<ot_client::domain::BrowserProfileId>,
+) -> Fallible<usize> {
+    state
+        .browser_profiles
+        .iter()
+        .position(|p| id.map_or(p.is_default, |id| p.id == id))
+        .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "browser profile not found"))
+}
+
+fn demo_profile_running(state: &State, index: usize) -> bool {
+    let profile = &state.browser_profiles[index];
+    if profile.original {
+        state.browser.running
+    } else {
+        profile.running
+    }
+}
+
+fn demo_profile_location(state: &State, profile: &DemoProfile) -> ot_client::BrowserLocation {
+    if profile.original {
+        let stored = state
+            .source_control
+            .global_value(ot_client::domain::SettingKey::BrowserLocation)
+            .and_then(|value| value.as_str().map(str::to_owned));
+        let folder = stored
+            .clone()
+            .unwrap_or_else(|| "/Users/demo/.openthrottle/browser".to_owned());
+        ot_client::BrowserLocation::new(stored, folder)
+    } else {
+        ot_client::BrowserLocation::with_default(
+            None,
+            format!("~/.openthrottle/browser-profiles/{}", profile.id),
+            format!("/Users/demo/.openthrottle/browser-profiles/{}", profile.id),
+        )
+    }
+}
+
+fn demo_profiles(state: &State) -> Vec<ot_client::BrowserProfile> {
+    state
+        .browser_profiles
+        .iter()
+        .map(|profile| ot_client::BrowserProfile {
+            id: profile.id,
+            name: profile.name.clone(),
+            location: demo_profile_location(state, profile),
+            is_default: profile.is_default,
+            original: profile.original,
+        })
+        .collect()
+}
+
 fn demo_browser_status(state: &State) -> ot_client::BrowserStatus {
-    let stored = state
-        .source_control
-        .global_value(ot_client::domain::SettingKey::BrowserLocation)
-        .and_then(|value| value.as_str().map(str::to_owned));
-    let folder = stored
-        .clone()
-        .unwrap_or_else(|| "/Users/demo/.openthrottle/browser".to_owned());
+    match demo_profile_index(state, None) {
+        Ok(index) => demo_profile_status(state, index),
+        Err(_) => demo_profile_status_at(state, None, state.browser.running),
+    }
+}
+
+fn demo_profile_status(state: &State, index: usize) -> ot_client::BrowserStatus {
+    demo_profile_status_at(
+        state,
+        state.browser_profiles.get(index),
+        demo_profile_running(state, index),
+    )
+}
+
+fn demo_profile_status_at(
+    state: &State,
+    profile: Option<&DemoProfile>,
+    running: bool,
+) -> ot_client::BrowserStatus {
+    let profile = profile.map_or_else(
+        || ot_client::BrowserLocation::new(None, "/Users/demo/.openthrottle/browser".to_owned()),
+        |profile| demo_profile_location(state, profile),
+    );
     ot_client::BrowserStatus {
         installed: state.browser.installed.then(|| ot_client::BrowserInstall {
             name: "Google Chrome".to_owned(),
             path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_owned(),
         }),
-        profile: ot_client::BrowserLocation::new(stored, folder),
-        running: state.browser.running,
-        debugging_port: state.browser.running.then_some(9222),
+        profile,
+        running,
+        debugging_port: running.then_some(9222),
         profile_used: true,
         allowed_sites: state
             .source_control

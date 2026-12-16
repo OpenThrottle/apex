@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT validated_tree AS \"validated_tree?\" FROM plan_runs WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "validated_tree?",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "validated_tree"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d7b2917f266178005e980d7bb05f78c38ba80fd3bd664dbc878f729d00b5bde4"
+}

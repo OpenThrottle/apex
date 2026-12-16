@@ -137,6 +137,10 @@ id_type!(
     BrowserTabId
 );
 id_type!(
+    /// A browser profile's id: a row of `browser_profiles` (plan 01a27bad-f70c).
+    BrowserProfileId
+);
+id_type!(
     /// An outside-agent client's id: a row of `agent_clients` (OT plan 01a23a7f).
     AgentClientId
 );

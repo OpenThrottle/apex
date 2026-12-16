@@ -102,7 +102,8 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `browser`: the dedicated browser profile (plan 01a25310; folder `~/.openthrottle/browser`, the global `browser.location`
   setting). `discover` lists where a Chromium-family browser may be (macOS `/Applications` and `~/Applications`,
   Linux `PATH`, Windows Program Files) and `SystemFinder` picks the first installed; none is a normal state.
-  `BrowserHost` owns the one process Chrome allows per `--user-data-dir`: `open` launches it headed with
+  `BrowserHost` owns the one process Chrome allows per `--user-data-dir`, and `service` keeps one host per
+  browser profile folder (`for_another_profile`, plan 01a27bad-f70c): `open` launches it headed with
   `--remote-debugging-port=0` (the port lands in `<profile>/DevToolsActivePort`, `debugging_port`), remembers it and,
   while it runs, relaunches on the same folder so it opens a new window; `clear_profile` refuses while it runs.
   Launch and discovery sit behind `Launcher` and `Finder`, so tests never open a browser. It never reads the
@@ -116,6 +117,14 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   `BrowserGrant` until it settles: the list stays in `otd` under the grant's token (`BrowserGrants`, shared with
   `Service`), `ot-mcp --browser --run-grant` shows the token to `browser.ensure` and `browser.checkGrant`, and dropping the
   grant refuses its calls and closes its tabs.
+- `cookie-import`: the one-time import of sign-ins (plan 01a27bad). `Importer::sources` lists the user's own browsers'
+  profiles by name (Chrome, Chromium, Edge, Brave, Arc, Helium from `Local State`; Firefox and Zen from `profiles.ini`;
+  Safari on macOS), `hosts` returns each site with a cookie count and decrypts nothing, and `cookies` returns full cookies
+  only for the hosts asked for and their subdomains. Each SQLite store is read from a temporary copy removed on success and
+  error; Safari's `Cookies.binarycookies` is read into memory, and a denied read is `Error::FullDiskAccess`. Chromium's
+  `v10`/`v11` values use the Safe Storage key (Keychain, Secret Service through `secret-tool`, DPAPI through PowerShell),
+  behind `Secrets` for tests; `v20` (app-bound) values are skipped and counted. It never reads `~/.openthrottle` or any
+  folder passed as excluded (every dedicated profile). A leaf; only `service` may use it.
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
   PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and

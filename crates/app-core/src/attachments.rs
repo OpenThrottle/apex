@@ -17,6 +17,7 @@ use ot_client::domain::{
 };
 
 use crate::client::ClientFailure;
+use crate::page_chips::{PageChipView, PageContext};
 
 /// An image the user picked, pasted or dropped onto the composer, as the view read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +109,9 @@ pub(crate) struct DraftAttachment {
     pub mime: AttachmentMime,
     pub byte_size: u64,
     pub upload: Upload,
+    /// Set on a page element or page region chip (plan 01a27bad): its crop, if any, is this
+    /// attachment's image.
+    pub page: Option<PageContext>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +119,8 @@ pub(crate) enum Upload {
     InFlight,
     Done(AttachmentId),
     Failed(String),
+    /// A page chip with no screenshot to send: its text goes alone.
+    NoImage,
 }
 
 /// The image cache key of a chip that has no attachment id yet.
@@ -126,7 +132,7 @@ impl DraftAttachment {
     pub(crate) fn view(&self) -> ComposerAttachmentView {
         let (state, error) = match &self.upload {
             Upload::InFlight => (AttachmentState::Uploading, None),
-            Upload::Done(_) => (AttachmentState::Ready, None),
+            Upload::Done(_) | Upload::NoImage => (AttachmentState::Ready, None),
             Upload::Failed(error) => (AttachmentState::Failed, Some(error.clone())),
         };
         ComposerAttachmentView {
@@ -138,6 +144,28 @@ impl DraftAttachment {
             error,
             image_key: local_key(self.local),
         }
+    }
+
+    /// The page chip's view, when this is one.
+    pub(crate) fn page_view(&self) -> Option<PageChipView> {
+        let page = self.page.as_ref()?;
+        let view = self.view();
+        Some(PageChipView {
+            id: view.id,
+            kind: page.kind(),
+            title: page.title(),
+            detail: page.detail(),
+            tip: page.tip(),
+            image_key: (self.upload != Upload::NoImage).then_some(view.image_key),
+            state: view.state,
+            error: view.error,
+        })
+    }
+
+    /// It carries an image (a picked one, or a page chip's crop): it counts towards the turn's
+    /// image limit.
+    pub(crate) fn has_image(&self) -> bool {
+        self.upload != Upload::NoImage
     }
 
     pub(crate) const fn uploaded(&self) -> Option<AttachmentId> {

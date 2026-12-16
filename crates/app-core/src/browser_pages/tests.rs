@@ -128,6 +128,10 @@ fn defaults_are_read_from_the_settings() {
         entry(SettingKey::BrowserPageColorScheme, json!("dark")),
         entry(SettingKey::BrowserNewWindowTarget, json!("sameTab")),
         entry(SettingKey::BrowserSearchEngine, json!("duckduckgo")),
+        entry(SettingKey::BrowserOpenedLinkTarget, json!("threadPane")),
+        entry(SettingKey::BrowserAgentTabsFloat, json!(false)),
+        entry(SettingKey::BrowserRecordingFrameRate, json!(24)),
+        entry(SettingKey::BrowserRecordingShowInput, json!(false)),
         entry(SettingKey::TerminalShell, json!("/bin/zsh")),
     ]);
     assert_eq!(
@@ -137,6 +141,10 @@ fn defaults_are_read_from_the_settings() {
             color_scheme: PageColorScheme::Dark,
             new_window: NewWindowTarget::SameTab,
             search: SearchEngine::Preset("duckduckgo"),
+            opened_links: OpenedLinkTarget::ThreadPane,
+            agent_tabs_float: false,
+            recording_fps: 24,
+            recording_show_input: false,
         }
     );
     assert_eq!(PageDefaults::from_entries(&[]), PageDefaults::default());

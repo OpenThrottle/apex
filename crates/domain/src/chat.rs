@@ -7,8 +7,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, Attachment, AttachmentId, ChatGroupId, ChatId, ChatTurnId, CheckoutId,
-    JobId, PlanId, RepositoryId, ScheduleId, TaskId, UnixMillis,
+    AgentAccountRecord, Attachment, AttachmentId, BrowserProfileId, ChatGroupId, ChatId,
+    ChatTurnId, CheckoutId, JobId, PlanId, RepositoryId, ScheduleId, TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -392,6 +392,11 @@ pub struct Chat {
     /// it on for this thread; an agent cannot.
     #[serde(default)]
     pub browser: bool,
+    /// The browser profile the thread's browser uses (plan 01a27bad-f70c): its agent's and its
+    /// Browser pane's. `None` uses the default profile, and so does a thread whose profile was
+    /// deleted.
+    #[serde(default)]
+    pub browser_profile_id: Option<BrowserProfileId>,
     /// A turn settled since the user last looked: set when a turn ends, cleared by `chat.send`
     /// and `chat.markRead`, set by `chat.markUnread`. Never moves `updated_at`.
     #[serde(default)]

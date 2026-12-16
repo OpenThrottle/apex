@@ -134,6 +134,10 @@ struct Args {
     /// a review with one canned line) beside the real ones. For `cargo xtask verify-app`'s sandbox.
     #[arg(long, hide = true)]
     scripted_driver: bool,
+    /// Look for the browsers sign-ins can be imported from under this folder instead of the
+    /// user's home. For `cargo xtask verify-app`'s sandbox, whose seeded browsers live there.
+    #[arg(long, hide = true)]
+    cookie_import_home: Option<PathBuf>,
 }
 
 /// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
@@ -470,6 +474,10 @@ async fn run(
             .scripted_driver
             .then(|| Drivers::standard().with("scripted", ScriptedDriver::shared("scripted"))),
         ..Config::default()
+    };
+    let config = match args.cookie_import_home {
+        Some(home) => config.with_cookie_import_home(home),
+        None => config,
     };
     let config = Config {
         model_source: ModelSource::pinned(args.model_url.as_deref()),

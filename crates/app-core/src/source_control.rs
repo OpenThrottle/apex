@@ -735,6 +735,10 @@ impl SourceControl {
             | SettingKey::BrowserPageColorScheme
             | SettingKey::BrowserNewWindowTarget
             | SettingKey::BrowserSearchEngine
+            | SettingKey::BrowserOpenedLinkTarget
+            | SettingKey::BrowserAgentTabsFloat
+            | SettingKey::BrowserRecordingFrameRate
+            | SettingKey::BrowserRecordingShowInput
             | SettingKey::AttachmentsLocation
             | SettingKey::IssuesTracker
             | SettingKey::IssuesLinearTeam

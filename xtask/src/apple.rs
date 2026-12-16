@@ -386,6 +386,17 @@ pub(crate) fn compile(
     Ok(bundle)
 }
 
+/// macOS: the Dioxus app opens web links, so macOS lists it as a browser and Settings › Browser can
+/// make it the default (plan 01a27bad). Spliced into the release bundle (`package-dioxus`) and
+/// `dev-app`'s.
+pub(crate) const WEB_URL_TYPES: &str = concat!(
+    "    <key>CFBundleURLTypes</key><array><dict>",
+    "<key>CFBundleURLName</key><string>Web site URL</string>",
+    "<key>CFBundleTypeRole</key><string>Viewer</string>",
+    "<key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>",
+    "</dict></array>\n",
+);
+
 /// Every platform: on-device dictation in the chat composer (OT plan 01a22f57) asks for the mic.
 const DICTATION_KEYS: &str = concat!(
     "    <key>NSMicrophoneUsageDescription</key><string>OpenThrottle listens while you dictate into the chat composer. Speech is turned into text on this device.</string>\n",

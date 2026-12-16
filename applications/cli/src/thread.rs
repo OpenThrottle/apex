@@ -431,6 +431,7 @@ async fn start(args: StartArgs) -> anyhow::Result<u8> {
                 access: args.access.map(ChatAccess::from),
                 targets: Some(targets),
                 browser: args.browser.then_some(true),
+                browser_profile_id: None,
                 ..TurnSettings::default()
             }),
             None,

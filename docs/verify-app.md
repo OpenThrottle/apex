@@ -45,16 +45,55 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   hidden while ⌘K is open over it.
 - `browser-streamed`: the same page sent to the streamed profile (`browserstreamed`), as when its
   webview cannot be made.
+- `browser-page`: a standalone Browser page from ⌘K's New browser tab: the palette row, the empty
+  page in a window tab of its own, the local page opened in it, and the page again after another
+  tab was selected.
+- `default-browser`: Settings › Browser's Default browser row, run from the `dev-app` bundle so it
+  has a bundle id, with Make OpenThrottle the default browser while another browser is; then a
+  link handed over as macOS does (`openedlink:<url>`) landing in a Browser page of its own.
+- `opened-link-target`: from the `dev-app` bundle too: Settings › Browser's Links opened from
+  other apps row, set to the focused thread's pane (`pagedefault:openedlinks:threadPane`); a link
+  handed over landing in the fixture thread's Browser pane; and that tab's right-click menu
+  (`browsertabmenu:1`) with Open in the other browser, Copy Address and Close Tab.
 - `browser-find`: find on page in that pane (⌘F), on the page sent to the streamed profile: matches
   in the page and in its same-origin frame, the next one marked in the frame, and a query with none.
 - `browser-viewport`: viewport presets in that pane: the viewport menu,
   the local page as an iPhone SE in portrait and rotated, the same tab streamed (still rotated, laid
   out as a mobile page), then a freeform 720 × 480 with its drag handles.
+- `browser-profiles`: Settings › Browser › Profiles with the one profile, then with Work and
+  Testing added (`profileadd:<name>`), each with its folder and actions; then the fixture thread's
+  composer with its profile beside the Browser switch, the profile menu (`profilemenu`) and Work
+  picked (`profile:<name>`).
+- `browser-import`: Import sign-ins on the Default profile (`importopen:<profile>`): the sites of
+  a Firefox the sandbox seeds (`otd --cookie-import-home`), none ticked; searched
+  (`importsearch:`) with two ticked (`importtick:<host>`); imported into the profile's browser
+  (`importrun`) with how many were copied; then Safari, whose cookie file the sandbox makes
+  unreadable, saying how to grant Full Disk Access (`importsource:<label>`).
 - `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
   thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
   pane with `devserver:1`.
+- `agent-preview`: a thread whose agent (the scripted driver, with the browser on) opened two
+  tabs through `ot-mcp --browser`: the live preview floating over the chat, above a grown composer,
+  moved to a corner, on the other tab, collapsed, then docked in the Browser pane. `{agentchat}` in
+  a script starts that thread and stands for its id.
+- `agent-control`: the same thread: Take control on the floating preview (`agentpreview:take`),
+  the held page docked in the Browser pane, then Hand back (`agentpreview:handback`).
 - `race-panel`: the seeded plan's Output tab with its race: candidates, scores, the winner and the
   per-driver win rate and cost.
+- `browser-picker`: the element picker in the fixture thread's Browser pane beside the chat: on
+  over the app's own webview (`browserpick`), then on the page sent to the streamed profile, an
+  element hovered with its overlay (`pickhover:120x250`) and picked into the composer as a page
+  element chip (`pickclick:120x250`).
+- `page-chips`: the fixture thread's composer with a page element chip and a page region chip
+  (`pagechip:element`, `pagechip:region`), each with its crop.
+- `browser-annotate`: region annotations in the fixture thread's Browser pane, on the page sent
+  to the streamed profile: on (`browserannotate`), a region dragged out with its note popover
+  (`annotatedrag:16x16-300x80`, `annotatenote:`), a second added (`annotateadd`), then both as
+  page region chips in the composer.
+- `browser-record`: a screen recording of that page, beside the chat: the Record button ready,
+  the recording row counting (`browserrecord:start`), then stopped and saved
+  (`browserrecord:stop`, `browserrecord:saved`) with the GIF's path in the composer as an `@`
+  mention.
 - `browser-tunnel`: the app as a paired client of the sandbox daemon, as a phone is (it pairs with
   `ot pair` and reaches otd over TCP+TLS only): a local page in the fixture thread's Browser pane,
   drawn by the app's own webview through otd's preview tunnel, alone and beside the chat.
@@ -69,11 +108,14 @@ sets one.
 Add a `Scenario` to `SCENARIOS` in `xtask/src/verify_app.rs`: a name, a one-line `about`, whether it opens
 the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`), a window size or
 `None` (`window`), whether the app is a paired client over TCP+TLS instead of a local one
-(`remote`), and a comma-separated `OT_APP_SCRIPT`. The steps are
+(`remote`), whether it runs from the `dev-app` bundle instead of the bare binary, for what needs a
+bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
-`plantab:<label>` (a plan tab by its label, such as `chat`), `devserver:<n>` (Open on the nth row
+`plantab:<label>` (a plan tab by its label, such as `chat`), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
+(the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
+`pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `docksend:<text>` (send from the plan
 chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on the active one's route, as ⌘T), `selecttab:<n>` and
@@ -85,12 +127,18 @@ window is open, counted in the order they opened from 1, bring it to the front a
 the script there: its view, intents, page steps and `window:` size),
 `planwindow:<n>` and `rowwindow:<n>` (⇧⌘-click the nth plan or thread row: open it in a new
 window), `planmenu:<n>` (right-click the nth plan row), `palettekey:shiftcmdenter` (⇧⌘↵ in ⌘K),
-`browseropen:<url>` (a new tab of the open thread's Browser pane), `browserstreamed` (its selected
+`agentpreview:<collapse|close|pane|float|corner:<corner>|select:<n>|take|handback>` (the open
+thread's agent tab preview), `pagedefault:<row>:<id>` (a Settings › Browser › Pages option, `openedlinks` and `agenttabs`
+among the rows), `profileadd:<name>` (add a Settings › Browser profile), `profilemenu` and
+`profile:<name>` (the open thread's browser profile menu, and a profile picked in it), `browseropen:<url>` (a new tab of the open thread's Browser pane, or of the Browser page on screen), `browserpage` and `browserpage:<url>` (a new standalone Browser page in a window tab of its own, as ⌘K's New browser tab, empty or on that address), `openedlink:<url>` (a link handed to the app as macOS does once it is the default browser), `browsertabmenu:<n>` (right-click the nth tab of the Browser pane or page on screen), `browserstreamed` (its selected
 local tab to the streamed profile), `browserfind`, `findtype:<text>`,
 `findnext` and `findprev` (the pane's find bar, as ⌘F, typing, ↵ and ⇧↵ do), `viewportmenu`,
 `viewport:<fill|freeform|preset id>`, `viewportrotate` and `viewportsize:<w>x<h>` (the pane's
-viewport menu, a choice in it, Rotate, and a freeform drag to that size) and
-`shot:<name>`. A capture takes the app's front window, so with several windows put the script in
+viewport menu, a choice in it, Rotate, and a freeform drag to that size), `browserannotate`,
+`annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (the pane's region
+annotations on or off, a region dragged out over the streamed page, its note and Add),
+`browserrecord:<start|stop|saved>` (the pane's Record, its Stop, and waiting until the recording
+is saved) and `shot:<name>`. A capture takes the app's front window, so with several windows put the script in
 the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
 as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
 `crates/app-core/src/script.rs`, with a test.

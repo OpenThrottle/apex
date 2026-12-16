@@ -14,10 +14,14 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::Control;
+use ot_app_core::agent_preview::{
+    AgentPreviewView, AgentTabChoice, AgentTabsInput, AgentTabsSlot, AgentTabsView, PreviewCorner,
+};
 use ot_app_core::browser_pane::{
-    BotCheckView, BrowserDeviceView, BrowserFindView, BrowserFrame, BrowserNativeAction,
-    BrowserNativeRequest, BrowserPaneInput, BrowserPaneView, BrowserTabView, BrowserViewportChoice,
-    BrowserViewportOption, BrowserViewportView,
+    BotCheckView, BrowserAnnotationNoteView, BrowserAnnotatorView, BrowserDeviceView,
+    BrowserFindView, BrowserFrame, BrowserNativeAction, BrowserNativeRequest, BrowserPaneInput,
+    BrowserPaneView, BrowserPickerView, BrowserRecorderView, BrowserTabView, BrowserViewPoint,
+    BrowserViewRect, BrowserViewportChoice, BrowserViewportOption, BrowserViewportView,
 };
 use ot_app_core::charts::{
     BarSegment, ChartPoint, HoverPoint, PathCommand, ProportionBar, SeriesPath, Tick,
@@ -44,8 +48,10 @@ use ot_app_core::{
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
     AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
     AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState, AvatarImage,
-    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserChoiceRowView, BrowserChoiceView,
-    BrowserConfirmView, BrowserCustomSearchView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
     BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
@@ -70,9 +76,10 @@ use ot_app_core::{
     ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView,
     NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
     NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
-    NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PairView, PairingView,
-    PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
-    PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
+    NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PageChipInput, PageChipKind,
+    PageChipView, PageContext, PageRect, PairView, PairingView, PanelNoticeView,
+    PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView, PhoneAccessView,
+    PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
     PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState,
     PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView,
     ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
@@ -552,6 +559,7 @@ pub enum OpenTabKind {
     Plan,
     Loop,
     Schedule,
+    Browser,
     Section { section: Tab },
 }
 
@@ -1589,6 +1597,11 @@ pub enum Intent {
         chat_id: Option<String>,
         input: BrowserPaneInput,
     },
+    AgentTabs {
+        slot: AgentTabsSlot,
+        owner_id: String,
+        input: AgentTabsInput,
+    },
     AgentClients {
         input: AgentClientsInput,
     },
@@ -1845,6 +1858,9 @@ pub enum Intent {
         images: Vec<ImageInput>,
         paste_has_text: bool,
     },
+    AttachPageChip {
+        chip: PageChipInput,
+    },
     RemoveChatAttachment {
         attachment_id: String,
     },
@@ -1892,6 +1908,9 @@ pub enum Intent {
     },
     SetChatBrowser {
         enabled: bool,
+    },
+    SetChatBrowserProfile {
+        profile_id: Option<String>,
     },
     ToggleChatTarget {
         checkout_id: String,
@@ -2028,6 +2047,15 @@ pub enum Intent {
         url: String,
     },
     OpenInBrowserPane {
+        url: String,
+    },
+    NewBrowserPage {
+        url: Option<String>,
+    },
+    OpenLink {
+        url: String,
+    },
+    OpenOpenedLink {
         url: String,
     },
     ShowSampleToasts,
@@ -3605,6 +3633,23 @@ pub struct BrowserToggleView {
 }
 
 #[uniffi::remote(Record)]
+pub struct BrowserProfilePickerView {
+    pub visible: bool,
+    pub label: String,
+    pub description: String,
+    pub options: Vec<BrowserProfileChoiceView>,
+    pub can_change: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserProfileChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct TargetChoiceView {
     pub id: String,
     pub label: String,
@@ -3793,6 +3838,7 @@ pub struct ComposerView {
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
     pub browser: BrowserToggleView,
+    pub browser_profile: BrowserProfilePickerView,
     pub target_groups: Vec<TargetGroupView>,
     pub target_filter: String,
     pub target_summary: String,
@@ -3826,6 +3872,7 @@ pub struct ComposerView {
     pub live_markdown: bool,
     pub can_link_pasted_issues: bool,
     pub attachments: Vec<ComposerAttachmentView>,
+    pub page_chips: Vec<PageChipView>,
     pub attach_visible: bool,
     pub can_attach: bool,
     pub attach_disabled_reason: Option<String>,
@@ -3837,6 +3884,7 @@ pub struct ChatView {
     pub archived: Option<ArchivedBarView>,
     pub changes: ChangesView,
     pub browser: BrowserPaneView,
+    pub agent_tabs: AgentTabsView,
     pub rewind: Option<RewindView>,
     pub thread_repositories: ThreadRepositoriesView,
     pub worktree_prompts: Vec<WorktreePromptView>,
@@ -4605,6 +4653,53 @@ pub struct ComposerAttachmentView {
     pub state: AttachmentState,
     pub error: Option<String>,
     pub image_key: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct PageRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PageContext {
+    Element {
+        url: String,
+        selector: String,
+        text: String,
+        outer_html: String,
+    },
+    Region {
+        url: String,
+        rect: PageRect,
+        note: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct PageChipInput {
+    pub context: PageContext,
+    pub crop: Option<ImageInput>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PageChipKind {
+    Element,
+    Region,
+}
+
+#[uniffi::remote(Record)]
+pub struct PageChipView {
+    pub id: String,
+    pub kind: PageChipKind,
+    pub title: String,
+    pub detail: String,
+    pub tip: String,
+    pub image_key: Option<String>,
+    pub state: AttachmentState,
+    pub error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -6036,6 +6131,9 @@ pub enum TabTarget {
     },
     Link {
         url: String,
+    },
+    Browser {
+        page_id: String,
     },
 }
 
@@ -7850,6 +7948,7 @@ pub struct RunView {
     pub is_live: bool,
     pub stale: bool,
     pub loading: bool,
+    pub agent_tabs: AgentTabsView,
 }
 
 /// The confirmation before a run left open is closed out.
@@ -9740,6 +9839,27 @@ pub enum BrowserPaneInput {
     FindNext,
     FindPrevious,
     CloseFind,
+    TogglePicker,
+    NativePicked {
+        tab_id: String,
+        answer: String,
+    },
+    ToggleAnnotator,
+    SetAnnotationNote {
+        text: String,
+    },
+    AddAnnotation,
+    DiscardAnnotation,
+    NativeAnnotated {
+        tab_id: String,
+        answer: String,
+    },
+    NativeSnapshot {
+        tab_id: String,
+        png: Option<Vec<u8>>,
+    },
+    ToggleRecording,
+    RecordingLimitReached,
     OpenSignInWindow,
     DismissError,
     NativeEngine {
@@ -9814,11 +9934,28 @@ pub struct BrowserDeviceView {
 
 #[uniffi::remote(Enum)]
 pub enum BrowserNativeAction {
-    Load { url: String },
+    Load {
+        url: String,
+    },
     Back,
     Forward,
     Reload,
     Stop,
+    Pick {
+        on: bool,
+    },
+    Annotate {
+        on: bool,
+    },
+    AnnotateDraft {
+        keep: bool,
+    },
+    Snapshot {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
 }
 
 #[uniffi::remote(Record)]
@@ -9961,6 +10098,145 @@ pub struct BrowserPaneView {
     pub zoom_reset_label: String,
     pub page_zoom: f64,
     pub page_dark: Option<bool>,
+    pub picker_label: String,
+    pub can_pick: bool,
+    pub picker: Option<BrowserPickerView>,
+    pub annotate_label: String,
+    pub annotator: Option<BrowserAnnotatorView>,
+    pub record_label: String,
+    pub can_record: bool,
+    pub recorder: Option<BrowserRecorderView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserRecorderView {
+    pub on: bool,
+    pub started_at_ms: Option<i64>,
+    pub max_seconds: u32,
+    pub status: String,
+    pub detail: Option<String>,
+    pub stop_label: Option<String>,
+}
+
+/// A recording's length so far: `0:07` (plan 01a27bad).
+#[uniffi::export]
+pub fn browser_recording_elapsed_label(elapsed_ms: i64) -> String {
+    ot_app_core::browser_pane::elapsed_label(elapsed_ms)
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserAnnotatorView {
+    pub hint: String,
+    pub added_label: Option<String>,
+    pub done_label: String,
+    pub outlines: Vec<BrowserViewRect>,
+    pub drawing: Option<BrowserViewRect>,
+    pub note: Option<BrowserAnnotationNoteView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserAnnotationNoteView {
+    pub at: Option<BrowserViewPoint>,
+    pub title: String,
+    pub note: String,
+    pub placeholder: String,
+    pub add_label: String,
+    pub discard_label: String,
+    pub focus: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserViewRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserViewPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserPickerView {
+    pub hint: String,
+    pub hover_label: Option<String>,
+    pub cancel_label: String,
+}
+
+/// An agent's browser tabs: see `ot_app_core::agent_preview`.
+#[uniffi::remote(Enum)]
+pub enum AgentTabsSlot {
+    Thread,
+    Run,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PreviewCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AgentTabsInput {
+    Show {
+        scale: f64,
+    },
+    Hide,
+    PaneShown {
+        shown: bool,
+    },
+    SelectTab {
+        target_id: String,
+    },
+    ToggleCollapsed,
+    Close,
+    MoveTo {
+        corner: PreviewCorner,
+    },
+    OpenInPane,
+    Float,
+    TakeControl,
+    HandBack,
+    Page {
+        input: BrowserPageInput,
+        width: f64,
+        height: f64,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentTabChoice {
+    pub target_id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentPreviewView {
+    pub title: String,
+    pub host: String,
+    pub url: String,
+    pub tabs: Vec<AgentTabChoice>,
+    pub count_label: String,
+    pub collapsed: bool,
+    pub corner: PreviewCorner,
+    pub frame: Option<BrowserFrame>,
+    pub placeholder: Option<String>,
+    pub width: f64,
+    pub height: f64,
+    pub held: bool,
+    pub notice: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentTabsView {
+    pub floating: Option<AgentPreviewView>,
+    pub docked: Option<AgentPreviewView>,
 }
 
 /// Settings › Browser: see `ot_app_core::browser_settings`.
@@ -9969,10 +10245,22 @@ pub enum BrowserInput {
     Refresh,
     LocationCommitted { text: String },
     ResetLocation,
-    Open,
-    RequestClear,
-    CancelClear,
-    ConfirmClear,
+    Open { id: String },
+    RequestClear { id: String },
+    RequestDelete { id: String },
+    CancelConfirm,
+    Confirm,
+    AddProfile { name: String },
+    StartRename { id: String },
+    CancelRename,
+    Rename { id: String, name: String },
+    MakeDefault { id: String },
+    OpenImport { id: String },
+    CloseImport,
+    ChooseImportSource { key: String },
+    SetImportSearch { text: String },
+    ToggleImportSite { host: String },
+    StartImport,
     SiteAdded { text: String },
     SiteRemoved { site: String },
     ChoosePageOption { row: BrowserPageRow, id: String },
@@ -9986,6 +10274,10 @@ pub enum BrowserPageRow {
     ColorScheme,
     NewWindow,
     Search,
+    OpenedLinks,
+    AgentTabs,
+    RecordingFrameRate,
+    RecordingInput,
 }
 
 #[uniffi::remote(Record)]
@@ -10025,6 +10317,10 @@ pub struct BrowserPagesView {
     pub new_window: BrowserChoiceRowView,
     pub search: BrowserChoiceRowView,
     pub custom_search: Option<BrowserCustomSearchView>,
+    pub opened_links: BrowserChoiceRowView,
+    pub agent_tabs: BrowserChoiceRowView,
+    pub recording_frame_rate: BrowserChoiceRowView,
+    pub recording_input: BrowserChoiceRowView,
     pub can_change: bool,
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
@@ -10053,12 +10349,97 @@ pub struct BrowserConfirmView {
 }
 
 #[uniffi::remote(Record)]
+pub struct BrowserProfileRowView {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub is_default: bool,
+    pub default_badge: Option<String>,
+    pub running: bool,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub sign_in_label: String,
+    pub can_sign_in: bool,
+    pub sign_in_reason: Option<String>,
+    pub clear_label: String,
+    pub can_clear: bool,
+    pub clear_reason: Option<String>,
+    pub rename_label: String,
+    pub can_rename: bool,
+    pub renaming: bool,
+    pub delete_label: String,
+    pub can_delete: bool,
+    pub delete_reason: Option<String>,
+    pub make_default_label: Option<String>,
+    pub can_make_default: bool,
+    pub import_label: String,
+    pub can_import: bool,
+    pub import_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportSourceView {
+    pub key: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportSiteView {
+    pub host: String,
+    pub count_label: String,
+    pub ticked: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserAccessView {
+    pub heading: String,
+    pub steps: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserImportView {
+    pub heading: String,
+    pub explanation: String,
+    pub source_label: String,
+    pub sources: Vec<BrowserImportSourceView>,
+    pub sources_note: Option<String>,
+    pub search_placeholder: String,
+    pub search: String,
+    pub can_search: bool,
+    pub sites: Vec<BrowserImportSiteView>,
+    pub sites_note: Option<String>,
+    pub access: Option<BrowserAccessView>,
+    pub ticked_label: String,
+    pub import_label: String,
+    pub can_import: bool,
+    pub importing: bool,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub close_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct BrowserProfilesView {
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub rows: Vec<BrowserProfileRowView>,
+    pub add_placeholder: String,
+    pub add_label: String,
+    pub can_add: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct BrowserSettingsView {
     pub anchor: String,
     pub title: String,
     pub explanation: String,
     pub loaded: bool,
     pub location: WorktreeTextView,
+    pub profiles: BrowserProfilesView,
     pub sites: BrowserSitesView,
     pub pages: BrowserPagesView,
     pub folder: Option<String>,
@@ -10066,13 +10447,8 @@ pub struct BrowserSettingsView {
     pub status_label: String,
     pub status_tone: Tone,
     pub detail: String,
-    pub open_label: String,
-    pub can_open: bool,
-    pub open_disabled_reason: Option<String>,
-    pub clear_label: String,
-    pub can_clear: bool,
-    pub clear_disabled_reason: Option<String>,
-    pub confirm_clear: Option<BrowserConfirmView>,
+    pub confirm: Option<BrowserConfirmView>,
+    pub import: Option<BrowserImportView>,
     pub busy: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
@@ -10494,6 +10870,10 @@ pub enum ScreenView {
         view: ScheduleEditorView,
         list: ScheduledView,
         detail: Option<ScheduleDetailView>,
+    },
+    Browser {
+        page_id: String,
+        view: BrowserPaneView,
     },
 }
 

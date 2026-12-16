@@ -32,6 +32,18 @@
 //! open, in which case the webview hides so it never draws over one. The address bar marks the
 //! selected tab's engine.
 //!
+//! **Element picker.** The bar's picker button (⇧⌘C while the keyboard is in the pane) picks an
+//! element of the page for the composer. While it is on, a row under the bar says so, names the
+//! hovered element and cancels; the frame shows a crosshair and the keyboard goes to the page, so
+//! Esc cancels there. app-core turns the pointer on a streamed frame into the picker's calls; a
+//! native page runs the picker itself.
+//!
+//! **Region annotations.** The bar's annotate button marks regions of the page for the composer.
+//! While it is on, a row under the bar says so, counts the regions added and ends it (Done). Over
+//! a streamed frame app-core turns a drag into a region, drawn here with its note popover
+//! ([`AnnotationNote`]) beside it and the regions added outlined and numbered; a native page draws
+//! its own, and the popover sits in the row, as nothing drawn here can cover the webview.
+//!
 //! **Viewport.** The bar's viewport menu ([`ViewportMenu`]) lays the selected tab's page out to
 //! the pane (Fill), a freeform size or a phone or tablet preset, and rotates a sized one.
 //! ⌘+, ⌘- and ⌘0 while the keyboard is in the pane zoom its selected page rather than the app's
@@ -46,8 +58,9 @@
 
 use dioxus::prelude::*;
 use ot_app_core::browser_pane::{
-    BrowserColorScheme, BrowserDeviceView, BrowserFindView, BrowserInput, BrowserNativeRequest,
-    BrowserPaneInput, BrowserPaneView, BrowserViewport, BrowserViewportView,
+    BrowserAnnotationNoteView, BrowserColorScheme, BrowserDeviceView, BrowserFindView,
+    BrowserInput, BrowserNativeRequest, BrowserPaneInput, BrowserPaneView, BrowserRecorderView,
+    BrowserViewRect, BrowserViewport, BrowserViewportView, elapsed_label,
 };
 use ot_app_core::driver::Controller;
 use ot_app_core::{AppearanceScheme, Intent};
@@ -62,7 +75,7 @@ const ICON_RELOAD: &str = "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5";
 const ICON_STOP: &str = "M7 7l10 10M17 7L7 17";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
 const ICON_CLOSE: &str = "M7 7l10 10M17 7L7 17";
-const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z";
+pub(crate) const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z";
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
 const ICON_KEYBOARD: &str = "M3 7h18v10H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
@@ -72,6 +85,13 @@ const ICON_DEVICE: &str =
     "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2";
 const ICON_ROTATE: &str = "M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M20 12a8 8 0 0 1-14 5.3M6 21v-4h4";
 const ICON_CHEVRON: &str = "M7 10l5 5 5-5";
+/// A pointer over a dashed box: the element picker.
+const ICON_PICK: &str =
+    "M9 3H5a2 2 0 0 0-2 2v4M3 15v4a2 2 0 0 0 2 2h4M15 3h4a2 2 0 0 1 2 2v4M12 12l8 3-3.5 1.5L15 20z";
+/// A region's corners around a plus: region annotations.
+const ICON_ANNOTATE: &str = "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M9 12h6M12 9v6";
+/// A ring around a dot: record the tab.
+const ICON_RECORD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z";
 const ICON_PROFILE: &str = "M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM4 20c1.5-3.5 4.4-5 8-5s6.5 1.5 8 5";
 
 /// The id of the address bar: ⌘L focuses it.
@@ -83,7 +103,7 @@ const FIND_ID: &str = "browser-find";
 /// Reports the frame's size and turns input on it into `BrowserInput`s (see the module docs).
 /// `__VIEW__`, `__KEYS__` and `__KEYBOARD__` are the ids of the frame, of its hidden text field
 /// and of the bar's keyboard button.
-const PAGE_INPUT: &str = r"
+pub(crate) const PAGE_INPUT: &str = r"
 let view, keys, keyboard;
 while (!(view = document.getElementById('__VIEW__')) || !(keys = document.getElementById('__KEYS__'))
   || !(keyboard = document.getElementById('__KEYBOARD__'))) {
@@ -133,7 +153,7 @@ const place = () => {
 };
 place();
 // The find bar sits over the frame: what happens in it is its own.
-const bar = (e) => !!(e.target && e.target.closest && e.target.closest('.bp-find, .bp-handle, .bp-drag'));
+const bar = (e) => !!(e.target && e.target.closest && e.target.closest('.bp-find, .bp-note, .bp-handle, .bp-drag'));
 view.addEventListener('mousedown', (e) => {
   if (e.target === keys || bar(e)) return;
   e.preventDefault();
@@ -354,7 +374,15 @@ pub async fn browser_pane_has_focus() -> bool {
 
 /// The pane of thread `chat_id`. Keyed by the thread: a new thread's pane is a new component.
 #[component]
-pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
+pub fn BrowserPane(
+    view: BrowserPaneView,
+    chat_id: String,
+    agent: Option<ot_app_core::agent_preview::AgentPreviewView>,
+    /// A standalone Browser page (plan 01a27bad), not a thread's pane: it has no composer, so
+    /// the tools that attach to one (pick, annotate, record) are left out.
+    #[props(default)]
+    standalone: bool,
+) -> Element {
     let controller: Controller = use_context();
     let ids = use_hook(|| {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -512,6 +540,24 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
         }
     }));
 
+    // Picking or annotating: the keyboard goes to the page, where Esc cancels.
+    let picking = view.picker.is_some();
+    let annotating = view.annotator.is_some();
+    {
+        let keys_id = keys_id.clone();
+        let pointing = picking || annotating;
+        use_effect(use_reactive!(|pointing| {
+            if pointing {
+                document::eval(&format!(
+                    "const k = document.getElementById('{keys_id}'); if (k) k.focus({{ preventScroll: true }});"
+                ));
+            }
+        }));
+    }
+
+    // A tab's right-click menu: the tab, its address, and where the pointer was.
+    let mut tab_menu = use_signal(|| None::<(String, String, f64, f64)>);
+
     let id = chat_id.clone();
     let send = move |input: BrowserPaneInput| pane(Some(id.clone()), input);
     let frame_src = view
@@ -532,6 +578,14 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
     };
     rsx! {
         section { class: "browser-pane", aria_label: "Browser",
+            // The agent's tab, when it opens here rather than floating over the chat.
+            if let Some(agent) = agent {
+                crate::agent_preview::DockedPreview {
+                    view: agent,
+                    slot: ot_app_core::agent_preview::AgentTabsSlot::Thread,
+                    owner_id: chat_id.clone(),
+                }
+            }
             div { class: "bp-tabs", role: "tablist", aria_label: "Browser tabs",
                 for tab in view.tabs.clone() {
                     div {
@@ -545,6 +599,15 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                             let send = send.clone();
                             let tab_id = tab.id.clone();
                             move |_| send(BrowserPaneInput::SelectTab { tab_id: tab_id.clone() })
+                        },
+                        oncontextmenu: {
+                            let tab_id = tab.id.clone();
+                            let url = tab.url.clone();
+                            move |event: MouseEvent| {
+                                event.prevent_default();
+                                let at = event.client_coordinates();
+                                tab_menu.set(Some((tab_id.clone(), url.clone(), at.x, at.y)));
+                            }
                         },
                         span { class: if tab.loading { "bp-tab-icon loading" } else { "bp-tab-icon" },
                             Icon { d: ICON_GLOBE }
@@ -564,6 +627,22 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                                 }
                             },
                             Icon { d: ICON_CLOSE }
+                        }
+                    }
+                }
+                if let Some((tab_id, url, x, y)) = tab_menu() {
+                    crate::open_in_tab::ContextMenu {
+                        key: "{x},{y}",
+                        x,
+                        y,
+                        on_close: move |()| tab_menu.set(None),
+                        TabMenuItems {
+                            url,
+                            on_close_tab: {
+                                let send = send.clone();
+                                move |()| send(BrowserPaneInput::CloseTab { tab_id: tab_id.clone() })
+                            },
+                            on_done: move |()| tab_menu.set(None),
                         }
                     }
                 }
@@ -612,6 +691,44 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                         move |_| send(input.clone())
                     },
                     Icon { d: reload_or_stop.1 }
+                }
+                if !standalone {
+                button {
+                    class: "icon-btn bp-pick",
+                    aria_label: "{view.picker_label}",
+                    aria_pressed: "{picking}",
+                    "data-tip": "{view.picker_label}",
+                    disabled: !picking && !view.can_pick,
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::TogglePicker)
+                    },
+                    Icon { d: ICON_PICK }
+                }
+                button {
+                    class: "icon-btn bp-pick",
+                    aria_label: "{view.annotate_label}",
+                    aria_pressed: "{annotating}",
+                    "data-tip": "{view.annotate_label}",
+                    disabled: !annotating && !view.can_pick,
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::ToggleAnnotator)
+                    },
+                    Icon { d: ICON_ANNOTATE }
+                }
+                button {
+                    class: "icon-btn bp-pick bp-record",
+                    aria_label: "{view.record_label}",
+                    aria_pressed: "{view.recorder.is_some()}",
+                    "data-tip": "{view.record_label}",
+                    disabled: view.recorder.is_none() && !view.can_record,
+                    onclick: {
+                        let send = send.clone();
+                        move |_| send(BrowserPaneInput::ToggleRecording)
+                    },
+                    Icon { d: ICON_RECORD }
+                }
                 }
                 ViewportMenu { viewport: view.viewport.clone(), chat_id: chat_id.clone() }
                 if let Some(label) = view.engine_label.clone() {
@@ -701,7 +818,60 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                     }
                 }
             }
-            div { id: "{view_id}", class: if view.device.is_some() { "bp-view sized" } else { "bp-view" },
+            if let Some(picker) = view.picker.clone() {
+                div { class: "bp-picker", role: "status",
+                    Icon { d: ICON_PICK }
+                    span { class: "bp-picker-hint", "{picker.hint}" }
+                    if let Some(hover) = picker.hover_label.clone() {
+                        span { class: "bp-picker-hover", "{hover}" }
+                    }
+                    button {
+                        class: "btn",
+                        onclick: {
+                            let send = send.clone();
+                            move |_| send(BrowserPaneInput::TogglePicker)
+                        },
+                        "{picker.cancel_label}"
+                    }
+                }
+            }
+            if let Some(recorder) = view.recorder.clone() {
+                RecorderRow { recorder, chat_id: chat_id.clone() }
+            }
+            if let Some(annotator) = view.annotator.clone() {
+                div { class: "bp-picker bp-annotator", role: "status",
+                    Icon { d: ICON_ANNOTATE }
+                    span { class: "bp-picker-hint", "{annotator.hint}" }
+                    if let Some(added) = annotator.added_label.clone() {
+                        span { class: "bp-picker-hover", "{added}" }
+                    }
+                    button {
+                        class: "btn",
+                        onclick: {
+                            let send = send.clone();
+                            move |_| send(BrowserPaneInput::ToggleAnnotator)
+                        },
+                        "{annotator.done_label}"
+                    }
+                }
+                // A native page: the note waits here, as nothing can cover the webview.
+                if let Some(note) = annotator.note.clone().filter(|note| note.at.is_none()) {
+                    AnnotationNote {
+                        key: "{note.focus}",
+                        note,
+                        chat_id: chat_id.clone(),
+                        keys_id: keys_id.clone(),
+                    }
+                }
+            }
+            div {
+                id: "{view_id}",
+                class: match (view.device.is_some(), picking || annotating) {
+                    (true, true) => "bp-view sized picking",
+                    (true, false) => "bp-view sized",
+                    (false, true) => "bp-view picking",
+                    (false, false) => "bp-view",
+                },
                 match view.device.clone() {
                     Some(device) => rsx! {
                         Device {
@@ -723,6 +893,29 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                 if let Some(find) = view.find.clone() {
                     FindBar { find, chat_id: chat_id.clone(), keys_id: keys_id.clone() }
                 }
+                if let Some(annotator) = view.annotator.clone() {
+                    div { class: "bp-regions", aria_hidden: "true",
+                        for (index, rect) in annotator.outlines.iter().enumerate() {
+                            div {
+                                key: "{index}",
+                                class: "bp-region",
+                                style: "{region_style(rect)}",
+                                span { class: "bp-region-num", "{index + 1}" }
+                            }
+                        }
+                        if let Some(rect) = annotator.drawing.as_ref() {
+                            div { class: "bp-region draft", style: "{region_style(rect)}" }
+                        }
+                    }
+                    if let Some(note) = annotator.note.clone().filter(|note| note.at.is_some()) {
+                        AnnotationNote {
+                            key: "{note.focus}",
+                            note,
+                            chat_id: chat_id.clone(),
+                            keys_id: keys_id.clone(),
+                        }
+                    }
+                }
                 textarea {
                     id: "{keys_id}",
                     class: "bp-keys",
@@ -730,6 +923,162 @@ pub fn BrowserPane(view: BrowserPaneView, chat_id: String) -> Element {
                     tabindex: if view.frame.is_some() { "0" } else { "-1" },
                     autocomplete: "off",
                     spellcheck: "false",
+                }
+            }
+        }
+    }
+}
+
+/// The row under the toolbar while a tab is recorded: a red dot, the time so far, how it records
+/// and Stop; "Saving the recording…" once stopped.
+#[component]
+fn RecorderRow(recorder: BrowserRecorderView, chat_id: String) -> Element {
+    let send = {
+        let chat_id = chat_id.clone();
+        move |input: BrowserPaneInput| pane(Some(chat_id.clone()), input)
+    };
+    rsx! {
+        div {
+            class: if recorder.on { "bp-picker bp-recorder on" } else { "bp-picker bp-recorder" },
+            role: "status",
+            span { class: "bp-rec-dot", aria_hidden: "true" }
+            span { class: "bp-picker-hint", "{recorder.status}" }
+            if let Some(started) = recorder.started_at_ms {
+                RecordingClock {
+                    key: "{started}",
+                    started_at_ms: started,
+                    max_seconds: recorder.max_seconds,
+                    chat_id: chat_id.clone(),
+                }
+            }
+            if let Some(detail) = recorder.detail.clone() {
+                span { class: "bp-rec-detail", "{detail}" }
+            }
+            if let Some(stop) = recorder.stop_label.clone() {
+                button {
+                    class: "btn",
+                    onclick: move |_| send(BrowserPaneInput::ToggleRecording),
+                    "{stop}"
+                }
+            }
+        }
+    }
+}
+
+/// A recording's time so far, counted here from its start; at the length cap it asks to stop.
+#[component]
+fn RecordingClock(started_at_ms: i64, max_seconds: u32, chat_id: String) -> Element {
+    let mut now = use_signal(crate::common::now_ms);
+    use_future(move || {
+        let chat_id = chat_id.clone();
+        async move {
+            let cap = i64::from(max_seconds) * 1_000;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let at = crate::common::now_ms();
+                now.set(at);
+                if cap > 0 && at - started_at_ms >= cap {
+                    pane(
+                        Some(chat_id.clone()),
+                        BrowserPaneInput::RecordingLimitReached,
+                    );
+                    return;
+                }
+            }
+        }
+    });
+    let label = elapsed_label(now() - started_at_ms);
+    rsx! {
+        span { class: "bp-rec-time", "{label}" }
+    }
+}
+
+/// Where a region is drawn over the page area.
+fn region_style(rect: &BrowserViewRect) -> String {
+    format!(
+        "left: {}px; top: {}px; width: {}px; height: {}px;",
+        rect.x, rect.y, rect.width, rect.height
+    )
+}
+
+/// The popover that takes a region's note: beside the region over a streamed page, in the
+/// annotator's row for a native one. ↵ adds the region, Esc discards it; either gives the keyboard
+/// back to the page. It keeps its own draft so typing never waits on a view; each new region
+/// makes a new one (its key is the region's focus count).
+#[component]
+fn AnnotationNote(note: BrowserAnnotationNoteView, chat_id: String, keys_id: String) -> Element {
+    let mut draft = use_signal(|| note.note.clone());
+    let field_id = "browser-annotation-note";
+    let focus = note.focus;
+    use_effect(use_reactive!(|focus| {
+        let _ = focus;
+        document::eval(&format!(
+            "requestAnimationFrame(() => {{ const f = document.getElementById('{field_id}'); \
+             if (f) f.focus(); }});"
+        ));
+    }));
+    let send = move |input: BrowserPaneInput| pane(Some(chat_id.clone()), input);
+    let done = {
+        let send = send.clone();
+        move |input: BrowserPaneInput| {
+            send(input);
+            document::eval(&format!(
+                "const k = document.getElementById('{keys_id}'); if (k) k.focus({{ preventScroll: true }});"
+            ));
+        }
+    };
+    let (class, style) = match note.at {
+        Some(at) => ("bp-note", format!("left: {}px; top: {}px;", at.x, at.y)),
+        None => ("bp-note docked", String::new()),
+    };
+    rsx! {
+        div { class, style, role: "group", aria_label: "{note.title}",
+            div { class: "bp-note-title", "{note.title}" }
+            textarea {
+                id: field_id,
+                class: "field bp-note-field",
+                rows: "2",
+                aria_label: "{note.placeholder}",
+                placeholder: "{note.placeholder}",
+                value: "{draft}",
+                oninput: {
+                    let send = send.clone();
+                    move |event: FormEvent| {
+                        draft.set(event.value());
+                        send(BrowserPaneInput::SetAnnotationNote { text: event.value() });
+                    }
+                },
+                onkeydown: {
+                    let done = done.clone();
+                    move |event: KeyboardEvent| {
+                        event.stop_propagation();
+                        match event.key() {
+                            Key::Enter if !event.modifiers().shift() => {
+                                event.prevent_default();
+                                done(BrowserPaneInput::AddAnnotation);
+                            }
+                            Key::Escape => {
+                                event.prevent_default();
+                                done(BrowserPaneInput::DiscardAnnotation);
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            }
+            div { class: "bp-note-actions",
+                button {
+                    class: "btn",
+                    onclick: {
+                        let done = done.clone();
+                        move |_| done(BrowserPaneInput::DiscardAnnotation)
+                    },
+                    "{note.discard_label}"
+                }
+                button {
+                    class: "btn primary",
+                    onclick: move |_| done(BrowserPaneInput::AddAnnotation),
+                    "{note.add_label}"
                 }
             }
         }
@@ -851,6 +1200,49 @@ fn device_rect(area: NativeRect, device: Option<&BrowserDeviceView>) -> NativeRe
             height: device.height,
         },
         None => area,
+    }
+}
+
+/// A browser tab's right-click menu: **Open in <the other browser>** (the one before OpenThrottle
+/// while the app is the default browser, else the default; plan 01a27bad), Copy Address and
+/// Close Tab. A tab with no address yet offers Close Tab only.
+#[component]
+fn TabMenuItems(url: String, on_close_tab: EventHandler<()>, on_done: EventHandler<()>) -> Element {
+    let has_url = !url.trim().is_empty();
+    let open_in = has_url
+        .then(crate::default_browser::open_in_other_label)
+        .flatten();
+    let open_url = url.clone();
+    rsx! {
+        if let Some(label) = open_in {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    crate::default_browser::open_in_other_browser(&open_url);
+                },
+                span { class: "menu-label", "{label}" }
+            }
+        }
+        if has_url {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    crate::common::copy_text(&url);
+                },
+                span { class: "menu-label", "Copy Address" }
+            }
+        }
+        button {
+            role: "menuitem",
+            class: if has_url { "menu-sep-above" } else { "" },
+            onclick: move |_| {
+                on_done.call(());
+                on_close_tab.call(());
+            },
+            span { class: "menu-label", "Close Tab" }
+        }
     }
 }
 

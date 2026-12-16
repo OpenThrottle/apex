@@ -6,15 +6,15 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserSites, BrowserTabId, ChainId,
-    ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction, ChatBulkFailure,
-    ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort, ChatState,
-    ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback,
-    ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel,
-    IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
+    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
+    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction,
+    ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
+    ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort,
+    ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
+    CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch,
+    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
+    FiledFeedback, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter,
+    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
     LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
     MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
@@ -34,32 +34,34 @@ use ot_api::domain::{
     WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserEndpoint,
-    BrowserFound, BrowserInput, BrowserOpened, BrowserStatus, BrowserTab, BrowserTabs,
-    BrowserViewport, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch, Change,
-    ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
-    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
-    LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page,
-    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
-    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills,
-    ResolvedItem, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserAgentOwner,
+    BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound, BrowserImportSites,
+    BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened, BrowserProfile,
+    BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT, ChainDetail,
+    ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution, ChatAppResource,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles,
+    ChildStarted, Conflict, ContextImage, ContextItemSummary, Cursor, DaemonInfo, DelegateTarget,
+    DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient,
+    NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
+    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -1143,26 +1145,114 @@ impl OtApiServer for Service {
         Ok(self.local_models_try(config).await)
     }
 
-    async fn browser_status(&self) -> RpcResult<BrowserStatus> {
-        self.browser_status_now().await
+    async fn browser_status(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserStatus> {
+        self.browser_status_now(profile_id).await
     }
 
-    async fn browser_open(&self) -> RpcResult<BrowserOpened> {
+    async fn browser_open(&self, profile_id: Option<BrowserProfileId>) -> RpcResult<BrowserOpened> {
         self.local_only("open the browser")?;
-        self.browser_open_now().await
+        self.browser_open_now(profile_id).await
     }
 
-    async fn browser_clear_profile(&self) -> RpcResult<BrowserStatus> {
+    async fn browser_clear_profile(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserStatus> {
         self.local_only("clear the browser profile")?;
-        self.browser_clear_now().await
+        self.browser_clear_now(profile_id).await
     }
 
-    async fn browser_ensure(&self, grant: Option<String>) -> RpcResult<BrowserEndpoint> {
-        self.browser_ensure_now(grant).await
+    async fn browser_profiles_list(&self) -> RpcResult<Vec<BrowserProfile>> {
+        self.local_only("list browser profiles")?;
+        self.browser_profiles_now().await
+    }
+
+    async fn browser_profiles_create(
+        &self,
+        profile: NewBrowserProfile,
+    ) -> RpcResult<BrowserProfile> {
+        self.local_only("add a browser profile")?;
+        self.browser_profile_create_now(profile).await
+    }
+
+    async fn browser_profiles_rename(
+        &self,
+        id: BrowserProfileId,
+        name: String,
+    ) -> RpcResult<BrowserProfile> {
+        self.local_only("rename a browser profile")?;
+        self.browser_profile_rename_now(id, &name).await
+    }
+
+    async fn browser_profiles_set_default(
+        &self,
+        id: BrowserProfileId,
+    ) -> RpcResult<BrowserProfile> {
+        self.local_only("change the default browser profile")?;
+        self.browser_profile_set_default_now(id).await
+    }
+
+    async fn browser_profiles_delete(
+        &self,
+        id: BrowserProfileId,
+    ) -> RpcResult<Vec<BrowserProfile>> {
+        self.local_only("delete a browser profile")?;
+        self.browser_profile_delete_now(id).await
+    }
+
+    async fn browser_import_sources(&self) -> RpcResult<Vec<BrowserImportSource>> {
+        self.local_only("list browsers to import sign-ins from")?;
+        self.browser_import_sources_now().await
+    }
+
+    async fn browser_import_sites(
+        &self,
+        browser: String,
+        profile: String,
+    ) -> RpcResult<BrowserImportSites> {
+        self.local_only("list a browser's sites to import sign-ins from")?;
+        self.browser_import_sites_now(&browser, &profile).await
+    }
+
+    async fn browser_import_cookies(
+        &self,
+        profile_id: Option<BrowserProfileId>,
+        browser: String,
+        profile: String,
+        hosts: Vec<String>,
+    ) -> RpcResult<BrowserImported> {
+        self.local_only("import sign-ins")?;
+        self.browser_import_cookies_now(profile_id, &browser, &profile, &hosts)
+            .await
+    }
+
+    async fn browser_ensure(
+        &self,
+        grant: Option<String>,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<BrowserEndpoint> {
+        if profile_id.is_some() && self.caller.is_agent() {
+            return Err(ApiError::Invalid(
+                "an agent cannot pick a browser profile: it uses its thread's".to_owned(),
+            )
+            .into());
+        }
+        self.browser_ensure_now(grant, profile_id).await
     }
 
     async fn browser_check_grant(&self, grant: String) -> RpcResult<bool> {
-        Ok(self.browser_grants().sites(&grant).is_some())
+        Ok(self.browser_grants().lookup(&grant).is_some())
+    }
+
+    async fn browser_pages_create(&self) -> RpcResult<ChatId> {
+        self.browser_pages_create_now().await
+    }
+
+    async fn browser_pages_remove(&self, page_id: ChatId) -> RpcResult<bool> {
+        self.browser_pages_remove_now(page_id).await
     }
 
     async fn browser_tabs_list(&self, chat_id: ChatId) -> RpcResult<BrowserTabs> {
@@ -1223,6 +1313,45 @@ impl OtApiServer for Service {
         self.browser_tabs_find_now(tab_id, &query, index).await
     }
 
+    async fn browser_tabs_pick(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        action: ot_api::BrowserPickAction,
+        x: f64,
+        y: f64,
+    ) -> RpcResult<ot_api::BrowserPicked> {
+        self.browser_tabs_pick_now(tab_id, viewport, action, x, y)
+            .await
+    }
+
+    async fn browser_tabs_capture(
+        &self,
+        tab_id: BrowserTabId,
+        viewport: BrowserViewport,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> RpcResult<ot_api::BrowserCaptured> {
+        self.browser_tabs_capture_now(tab_id, viewport, (x, y, width, height))
+            .await
+    }
+
+    async fn browser_tabs_record_start(
+        &self,
+        tab_id: BrowserTabId,
+    ) -> RpcResult<ot_api::BrowserRecordingStarted> {
+        self.browser_tabs_record_start_now(tab_id).await
+    }
+
+    async fn browser_tabs_record_stop(
+        &self,
+        tab_id: BrowserTabId,
+    ) -> RpcResult<ot_api::BrowserRecording> {
+        self.browser_tabs_record_stop_now(tab_id).await
+    }
+
     async fn browser_tabs_resize(
         &self,
         tab_id: BrowserTabId,
@@ -1247,6 +1376,85 @@ impl OtApiServer for Service {
         viewport: BrowserViewport,
     ) -> SubscriptionResult {
         self.browser_tabs_stream_now(pending, tab_id, viewport)
+            .await
+    }
+
+    async fn browser_agent_tabs_attach(
+        &self,
+        pending: PendingSubscriptionSink,
+        grant: String,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_attach_now(pending, &grant).await
+    }
+
+    async fn browser_agent_tabs_report(
+        &self,
+        grant: String,
+        process: u64,
+        report: BrowserAgentTabReport,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_report_now(&grant, process, report)
+    }
+
+    async fn browser_agent_tabs_list(
+        &self,
+        owner: BrowserAgentOwner,
+    ) -> RpcResult<BrowserAgentTabs> {
+        Ok(self.browser_agent_tabs_list_now(owner))
+    }
+
+    async fn browser_agent_tabs_subscribe(
+        &self,
+        pending: PendingSubscriptionSink,
+        owner: BrowserAgentOwner,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_subscribe_now(pending, owner).await
+    }
+
+    async fn browser_agent_tabs_stream(
+        &self,
+        pending: PendingSubscriptionSink,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+    ) -> SubscriptionResult {
+        self.browser_agent_tabs_stream_now(pending, owner, target_id, viewport)
+            .await
+    }
+
+    async fn browser_agent_tabs_resize(
+        &self,
+        viewer: u64,
+        viewport: BrowserViewport,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_resize_now(viewer, viewport)
+    }
+
+    async fn browser_agent_tabs_take_control(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_take_control_now(owner, &target_id)
+    }
+
+    async fn browser_agent_tabs_hand_back(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_hand_back_now(owner, &target_id)
+            .await
+    }
+
+    async fn browser_agent_tabs_input(
+        &self,
+        owner: BrowserAgentOwner,
+        target_id: String,
+        viewport: BrowserViewport,
+        input: BrowserInput,
+    ) -> RpcResult<()> {
+        self.browser_agent_tabs_input_now(owner, &target_id, viewport, input)
             .await
     }
 
@@ -3082,6 +3290,7 @@ impl OtApiServer for Service {
             subject: None,
             plan_id: None,
             browser: None,
+            browser_profile_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
         let title = title.map(|title| title.trim().to_owned());
@@ -3240,6 +3449,17 @@ impl OtApiServer for Service {
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat> {
         self.store
             .set_chat_browser(id, browser)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_set_browser_profile(
+        &self,
+        id: ChatId,
+        profile_id: Option<BrowserProfileId>,
+    ) -> RpcResult<Chat> {
+        self.store
+            .set_chat_browser_profile(id, profile_id)
             .await
             .map_err(store_error)
     }
@@ -3435,6 +3655,14 @@ impl OtApiServer for Service {
         }
         let explicit_access = given.access.is_some();
         let given_browser = given.browser;
+        // A new chat's browser profile: checked here, before anything is written.
+        let given_profile = given.browser_profile_id.filter(|_| existing.is_none());
+        if let Some(profile) = given_profile {
+            self.store
+                .browser_profile(profile)
+                .await
+                .map_err(store_error)?;
+        }
         let mut settings = self
             .resolve_chat_settings(&caps, given, existing.as_ref())
             .await?;
@@ -3473,9 +3701,17 @@ impl OtApiServer for Service {
                     None => self.store.create_chat(new).await,
                 }
                 .map_err(store_error)?;
-                if given_browser == Some(true) {
+                let chat = if given_browser == Some(true) {
                     self.store
                         .set_chat_browser(chat.id, true)
+                        .await
+                        .map_err(store_error)?
+                } else {
+                    chat
+                };
+                if given_profile.is_some() {
+                    self.store
+                        .set_chat_browser_profile(chat.id, given_profile)
                         .await
                         .map_err(store_error)?
                 } else {
@@ -3569,6 +3805,7 @@ impl OtApiServer for Service {
             plan_id: _,
             // A delegated chat starts without the browser, whatever the caller named.
             browser: _,
+            browser_profile_id: _,
         } = settings.unwrap_or_default();
         // A child bound to an OT task is about that task, and named after it (plan 01a25266,
         // decision 7).
@@ -3674,6 +3911,7 @@ impl OtApiServer for Service {
             subject,
             plan_id: None,
             browser: None,
+            browser_profile_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
 
@@ -5606,7 +5844,8 @@ fn agent_send_allowed(
             || given.worktree.is_some()
             || given.plan_id.is_some()
             || given.subject.is_some()
-            || given.browser.is_some())
+            || given.browser.is_some()
+            || given.browser_profile_id.is_some())
     {
         return invalid(
             "an agent may set only the model and effort of a message; access, targets, \
@@ -5634,6 +5873,7 @@ mod tests {
         assert!(agent_send_allowed(chat, Some("codex"), None).is_err());
         let browser = TurnSettings {
             browser: Some(true),
+            browser_profile_id: None,
             ..TurnSettings::default()
         };
         assert!(

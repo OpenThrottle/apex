@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_browser::cdp::{self, Cdp};
-use ot_client::OtApiClient;
+use ot_client::{BrowserAgentPresence, BrowserAgentTabReport, Client, OtApiClient, Subscription};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
 use tokio::task::AbortHandle;
@@ -40,6 +40,9 @@ const GRANT_POLL: Duration = Duration::from_secs(2);
 const GRANT_POLL: Duration = Duration::from_millis(10);
 /// What a run is told once its grant is over.
 const GRANT_ENDED: &str = "this run's access to the browser has ended";
+/// What an input tool says about a tab the user has taken control of (plan 01a27bad).
+pub(super) const USER_HAS_CONTROL: &str =
+    "The user has control of this tab. Wait, or work in another tab.";
 /// How many out-of-process frames deep an element is measured through.
 const MAX_FRAME_DEPTH: usize = 8;
 
@@ -108,6 +111,39 @@ impl Tabs {
     }
 }
 
+/// The tabs the user has taken control of in the app (plan 01a27bad), as `otd` told this process,
+/// and the hand-backs the agent has not been told of yet.
+#[derive(Debug, Default)]
+struct Control {
+    held: HashSet<String>,
+    /// `(tab, url)`, oldest first.
+    handed_back: Vec<(String, String)>,
+}
+
+impl Control {
+    fn told(&mut self, item: BrowserAgentPresence) {
+        match item {
+            BrowserAgentPresence::Held { target_id } => {
+                self.handed_back.retain(|(tab, _)| *tab != target_id);
+                self.held.insert(target_id);
+            }
+            BrowserAgentPresence::HandedBack { target_id, url } => {
+                if self.held.remove(&target_id) {
+                    self.handed_back.retain(|(tab, _)| *tab != target_id);
+                    self.handed_back.push((target_id, url));
+                }
+            }
+            BrowserAgentPresence::Attached { .. } => {}
+        }
+    }
+
+    /// A tab this process no longer has: nothing about it is left to say.
+    fn forget(&mut self, target_id: &str) {
+        self.held.remove(target_id);
+        self.handed_back.retain(|(tab, _)| tab != target_id);
+    }
+}
+
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -119,6 +155,8 @@ pub(super) struct TabInfo {
     pub(super) url: String,
     pub(super) title: String,
     pub(super) current: bool,
+    /// The user has taken control of it.
+    pub(super) held: bool,
 }
 
 /// A page's text, frames included.
@@ -177,6 +215,21 @@ impl Rules {
     }
 }
 
+/// This process attached to `otd` as its grant's browser server (plan 01a27bad): its tabs are
+/// listed under the grant's chat or run while the subscription is open.
+struct Presence {
+    client: Arc<Client>,
+    process: u64,
+    /// Reads what `otd` tells the process ([`read_presence`]); ends the subscription when aborted.
+    reader: AbortHandle,
+}
+
+impl Drop for Presence {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
 /// The connection to the browser (made on first use) and this process's tabs.
 pub(crate) struct Session {
     /// A DevTools websocket URL to use instead of asking `otd` (tests).
@@ -189,6 +242,11 @@ pub(crate) struct Session {
     binding: StdMutex<Binding>,
     /// The run's grant is over: no call is served again.
     ended: AtomicBool,
+    /// The grant the tabs are reported to `otd` under (a thread's or a run's); `None` reports
+    /// nothing.
+    report: StdMutex<Option<String>>,
+    presence: Mutex<Option<Presence>>,
+    control: Arc<StdMutex<Control>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -207,12 +265,117 @@ impl Session {
             rules: StdMutex::new(Rules::default()),
             binding: StdMutex::new(Binding::Thread),
             ended: AtomicBool::new(false),
+            report: StdMutex::new(None),
+            presence: Mutex::new(None),
+            control: Arc::default(),
         }
+    }
+
+    /// Report the tabs this process opens and closes to `otd` under `token`, the grant `otd`
+    /// gave this server: a thread's names its chat. A run's grant ([`Self::hold_to_grant`]) is
+    /// reported under too.
+    pub(crate) fn report_as(&self, token: String) {
+        *lock(&self.report) = Some(token);
+    }
+
+    /// This process's key with `otd`, attaching first (and again after a new connection to it).
+    async fn presence(&self, shared: &Shared) -> Option<(Arc<Client>, String, u64)> {
+        let grant = lock(&self.report).clone()?;
+        let client = shared.client().await.ok()?;
+        let mut slot = self.presence.lock().await;
+        if let Some(presence) = slot.as_ref()
+            && Arc::ptr_eq(&presence.client, &client)
+        {
+            return Some((client, grant, presence.process));
+        }
+        let mut attached = match client.browser_agent_tabs_attach(grant.clone()).await {
+            Ok(attached) => attached,
+            Err(err) => {
+                tracing::debug!(%err, "otd took no report of this server's tabs");
+                return None;
+            }
+        };
+        let Some(Ok(BrowserAgentPresence::Attached { process })) = attached.next().await else {
+            return None;
+        };
+        // A new attachment: whatever an earlier `otd` said is gone with it.
+        lock(&self.control).held.clear();
+        let reader =
+            tokio::spawn(read_presence(attached, Arc::clone(&self.control))).abort_handle();
+        *slot = Some(Presence {
+            client: Arc::clone(&client),
+            process,
+            reader,
+        });
+        Some((client, grant, process))
+    }
+
+    /// Tell `otd` about one of this process's tabs, so the user can watch it. Never fails a tool:
+    /// an `otd` that does not take it only means the tab is not shown.
+    async fn report(&self, shared: &Shared, report: BrowserAgentTabReport) {
+        let Some((client, grant, process)) = self.presence(shared).await else {
+            return;
+        };
+        if let Err(err) = client
+            .browser_agent_tabs_report(grant, process, report)
+            .await
+        {
+            tracing::debug!(%err, "otd refused a report of this server's tab");
+        }
+    }
+
+    async fn report_open(&self, shared: &Shared, tab: &TabInfo) {
+        self.report(
+            shared,
+            BrowserAgentTabReport::Opened {
+                target_id: tab.id.clone(),
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+            },
+        )
+        .await;
+    }
+
+    async fn report_closed(&self, shared: &Shared, target_id: &str) {
+        lock(&self.control).forget(target_id);
+        self.report(
+            shared,
+            BrowserAgentTabReport::Closed {
+                target_id: target_id.to_owned(),
+            },
+        )
+        .await;
+    }
+
+    /// What `otd` told this process about one of its tabs: the user took control of it or handed
+    /// it back, said by hand.
+    #[cfg(test)]
+    pub(super) fn told(&self, item: BrowserAgentPresence) {
+        lock(&self.control).told(item);
+    }
+
+    fn held(&self, target_id: &str) -> bool {
+        lock(&self.control).held.contains(target_id)
+    }
+
+    /// Refuse an input tool in a tab the user has control of.
+    fn refuse_held(&self, target_id: &str) -> Result<(), ToolError> {
+        if self.held(target_id) {
+            return Err(ToolError::new(USER_HAS_CONTROL));
+        }
+        Ok(())
+    }
+
+    /// The tabs the user handed back since the last call, with the address each is on: the tools
+    /// put a note about each at the top of their next result.
+    pub(super) fn take_handed_back(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut lock(&self.control).handed_back)
     }
 
     /// Make this a run's browser, held to the grant `token`. It may open nothing until `otd` has
     /// said what the grant allows.
     pub(crate) fn hold_to_grant(&self, token: String) {
+        *lock(&self.report) = Some(token.clone());
         *lock(&self.binding) = Binding::Run(token);
         lock(&self.rules).run = Some(Vec::new());
     }
@@ -298,17 +461,33 @@ impl Session {
         {
             return Ok(Arc::clone(cdp));
         }
-        self.tabs.lock().await.clear();
+        let gone: Vec<String> = {
+            let mut tabs = self.tabs.lock().await;
+            let ids = tabs.open.iter().map(|tab| tab.target_id.clone()).collect();
+            tabs.clear();
+            ids
+        };
+        for id in gone {
+            self.report_closed(shared, &id).await;
+        }
         let fixed = lock(&self.fixed).clone();
         let ws_url = match fixed {
             Some(url) => url,
             None => {
-                let grant = match &*lock(&self.binding) {
-                    Binding::Run(token) => Some(token.clone()),
-                    _ => None,
+                let (grant, run) = match &*lock(&self.binding) {
+                    Binding::Run(token) => (Some(token.clone()), true),
+                    _ => (lock(&self.report).clone(), false),
                 };
-                let run = grant.is_some();
-                let endpoint = shared.client().await?.browser_ensure(grant).await?;
+                let endpoint = shared
+                    .client()
+                    .await?
+                    .browser_ensure(grant.clone(), None)
+                    .await?;
+                // A grant `otd` holds to a run's sites is a run's, with or without `--run-grant`.
+                let run = run || endpoint.run_sites.is_some();
+                if run && let Some(token) = grant {
+                    *lock(&self.binding) = Binding::Run(token);
+                }
                 *lock(&self.rules) = Rules {
                     global: endpoint.allowed_sites,
                     // A run told of no list may open nothing, never what a thread may.
@@ -404,14 +583,31 @@ impl Session {
             .unwrap_or(Value::Null))
     }
 
-    /// Open `raw` (http or https only) in a new tab of this session and make it current.
-    pub(super) async fn open(&self, shared: &Shared, raw: &str) -> Result<TabInfo, ToolError> {
+    /// Open `raw` (http or https only) in a new tab of this session, or in its tab `tab`, and make
+    /// it current.
+    pub(super) async fn open(
+        &self,
+        shared: &Shared,
+        raw: &str,
+        tab: Option<&str>,
+    ) -> Result<TabInfo, ToolError> {
         let url = http_url(raw)?;
         self.admit(shared).await?;
+        let existing = match tab {
+            Some(id) => {
+                let tab = self.tab(Some(id)).await?;
+                self.refuse_held(&tab.target_id)?;
+                Some(tab)
+            }
+            None => None,
+        };
         let cdp = self.cdp(shared).await?;
         let rules = self.rules();
         if let Some(why) = rules.refusal(&url_host(&url)) {
             return Err(ToolError::new(why));
+        }
+        if let Some(tab) = existing {
+            return self.load_in(shared, &cdp, tab, &url).await;
         }
         // A window of its own, opened behind the user's: a tab behind another tab is hidden, and
         // Chrome stops drawing it, so a canvas opened before the agent's next tab never finishes.
@@ -460,12 +656,16 @@ impl Session {
                 }
                 tabs.open.push(tab);
                 tabs.current = Some(target_id.clone());
-                Ok(TabInfo {
+                drop(tabs);
+                let opened = TabInfo {
                     id: target_id,
                     url,
                     title,
                     current: true,
-                })
+                    held: false,
+                };
+                self.report_open(shared, &opened).await;
+                Ok(opened)
             }
             Err(err) => {
                 tab.stop();
@@ -480,6 +680,46 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Load `url` in this session's `tab`, already set up and guarded by [`Self::open`], and make
+    /// it current.
+    async fn load_in(
+        &self,
+        shared: &Shared,
+        cdp: &Cdp,
+        tab: Tab,
+        url: &str,
+    ) -> Result<TabInfo, ToolError> {
+        let session = tab.session_id.as_str();
+        let mut events = cdp.subscribe();
+        let started = cdp
+            .send(Some(session), "Page.navigate", json!({ "url": url }))
+            .await?;
+        if let Some(why) = started.get("errorText").and_then(Value::as_str) {
+            return match lock(&tab.blocked).first() {
+                Some(host) => Err(ToolError::new(self.refusal(host))),
+                None => Err(ToolError::new(format!("could not load {url}: {why}"))),
+            };
+        }
+        match Cdp::wait_for(&mut events, Some(session), "Page.loadEventFired", LOAD_WAIT).await {
+            Ok(_) | Err(cdp::Error::Timeout(_)) => {}
+            Err(err) => return Err(err.into()),
+        }
+        let settle = *lock(&self.settle);
+        tokio::time::sleep(settle).await;
+        let info = self.eval(cdp, session, page::INFO).await?;
+        let (url, title) = info_of(&info);
+        self.tabs.lock().await.current = Some(tab.target_id.clone());
+        let loaded = TabInfo {
+            id: tab.target_id,
+            url,
+            title,
+            current: true,
+            held: false,
+        };
+        self.report_open(shared, &loaded).await;
+        Ok(loaded)
     }
 
     async fn navigate(
@@ -882,6 +1122,7 @@ impl Session {
     ) -> Result<String, ToolError> {
         self.admit(shared).await?;
         let tab = self.tab(tab).await?;
+        self.refuse_held(&tab.target_id)?;
         let cdp = self.cdp(shared).await?;
         let (session, x, y, what) = match (selector, point) {
             (Some(selector), _) => {
@@ -929,6 +1170,7 @@ impl Session {
     ) -> Result<(), ToolError> {
         self.admit(shared).await?;
         let tab = self.tab(tab).await?;
+        self.refuse_held(&tab.target_id)?;
         let cdp = self.cdp(shared).await?;
         let session = match selector {
             Some(selector) => self.locate(&cdp, &tab, selector, Mode::Focus).await?.0,
@@ -977,15 +1219,22 @@ impl Session {
                     let (url, title) = info
                         .get("targetInfo")
                         .map_or_else(Default::default, info_of);
-                    listed.push(TabInfo {
+                    let listed_tab = TabInfo {
                         current: current.as_deref() == Some(&tab.target_id),
+                        held: self.held(&tab.target_id),
                         id: tab.target_id,
                         url,
                         title,
-                    });
+                    };
+                    // Where the page is now, for whoever watches it.
+                    self.report_open(shared, &listed_tab).await;
+                    listed.push(listed_tab);
                 }
                 // Closed by the user: no longer ours.
-                Err(_) => self.tabs.lock().await.forget(&tab.target_id),
+                Err(_) => {
+                    self.tabs.lock().await.forget(&tab.target_id);
+                    self.report_closed(shared, &tab.target_id).await;
+                }
             }
         }
         Ok(listed)
@@ -1005,12 +1254,15 @@ impl Session {
         self.tabs.lock().await.current = Some(tab.target_id.clone());
         let info = self.eval(&cdp, &tab.session_id, page::INFO).await?;
         let (url, title) = info_of(&info);
-        Ok(TabInfo {
+        let switched = TabInfo {
+            held: self.held(&tab.target_id),
             id: tab.target_id,
             url,
             title,
             current: true,
-        })
+        };
+        self.report_open(shared, &switched).await;
+        Ok(switched)
     }
 
     /// Close one of this session's tabs.
@@ -1027,6 +1279,7 @@ impl Session {
             )
             .await;
         self.tabs.lock().await.forget(&tab.target_id);
+        self.report_closed(shared, &tab.target_id).await;
         Ok(())
     }
 
@@ -1047,6 +1300,18 @@ impl Session {
             }
         }
     }
+}
+
+/// Applies what `otd` tells this process to `control` until the subscription ends; then nothing
+/// is held any more, since the `otd` that held it is gone (a new one knows no locks).
+async fn read_presence(
+    mut attached: Subscription<BrowserAgentPresence>,
+    control: Arc<StdMutex<Control>>,
+) {
+    while let Some(Ok(item)) = attached.next().await {
+        lock(&control).told(item);
+    }
+    lock(&control).held.clear();
 }
 
 fn drain_blocked<'a>(tabs: impl Iterator<Item = &'a Tab>) -> Vec<String> {

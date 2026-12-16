@@ -65,6 +65,9 @@ fn save_route(route: &Route) -> Option<SavedRoute> {
         Route::Schedule(id) => SavedRoute::Schedule {
             schedule_id: id.to_string(),
         },
+        Route::Browser(id) => SavedRoute::Browser {
+            page_id: id.to_string(),
+        },
         Route::ProjectEditor | Route::ScheduleEditor => return None,
     })
 }
@@ -121,6 +124,7 @@ fn load_route(saved: &SavedRoute) -> Option<Route> {
         SavedRoute::Thread => Route::Chat,
         SavedRoute::Scheduled => Route::Scheduled,
         SavedRoute::Schedule { schedule_id } => Route::Schedule(parse(schedule_id)?),
+        SavedRoute::Browser { page_id } => Route::Browser(parse(page_id)?),
     })
 }
 
@@ -388,12 +392,13 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{PlanId, TaskId};
+    use ot_client::domain::{ChatId, PlanId, TaskId};
 
     use super::super::WindowTabInput as Input;
-    use crate::app::{App, AppConfig, Event, Intent, Route, Tab};
+    use crate::app::{App, AppConfig, Event, Intent, OpenTabKind, Route, ScreenView, Tab};
     use crate::connection::ConnectionEvent;
     use crate::detail;
+    use crate::effect::Effect;
     use crate::window_tabs_file::{SavedRoute, SavedTab, SavedWindow, SavedWindows, VERSION};
 
     fn launch(saved: Option<SavedWindows>) -> App {
@@ -435,6 +440,122 @@ mod tests {
             }],
             last_used: 0,
         }
+    }
+
+    /// A new Browser page, as ⌘K's New browser tab makes one once otd answers.
+    fn new_browser_page(app: &mut App) -> ChatId {
+        let effects = app.update(Event::Intent(Intent::NewBrowserPage { url: None }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::CreateBrowserPage { url: None })),
+            "otd is asked for a page: {effects:?}"
+        );
+        let page = ChatId::new_v7();
+        app.update(Event::BrowserPageCreated {
+            url: None,
+            outcome: Ok(page),
+        });
+        page
+    }
+
+    #[test]
+    fn a_browser_page_opens_in_a_tab_of_its_own_and_comes_back_at_launch() {
+        let mut app = launch(None);
+        let page = new_browser_page(&mut app);
+        assert_eq!(
+            stacks(&app),
+            (vec![vec![Route::Plans], vec![Route::Browser(page)]], 1)
+        );
+        let view = app.view();
+        let ScreenView::Browser {
+            page_id,
+            view: pane,
+        } = &view.screen
+        else {
+            panic!("a Browser page on screen: {:?}", view.screen);
+        };
+        assert_eq!(*page_id, page.to_string());
+        assert!(pane.focus_address > 0, "its address bar takes the keyboard");
+        assert_eq!(
+            pane.empty_message.as_deref(),
+            Some("Type an address or search above to open a page."),
+            "not beside a thread"
+        );
+        let tab = view.open_tabs.tabs.iter().find(|t| t.active);
+        let tab = tab.expect("an active tab");
+        assert_eq!(
+            (tab.kind, tab.title.as_str()),
+            (OpenTabKind::Browser, "Browser")
+        );
+
+        let saved = app.take_tabs_to_save().expect("the tabs changed");
+        assert_eq!(
+            saved.windows[0].tabs[1].stack,
+            [SavedRoute::Browser {
+                page_id: page.to_string()
+            }]
+        );
+        let json = serde_json::to_vec(&saved).expect("serialises");
+        let read: SavedWindows = serde_json::from_slice(&json).expect("reads back");
+        let again = launch(Some(read));
+        assert_eq!(stacks(&again), stacks(&app));
+        assert!(matches!(again.view().screen, ScreenView::Browser { .. }));
+    }
+
+    #[test]
+    fn a_page_otd_could_not_make_opens_no_tab_and_says_why() {
+        let mut app = launch(None);
+        let effects = app.update(Event::BrowserPageCreated {
+            url: None,
+            outcome: Err(crate::client::ClientFailure::new(
+                crate::client::FailureKind::Other,
+                "disk full",
+            )),
+        });
+        assert_eq!(stacks(&app), (vec![vec![Route::Plans]], 0));
+        assert!(
+            app.view()
+                .toasts
+                .iter()
+                .any(|t| t.title.contains("browser tab")),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_browser_page_is_removed_only_once_it_cannot_be_reopened() {
+        let mut app = launch(None);
+        let page = new_browser_page(&mut app);
+        let removes = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::RemoveBrowserPage { page_id } if *page_id == page))
+                .count()
+        };
+        let closed = app.update(Event::Intent(Intent::WindowTab {
+            input: Input::Close { id: None },
+        }));
+        assert_eq!(removes(&closed), 0, "⇧⌘T can still bring it back");
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(app.tab.stack, [Route::Browser(page)]);
+        let closed = app.update(Event::Intent(Intent::WindowTab {
+            input: Input::Close { id: None },
+        }));
+        assert_eq!(removes(&closed), 0);
+        let mut removed = Vec::new();
+        for _ in 0..super::super::window_tabs::CLOSED_CAP {
+            tabs(&mut app, Input::New);
+            let effects = app.update(Event::Intent(Intent::WindowTab {
+                input: Input::Close { id: None },
+            }));
+            removed.push(removes(&effects));
+        }
+        let mut want = vec![0; super::super::window_tabs::CLOSED_CAP];
+        if let Some(last) = want.last_mut() {
+            *last = 1;
+        }
+        assert_eq!(removed, want, "removed once pushed out of the closed tabs");
     }
 
     #[test]

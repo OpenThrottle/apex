@@ -3,7 +3,10 @@
 //! holds that while a tab is open, and a tab opens again at its address after a restart.
 //!
 //! Archiving or deleting the chat removes its tabs (a trigger, so every path that does either is
-//! covered); a hard delete cascades.
+//! covered), as a hard delete does.
+//!
+//! A tab's owner is a thread or a standalone Browser page (migration 0102): a window tab's page
+//! outside any thread, whose id is minted as a thread's is. Removing the page removes its tabs.
 
 use ot_api::BrowserTab;
 use ot_api::domain::{BrowserTabId, ChatId, UnixMillis};
@@ -89,12 +92,14 @@ fn parse_chat(chat: &str) -> Result<ChatId, StoreError> {
 }
 
 impl Store {
-    /// A chat's tabs, in order. `NotFound("chat")` for a chat that does not exist.
+    /// A chat's (or Browser page's) tabs, in order. `NotFound("chat")` for a chat or page that
+    /// does not exist.
     pub async fn browser_tabs(&self, chat_id: ChatId) -> Result<Vec<BrowserTab>, StoreError> {
         let chat = chat_id.to_string();
         let mut conn = self.pool.acquire().await?;
         let exists = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM chats WHERE id = ?1) AS "exists!: bool""#,
+            r#"SELECT (EXISTS (SELECT 1 FROM chats WHERE id = ?1)
+                      OR EXISTS (SELECT 1 FROM browser_pages WHERE id = ?1)) AS "exists!: bool""#,
             chat
         )
         .fetch_one(&mut *conn)
@@ -122,7 +127,7 @@ impl Store {
     }
 
     /// Add a tab showing `url` at the end of the chat's tabs, selected. `NotFound("chat")` for a
-    /// chat that does not exist or is archived or deleted. `url` must be http or https (the
+    /// chat that does not exist or is archived or deleted, and a Browser page that does not. `url` must be http or https (the
     /// caller checks it; the table refuses another scheme).
     pub async fn add_browser_tab(
         &self,
@@ -140,7 +145,8 @@ impl Store {
                     COALESCE((SELECT MAX(position) + 1 FROM chat_browser_tabs WHERE chat_id = ?2), 0),
                     ?3, '', 0, ?4, ?4
              WHERE EXISTS (SELECT 1 FROM chats
-                           WHERE id = ?2 AND archived_at IS NULL AND deleted_at IS NULL)",
+                           WHERE id = ?2 AND archived_at IS NULL AND deleted_at IS NULL)
+                OR EXISTS (SELECT 1 FROM browser_pages WHERE id = ?2)",
             id,
             chat,
             url,
@@ -244,5 +250,30 @@ impl Store {
         .await?
         .rows_affected();
         Ok(changed > 0)
+    }
+
+    /// A new standalone Browser page, with no tabs: its id, minted as a thread's is.
+    pub async fn add_browser_page(&self) -> Result<ChatId, StoreError> {
+        let id = ChatId::new_v7();
+        let text = id.to_string();
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "INSERT INTO browser_pages (id, created_at) VALUES (?1, ?2)",
+            text,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Remove a Browser page and its tabs. Returns whether it was kept.
+    pub async fn remove_browser_page(&self, id: ChatId) -> Result<bool, StoreError> {
+        let text = id.to_string();
+        let removed = sqlx::query!("DELETE FROM browser_pages WHERE id = ?1", text)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        Ok(removed > 0)
     }
 }

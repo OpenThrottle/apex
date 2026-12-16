@@ -18,7 +18,7 @@ use crate::window_group::TabDestination;
 use crate::window_tabs_file::SavedTab;
 
 /// How many closed tabs `WindowTabInput::Reopen` can bring back.
-const CLOSED_CAP: usize = 20;
+pub(super) const CLOSED_CAP: usize = 20;
 
 /// What the user can do with the window's tabs. Ids are the strings the views carry; one that
 /// does not parse, or names no open tab, is ignored.
@@ -105,6 +105,16 @@ impl WindowTab {
             stack,
             ..Self::default()
         }
+    }
+
+    /// The Browser pages (plan 01a27bad) the tab shows or can go back or forward to.
+    fn browser_pages(&self) -> impl Iterator<Item = ChatId> + '_ {
+        let history = self.history.back.iter().chain(&self.history.forward);
+        let stacks = std::iter::once(&self.stack).chain(history.map(|entry| &entry.stack));
+        stacks.flatten().filter_map(|route| match route {
+            Route::Browser(page_id) => Some(*page_id),
+            _ => None,
+        })
     }
 
     /// `route` is gone: drop it from the history, and from the stack with everything stacked on
@@ -235,6 +245,7 @@ impl App {
     pub(super) fn window_tab_intent(&mut self, input: WindowTabInput) -> Vec<Effect> {
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
+        let mut effects = Vec::new();
         match input {
             WindowTabInput::New => self.new_window_tab(),
             WindowTabInput::Close { id } => {
@@ -244,7 +255,7 @@ impl App {
                     Some(id) => self.window_tab_id(&id),
                 };
                 if let Some(id) = id {
-                    self.close_window_tab(id);
+                    effects = self.close_window_tab(id);
                 }
             }
             WindowTabInput::Select { id } => {
@@ -316,7 +327,7 @@ impl App {
             }
         }
         self.reconcile_split(before);
-        self.entered_if_switched(before, Vec::new())
+        self.entered_if_switched(before, effects)
     }
 
     /// After a change to the tabs, `before` having been active: keep the split valid. A split
@@ -519,9 +530,11 @@ impl App {
         }
     }
 
-    fn close_window_tab(&mut self, id: u64) {
+    /// Close the tab `id`: it joins the closed tabs ⇧⌘T brings back. One pushed out of them for
+    /// good takes its Browser pages with it, unless another tab still has them.
+    fn close_window_tab(&mut self, id: u64) -> Vec<Effect> {
         if self.window_tabs.len() < 2 {
-            return;
+            return Vec::new();
         }
         // Closing either tab of a split ends it and leaves the other one showing.
         let partner = if id == self.tab.id {
@@ -532,20 +545,35 @@ impl App {
         self.end_split_with(id);
         with_all(&mut self.tab, &mut self.window_tabs, |all, active, tabs| {
             let Some(at) = all.iter().position(|t| t.id == id) else {
-                return;
+                return Vec::new();
             };
             let closed = all.remove(at);
             if at < *active || (at == *active && at == all.len()) {
                 *active -= 1;
             }
             tabs.closed.push((at, closed));
-            if tabs.closed.len() > CLOSED_CAP {
-                tabs.closed.remove(0);
-            }
+            let evicted = (tabs.closed.len() > CLOSED_CAP).then(|| tabs.closed.remove(0).1);
             if let Some(at) = partner.and_then(|p| all.iter().position(|t| t.id == p)) {
                 *active = at;
             }
-        });
+            let Some(evicted) = evicted else {
+                return Vec::new();
+            };
+            let kept: std::collections::HashSet<ChatId> = all
+                .iter()
+                .chain(tabs.closed.iter().map(|(_, tab)| tab))
+                .flat_map(WindowTab::browser_pages)
+                .collect();
+            let mut gone: Vec<ChatId> = evicted
+                .browser_pages()
+                .filter(|page| !kept.contains(page))
+                .collect();
+            gone.sort_unstable();
+            gone.dedup();
+            gone.into_iter()
+                .map(|page_id| Effect::RemoveBrowserPage { page_id })
+                .collect()
+        })
     }
 
     fn reopen_window_tab(&mut self) {

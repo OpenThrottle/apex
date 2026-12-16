@@ -389,6 +389,15 @@ pub enum Effect {
     TestTextGen {
         config: ot_client::TextGenConfig,
     },
+    /// `browser.pages.create` (plan 01a27bad): answered as `Event::BrowserPageCreated`, which
+    /// carries `url` back.
+    CreateBrowserPage {
+        url: Option<String>,
+    },
+    /// `browser.pages.remove`: a Browser page no tab can come back to any more. Nothing answers.
+    RemoveBrowserPage {
+        page_id: ChatId,
+    },
     /// Read the browser profile's state (plan 01a25310).
     LoadBrowser,
     /// Read the Browser pane's page defaults (`crate::browser_pages::PAGE_KEYS`, global):
@@ -409,10 +418,39 @@ pub enum Effect {
     SaveBrowserLocation {
         value: Option<String>,
     },
-    /// Open the browser profile in a visible window, to sign in.
-    OpenBrowser,
-    /// Delete the browser profile's contents. Only sent after the user confirmed.
-    ClearBrowserProfile,
+    /// Read the browser profiles and whether each one's browser runs (plan 01a27bad-f70c):
+    /// answered as `browser_settings::Event::ProfilesLoaded` or `ProfilesLoadFailed`.
+    LoadBrowserProfiles,
+    /// Add, rename, make default or delete a browser profile, then read them all again:
+    /// answered as `browser_settings::Event::ProfilesChanged` or `ProfileChangeFailed`.
+    ChangeBrowserProfile {
+        change: crate::client::BrowserProfileChange,
+    },
+    /// List the browsers sign-ins can be imported from (plan 01a27bad-f70c): answered as
+    /// `browser_settings::Event::ImportSourcesLoaded` or `ImportSourcesFailed`.
+    LoadImportSources,
+    /// List a source's sites with their cookie counts: answered as
+    /// `browser_settings::Event::ImportSitesLoaded` or `ImportSitesFailed`.
+    LoadImportSites {
+        browser: String,
+        profile: String,
+    },
+    /// Copy the cookies of `hosts` from a source into a browser profile. Only sent when the user
+    /// pressed Import. Answered as `browser_settings::Event::Imported` or `ImportFailed`.
+    ImportSignIns {
+        profile: ot_client::domain::BrowserProfileId,
+        browser: String,
+        source_profile: String,
+        hosts: Vec<String>,
+    },
+    /// Open a browser profile in a visible window, to sign in.
+    OpenBrowser {
+        profile: ot_client::domain::BrowserProfileId,
+    },
+    /// Delete a browser profile's contents. Only sent after the user confirmed.
+    ClearBrowserProfile {
+        profile: ot_client::domain::BrowserProfileId,
+    },
     /// Read the local models endpoint (plan 22da6d99).
     LoadLocalModels,
     /// Save the local models endpoint and/or its key.
@@ -946,6 +984,12 @@ pub enum Effect {
         chat_id: ChatId,
         browser: bool,
     },
+    /// Pick the browser profile a thread uses, `None` for the default (`chat.setBrowserProfile`):
+    /// answered as `composer::Event::BrowserProfileSaved` or `BrowserProfileSaveFailed`.
+    SetChatBrowserProfile {
+        chat_id: ChatId,
+        profile: Option<ot_client::domain::BrowserProfileId>,
+    },
     /// Fetch the chats a search found that the list has not loaded (`chat.get`), to tell which
     /// are settled: answered as `chat_list::Event::HitsResolved`. A failure is dropped.
     ResolveChatHits {
@@ -1239,6 +1283,12 @@ pub enum Effect {
     OpenUrl {
         url: String,
     },
+    /// Open `url` in the browser that was the default before OpenThrottle
+    /// (`Platform::open_in_previous_browser`, plan 01a27bad): a scheme the app does not handle.
+    /// Only a link `ot_markdown::is_safe_link` accepts is ever asked for.
+    OpenInPreviousBrowser {
+        url: String,
+    },
     // ----- scheduled runs (plan 9be2c046) -----
     /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
     /// logs it) and, when it is tapped, sends `Intent::OpenChat` with `chat_id`. `run_id` names
@@ -1324,6 +1374,12 @@ pub enum Effect {
     /// The thread's Browser pane (plan 01a27bad): follow its tabs, stream one, change them or
     /// open the sign-in window. Answers come back as `Event::BrowserPane`.
     BrowserPane(crate::browser_pane::BrowserPaneCommand),
+    /// Watch an agent's browser tabs (plan 01a27bad): follow a thread's or run's list, stream
+    /// one. Answers come back as `Event::AgentTabs` for the same slot.
+    AgentTabs {
+        slot: crate::agent_preview::AgentTabsSlot,
+        command: crate::agent_preview::AgentTabsCommand,
+    },
     /// `terminals.open`: the login shell in this checkout's folder, or the home folder.
     OpenTerminal {
         checkout_id: Option<CheckoutId>,

@@ -10,6 +10,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The example MCP App server (src/bin/mcp_app_server.rs). A bin, not an example, so the ordinary
+# test build makes it with the workspace's features and no test runs cargo (OT plan 01a27d9c).
+[[bin]]
+name = "mcp_app_server"
+path = "src/bin/mcp_app_server.rs"
+test = false
+doctest = false
+
 [dependencies]
 base64.workspace = true
 ot-api.workspace = true

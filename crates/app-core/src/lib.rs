@@ -71,6 +71,7 @@
 pub mod actions;
 pub mod add_repository;
 pub mod agent_clients_settings;
+pub mod agent_preview;
 pub mod agents;
 pub mod app;
 pub mod appearance;
@@ -99,6 +100,7 @@ pub mod composer_popover;
 pub mod connection;
 pub mod control_tip;
 pub mod conversation;
+pub mod default_browser;
 pub mod detail;
 pub mod dev_servers;
 pub mod dictation;
@@ -117,6 +119,7 @@ pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
+pub mod link_router;
 pub mod local_models_settings;
 pub mod loop_validation;
 pub mod loops;
@@ -128,6 +131,7 @@ pub mod model_picker;
 pub mod needs_you;
 pub mod new_thread;
 pub mod notifications;
+pub mod page_chips;
 pub mod pairing;
 pub mod picker;
 pub mod plan_context;
@@ -171,6 +175,7 @@ pub mod settings;
 mod settings_scope;
 pub mod settings_search;
 pub mod sidebar;
+pub mod sign_in_import;
 pub mod skill_library;
 pub mod skills_settings;
 pub mod slash_commands;
@@ -231,7 +236,8 @@ pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use browser_engine::{BrowserEngine, EngineHost};
 pub use browser_settings::{
     BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
-    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserSettingsView, BrowserSitesView,
+    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView,
 };
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -255,9 +261,10 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
-    AccessChoiceView, AccessShieldView, BrowserToggleView, ChoiceView, ComposerStyle, ComposerView,
-    FileMentionKind, FileMentionView, MentionKey, ModelChipView, TargetChoiceView, TargetGroupView,
-    WorktreePickerView, WorktreeRepositoryView,
+    AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
+    BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind, FileMentionView,
+    MentionKey, ModelChipView, TargetChoiceView, TargetGroupView, WorktreePickerView,
+    WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
@@ -362,6 +369,7 @@ pub use ot_charts as charts;
 pub use ot_client::domain;
 pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
+pub use page_chips::{PageChipInput, PageChipKind, PageChipView, PageContext, PageRect};
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
 pub use plan_context::{PlanContextInput, PlanContextRowView, PlanContextView};
@@ -479,6 +487,9 @@ pub use settings::{
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
+pub use sign_in_import::{
+    BrowserAccessView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
+};
 pub use skill_library::{
     SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
     SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,

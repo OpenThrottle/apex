@@ -6,12 +6,23 @@
 //! Input comes back the other way (`Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`,
 //! `Input.insertText`), mapped from the viewer's size to the page's.
 //!
+//! An agent's tab (one `ot-mcp --browser` opened) is watched, not taken over:
+//! [`TabSession::watch`] attaches a session of `otd`'s own beside the agent's, and its viewers get
+//! frames without the page's layout or colour scheme changing, and without its new windows being
+//! closed. [`TabSession::release`] detaches once the last viewer has gone; the tab stays open.
+//!
 //! Find on page ([`TabSession::find`]) runs a script in an isolated world of each of the page's
 //! frames, which highlights the matches; it is cleared on close and when the page navigates.
+//! The element picker runs its own script the same way, in the main frame
+//! ([`TabSession::evaluate_isolated`]), crops the picked element from a screenshot
+//! ([`TabSession::capture`]), and has its overlay removed on a navigation within the document
+//! ([`TabSession::set_navigation_cleanup`]); a new document has none.
 //!
 //! **Never reads cookies, storage or the profile folder.** It speaks only the `Target`, `Page`,
-//! `Emulation` and `Input` domains, and `Runtime.evaluate` in find's own isolated worlds, and reads a
-//! page's address and title from its navigation history and target info.
+//! `Emulation` and `Input` domains, and `Runtime.evaluate` in its own isolated worlds, and reads a
+//! page's address and title from its navigation history and target info. The one exception writes:
+//! an import of sign-ins the user started sets the cookies it was handed with `Network.setCookies`
+//! ([`TabSession::set_cookies`]), and reads none back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,8 +34,10 @@ use tokio::task::AbortHandle;
 
 use crate::cdp::{self, Cdp, Event};
 
+mod cookies;
 mod find;
 
+pub use cookies::{CookieSameSite, CookiesSet, NewCookie};
 pub use find::Found;
 
 /// JPEG quality of a streamed frame.
@@ -286,9 +299,38 @@ struct Tab {
     task: Mutex<Option<AbortHandle>>,
     /// A find's highlights may be on the page: a navigation within the document clears them.
     finding: AtomicBool,
+    /// What to run, and in which isolated world, when the page navigates within its document:
+    /// the picker's overlay removal while it may be on the page. Taken when it runs.
+    cleanup: Mutex<Option<(String, String)>>,
+    /// Someone else's tab (an agent's), only watched: its layout, colour scheme and new windows
+    /// are left alone, and it is detached from, never closed.
+    watch_only: bool,
 }
 
 impl Tab {
+    fn new(
+        target_id: String,
+        session_id: String,
+        state: TabState,
+        sync: mpsc::UnboundedSender<()>,
+        watch_only: bool,
+    ) -> Self {
+        let (frames, _) = broadcast::channel(FRAME_BACKLOG);
+        Self {
+            target_id,
+            session_id,
+            state: watch::Sender::new(state),
+            frames: Mutex::new(Some(frames)),
+            viewers: Mutex::default(),
+            page: Mutex::new(None),
+            sync,
+            task: Mutex::new(None),
+            finding: AtomicBool::new(false),
+            cleanup: Mutex::new(None),
+            watch_only,
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut TabState)) {
         self.state.send_if_modified(|state| {
             let before = state.clone();
@@ -447,22 +489,17 @@ impl TabSession {
             }
         };
         let (sync, wants) = mpsc::unbounded_channel();
-        let (frames, _) = broadcast::channel(FRAME_BACKLOG);
-        let tab = Arc::new(Tab {
-            target_id: target_id.clone(),
+        let tab = Arc::new(Tab::new(
+            target_id.clone(),
             session_id,
-            state: watch::Sender::new(TabState {
+            TabState {
                 url: url.clone(),
                 loading: true,
                 ..TabState::default()
-            }),
-            frames: Mutex::new(Some(frames)),
-            viewers: Mutex::default(),
-            page: Mutex::new(None),
+            },
             sync,
-            task: Mutex::new(None),
-            finding: AtomicBool::new(false),
-        });
+            false,
+        ));
         // Listening before `Page.enable`, so no event of the first load is missed.
         let events = self.cdp.subscribe();
         let task = tokio::spawn(run(Arc::clone(&self.cdp), Arc::clone(&tab), events, wants));
@@ -486,6 +523,92 @@ impl TabSession {
         }
         lock(&self.tabs).insert(target_id.clone(), tab);
         Ok(target_id)
+    }
+
+    /// Watch the page target `target_id`, which someone else (an agent) opened, so it can be
+    /// [subscribed](Self::subscribe) to as a viewer: its address and title are followed and its
+    /// frames relayed, but nothing about the page is changed. Watching one already watched (or
+    /// one of the user's tabs) is that tab.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`] when the browser has no such page, or the browser refuses the session.
+    pub async fn watch(&self, target_id: &str) -> Result<(), TabError> {
+        if self.tab(target_id).is_ok() {
+            return Ok(());
+        }
+        let attached = self
+            .cdp
+            .send(
+                None,
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await
+            .map_err(|_| TabError::NoTab(target_id.to_owned()))?;
+        let session_id = string_at(&attached, "Target.attachToTarget", "sessionId")?;
+        let (sync, wants) = mpsc::unbounded_channel();
+        let tab = Arc::new(Tab::new(
+            target_id.to_owned(),
+            session_id,
+            TabState::default(),
+            sync,
+            true,
+        ));
+        let events = self.cdp.subscribe();
+        let task = tokio::spawn(run(Arc::clone(&self.cdp), Arc::clone(&tab), events, wants));
+        *lock(&tab.task) = Some(task.abort_handle());
+        if let Err(err) = self
+            .cdp
+            .send(Some(&tab.session_id), "Page.enable", json!({}))
+            .await
+        {
+            self.detach(&tab).await;
+            return Err(err.into());
+        }
+        refresh(&self.cdp, &tab).await;
+        let raced = {
+            let mut tabs = lock(&self.tabs);
+            let taken = tabs
+                .get(target_id)
+                .is_some_and(|other| !other.state.borrow().closed);
+            if !taken {
+                tabs.insert(target_id.to_owned(), Arc::clone(&tab));
+            }
+            taken
+        };
+        // Another call watched it meanwhile: that one is kept.
+        if raced {
+            self.detach(&tab).await;
+        }
+        Ok(())
+    }
+
+    /// Stop watching a [watched](Self::watch) tab once no viewer is left: `otd`'s session leaves
+    /// it, and the tab stays open for whoever opened it. Nothing for the user's own tabs.
+    pub async fn release(&self, id: &str) {
+        let tab = {
+            let mut tabs = lock(&self.tabs);
+            let idle = tabs
+                .get(id)
+                .is_some_and(|tab| tab.watch_only && lock(&tab.viewers).open.is_empty());
+            if idle { tabs.remove(id) } else { None }
+        };
+        if let Some(tab) = tab {
+            self.detach(&tab).await;
+        }
+    }
+
+    async fn detach(&self, tab: &Tab) {
+        tab.finish();
+        // A session that is already gone is detached all the same.
+        let _ = self
+            .cdp
+            .send(
+                None,
+                "Target.detachFromTarget",
+                json!({ "sessionId": tab.session_id }),
+            )
+            .await;
     }
 
     /// The open tabs' ids.
@@ -523,6 +646,20 @@ impl TabSession {
             frames,
             tab,
         })
+    }
+
+    /// The tab's frames, without joining its viewers: they come only while someone views the
+    /// tab, at that viewer's size, and the receiver closes when the tab does. A recording reads
+    /// them this way, so it never changes how the page is laid out.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`] for a tab that is not open.
+    pub fn frames(&self, id: &str) -> Result<broadcast::Receiver<Frame>, TabError> {
+        let tab = self.tab(id)?;
+        lock(&tab.frames)
+            .as_ref()
+            .map(broadcast::Sender::subscribe)
+            .ok_or_else(|| TabError::NoTab(id.to_owned()))
     }
 
     /// Load `url` (http or https) in a tab.
@@ -727,10 +864,94 @@ impl TabSession {
         find::find(&self.cdp, &tab.session_id, query, index).await
     }
 
-    /// Close a tab: its viewers' streams end. Closing one that is already gone is not an error.
+    /// Evaluate `expression` in a fresh isolated world named `world` of the tab's main frame: the
+    /// page's own scripts never see it. Its value, a promise's once it settles.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`], or when the browser refuses or the script throws.
+    pub async fn evaluate_isolated(
+        &self,
+        id: &str,
+        world: &str,
+        expression: &str,
+    ) -> Result<Value, TabError> {
+        let tab = self.tab(id)?;
+        find::run_in(
+            &self.cdp,
+            &tab.session_id,
+            &tab.target_id,
+            world,
+            expression,
+        )
+        .await
+    }
+
+    /// A viewer's point on a page shown at `viewport`, in the page's CSS pixels: where input there
+    /// lands.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`].
+    pub fn page_point(
+        &self,
+        id: &str,
+        viewport: Viewport,
+        x: f64,
+        y: f64,
+    ) -> Result<(f64, f64), TabError> {
+        Ok(self.tab(id)?.page_point(viewport, x, y))
+    }
+
+    /// While `cleanup` is set, run its expression in an isolated world of that name when the
+    /// page next navigates within its document (a new document needs none); `None` forgets it.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`].
+    pub fn set_navigation_cleanup(
+        &self,
+        id: &str,
+        cleanup: Option<(String, String)>,
+    ) -> Result<(), TabError> {
+        *lock(&self.tab(id)?.cleanup) = cleanup;
+        Ok(())
+    }
+
+    /// A PNG of the page's area at (`x`, `y`), `width` × `height` CSS pixels from the document's
+    /// top left, at one image pixel per CSS pixel; base64.
+    ///
+    /// # Errors
+    /// [`TabError::NoTab`], or when the browser refuses.
+    pub async fn capture(
+        &self,
+        id: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<String, TabError> {
+        let tab = self.tab(id)?;
+        let reply = self
+            .cdp
+            .send(
+                Some(&tab.session_id),
+                "Page.captureScreenshot",
+                json!({
+                    "format": "png",
+                    "clip": { "x": x, "y": y, "width": width, "height": height, "scale": 1 },
+                }),
+            )
+            .await?;
+        string_at(&reply, "Page.captureScreenshot", "data")
+    }
+
+    /// Close a tab: its viewers' streams end. Closing one that is already gone is not an error. A
+    /// [watched](Self::watch) tab is only detached from: it is not `otd`'s to close.
     pub async fn close(&self, id: &str) {
         let tab = lock(&self.tabs).remove(id);
         if let Some(tab) = tab {
+            if tab.watch_only {
+                self.detach(&tab).await;
+                return;
+            }
             tab.finish();
             self.close_target(&tab.target_id).await;
         }
@@ -803,7 +1024,9 @@ async fn run(
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
-                    catch_popup(&cdp, &tab, &event, &mut popups).await;
+                    if !tab.watch_only {
+                        catch_popup(&cdp, &tab, &event, &mut popups).await;
+                    }
                     if !on_event(&cdp, &tab, &event).await {
                         break;
                     }
@@ -819,12 +1042,13 @@ async fn run(
                 while wants.try_recv().is_ok() {}
                 let wanted = lock(&tab.viewers).cast();
                 if let Some(wanted) = wanted
+                    && !tab.watch_only
                     && wanted.layout.dark != dark
                 {
                     dark = wanted.layout.dark;
                     let _ = emulate_scheme(&cdp, &tab.session_id, dark).await;
                 }
-                cast = recast(&cdp, &tab.session_id, cast, wanted).await;
+                cast = recast(&cdp, &tab.session_id, cast, wanted, !tab.watch_only).await;
             }
         }
     }
@@ -887,8 +1111,15 @@ async fn catch_popup(cdp: &Cdp, tab: &Tab, event: &Event, caught: &mut HashSet<S
     });
 }
 
-/// Bring the screencast from `now` to `wanted`, returning what is running after.
-async fn recast(cdp: &Cdp, session: &str, now: Option<Cast>, wanted: Option<Cast>) -> Option<Cast> {
+/// Bring the screencast from `now` to `wanted`, returning what is running after. The page is laid
+/// out to the newest viewer only when `lay_out` (never a watched tab's).
+async fn recast(
+    cdp: &Cdp,
+    session: &str,
+    now: Option<Cast>,
+    wanted: Option<Cast>,
+    lay_out: bool,
+) -> Option<Cast> {
     if now == wanted {
         return now;
     }
@@ -899,7 +1130,7 @@ async fn recast(cdp: &Cdp, session: &str, now: Option<Cast>, wanted: Option<Cast
             .await;
     }
     let wanted = wanted?;
-    if now.map(|cast| cast.layout) != Some(wanted.layout) {
+    if lay_out && now.map(|cast| cast.layout) != Some(wanted.layout) {
         let layout = wanted.layout;
         let _ = cdp
             .send(
@@ -1007,8 +1238,9 @@ async fn on_event(cdp: &Arc<Cdp>, tab: &Tab, event: &Event) -> bool {
             refresh(cdp, tab).await;
         }
         "Page.frameNavigated" if params.pointer("/frame/parentId").is_none() => {
-            // A new document: the old one's highlights went with it.
+            // A new document: the old one's highlights and overlay went with it.
             tab.finding.store(false, Ordering::SeqCst);
+            lock(&tab.cleanup).take();
             refresh(cdp, tab).await;
         }
         "Page.navigatedWithinDocument" if main_frame("/frameId") => {
@@ -1017,6 +1249,13 @@ async fn on_event(cdp: &Arc<Cdp>, tab: &Tab, event: &Event) -> bool {
                 let session = tab.session_id.clone();
                 tokio::spawn(async move {
                     let _ = find::find(&cdp, &session, "", 0).await;
+                });
+            }
+            if let Some((world, expression)) = lock(&tab.cleanup).take() {
+                let cdp = Arc::clone(cdp);
+                let (session, frame) = (tab.session_id.clone(), tab.target_id.clone());
+                tokio::spawn(async move {
+                    let _ = find::run_in(&cdp, &session, &frame, &world, &expression).await;
                 });
             }
             refresh(cdp, tab).await;

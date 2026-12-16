@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::browser_pages::{
-    DEFAULT_PAGE_ZOOM, NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, SEARCH_PRESETS,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
+    PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
     check_search_template,
 };
 use crate::{
@@ -62,8 +63,12 @@ pub enum SettingType {
     PageColorScheme,
     /// One of [`NewWindowTarget`]'s string forms.
     NewWindowTarget,
+    /// One of [`OpenedLinkTarget`]'s string forms.
+    OpenedLinkTarget,
     /// A [`SEARCH_PRESETS`] id, or an http or https address with `%s`.
     SearchEngine,
+    /// Frames a second, one of [`RECORDING_FRAME_RATES`].
+    RecordingFrameRate,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -93,6 +98,17 @@ pub enum SettingKey {
     BrowserNewWindowTarget,
     /// The search engine for address-bar text that is not an address (global only).
     BrowserSearchEngine,
+    /// Where a page opened from outside the app lands: a Browser page or the focused thread's
+    /// Browser pane (global only, plan 01a27bad).
+    BrowserOpenedLinkTarget,
+    /// Whether a thread agent's new browser tab floats over the chat as a live preview (`true`)
+    /// or opens in the thread's Browser pane (global only, plan 01a27bad).
+    BrowserAgentTabsFloat,
+    /// The frame rate a Browser pane recording is made at (global only, plan 01a27bad).
+    BrowserRecordingFrameRate,
+    /// Whether a Browser pane recording draws the user's key presses and clicks into its frames
+    /// (global only, plan 01a27bad).
+    BrowserRecordingShowInput,
     /// Where chat image attachments are stored (global only).
     AttachmentsLocation,
     /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
@@ -131,7 +147,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 29] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -149,6 +165,10 @@ impl SettingKey {
         Self::BrowserPageColorScheme,
         Self::BrowserNewWindowTarget,
         Self::BrowserSearchEngine,
+        Self::BrowserOpenedLinkTarget,
+        Self::BrowserAgentTabsFloat,
+        Self::BrowserRecordingFrameRate,
+        Self::BrowserRecordingShowInput,
         Self::AttachmentsLocation,
         Self::IssuesTracker,
         Self::IssuesLinearTeam,
@@ -180,6 +200,10 @@ impl SettingKey {
             Self::BrowserPageColorScheme => "browser.pageColorScheme",
             Self::BrowserNewWindowTarget => "browser.newWindowTarget",
             Self::BrowserSearchEngine => "browser.searchEngine",
+            Self::BrowserOpenedLinkTarget => "browser.openedLinkTarget",
+            Self::BrowserAgentTabsFloat => "browser.agentTabsFloat",
+            Self::BrowserRecordingFrameRate => "browser.recordingFrameRate",
+            Self::BrowserRecordingShowInput => "browser.recordingShowInput",
             Self::AttachmentsLocation => "attachments.location",
             Self::IssuesTracker => "issues.tracker",
             Self::IssuesLinearTeam => "issues.linear.team",
@@ -208,7 +232,9 @@ impl SettingKey {
             | Self::ForgeBitbucketEnabled
             | Self::ForgeForgejoEnabled
             | Self::ForgeAzureDevOpsEnabled
-            | Self::SourceControlDraft => SettingType::Bool,
+            | Self::SourceControlDraft
+            | Self::BrowserAgentTabsFloat
+            | Self::BrowserRecordingShowInput => SettingType::Bool,
             Self::ForgeHostMappings => SettingType::HostMappings,
             Self::ForgeKind => SettingType::OptionalForgeKind,
             Self::SourceControlRemote => SettingType::String,
@@ -224,6 +250,8 @@ impl SettingKey {
             Self::BrowserPageColorScheme => SettingType::PageColorScheme,
             Self::BrowserNewWindowTarget => SettingType::NewWindowTarget,
             Self::BrowserSearchEngine => SettingType::SearchEngine,
+            Self::BrowserOpenedLinkTarget => SettingType::OpenedLinkTarget,
+            Self::BrowserRecordingFrameRate => SettingType::RecordingFrameRate,
             Self::IssuesTracker => SettingType::OptionalIssueTracker,
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
@@ -249,6 +277,10 @@ impl SettingKey {
                 | Self::BrowserPageColorScheme
                 | Self::BrowserNewWindowTarget
                 | Self::BrowserSearchEngine
+                | Self::BrowserOpenedLinkTarget
+                | Self::BrowserAgentTabsFloat
+                | Self::BrowserRecordingFrameRate
+                | Self::BrowserRecordingShowInput
                 | Self::AttachmentsLocation
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
@@ -285,7 +317,11 @@ impl SettingKey {
             SettingType::NewWindowTarget => {
                 Value::String(NewWindowTarget::default().as_str().to_owned())
             }
+            SettingType::OpenedLinkTarget => {
+                Value::String(OpenedLinkTarget::default().as_str().to_owned())
+            }
             SettingType::SearchEngine => Value::String(SEARCH_PRESETS[0].id.to_owned()),
+            SettingType::RecordingFrameRate => Value::from(DEFAULT_RECORDING_FRAME_RATE),
         }
     }
 
@@ -396,6 +432,18 @@ impl SettingKey {
                         PAGE_ZOOM_LEVELS.iter().map(ToString::to_string).collect();
                     bad(&format!("must be one of {}", levels.join(", ")))
                 }),
+            SettingType::RecordingFrameRate => value
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| RECORDING_FRAME_RATES.contains(n))
+                .map(Value::from)
+                .ok_or_else(|| {
+                    let rates: Vec<String> = RECORDING_FRAME_RATES
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    bad(&format!("must be one of {}", rates.join(", ")))
+                }),
             SettingType::PageColorScheme => {
                 let text = text(value)?;
                 PageColorScheme::parse(&text)
@@ -407,6 +455,12 @@ impl SettingKey {
                 NewWindowTarget::parse(&text)
                     .map(|target| Value::String(target.as_str().to_owned()))
                     .ok_or_else(|| bad("must be one of newTab, sameTab"))
+            }
+            SettingType::OpenedLinkTarget => {
+                let text = text(value)?;
+                OpenedLinkTarget::parse(&text)
+                    .map(|target| Value::String(target.as_str().to_owned()))
+                    .ok_or_else(|| bad("must be one of browserPage, threadPane"))
             }
             SettingType::SearchEngine => {
                 let text = text(value)?;
@@ -805,6 +859,11 @@ mod tests {
         assert_eq!(target.default_value(), json!("newTab"));
         assert_eq!(target.validate(&json!("sameTab"))?, json!("sameTab"));
         assert!(target.validate(&json!("window")).is_err());
+        let opened = SettingKey::BrowserOpenedLinkTarget;
+        assert_eq!(opened.as_str(), "browser.openedLinkTarget");
+        assert_eq!(opened.default_value(), json!("browserPage"));
+        assert_eq!(opened.validate(&json!("threadPane"))?, json!("threadPane"));
+        assert!(opened.validate(&json!("newThread")).is_err());
         let search = SettingKey::BrowserSearchEngine;
         assert_eq!(search.default_value(), json!("google"));
         assert_eq!(search.validate(&json!("kagi"))?, json!("kagi"));
@@ -814,7 +873,15 @@ mod tests {
         );
         assert!(search.validate(&json!("https://s.example/")).is_err());
         assert!(search.validate(&json!("yahoo")).is_err());
-        for key in [zoom, scheme, target, search] {
+        let rate = SettingKey::BrowserRecordingFrameRate;
+        assert_eq!(rate.as_str(), "browser.recordingFrameRate");
+        assert_eq!(rate.default_value(), json!(10));
+        assert_eq!(rate.validate(&json!(24))?, json!(24));
+        assert!(rate.validate(&json!(60)).is_err());
+        let show_input = SettingKey::BrowserRecordingShowInput;
+        assert_eq!(show_input.default_value(), json!(true));
+        assert!(show_input.validate(&json!("yes")).is_err());
+        for key in [zoom, scheme, target, opened, search, rate, show_input] {
             assert!(key.global_only(), "{}", key.as_str());
             assert!(
                 key.validate_for(&key.default_value(), false).is_err(),

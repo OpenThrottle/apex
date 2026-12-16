@@ -271,6 +271,27 @@ impl ForgejoForge {
     }
 
     /// `tea api <endpoint>` (with `args` first) on this host's login, in a scratch folder.
+    /// `owner/repo` of pull request `number`, read from the pull request's own address
+    /// (`https://host/owner/repo/pulls/N`), so no remote is read.
+    async fn pr_slug(
+        &self,
+        dir: &Path,
+        number: i64,
+        cancel: &CancellationToken,
+    ) -> Result<String, ForgeError> {
+        let view = self.view(dir, number, cancel).await?;
+        let url = text(&view, "html_url")
+            .or_else(|| text(&view, "url"))
+            .unwrap_or_default();
+        normalize_remote_url(&url)
+            .and_then(|url| {
+                let path = url.strip_prefix("https://")?.split_once('/')?.1;
+                let (slug, _) = path.rsplit_once("/pulls/")?;
+                Some(slug.to_owned())
+            })
+            .ok_or_else(|| failed(format!("{url:?} is not a Forgejo pull request address")))
+    }
+
     async fn api(
         &self,
         args: &[&str],
@@ -737,23 +758,53 @@ impl Forge for ForgejoForge {
                     .await
                     .map(|_| ());
             }
-            // The owner and repository come from the pull request's own address
-            // (`https://host/owner/repo/pulls/N`), so no remote is read.
-            let view = self.view(dir, number, cancel).await?;
-            let url = text(&view, "html_url")
-                .or_else(|| text(&view, "url"))
-                .unwrap_or_default();
-            let slug = normalize_remote_url(&url)
-                .and_then(|url| {
-                    let path = url.strip_prefix("https://")?.split_once('/')?.1;
-                    let (slug, _) = path.rsplit_once("/pulls/")?;
-                    Some(slug.to_owned())
-                })
-                .ok_or_else(|| failed(format!("{url:?} is not a Forgejo pull request address")))?;
+            let slug = self.pr_slug(dir, number, cancel).await?;
             let data = json!({ "body": body }).to_string();
             let endpoint = format!("/repos/{slug}/pulls/{number}");
             self.api(
                 &["--method", "PATCH", "--data", data.as_str()],
+                &endpoint,
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn update_pull_request_base<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        base: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let slug = self.pr_slug(dir, number, cancel).await?;
+            let data = json!({ "base": base }).to_string();
+            let endpoint = format!("/repos/{slug}/pulls/{number}");
+            self.api(
+                &["--method", "PATCH", "--data", data.as_str()],
+                &endpoint,
+                cancel,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn comment_on_pull_request<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), ForgeError>> {
+        Box::pin(async move {
+            let slug = self.pr_slug(dir, number, cancel).await?;
+            let data = json!({ "body": body }).to_string();
+            let endpoint = format!("/repos/{slug}/issues/{number}/comments");
+            self.api(
+                &["--method", "POST", "--data", data.as_str()],
                 &endpoint,
                 cancel,
             )

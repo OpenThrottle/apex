@@ -917,7 +917,70 @@ pub struct UnmergedRunPullRequest {
     pub repository_id: Option<RepositoryId>,
 }
 
+/// An open pull request of a run that was stacked on another branch (OT plan 01a27fb1): what the
+/// restack needs to move it onto the default branch once the pull request under it merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackedRunPullRequest {
+    pub run_id: RunId,
+    pub plan_id: PlanId,
+    pub pr_number: i64,
+    pub repository_id: Option<RepositoryId>,
+    /// The run's branch, the pull request's head.
+    pub branch: String,
+    /// The ref the pull request targets, as recorded (a branch, or `<remote>/<branch>`).
+    pub base_branch: String,
+    /// The commit that base was at when the run recorded it: the parent's tip the run's own
+    /// commits sit on.
+    pub base_sha: Option<String>,
+    /// The commit the run ended on.
+    pub head_sha: Option<String>,
+    /// The folder the run worked in.
+    pub checkout: Option<String>,
+}
+
 impl Store {
+    /// Settled runs with a branch, a pull request and a recorded base branch, whose pull request
+    /// has not been seen merged, oldest first. The caller keeps the ones whose base names the
+    /// branch that merged.
+    pub async fn open_stacked_run_pull_requests(
+        &self,
+    ) -> Result<Vec<StackedRunPullRequest>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT plan_runs.id AS "id!", plan_runs.plan_id AS "plan_id!",
+                      plan_runs.pr_number AS "pr_number!", plan_runs.branch AS "branch!",
+                      plan_runs.base_branch AS "base_branch!", plan_runs.base_sha,
+                      plan_runs.head_sha, plan_runs.checkout,
+                      coalesce(repository_checkouts.repository_id, plans.repository_id) AS "repository_id?: String"
+               FROM plan_runs
+               JOIN plans ON plans.id = plan_runs.plan_id
+               LEFT JOIN repository_checkouts ON repository_checkouts.id = plan_runs.checkout_id
+               WHERE plan_runs.settled_at IS NOT NULL
+                 AND plan_runs.pr_number IS NOT NULL AND plan_runs.pr_merged_at IS NULL
+                 AND plan_runs.branch IS NOT NULL AND plan_runs.base_branch IS NOT NULL
+               ORDER BY plan_runs.settled_at, plan_runs.id"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StackedRunPullRequest {
+                    run_id: row.id.parse().map_err(StoreError::corrupt)?,
+                    plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                    pr_number: row.pr_number,
+                    repository_id: row
+                        .repository_id
+                        .map(|id| id.parse().map_err(StoreError::corrupt))
+                        .transpose()?,
+                    branch: row.branch,
+                    base_branch: row.base_branch,
+                    base_sha: row.base_sha,
+                    head_sha: row.head_sha,
+                    checkout: row.checkout,
+                })
+            })
+            .collect()
+    }
+
     /// Settled runs with a pull request number and no recorded merge that settled at or after
     /// `since`, oldest first.
     pub async fn unmerged_run_pull_requests(
@@ -973,6 +1036,66 @@ impl Store {
             return Err(StoreError::NotFound("run"));
         }
         Ok(())
+    }
+
+    /// Record the git tree the run's final validation passed on. Only an open run takes it, and
+    /// a later call replaces an earlier one (a fix turn can change the head).
+    pub async fn set_run_validated_tree(&self, id: RunId, tree: &str) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let done = sqlx::query!(
+            "UPDATE plan_runs SET validated_tree = ?2, updated_at = ?3
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            tree,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 && self.get_run(id).await?.is_none() {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
+    /// Record the tree a settled run's pass now stands on, after a restack moved its branch (OT
+    /// plan 01a27fb1): the pass carried forward, or the final validation run again on the new
+    /// head. Unlike `set_run_validated_tree` it takes a settled run.
+    pub async fn carry_run_validated_tree(&self, id: RunId, tree: &str) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let done = sqlx::query!(
+            "UPDATE plan_runs SET validated_tree = ?2, updated_at = ?3 WHERE id = ?1",
+            id_text,
+            tree,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::NotFound("run"));
+        }
+        Ok(())
+    }
+
+    /// The tree the run's final validation passed on, `None` when it recorded none.
+    pub async fn run_validated_tree(&self, id: RunId) -> Result<Option<String>, StoreError> {
+        let id_text = id.to_string();
+        let row = sqlx::query!(
+            r#"SELECT validated_tree AS "validated_tree?" FROM plan_runs WHERE id = ?1"#,
+            id_text,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        match row {
+            Some(row) => Ok(row.validated_tree),
+            None => Err(StoreError::NotFound("run")),
+        }
+    }
+
+    /// Whether `tree` is the tree the run's final validation passed on.
+    pub async fn tree_passed_for_run(&self, id: RunId, tree: &str) -> Result<bool, StoreError> {
+        Ok(self.run_validated_tree(id).await?.as_deref() == Some(tree))
     }
 
     /// Record that the run's pull request merged at `at`, with its web address, and a

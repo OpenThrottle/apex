@@ -2,7 +2,7 @@
 //! ot-chat's example MCP App server, set up as a global MCP instance (plan c95247a4) as the chat's
 //! agent got it: over stdio, and over streamable HTTP with a secret bearer header.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
@@ -17,52 +17,26 @@ use ot_service::{Config, MemorySecretStore, SecretStore, Service};
 use ot_store::NewMcpRow;
 use serde_json::{Value, json};
 
-/// ot-chat's example server, built on demand; cargo reports where it put the executable.
+/// ot-chat's example server, a bin the workspace's test build makes beside this test's own build:
+/// `<target>/<profile>/mcp_app_server`, found as `tests/support/bins.rs` finds the target folder.
+/// Never built here: a `cargo build -p ot-chat` from a test resolves features for ot-chat alone,
+/// recompiles what the workspace build already made, and queues on cargo's build lock.
 fn server_bin() -> anyhow::Result<PathBuf> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut build = std::process::Command::new(cargo);
-    build
-        .args([
-            "build",
-            "-q",
-            "-p",
-            "ot-chat",
-            "--example",
-            "mcp_app_server",
-        ])
-        .args(["--message-format", "json"])
-        .current_dir(&root);
-    // Cargo gives a test its package's variables. Passed on, they tell build scripts that watch
-    // them (ring's) to run again, and every test would rebuild the example.
-    for (key, _) in std::env::vars() {
-        let package = [
-            "CARGO_PKG_",
-            "CARGO_MANIFEST_",
-            "CARGO_CRATE_",
-            "CARGO_CFG_",
-        ]
-        .iter()
-        .any(|prefix| key.starts_with(prefix));
-        if package || key == "OUT_DIR" {
-            build.env_remove(key);
-        }
-    }
-    let output = build.output()?;
-    ensure!(
-        output.status.success(),
-        "building the example server failed"
-    );
-    String::from_utf8(output.stdout)?
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|message| {
-            let executable = message.get("executable")?.as_str()?;
-            executable
-                .ends_with("mcp_app_server")
-                .then(|| PathBuf::from(executable))
+    let exe = std::env::current_exe()?;
+    let profile = exe
+        .ancestors()
+        .find(|dir| {
+            dir.parent()
+                .is_some_and(|target| target.join("CACHEDIR.TAG").is_file())
         })
-        .context("cargo did not report the example's executable")
+        .with_context(|| format!("{} is not under a cargo target folder", exe.display()))?;
+    let bin = profile.join(format!("mcp_app_server{}", std::env::consts::EXE_SUFFIX));
+    ensure!(
+        bin.is_file(),
+        "no {}: run the workspace's tests (`cargo nextest run --workspace`), which build it",
+        bin.display()
+    );
+    Ok(bin)
 }
 
 fn params(value: Value) -> anyhow::Result<ObjectParams> {

@@ -49,7 +49,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -78,6 +78,7 @@ api ← file-index ← service       (a folder's paths for `@` mentions: gitigno
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
 permissions ← {service, loop, cli} (Screen Recording status in otd; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879)
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
+cookie-import ← service            (a one-time copy of sign-ins from the user's own browsers, plan 01a27bad)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)
@@ -186,6 +187,14 @@ A red night is that plan in OT, ready for a loop; a run that could not finish no
 
 Keep crates small: the compile loop is the agent loop. Linux links with mold (`.cargo/config.toml`;
 install it). Prefer `cargo check` while iterating.
+
+Every `cargo nextest run` (so every gate) writes each test's duration to
+`target/nextest/default/junit.xml`, replacing the last run's (`.config/nextest.toml`; local only).
+After a slow gate, list the slowest tests with:
+
+```bash
+sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target/nextest/default/junit.xml | sort -rn | head -20
+```
 
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
 workspace. On macOS the worktree setup list seeds a new worktree's `target/` with a copy-on-write

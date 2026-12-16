@@ -42,6 +42,9 @@ struct Scenario {
     /// The app is a paired client of the sandbox daemon over TCP+TLS (`OT_SOURCE=remote`), as a
     /// phone is, instead of a local one on its socket: it pairs first with `ot pair`.
     remote: bool,
+    /// The app runs from the `dev-app` bundle (`OpenThrottle Dev.app`, its own bundle id) rather
+    /// than the bare binary, for what needs a bundle: being the default browser.
+    bundled: bool,
     script: &'static str,
 }
 
@@ -53,6 +56,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,shot:changes-tab",
     },
     Scenario {
@@ -62,6 +66,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,modelpicker,sleep:800,shot:model-picker",
     },
     Scenario {
@@ -71,6 +76,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,shot:threads-list",
     },
     Scenario {
@@ -80,6 +86,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,shot:before,pick:1,pickrange:3,sleep:500,shot:bulk-bar",
     },
     Scenario {
@@ -89,6 +96,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,shot:threads,rowtab:1,sleep:800,shot:cmd-click,\
                  rowmenu:1,sleep:500,shot:row-menu,menuescape,sleep:400,shot:menu-escaped,\
                  rowmenukey:1,sleep:500,shot:menu-key,menuoutside,sleep:400,shot:menu-outside,\
@@ -104,6 +112,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,shot:plans,planmenu:1,sleep:500,shot:row-menu,menuescape,sleep:300,\
                  planwindow:1,inwindow:2,sleep:6000,window:600x480,sleep:1500,shot:new-window,\
                  inwindow:1,window:1100x780,sleep:1000,shot:first-window,\
@@ -117,6 +126,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: Some("1100x760"),
         remote: false,
+        bundled: false,
         script: "sleep:1500,newwindow,inwindow:2,sleep:2500,tab:chats,sleep:1500,shot:threads-window,\
                  inwindow:1,sleep:1000,shot:plan-window",
     },
@@ -127,6 +137,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,shot:docked,docksend:Split the last task in two,sleep:3000,\
                  shot:sent-from-dock,plantab:chat,sleep:1000,shot:chat-tab",
     },
@@ -137,6 +148,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
     },
     Scenario {
@@ -146,6 +158,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: Some("520x760"),
         remote: false,
+        bundled: false,
         script: "sleep:1500,shot:narrow-tasks,plantab:chat,sleep:1000,shot:narrow-chat",
     },
     Scenario {
@@ -155,6 +168,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,shot:one-tab,newtab,tab:chats,sleep:1500,shot:two-tabs,\
                  opentab:1,sleep:800,shot:three-tabs,selecttab:1,sleep:1200,shot:back-on-plan,\
                  closetab:3,sleep:600,shot:closed-one",
@@ -166,6 +180,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,newtab,tab:chats,sleep:1200,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
                  shot:tab-menu,menuitem:2,inwindow:2,sleep:2500,shot:moved-window",
     },
@@ -176,6 +191,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,newtab,tab:chats,sleep:1200,newtab,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
                  shot:menu,menuitem:1,sleep:800,selecttab:2,sleep:500,shot:pinned,tabmenu:1,sleep:500,\
                  shot:unpin-menu,menuescape,window:520x700,sleep:1500,tabsbutton,sleep:700,shot:narrow-list",
@@ -187,6 +203,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,newtab,tab:usage,sleep:1200,selecttab:1,sleep:500,tabmenu:2,sleep:500,\
                  shot:menu,menuitem:2,sleep:1500,shot:split-usage-focused,focuspane,sleep:1200,\
                  shot:split-plan-focused,window:520x700,sleep:1500,shot:narrow-switcher",
@@ -198,6 +215,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,\
                  shot:bug-empty,feedbacktitle:The sidebar flickers on resize,\
                  feedbackbody:Resize the window quickly.,sleep:500,shot:bug-filled,\
@@ -210,6 +228,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,palettetype:Report a bug,sleep:800,palettekey:enter,sleep:800,\
                  feedbacktitle:The sidebar flickers,feedbackbody:Resize quickly.,sleep:500,shot:bug-diagnostics-on,\
                  feedbackbrowser,sleep:2500,shot:bug-after-open-on,\
@@ -225,6 +244,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,palettetype:Request a feature,sleep:800,palettekey:enter,sleep:800,\
                  shot:feature-empty,feedbacktitle:Export a plan as Markdown,\
                  feedbackbody:I want to share a plan outside the app.,sleep:500,shot:feature-filled",
@@ -236,6 +256,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: Some("520x760"),
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,rowtab:1,sleep:600,palettetype:Review the fixture,sleep:1500,\
                  palettekey:cmdenter,sleep:800,shot:tabs-button,\
                  tabsbutton,sleep:500,shot:tab-list,tabsclose:3,sleep:600,shot:closed-one,\
@@ -248,6 +269,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: Some("390x800"),
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,shot:plans-phone,viewsheet,sleep:600,shot:plans-sheet,\
                  viewrow:2,sleep:600,shot:plans-sort-choices,\
                  tab:chats,sleep:1500,shot:threads-phone,viewsheet,sleep:600,shot:threads-sheet,\
@@ -260,6 +282,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: Some("600x800"),
         remote: false,
+        bundled: false,
         script: "tab:plans,sleep:1500,shot:plans-narrow,viewsheet,sleep:600,shot:plans-narrow-sheet,\
                  tab:chats,sleep:1500,shot:threads-narrow",
     },
@@ -270,6 +293,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,plantab:output,sleep:1500,shot:race-panel",
     },
     Scenario {
@@ -279,6 +303,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,ctxattach:Fixture thread,sleep:500,shot:attach-dialog,\
                  ctxattachpick:Verification,sleep:300,shot:attach-picked,ctxattachconfirm,\
                  tab:projects,sleep:1000,ctxopen:Verification,sleep:800,shot:context,\
@@ -294,6 +319,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  shot:browser-empty,browseropen:{page},sleep:6000,shot:browser-page,\
                  pane:browsersplit,sleep:2500,shot:browser-split",
@@ -305,9 +331,47 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  browseropen:{page},sleep:4000,shot:native-tab,pane:browsersplit,sleep:2500,\
                  shot:native-split,palettetype:fixture,sleep:1500,shot:native-under-commander",
+    },
+    Scenario {
+        name: "browser-page",
+        about: "a standalone Browser page from ⌘K's New browser tab: the palette row, the empty page in a window tab of its own, a local page in it, then back after another tab",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "palettetype:browser tab,sleep:1200,shot:palette,palettekey:enter,sleep:2500,\
+                 shot:empty-page,browseropen:{page},sleep:4000,shot:page,selecttab:1,sleep:1500,\
+                 shot:other-tab,selecttab:2,sleep:3000,shot:page-again",
+    },
+    Scenario {
+        name: "default-browser",
+        about: "Settings › Browser's Default browser row in the dev-app bundle, with Make OpenThrottle the default browser while another browser is; then a link handed over as macOS does (`openedlink`) landing in a Browser page of its own",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: true,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:2500,shot:default-browser,\
+                 openedlink:{page},sleep:4000,shot:opened-link",
+    },
+    Scenario {
+        name: "opened-link-target",
+        about: "where a page opened from another app lands, in the dev-app bundle: Settings › Browser's Links opened from other apps row, set to the focused thread's pane; a link handed over as macOS does (`openedlink`) opening in the fixture thread's Browser pane; and that tab's right-click menu (`browsertabmenu:1`) with Open in the other browser",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: true,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:2500,reveal:#browser-search-title,\
+                 sleep:800,shot:setting-default,pagedefault:openedlinks:threadPane,sleep:1200,\
+                 shot:setting-pane,tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,\
+                 openedlink:{page},sleep:4500,shot:opened-in-pane,browsertabmenu:1,sleep:1000,\
+                 shot:tab-menu",
     },
     Scenario {
         name: "browser-streamed",
@@ -316,8 +380,92 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  browseropen:{page},sleep:4000,shot:native,browserstreamed,sleep:12000,shot:streamed",
+    },
+    Scenario {
+        name: "agent-preview",
+        about: "a thread whose (scripted) agent opened two tabs: its floating preview over the chat, above a grown composer, in a corner, collapsed, its tab picker, then docked in the Browser pane",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{agentchat},sleep:12000,shot:agent-preview,\
+                 type:Look at the page the agent opened and tell me whether the heading reads well. \
+                 Then check the button below it and the field under that one as well please.,\
+                 sleep:1000,shot:agent-preview-composer,agentpreview:corner:top-left,sleep:1200,\
+                 shot:agent-preview-corner,agentpreview:select:1,sleep:3000,shot:agent-preview-other-tab,\
+                 agentpreview:collapse,sleep:800,shot:agent-preview-collapsed,agentpreview:collapse,\
+                 agentpreview:pane,sleep:4000,shot:agent-preview-pane",
+    },
+    Scenario {
+        name: "agent-control",
+        about: "a thread whose (scripted) agent opened a tab: Take control on its floating preview, the page held (taking input) docked in the Browser pane, then handed back",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{agentchat},sleep:12000,shot:agent-watching,\
+                 agentpreview:take,sleep:2500,shot:agent-taken,agentpreview:pane,sleep:4000,\
+                 shot:agent-taken-pane,agentpreview:handback,sleep:2500,shot:agent-handed-back",
+    },
+    Scenario {
+        name: "page-chips",
+        about: "the fixture thread's composer with a page element chip and a page region chip, each with its crop",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pagechip:element,\
+                 pagechip:region,sleep:2500,shot:page-chips",
+    },
+    Scenario {
+        name: "browser-picker",
+        about: "the element picker in the Browser pane beside the chat: on over the app's own webview, then on the page sent to the streamed profile, an element hovered with its overlay and picked into the composer",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserpick,sleep:1500,shot:picker-native,\
+                 browserpick,sleep:500,browserstreamed,sleep:6000,browserpick,sleep:500,\
+                 pickhover:120x250,sleep:2500,shot:picker-hover,pickclick:120x250,sleep:4000,\
+                 shot:picker-picked,pane:chat,sleep:2500,shot:picker-chip",
+    },
+    Scenario {
+        name: "browser-record",
+        about: "a screen recording of the page sent to the streamed profile, in the Browser pane beside the chat: the Record button, the recording row counting, then the saved GIF in the composer as an @ mention",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserstreamed,sleep:6000,shot:record-ready,\
+                 browserrecord:start,sleep:3500,shot:record-on,browserrecord:stop,\
+                 browserrecord:saved,sleep:1000,shot:record-saved,pane:chat,sleep:2500,\
+                 shot:record-mention",
+    },
+    Scenario {
+        name: "browser-annotate",
+        about: "region annotations in the Browser pane beside the chat, on the page sent to the streamed profile: a region dragged out with its note popover, a second added, both in the composer as page region chips",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browsersplit,sleep:1000,\
+                 browseropen:{page},sleep:4000,browserstreamed,sleep:6000,browserannotate,\
+                 sleep:1000,shot:annotate-on,annotatedrag:16x16-300x80,sleep:1000,\
+                 annotatenote:Make this heading bigger,sleep:1000,shot:annotate-note,annotateadd,\
+                 sleep:2500,annotatedrag:16x120-260x200,sleep:500,annotatenote:Too much padding,\
+                 annotateadd,sleep:2500,shot:annotate-added,browserannotate,sleep:1000,pane:chat,\
+                 sleep:2500,shot:annotate-chips",
     },
     Scenario {
         name: "browser-tunnel",
@@ -326,6 +474,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: true,
+        bundled: false,
         script: "tab:chats,sleep:2500,chat:Fixture thread,sleep:1500,pane:browser,sleep:1000,\
                  browseropen:{page},sleep:5000,shot:tunnel-tab,pane:browsersplit,sleep:2500,\
                  shot:tunnel-split",
@@ -337,6 +486,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  browseropen:{page},sleep:4000,viewportmenu,sleep:800,shot:viewport-menu,\
                  viewportmenu,viewport:iphone-se,sleep:2000,shot:native-phone,viewportrotate,\
@@ -351,6 +501,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-pages,sleep:500,\
                  shot:pages-defaults,\
                  pagedefault:scheme:dark,sleep:800,pagedefault:zoom:125,sleep:800,\
@@ -360,12 +511,42 @@ const SCENARIOS: &[Scenario] = &[
                  shot:native-zoomed-in,browserstreamed,sleep:10000,shot:streamed-dark-zoomed",
     },
     Scenario {
+        name: "browser-profiles",
+        about: "Settings › Browser › Profiles: the one profile, then Work and Testing added, each with its folder and actions; the fixture thread's composer with its profile beside the Browser switch, its menu, and Work picked",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+                 shot:profiles-one,profileadd:Work,sleep:1500,profileadd:Testing,sleep:1500,\
+                 reveal:#browser-profiles,sleep:500,shot:profiles,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:1500,shot:composer-profile,\
+                 profilemenu,sleep:600,shot:profile-menu,profilemenu,sleep:300,profile:Work,\
+                 sleep:1000,shot:composer-work",
+    },
+    Scenario {
+        name: "browser-import",
+        about: "Settings › Browser › Import sign-ins on the Default profile: a seeded Firefox's sites, none ticked; searched with two ticked; imported into the profile's browser with how many were copied; then Safari without Full Disk Access saying how to grant it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:8,sleep:1500,reveal:#browser-profiles,sleep:500,\
+                 importopen:Default,sleep:2000,shot:import-sites,importsearch:sample,sleep:500,\
+                 importtick:mail.sample.test,importtick:news.sample.test,sleep:500,shot:import-ticked,\
+                 importrun,sleep:15000,shot:import-done,importsource:Safari,sleep:2000,\
+                 shot:import-safari",
+    },
+    Scenario {
         name: "dev-servers",
         about: "a dev server started in the fixture thread's terminal: listed under Running dev servers, then opened in its Browser pane",
         open_task: false,
         open_plan: false,
         window: Some("1400x1000"),
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:6000,panel:180,\
                  termsend:python3 -m http.server 47613 --bind 0.0.0.0\\n,sleep:6000,\
                  shot:dev-servers,devserver:1,sleep:10000,shot:dev-server-open",
@@ -377,6 +558,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pane:browser,sleep:1000,\
                  browseropen:{page},sleep:3000,browserstreamed,sleep:6000,browserfind,sleep:500,\
                  findtype:frame,sleep:1500,\
@@ -390,6 +572,7 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: false,
         window: None,
         remote: false,
+        bundled: false,
         script: "sleep:1500,shot:diff,comment:scripted.txt:1:Please say more here.,\
                  shot:comment,sendreview,reviewwait:requested,shot:requested,\
                  reviewwait:addressed,reviewwait:awaiting,shot:fixed,approve,shot:approved",
@@ -488,6 +671,12 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     if !app.is_file() {
         bail!("{} is missing; run without --no-build", app.display());
     }
+    // The same binary inside `OpenThrottle Dev.app`, so it has a bundle id.
+    let app = if scenario.bundled {
+        crate::dev_app::executable(&crate::dev_app::bundle(root)?)
+    } else {
+        app
+    };
 
     // Each run starts from the seed: a scenario may approve the task.
     let sandbox = verify_sandbox::start(&binaries, true)?;
@@ -635,14 +824,47 @@ fn serve_page() -> anyhow::Result<String> {
         for mut stream in listener.incoming().flatten() {
             let mut request = [0_u8; 4096];
             let _ = stream.read(&mut request);
+            // `/docs` is a second page, told apart by its title and heading.
+            let page = if request.starts_with(b"GET /docs") {
+                PAGE.replace("Fixture dev server", "Fixture docs")
+            } else {
+                PAGE.to_owned()
+            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                PAGE.len()
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
             );
         }
     });
     Ok(address)
+}
+
+/// `{agentchat}`: a thread whose agent, the scripted driver with the browser on, opens `page` and
+/// `page`'s `/docs` in tabs of its own and keeps them open (plan 01a27bad); its id.
+fn agent_chat(root: &Path, sandbox: &Sandbox, page: &str) -> anyhow::Result<String> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["thread", "start", "--json", "--driver", "scripted", "--browser", "--socket"])
+        .arg(&sandbox.socket)
+        .arg("--path")
+        // As registered: `/tmp` is `/private/tmp` on macOS.
+        .arg(sandbox.dir.join("fixture/repo").canonicalize()?)
+        .arg(format!("scripted-browse {page} {page}docs"))
+        .output()
+        .with_context(|| format!("running {}", binaries.ot.display()))?;
+    if !output.status.success() {
+        bail!(
+            "ot thread start failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let sent: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("ot thread start did not print JSON")?;
+    sent.get("chatId")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .context("ot thread start printed no chatId")
 }
 
 /// For a [`Scenario::remote`] scenario, a pairing code for the app, from `ot pair` on the sandbox
@@ -696,8 +918,13 @@ fn drive(
         .as_deref()
         .unwrap_or(scenario.script)
         .replace("{root}", &root.to_string_lossy());
-    if script.contains("{page}") {
-        script = script.replace("{page}", &serve_page()?);
+    if script.contains("{page}") || script.contains("{agentchat}") {
+        let page = serve_page()?;
+        if script.contains("{agentchat}") {
+            let chat = agent_chat(root, sandbox, &page)?;
+            script = script.replace("{agentchat}", &chat);
+        }
+        script = script.replace("{page}", &page);
     }
     let Seeded { plan, task, .. } = &sandbox.seeded;
 

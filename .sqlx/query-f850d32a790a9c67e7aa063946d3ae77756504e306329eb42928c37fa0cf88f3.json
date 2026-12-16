@@ -1,0 +1,117 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan_runs.id AS \"id!\", plan_runs.plan_id AS \"plan_id!\",\n                      plan_runs.pr_number AS \"pr_number!\", plan_runs.branch AS \"branch!\",\n                      plan_runs.base_branch AS \"base_branch!\", plan_runs.base_sha,\n                      plan_runs.head_sha, plan_runs.checkout,\n                      coalesce(repository_checkouts.repository_id, plans.repository_id) AS \"repository_id?: String\"\n               FROM plan_runs\n               JOIN plans ON plans.id = plan_runs.plan_id\n               LEFT JOIN repository_checkouts ON repository_checkouts.id = plan_runs.checkout_id\n               WHERE plan_runs.settled_at IS NOT NULL\n                 AND plan_runs.pr_number IS NOT NULL AND plan_runs.pr_merged_at IS NULL\n                 AND plan_runs.branch IS NOT NULL AND plan_runs.base_branch IS NOT NULL\n               ORDER BY plan_runs.settled_at, plan_runs.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "pr_number!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "branch!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "base_branch!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "base_branch"
+          }
+        }
+      },
+      {
+        "name": "base_sha",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "base_sha"
+          }
+        }
+      },
+      {
+        "name": "head_sha",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "head_sha"
+          }
+        }
+      },
+      {
+        "name": "checkout",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "checkout"
+          }
+        }
+      },
+      {
+        "name": "repository_id?: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "f850d32a790a9c67e7aa063946d3ae77756504e306329eb42928c37fa0cf88f3"
+}

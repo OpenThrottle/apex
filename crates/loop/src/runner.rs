@@ -907,6 +907,25 @@ async fn commit_of(
         .to_owned())
 }
 
+/// The tree of the commit `rev` names in `dir`.
+async fn tree_of(
+    git: &Git,
+    dir: &Path,
+    rev: &str,
+    cancel: &CancellationToken,
+) -> Result<String, GitError> {
+    let object = format!("{rev}^{{tree}}");
+    Ok(git
+        .run(
+            dir,
+            &["rev-parse", "--verify", "--end-of-options", &object],
+            cancel,
+        )
+        .await?
+        .trim()
+        .to_owned())
+}
+
 /// A plan message whose whole body is this (any case, either kind) asks the runner to rebase the
 /// branch onto its base branch at the next task boundary ([`Inner::rebase_onto_base`]), rather
 /// than leave the agent to do it with raw git. It is a request to the runner, not text for the
@@ -2563,7 +2582,7 @@ impl Inner {
                 let granted = self
                     .browser
                     .installed()
-                    .then(|| self.config.mcp.browser_instance_for(sites.clone()))
+                    .then(|| self.config.mcp.browser_instance_for(run.id, sites.clone()))
                     .flatten();
                 match granted {
                     Some((instance, grant)) => {
@@ -4375,6 +4394,18 @@ impl Inner {
                     }
                 }
                 ctx.gate.final_end(final_failure.is_none());
+                if final_failure.is_none() {
+                    // The pass is keyed to the head's tree: a restack that keeps the tree keeps
+                    // the pass. Not being able to read the tree only means no pass is carried.
+                    match tree_of(&self.git, &ws.path, &head, ctx.cancel).await {
+                        Ok(tree) => {
+                            self.store.set_run_validated_tree(ctx.run.id, &tree).await?;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "could not read the validated head's tree");
+                        }
+                    }
+                }
             }
             Ok(_) => {}
         }
@@ -5472,7 +5503,7 @@ fn substitute(command: &str, start: Option<&str>) -> String {
 /// Run one command through `sh -c` in `dir` with exactly `env`. What it printed when it exits
 /// zero; otherwise its exit code (`None` on a signal or a spawn failure, 124 on a timeout) and
 /// the text to show.
-async fn run_command(
+pub(crate) async fn run_command(
     command: &str,
     timeout: Duration,
     dir: &Path,

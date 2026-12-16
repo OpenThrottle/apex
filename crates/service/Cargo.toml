@@ -19,11 +19,13 @@ http.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1"] }
 hyper-util.workspace = true
+image.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
 ot-agents.workspace = true
 ot-api.workspace = true
 ot-browser = { workspace = true, features = ["cdp"] }
 ot-chat.workspace = true
+ot-cookie-import.workspace = true
 ot-file-index.workspace = true
 ot-git.workspace = true
 ot-issues.workspace = true
@@ -59,5 +61,7 @@ nix.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+futures-util.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true

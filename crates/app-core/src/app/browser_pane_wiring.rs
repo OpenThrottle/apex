@@ -4,23 +4,58 @@
 //! The UI says when the pane is on screen: `Show` from the thread it is drawn for moves the model
 //! to that thread (hiding the one before), and `Hide` from a thread the model no longer follows is
 //! dropped, so a pane drawn for the next thread before the last one's is gone keeps streaming.
+//!
+//! **Browser pages.** A standalone Browser page (`Route::Browser`) is the same pane outside any
+//! thread: its page id stands where a thread's goes, so the one model follows it the same way.
+//! ⌘K's New browser tab asks otd for a page (`Effect::CreateBrowserPage`) and opens it in a
+//! window tab of its own once made.
 
-use ot_client::domain::ChatId;
+use ot_client::domain::{ChatId, OpenedLinkTarget};
 
-use super::App;
+use super::window_tabs::WindowTabInput;
+use super::{App, Route};
 use crate::WidthClass;
 use crate::browser_pane::{
     BrowserPaneCommand, BrowserPaneEvent, BrowserPaneInput, BrowserPaneModel, BrowserPaneView,
 };
 use crate::chat_changes::{ChangesInput, SidePane};
+use crate::client::ClientFailure;
 use crate::conversation;
 use crate::effect::Effect;
-
-fn effects(commands: Vec<BrowserPaneCommand>) -> Vec<Effect> {
-    commands.into_iter().map(Effect::BrowserPane).collect()
-}
+use crate::link_router::{self, LinkContext, LinkDestination, LinkFeatures};
+use crate::toasts::Toast;
 
 impl App {
+    /// The pane's commands as effects; a picked element goes to the composer instead, when it is
+    /// the pane's thread's.
+    fn effects(&mut self, commands: Vec<BrowserPaneCommand>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for command in commands {
+            match command {
+                BrowserPaneCommand::AttachPageChip(chip) => {
+                    if self.composer.chat_id().is_some()
+                        && self.composer.chat_id() == self.browser_pane.chat_id()
+                    {
+                        effects.extend(
+                            self.composer
+                                .update(crate::composer::Event::PageChipAdded(chip)),
+                        );
+                    }
+                }
+                BrowserPaneCommand::AttachRecording { chat_id, path } => {
+                    if self.composer.chat_id() == Some(chat_id) {
+                        effects.extend(
+                            self.composer
+                                .update(crate::composer::Event::PathMentioned(path)),
+                        );
+                    }
+                }
+                command => effects.push(Effect::BrowserPane(command)),
+            }
+        }
+        effects
+    }
+
     pub(super) fn browser_pane_intent(
         &mut self,
         chat_id: Option<String>,
@@ -40,7 +75,8 @@ impl App {
             input,
             BrowserPaneInput::NativeEngine { .. } | BrowserPaneInput::TunnelEngine { .. }
         ) {
-            return effects(self.browser_pane.update(BrowserPaneEvent::Input(input)));
+            let commands = self.browser_pane.update(BrowserPaneEvent::Input(input));
+            return self.effects(commands);
         }
         if let Some(text) = chat_id {
             let Ok(chat_id) = text.parse::<ChatId>() else {
@@ -57,26 +93,220 @@ impl App {
             return Vec::new();
         }
         commands.extend(self.browser_pane.update(BrowserPaneEvent::Input(input)));
-        let mut effects = effects(commands);
+        let mut effects = self.effects(commands);
         effects.extend(extra);
         effects
     }
 
+    /// `Event::BrowserPageCreated`: open the new page in a window tab of its own, selected, with
+    /// `url` in its first tab or, with none, its address bar taking the keyboard.
+    pub(super) fn browser_page_created(
+        &mut self,
+        url: Option<String>,
+        outcome: Result<ChatId, ClientFailure>,
+    ) -> Vec<Effect> {
+        let page_id = match outcome {
+            Ok(page_id) => page_id,
+            Err(failure) if failure.is_unreachable() => return Vec::new(),
+            Err(failure) => {
+                return vec![Effect::Toast(Toast::error_from(
+                    "Could not open a browser tab",
+                    &failure,
+                ))];
+            }
+        };
+        let mut effects = self.window_tab_intent(WindowTabInput::Open {
+            target: super::TabTarget::Browser {
+                page_id: page_id.to_string(),
+            },
+            background: false,
+        });
+        let mut commands = self.browser_pane.retarget(Some(page_id));
+        let input = match url {
+            Some(url) => BrowserPaneInput::OpenUrl { url },
+            None => BrowserPaneInput::NewTab,
+        };
+        commands.extend(self.browser_pane.update(BrowserPaneEvent::Input(input)));
+        effects.extend(self.effects(commands));
+        effects
+    }
+
+    /// What Browser page `page_id` is called: its selected tab's page while the pane follows it,
+    /// else [`super::BROWSER_PAGE_TITLE`].
+    pub(super) fn browser_page_title(&self, page_id: ChatId) -> String {
+        self.known_browser_page_title(page_id)
+            .unwrap_or_else(|| super::BROWSER_PAGE_TITLE.to_owned())
+    }
+
+    /// Browser page `page_id`'s selected page title, while the pane follows the page.
+    pub(super) fn known_browser_page_title(&self, page_id: ChatId) -> Option<String> {
+        (self.browser_pane.chat_id() == Some(page_id))
+            .then(|| self.browser_pane.selected_title())
+            .flatten()
+    }
+
+    /// The Browser page on screen, when the active tab shows one.
+    fn browser_page_on_screen(&self) -> Option<ChatId> {
+        match self.tab.stack.last() {
+            Some(Route::Browser(page_id)) => Some(*page_id),
+            _ => None,
+        }
+    }
+
     /// `Intent::OpenInBrowserPane`: show the Browser pane of the thread on screen (beside the
     /// chat in a wide window, unless the pane already shows) and open `url` in a new tab there.
-    /// With no started thread on screen, the system browser opens it.
+    /// On a Browser page it opens there; with neither, the system browser opens it.
     pub(super) fn open_in_browser_pane(&mut self, url: String) -> Vec<Effect> {
-        let chat_id = self
-            .thread_on_screen()
-            .then(|| self.conversation.as_ref()?.chat_id())
-            .flatten();
-        let Some(chat_id) = chat_id else {
+        if let Some(page_id) = self.browser_page_on_screen() {
+            let mut commands = self.browser_pane.retarget(Some(page_id));
+            commands.extend(
+                self.browser_pane
+                    .update(BrowserPaneEvent::Input(BrowserPaneInput::OpenUrl { url })),
+            );
+            return self.effects(commands);
+        }
+        let Some(chat_id) = self.focused_thread() else {
             return if crate::markdown::is_safe_link(&url) {
                 vec![Effect::OpenUrl { url }]
             } else {
                 Vec::new()
             };
         };
+        let mut effects = self.show_browser_pane();
+        let mut commands = self.browser_pane.retarget(Some(chat_id));
+        commands.extend(
+            self.browser_pane
+                .update(BrowserPaneEvent::Input(BrowserPaneInput::OpenUrl { url })),
+        );
+        effects.extend(self.effects(commands));
+        effects
+    }
+
+    /// `Intent::OpenLink`: a link clicked in the app, where [`link_router::route`] sends it. A
+    /// page (and, until the PR page exists, a pull request) opens in the Browser pane of the
+    /// thread on screen, or the system browser with none; another scheme the browser before
+    /// OpenThrottle opens.
+    pub(super) fn open_link(&mut self, url: &str) -> Vec<Effect> {
+        let destination = link_router::route(
+            url,
+            &LinkContext {
+                repositories: self.catalog.repositories(),
+                features: LinkFeatures::SHIPPED,
+                engine_host: self.browser_pane.engine_host(),
+            },
+        );
+        match destination {
+            LinkDestination::Thread { chat_id } => self.intent(crate::Intent::OpenChat {
+                chat_id: Some(chat_id.to_string()),
+            }),
+            LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
+                self.open_in_browser_pane(url)
+            }
+            // The browser before OpenThrottle (the default browser while it is not), for the
+            // schemes it is safe to hand over.
+            LinkDestination::PreviousBrowser { url } if crate::markdown::is_safe_link(&url) => {
+                vec![Effect::OpenInPreviousBrowser { url }]
+            }
+            // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
+            LinkDestination::Draft { .. }
+            | LinkDestination::PreviousBrowser { .. }
+            | LinkDestination::Nothing => Vec::new(),
+        }
+    }
+
+    /// `Intent::OpenOpenedLink`: a link macOS opened in OpenThrottle as the default browser. A
+    /// thread link opens its thread; a page (and, until the PR page exists, a pull request) lands
+    /// where Settings › Browser says (`browser.openedLinkTarget`): a Browser page (the one on
+    /// screen, else a new one), or the focused thread's Browser pane, a Browser page when no
+    /// thread is on screen. It never goes to the system browser, which is this app; another
+    /// scheme goes to the browser before OpenThrottle. Before otd answers, and before the page
+    /// defaults are read, it waits ([`Self::open_waiting_links`]).
+    pub(super) fn open_opened_link(&mut self, url: String) -> Vec<Effect> {
+        if !self.online() || self.opened_links_await_pages {
+            self.opened_links.push(url);
+            return Vec::new();
+        }
+        let Some(target) = self
+            .settings
+            .browser_page_defaults()
+            .map(|d| d.opened_links)
+        else {
+            self.opened_links.push(url);
+            self.opened_links_await_pages = true;
+            return vec![Effect::LoadBrowserPages];
+        };
+        self.route_opened_link(url, target)
+    }
+
+    /// Open a link macOS opened, a page landing where `target` says.
+    fn route_opened_link(&mut self, url: String, target: OpenedLinkTarget) -> Vec<Effect> {
+        let destination = link_router::route(
+            &url,
+            &LinkContext {
+                repositories: self.catalog.repositories(),
+                features: LinkFeatures::SHIPPED,
+                engine_host: self.browser_pane.engine_host(),
+            },
+        );
+        match destination {
+            LinkDestination::Thread { chat_id } => self.intent(crate::Intent::OpenChat {
+                chat_id: Some(chat_id.to_string()),
+            }),
+            LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
+                let in_pane =
+                    target == OpenedLinkTarget::ThreadPane && self.focused_thread().is_some();
+                if in_pane || self.browser_page_on_screen().is_some() {
+                    self.open_in_browser_pane(url)
+                } else {
+                    vec![Effect::CreateBrowserPage { url: Some(url) }]
+                }
+            }
+            LinkDestination::PreviousBrowser { url } if crate::markdown::is_safe_link(&url) => {
+                vec![Effect::OpenInPreviousBrowser { url }]
+            }
+            // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
+            LinkDestination::Draft { .. }
+            | LinkDestination::PreviousBrowser { .. }
+            | LinkDestination::Nothing => Vec::new(),
+        }
+    }
+
+    /// The thread on screen, whose Browser pane [`Self::open_in_browser_pane`] opens a page in.
+    fn focused_thread(&self) -> Option<ChatId> {
+        self.thread_on_screen()
+            .then(|| self.conversation.as_ref()?.chat_id())
+            .flatten()
+    }
+
+    /// The page defaults answered (read, or not): the links waiting for them land, where
+    /// `browser.openedLinkTarget` says or by default when it could not be read.
+    pub(super) fn opened_links_pages_answered(&mut self) -> Vec<Effect> {
+        if !self.opened_links_await_pages {
+            return Vec::new();
+        }
+        self.opened_links_await_pages = false;
+        let target = self
+            .settings
+            .browser_page_defaults()
+            .map(|defaults| defaults.opened_links)
+            .unwrap_or_default();
+        std::mem::take(&mut self.opened_links)
+            .into_iter()
+            .flat_map(|url| self.route_opened_link(url, target))
+            .collect()
+    }
+
+    /// The links macOS opened before otd answered, in the order they came.
+    pub(super) fn open_waiting_links(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.opened_links)
+            .into_iter()
+            .flat_map(|url| self.open_opened_link(url))
+            .collect()
+    }
+
+    /// Show the Browser pane of the thread on screen, beside the chat in a wide window, unless it
+    /// already shows.
+    pub(super) fn show_browser_pane(&mut self) -> Vec<Effect> {
         let pane = self
             .conversation
             .as_ref()
@@ -95,17 +325,12 @@ impl App {
             }));
             self.remember_thread_pane();
         }
-        let mut commands = self.browser_pane.retarget(Some(chat_id));
-        commands.extend(
-            self.browser_pane
-                .update(BrowserPaneEvent::Input(BrowserPaneInput::OpenUrl { url })),
-        );
-        effects.extend(self::effects(commands));
         effects
     }
 
     pub(super) fn browser_pane_event(&mut self, event: BrowserPaneEvent) -> Vec<Effect> {
-        effects(self.browser_pane.update(event))
+        let commands = self.browser_pane.update(event);
+        self.effects(commands)
     }
 
     /// The pane of thread `chat_id`: the model's when it follows that thread, else an empty one

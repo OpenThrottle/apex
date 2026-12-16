@@ -110,6 +110,7 @@ fn finish_macos(
         );
     }
     add_mac_icon(root, &app, &plist)?;
+    add_web_url_types(&plist)?;
     let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
     package::add_daemon(root, &signer, &app, &bundle_id)?;
     let dmg = out.join(format!(
@@ -118,6 +119,21 @@ fn finish_macos(
         dmg_arch()
     ));
     package::seal_macos(root, &signer, &app, &bundle_id, &dmg, NAME)
+}
+
+/// Declare http and https ([`apple::WEB_URL_TYPES`]), so the app can be the default browser.
+fn add_web_url_types(plist: &Path) -> anyhow::Result<()> {
+    let staged = tempfile::tempdir().context("staging the URL types")?;
+    let partial = staged.path().join("url-types.plist");
+    fs::write(
+        &partial,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{}</dict>\n</plist>\n",
+            apple::WEB_URL_TYPES
+        ),
+    )?;
+    plist_delete(plist, "CFBundleURLTypes")?;
+    plist_buddy(plist, &format!("Merge {}", partial.display()))
 }
 
 /// Swap the `.icns` `dx` makes from the square PNG for the Icon Composer icon. macOS 26 and later

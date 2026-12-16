@@ -795,6 +795,9 @@ pub struct ChatView {
     /// The thread's Browser pane (plan 01a27bad), drawn while `changes.pane` shows it. Send
     /// `Intent::BrowserPane`.
     pub browser: crate::browser_pane::BrowserPaneView,
+    /// The agent's browser tabs (plan 01a27bad): floating over the chat, or docked at the top of
+    /// the Browser pane. Send `Intent::AgentTabs` with the `Thread` slot.
+    pub agent_tabs: crate::agent_preview::AgentTabsView,
     /// The rewind picker, while one is under way. Send `Intent::Rewind`.
     pub rewind: Option<RewindView>,
     /// The thread's repositories: add more, and the queued ones. Send
@@ -2594,6 +2597,7 @@ impl ConversationScreen {
                         worktree: None,
                         plan_id: None,
                         browser: None,
+                        browser_profile_id: None,
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
                     attachments: Vec::new(),
@@ -3608,6 +3612,7 @@ impl ConversationScreen {
             linked_issues,
             changes: self.changes.view(),
             browser: crate::browser_pane::BrowserPaneView::default(),
+            agent_tabs: crate::agent_preview::AgentTabsView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
             thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
             worktree_prompts: self.worktree_prompts(),
@@ -5308,6 +5313,7 @@ pub(crate) mod tests {
                     worktree: None,
                     plan_id: None,
                     browser: None,
+                    browser_profile_id: None,
                 },
                 attachments: Vec::new(),
             }]

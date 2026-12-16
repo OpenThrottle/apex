@@ -29,7 +29,10 @@
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
 //! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
-//! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma).
+//! address in a new tab of its Browser pane (plan 01a27bad; the address cannot hold a comma), or
+//! of the Browser page on screen. `browserpage` opens a new standalone Browser page in a window
+//! tab of its own (as ⌘K's New browser tab), and `browserpage:<url>` one with that address in it.
+//! `openedlink:<url>` hands the app a link as macOS does once it is the default browser.
 //! Once the pane shows a page, `browserfind` opens its find bar (as ⌘F does), `findtype:<text>`
 //! types in it, and `findnext` and `findprev` step through the matches (↵ and ⇧↵).
 //! `browserstreamed` sends the selected tab, once the app's own webview draws it (a local page on
@@ -38,6 +41,19 @@
 //! selected tab out to that (`iphone-se`, `ipad-mini`: `browser_viewport::PRESETS`),
 //! `viewportrotate` rotates it and `viewportsize:<w>x<h>` drags a freeform one to that size.
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
+//! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
+//! the open thread's composer, as the element picker and region annotations will.
+//! `browserpick` turns the pane's element picker on or off (as ⇧⌘C does) once its page can be
+//! picked from; `pickhover:<x>x<y>` moves the pointer over the streamed page there and
+//! `pickclick:<x>x<y>` clicks there, in the page area's points, while the picker is on.
+//! `browserannotate` turns the pane's region annotations on or off (its Done) once its page can be
+//! annotated; `annotatedrag:<x>x<y>-<x>x<y>` drags a region out over the streamed page between
+//! two points of the page area, `annotatenote:<text>` types the region's note into its field (no
+//! commas) and
+//! `annotateadd` adds it, while they are on.
+//! `browserrecord:start` presses the pane's Record once its streamed page can be recorded,
+//! `browserrecord:stop` presses Stop once the recording has started, and `browserrecord:saved`
+//! waits until the recording is saved (and its file is in the composer).
 //!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
 //! `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
@@ -56,7 +72,9 @@
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
 //! Tab, Show Beside Current Tab), whose items `menuitem:<n>` clicks, and `focuspane` clicks the
-//! split view's other pane to focus it. `settingspage:<n>` opens the nth page of Settings
+//! split view's other pane to focus it. `browsertabmenu:<n>` right-clicks the nth tab of the
+//! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
+//! Tab). `settingspage:<n>` opens the nth page of Settings
 //! (7 is MCP & Skills).
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
@@ -137,6 +155,8 @@ pub enum Field {
     ScheduleName,
     /// The Browser pane's find bar (`findtype:`), once `browserfind` opened it.
     BrowserFind,
+    /// The note of a region drawn for region annotations (`annotatenote:`).
+    AnnotationNote,
 }
 
 impl Field {
@@ -148,6 +168,7 @@ impl Field {
             Self::Commander => ".cmd-input",
             Self::ScheduleName => "#schedule-name",
             Self::BrowserFind => "#browser-find",
+            Self::AnnotationNote => "#browser-annotation-note",
         }
     }
 }
@@ -261,8 +282,15 @@ enum Step {
     ModelPicker,
     /// Show this under the open thread's header, as its switch and split button do.
     Pane(crate::chat_changes::ThreadPane),
-    /// Open this address in a new tab of the thread's Browser pane, once the pane shows.
+    /// Open this address in a new tab of the thread's Browser pane, once the pane shows, or of
+    /// the Browser page on screen.
     BrowserOpen(String),
+    /// A new standalone Browser page (`browserpage`, as ⌘K's New browser tab), with this address
+    /// in its first tab when one is given (`browserpage:<url>`).
+    BrowserPage(Option<String>),
+    /// A link macOS opened with the app (`openedlink:<url>`, plan 01a27bad), as the default
+    /// browser hands one over.
+    OpenedLink(String),
     /// Click Open on the `n`th (1-based) row of the thread's Running dev servers (plan 01a27bad),
     /// once the properties column lists that many.
     DevServer(usize),
@@ -272,6 +300,18 @@ enum Step {
     /// Draw the selected Browser tab from the profile, once the app's own webview draws it
     /// (`browserstreamed`).
     BrowserStreamed,
+    /// The pane's element picker: turn it on or off (`browserpick`) once the page can be picked
+    /// from, or point at the streamed page (`pickhover:`, `pickclick:`) while it is on.
+    BrowserPick(Vec<crate::browser_pane::BrowserPaneInput>),
+    /// The pane's region annotations: turn them on or off (`browserannotate`) once the page can be
+    /// annotated, or drag out a region, type its note or add it while they are on
+    /// (`annotatedrag:`, `annotatenote:`, `annotateadd`).
+    BrowserAnnotate(Vec<crate::browser_pane::BrowserPaneInput>),
+    /// The pane's screen recording: start it, stop it, or wait until it is saved
+    /// (`browserrecord:start|stop|saved`).
+    BrowserRecord(RecordStep),
+    /// Add a sample page chip of this kind to the open thread's composer (`pagechip:`).
+    PageChip(crate::page_chips::PageChipKind),
     /// Size the selected Browser tab's viewport (`viewport:`, `viewportrotate`, `viewportsize:`)
     /// or zoom its page (`browserzoom:in|out|reset`, as ⌘+, ⌘- and ⌘0 in the pane do), once the
     /// pane has a selected tab.
@@ -280,6 +320,21 @@ enum Step {
     /// `scheme`, `newwindow` or `search`, the option's id such as `125`, `dark`, `sameTab` or
     /// `duckduckgo`), once the section has read them.
     BrowserPageDefault(crate::browser_settings::BrowserPageRow, String),
+    /// Add a browser profile with this name in Settings › Browser › Profiles (`profileadd:`),
+    /// once the section has read them. Plan 01a27bad-f70c.
+    BrowserProfileAdd(String),
+    /// Pick the browser profile with this name beside the open thread's Browser switch
+    /// (`profile:`), once the composer offers it.
+    BrowserProfilePick(String),
+    /// The Import sign-ins sheet of Settings › Browser (plan 01a27bad-f70c): `importopen:<profile>`
+    /// opens it for the profile with that name, `importsource:<label>` picks the source whose
+    /// label is that, `importsearch:<text>` searches its sites, `importtick:<host>` ticks one and
+    /// `importrun` presses Import. Each waits until the sheet can do it.
+    BrowserImport(ImportStep),
+    /// Act on the open thread's agent tab preview, once it shows (`agentpreview:collapse`,
+    /// `close`, `pane`, `float`, `corner:<top-left|top-right|bottom-left|bottom-right>`,
+    /// `select:<n>`, the nth agent tab from 1, `take` or `handback`). Plan 01a27bad.
+    AgentPreview(AgentPreviewStep),
     /// Tap a list screen's View button (the narrow toolbar's sheet).
     ViewSheet,
     /// A page gesture on the nth element of a selector (`rowtab`, `rowmenu`, `menuitem`, …).
@@ -425,6 +480,14 @@ enum Check {
 }
 
 /// What a step does on the view it is given.
+/// What `browserrecord:` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordStep {
+    Start,
+    Stop,
+    Saved,
+}
+
 enum Act {
     NotYet(String),
     /// Not yet, and no view will say when: look again after a moment.
@@ -717,6 +780,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             one(Step::Pane(pane))
         }
         "browseropen" if !arg.is_empty() => one(Step::BrowserOpen(arg.to_owned())),
+        "browserpage" => one(Step::BrowserPage((!arg.is_empty()).then(|| arg.to_owned()))),
+        "openedlink" if !arg.is_empty() => one(Step::OpenedLink(arg.to_owned())),
         "devserver" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::DevServer(n)),
             _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
@@ -732,6 +797,93 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         )),
         "findtype" => typing(Field::BrowserFind, Vec::new()),
         "browserstreamed" => one(Step::BrowserStreamed),
+        "browserpick" => one(Step::BrowserPick(vec![
+            crate::browser_pane::BrowserPaneInput::TogglePicker,
+        ])),
+        "pickhover" | "pickclick" => {
+            let Some((x, y)) = arg
+                .split_once('x')
+                .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
+            else {
+                return Err(format!(
+                    "`{raw}`: a point in the page area, such as 200x150"
+                ));
+            };
+            let mouse = |event, button, click_count| crate::browser_pane::BrowserPaneInput::Page {
+                input: crate::browser_pane::BrowserInput::Mouse {
+                    event,
+                    x,
+                    y,
+                    button,
+                    click_count,
+                    modifiers: 0,
+                },
+            };
+            use crate::browser_pane::{BrowserMouseButton as Button, BrowserMouseKind as Kind};
+            one(Step::BrowserPick(if verb == "pickhover" {
+                vec![mouse(Kind::Move, Button::None, 0)]
+            } else {
+                vec![
+                    mouse(Kind::Move, Button::None, 0),
+                    mouse(Kind::Press, Button::Left, 1),
+                    mouse(Kind::Release, Button::Left, 1),
+                ]
+            }))
+        }
+        "browserrecord" => one(Step::BrowserRecord(match arg {
+            "start" => RecordStep::Start,
+            "stop" => RecordStep::Stop,
+            "saved" => RecordStep::Saved,
+            _ => return Err(format!("`{raw}`: browserrecord:start, :stop or :saved")),
+        })),
+        "browserannotate" => one(Step::BrowserAnnotate(vec![
+            crate::browser_pane::BrowserPaneInput::ToggleAnnotator,
+        ])),
+        "annotatedrag" => {
+            let point = |text: &str| {
+                text.split_once('x')
+                    .and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)))
+            };
+            let Some((from, to)) = arg
+                .split_once('-')
+                .and_then(|(from, to)| Some((point(from)?, point(to)?)))
+            else {
+                return Err(format!(
+                    "`{raw}`: two points in the page area, such as 40x60-320x180"
+                ));
+            };
+            use crate::browser_pane::{BrowserMouseButton as Button, BrowserMouseKind as Kind};
+            let mouse = |event, (x, y): (f64, f64), button, click_count| {
+                crate::browser_pane::BrowserPaneInput::Page {
+                    input: crate::browser_pane::BrowserInput::Mouse {
+                        event,
+                        x,
+                        y,
+                        button,
+                        click_count,
+                        modifiers: 0,
+                    },
+                }
+            };
+            let middle = (f64::midpoint(from.0, to.0), f64::midpoint(from.1, to.1));
+            one(Step::BrowserAnnotate(vec![
+                mouse(Kind::Move, from, Button::None, 0),
+                mouse(Kind::Press, from, Button::Left, 1),
+                mouse(Kind::Move, middle, Button::Left, 0),
+                mouse(Kind::Move, to, Button::Left, 0),
+                mouse(Kind::Release, to, Button::Left, 1),
+            ]))
+        }
+        "annotatenote" => typing(Field::AnnotationNote, Vec::new()),
+        "annotateadd" => one(Step::BrowserAnnotate(vec![
+            crate::browser_pane::BrowserPaneInput::AddAnnotation,
+        ])),
+        "pagechip" => match arg {
+            "element" => one(Step::PageChip(crate::page_chips::PageChipKind::Element)),
+            "region" => one(Step::PageChip(crate::page_chips::PageChipKind::Region)),
+            _ => Err(format!("`{raw}`: add an element or a region")),
+        },
+        "agentpreview" => one(Step::AgentPreview(agent_preview_step(raw, arg)?)),
         "viewportmenu" => one(Step::Gesture(
             ".bp-viewport-btn".to_owned(),
             1,
@@ -773,9 +925,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "scheme" => Row::ColorScheme,
                 "newwindow" => Row::NewWindow,
                 "search" => Row::Search,
+                "openedlinks" => Row::OpenedLinks,
+                "agenttabs" => Row::AgentTabs,
                 _ => {
                     return Err(format!(
-                        "`{raw}`: pick a row (zoom, scheme, newwindow or search) and an option"
+                        "`{raw}`: pick a row (zoom, scheme, newwindow, search, openedlinks or \
+                         agenttabs) and an option"
                     ));
                 }
             };
@@ -784,6 +939,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }
             one(Step::BrowserPageDefault(row, id.to_owned()))
         }
+        "profileadd" if !arg.is_empty() => one(Step::BrowserProfileAdd(arg.to_owned())),
+        "profile" if !arg.is_empty() => one(Step::BrowserProfilePick(arg.to_owned())),
+        "profilemenu" => one(Step::Gesture(".profile-chip".to_owned(), 1, Gesture::Click)),
+        "importopen" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Open(arg.to_owned())))
+        }
+        "importsource" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Source(arg.to_owned())))
+        }
+        "importsearch" => one(Step::BrowserImport(ImportStep::Search(arg.to_owned()))),
+        "importtick" if !arg.is_empty() => {
+            one(Step::BrowserImport(ImportStep::Tick(arg.to_owned())))
+        }
+        "importrun" => one(Step::BrowserImport(ImportStep::Run)),
         "viewportrotate" => one(Step::BrowserViewport(
             crate::browser_pane::BrowserPaneInput::RotateViewport,
         )),
@@ -830,6 +999,16 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
             _ => Err(format!(
                 "`{raw}`: pick a settings page by its position, from 1"
+            )),
+        },
+        "browsertabmenu" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".bp-tabs .bp-tab".to_owned(),
+                n,
+                Gesture::RightClick,
+            )),
+            _ => Err(format!(
+                "`{raw}`: pick a browser tab by its position, from 1"
             )),
         },
         "tabmenu" => match arg.parse::<usize>() {
@@ -1051,6 +1230,69 @@ fn open_thread(view: &AppView) -> Option<&crate::conversation::ChatView> {
     }
 }
 
+/// A step in the Import sign-ins sheet ([`Step::BrowserImport`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportStep {
+    Open(String),
+    Source(String),
+    Search(String),
+    Tick(String),
+    Run,
+}
+
+/// What `agentpreview:` does with the open thread's agent tab preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentPreviewStep {
+    /// Collapse it, or open it again.
+    Collapse,
+    Close,
+    /// Open in Browser pane.
+    Pane,
+    /// Float over the chat again.
+    Float,
+    Corner(crate::agent_preview::PreviewCorner),
+    /// Watch the nth agent tab, from 1.
+    Select(usize),
+    /// Take control of the watched tab.
+    Take,
+    /// Hand it back.
+    HandBack,
+}
+
+fn agent_preview_step(raw: &str, arg: &str) -> Result<AgentPreviewStep, String> {
+    use crate::agent_preview::PreviewCorner;
+    let (action, value) = arg.split_once(':').unwrap_or((arg, ""));
+    Ok(match (action, value) {
+        ("collapse", "") => AgentPreviewStep::Collapse,
+        ("close", "") => AgentPreviewStep::Close,
+        ("pane", "") => AgentPreviewStep::Pane,
+        ("float", "") => AgentPreviewStep::Float,
+        ("take", "") => AgentPreviewStep::Take,
+        ("handback", "") => AgentPreviewStep::HandBack,
+        ("corner", corner) => AgentPreviewStep::Corner(
+            [
+                PreviewCorner::TopLeft,
+                PreviewCorner::TopRight,
+                PreviewCorner::BottomLeft,
+                PreviewCorner::BottomRight,
+            ]
+            .into_iter()
+            .find(|c| c.as_str() == corner)
+            .ok_or_else(|| format!("`{raw}`: a corner such as top-left"))?,
+        ),
+        ("select", n) => match n.parse::<usize>() {
+            Ok(n) if n > 0 => AgentPreviewStep::Select(n),
+            _ => return Err(format!("`{raw}`: select:<n>, from 1")),
+        },
+        _ => {
+            return Err(format!(
+                "`{raw}`: collapse, close, pane, float, corner:<corner>, select:<n>, take or \
+                 handback"
+            ));
+        }
+    })
+}
+
 /// The task screen's Changes tab, when a task is on screen.
 fn task_changes(view: &AppView) -> Option<&TaskChangesView> {
     match &view.screen {
@@ -1100,6 +1342,37 @@ fn tab_named(name: &str) -> Option<Tab> {
 }
 
 /// The conversation on screen, beside the list or on its own.
+/// The chip `pagechip:` adds: a sign-in button, or a region with a note, each with a crop.
+fn sample_page_chip(kind: crate::page_chips::PageChipKind) -> crate::page_chips::PageChipInput {
+    use crate::page_chips::{PageChipKind, PageContext, PageRect};
+    let context = match kind {
+        PageChipKind::Element => PageContext::Element {
+            url: "https://example.com/login".to_owned(),
+            selector: "form.sign-in > button[type=submit]".to_owned(),
+            text: "Sign in".to_owned(),
+            outer_html: "<button type=\"submit\" class=\"primary\">Sign in</button>".to_owned(),
+        },
+        PageChipKind::Region => PageContext::Region {
+            url: "https://example.com/pricing".to_owned(),
+            rect: PageRect {
+                x: 120,
+                y: 480,
+                width: 640,
+                height: 400,
+            },
+            note: "The annual price is wrong here".to_owned(),
+        },
+    };
+    crate::page_chips::PageChipInput {
+        context,
+        crop: Some(crate::ImageInput {
+            file_name: String::new(),
+            mime: "image/png".to_owned(),
+            bytes: include_bytes!("memory/demo-screenshot.png").to_vec(),
+        }),
+    }
+}
+
 fn open_chat(view: &AppView) -> Option<&ChatView> {
     match &view.screen {
         ScreenView::ChatList {
@@ -1287,6 +1560,12 @@ impl Step {
                     Field::BrowserFind => {
                         open_thread(view).is_some_and(|chat| chat.browser.find.is_some())
                     }
+                    Field::AnnotationNote => open_thread(view).is_some_and(|chat| {
+                        chat.browser
+                            .annotator
+                            .as_ref()
+                            .is_some_and(|annotator| annotator.note.is_some())
+                    }),
                 };
                 if ready {
                     Act::Page(PageStep::Type {
@@ -1307,6 +1586,10 @@ impl Step {
                     (Field::BrowserFind, _) => open_thread(view)
                         .and_then(|chat| chat.browser.find.as_ref())
                         .map(|find| &find.query),
+                    (Field::AnnotationNote, _) => open_thread(view)
+                        .and_then(|chat| chat.browser.annotator.as_ref())
+                        .and_then(|annotator| annotator.note.as_ref())
+                        .map(|note| &note.note),
                     _ => None,
                 };
                 if shown == Some(text) {
@@ -1330,6 +1613,23 @@ impl Step {
                 ),
                 _ => Act::NotYet("a started thread on screen".to_owned()),
             },
+            Self::BrowserPage(url) => Act::Send(
+                vec![Intent::NewBrowserPage { url: url.clone() }],
+                Some(Check::MoreTabs(view.open_tabs.tabs.len())),
+            ),
+            // No check: where the page lands (a new window tab, or the thread's pane) is a setting.
+            Self::OpenedLink(url) => {
+                Act::Send(vec![Intent::OpenOpenedLink { url: url.clone() }], None)
+            }
+            Self::BrowserOpen(url) if matches!(view.screen, ScreenView::Browser { .. }) => {
+                Act::Send(
+                    vec![Intent::BrowserPane {
+                        chat_id: None,
+                        input: crate::browser_pane::BrowserPaneInput::OpenUrl { url: url.clone() },
+                    }],
+                    None,
+                )
+            }
             Self::BrowserOpen(url) => match open_thread(view) {
                 Some(chat) if chat.changes.pane.shows_browser() => Act::Send(
                     vec![Intent::BrowserPane {
@@ -1377,6 +1677,92 @@ impl Step {
                 ),
                 _ => Act::NotYet("a Browser pane drawing a local page natively".to_owned()),
             },
+            Self::BrowserPick(inputs) => {
+                let toggle = matches!(
+                    inputs.as_slice(),
+                    [crate::browser_pane::BrowserPaneInput::TogglePicker]
+                );
+                match open_thread(view) {
+                    Some(chat)
+                        if (toggle && (chat.browser.can_pick || chat.browser.picker.is_some()))
+                            || (!toggle && chat.browser.picker.is_some()) =>
+                    {
+                        Act::Send(
+                            inputs
+                                .iter()
+                                .map(|input| Intent::BrowserPane {
+                                    chat_id: None,
+                                    input: input.clone(),
+                                })
+                                .collect(),
+                            None,
+                        )
+                    }
+                    _ if toggle => Act::NotYet("a Browser page that can be picked from".to_owned()),
+                    _ => Act::NotYet("the Browser pane's element picker on".to_owned()),
+                }
+            }
+            Self::BrowserRecord(step) => {
+                let browser = open_thread(view).map(|chat| &chat.browser);
+                let recorder = browser.and_then(|browser| browser.recorder.as_ref());
+                let toggle = || {
+                    Act::Send(
+                        vec![Intent::BrowserPane {
+                            chat_id: None,
+                            input: crate::browser_pane::BrowserPaneInput::ToggleRecording,
+                        }],
+                        None,
+                    )
+                };
+                match step {
+                    RecordStep::Start if browser.is_some_and(|browser| browser.can_record) => {
+                        toggle()
+                    }
+                    RecordStep::Start => {
+                        Act::NotYet("a streamed Browser page that can be recorded".to_owned())
+                    }
+                    RecordStep::Stop if recorder.is_some_and(|recorder| recorder.on) => toggle(),
+                    RecordStep::Stop => Act::NotYet("the Browser pane recording".to_owned()),
+                    RecordStep::Saved if browser.is_some() && recorder.is_none() => Act::Done,
+                    RecordStep::Saved => Act::NotYet("the recording saved".to_owned()),
+                }
+            }
+            Self::BrowserAnnotate(inputs) => {
+                use crate::browser_pane::BrowserPaneInput as Input;
+                let ready = open_thread(view).is_some_and(|chat| {
+                    let on = chat.browser.annotator.as_ref();
+                    match inputs.as_slice() {
+                        [Input::ToggleAnnotator] => chat.browser.can_pick || on.is_some(),
+                        [Input::AddAnnotation] => {
+                            on.is_some_and(|annotator| annotator.note.is_some())
+                        }
+                        _ => on.is_some(),
+                    }
+                });
+                if ready {
+                    Act::Send(
+                        inputs
+                            .iter()
+                            .map(|input| Intent::BrowserPane {
+                                chat_id: None,
+                                input: input.clone(),
+                            })
+                            .collect(),
+                        None,
+                    )
+                } else {
+                    Act::NotYet("the Browser pane's region annotations, ready for that".to_owned())
+                }
+            }
+            Self::PageChip(kind) => match open_chat(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::AttachPageChip {
+                        chip: sample_page_chip(*kind),
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a thread's composer on screen".to_owned()),
+            },
             Self::BrowserViewport(input) => match open_thread(view) {
                 Some(chat) if chat.browser.viewport.enabled => Act::Send(
                     vec![Intent::BrowserPane {
@@ -1387,6 +1773,43 @@ impl Step {
                 ),
                 _ => Act::NotYet("a Browser pane with a selected tab".to_owned()),
             },
+            Self::AgentPreview(step) => {
+                use crate::agent_preview::{AgentTabsInput as Input, AgentTabsSlot};
+                let Some(chat) = open_thread(view) else {
+                    return not_yet("a thread on screen");
+                };
+                let preview = chat
+                    .agent_tabs
+                    .floating
+                    .as_ref()
+                    .or(chat.agent_tabs.docked.as_ref());
+                let (Some(chat_id), Some(preview)) = (chat.chat_id.clone(), preview) else {
+                    return not_yet("the thread's agent tab preview");
+                };
+                let input = match step {
+                    AgentPreviewStep::Collapse => Input::ToggleCollapsed,
+                    AgentPreviewStep::Close => Input::Close,
+                    AgentPreviewStep::Pane => Input::OpenInPane,
+                    AgentPreviewStep::Float => Input::Float,
+                    AgentPreviewStep::Take => Input::TakeControl,
+                    AgentPreviewStep::HandBack => Input::HandBack,
+                    AgentPreviewStep::Corner(corner) => Input::MoveTo { corner: *corner },
+                    AgentPreviewStep::Select(n) => match preview.tabs.get(n - 1) {
+                        Some(tab) => Input::SelectTab {
+                            target_id: tab.target_id.clone(),
+                        },
+                        None => return not_yet(&format!("an agent tab number {n}")),
+                    },
+                };
+                Act::Send(
+                    vec![Intent::AgentTabs {
+                        slot: AgentTabsSlot::Thread,
+                        owner_id: chat_id,
+                        input,
+                    }],
+                    None,
+                )
+            }
             Self::BrowserPageDefault(row, id) => match &view.screen {
                 ScreenView::Settings { view } if view.browser.pages.can_change => Act::Send(
                     vec![Intent::Browser {
@@ -1399,6 +1822,36 @@ impl Step {
                 ),
                 _ => Act::NotYet("Settings › Browser with its Pages rows read".to_owned()),
             },
+            Self::BrowserProfileAdd(name) => match &view.screen {
+                ScreenView::Settings { view } if view.browser.profiles.can_add => Act::Send(
+                    vec![Intent::Browser {
+                        input: crate::browser_settings::BrowserInput::AddProfile {
+                            name: name.clone(),
+                        },
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("Settings › Browser with its profiles read".to_owned()),
+            },
+            Self::BrowserProfilePick(name) => {
+                let picker = open_chat(view).map(|chat| &chat.composer.browser_profile);
+                match picker.and_then(|picker| {
+                    picker
+                        .options
+                        .iter()
+                        .find(|option| option.label == *name)
+                        .filter(|_| picker.can_change)
+                }) {
+                    Some(option) => Act::Send(
+                        vec![Intent::SetChatBrowserProfile {
+                            profile_id: Some(option.id.clone()),
+                        }],
+                        None,
+                    ),
+                    None => Act::NotYet(format!("the browser profile \"{name}\" in the composer")),
+                }
+            }
+            Self::BrowserImport(step) => import_act(view, step),
             Self::ViewSheet => Act::Page(PageStep::Click(".ltb-view".to_owned())),
             Self::Gesture(selector, nth, gesture) => Act::Page(PageStep::Gesture {
                 selector: selector.clone(),
@@ -2076,6 +2529,55 @@ impl Check {
     }
 }
 
+/// What an Import sign-ins step does on `view`, or what it waits for.
+fn import_act(view: &AppView, step: &ImportStep) -> Act {
+    use crate::browser_settings::BrowserInput;
+    let ScreenView::Settings { view: settings } = &view.screen else {
+        return Act::NotYet("Settings › Browser".to_owned());
+    };
+    let browser = &settings.browser;
+    let send = |input: BrowserInput| Act::Send(vec![Intent::Browser { input }], None);
+    let sheet = browser.import.as_ref();
+    match step {
+        ImportStep::Open(name) => match browser
+            .profiles
+            .rows
+            .iter()
+            .find(|row| row.name == *name && row.can_import)
+        {
+            Some(row) => send(BrowserInput::OpenImport { id: row.id.clone() }),
+            None => Act::NotYet(format!("Import sign-ins on the profile \"{name}\"")),
+        },
+        ImportStep::Source(label) => match sheet
+            .and_then(|sheet| sheet.sources.iter().find(|source| source.label == *label))
+        {
+            Some(source) => send(BrowserInput::ChooseImportSource {
+                key: source.key.clone(),
+            }),
+            None => Act::NotYet(format!("the import source \"{label}\"")),
+        },
+        ImportStep::Search(text) => match sheet {
+            Some(sheet) if sheet.can_search => {
+                send(BrowserInput::SetImportSearch { text: text.clone() })
+            }
+            _ => Act::NotYet("the import sheet's sites".to_owned()),
+        },
+        ImportStep::Tick(host) => {
+            match sheet.and_then(|sheet| sheet.sites.iter().find(|site| site.host == *host)) {
+                Some(site) if !site.ticked => {
+                    send(BrowserInput::ToggleImportSite { host: host.clone() })
+                }
+                Some(_) => Act::Send(Vec::new(), None),
+                None => Act::NotYet(format!("the site {host} in the import sheet")),
+            }
+        }
+        ImportStep::Run => match sheet {
+            Some(sheet) if sheet.can_import => send(BrowserInput::StartImport),
+            _ => Act::NotYet("a ticked site in the import sheet".to_owned()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2122,6 +2624,20 @@ mod tests {
     }
 
     #[test]
+    fn browserpage_opens_a_browser_page_with_or_without_an_address() {
+        let script = Script::parse("browserpage,browserpage:http://127.0.0.1:8000/")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserPage(None),
+                &Step::BrowserPage(Some("http://127.0.0.1:8000/".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
     fn pane_and_browseropen_name_a_thread_pane_and_an_address() {
         use crate::chat_changes::{SidePane, ThreadPane};
         let script =
@@ -2138,6 +2654,13 @@ mod tests {
         );
         assert!(Script::parse("pane:sideways").is_err());
         assert!(Script::parse("browseropen").is_err());
+        let opened =
+            Script::parse("openedlink:https://example.com/").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            opened.steps.front().map(|(_, step)| step),
+            Some(&Step::OpenedLink("https://example.com/".to_owned()))
+        );
+        assert!(Script::parse("openedlink").is_err());
         assert_eq!(
             Script::parse("devserver:2")
                 .unwrap_or_else(|err| panic!("{err}"))
@@ -2171,6 +2694,83 @@ mod tests {
                 .steps[0]
                 .1,
             Step::BrowserStreamed
+        );
+        let script =
+            Script::parse("pagechip:element,pagechip:region").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        use crate::page_chips::PageChipKind;
+        assert_eq!(
+            steps,
+            [
+                &Step::PageChip(PageChipKind::Element),
+                &Step::PageChip(PageChipKind::Region),
+            ]
+        );
+        assert!(Script::parse("pagechip:button").is_err());
+        let script = Script::parse("browserpick,pickhover:200x150,pickclick:20x30")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        use crate::browser_pane::{
+            BrowserInput, BrowserMouseButton as Button, BrowserMouseKind as Kind,
+            BrowserPaneInput as Input,
+        };
+        let at = |event, button, click_count, x, y| Input::Page {
+            input: BrowserInput::Mouse {
+                event,
+                x,
+                y,
+                button,
+                click_count,
+                modifiers: 0,
+            },
+        };
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserPick(vec![Input::TogglePicker]),
+                &Step::BrowserPick(vec![at(Kind::Move, Button::None, 0, 200.0, 150.0)]),
+                &Step::BrowserPick(vec![
+                    at(Kind::Move, Button::None, 0, 20.0, 30.0),
+                    at(Kind::Press, Button::Left, 1, 20.0, 30.0),
+                    at(Kind::Release, Button::Left, 1, 20.0, 30.0),
+                ]),
+            ]
+        );
+        assert!(Script::parse("pickhover:200").is_err());
+        let script = Script::parse("browserannotate,annotatedrag:10x20-110x60,annotateadd")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserAnnotate(vec![Input::ToggleAnnotator]),
+                &Step::BrowserAnnotate(vec![
+                    at(Kind::Move, Button::None, 0, 10.0, 20.0),
+                    at(Kind::Press, Button::Left, 1, 10.0, 20.0),
+                    at(Kind::Move, Button::Left, 0, 60.0, 40.0),
+                    at(Kind::Move, Button::Left, 0, 110.0, 60.0),
+                    at(Kind::Release, Button::Left, 1, 110.0, 60.0),
+                ]),
+                &Step::BrowserAnnotate(vec![Input::AddAnnotation]),
+            ]
+        );
+        assert!(Script::parse("annotatedrag:10x20").is_err());
+        let script = Script::parse("browserrecord:start,browserrecord:stop,browserrecord:saved")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserRecord(RecordStep::Start),
+                &Step::BrowserRecord(RecordStep::Stop),
+                &Step::BrowserRecord(RecordStep::Saved),
+            ]
+        );
+        assert!(Script::parse("browserrecord:pause").is_err());
+        let script = Script::parse("annotatenote:ab").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            script.steps.back().map(|(_, step)| step),
+            Some(&Step::Echo(Field::AnnotationNote, "ab".to_owned()))
         );
 
         let script = Script::parse(
@@ -2225,8 +2825,70 @@ mod tests {
             Step::Gesture("#settings-pages".to_owned(), 1, Gesture::Reveal)
         );
         assert!(Script::parse("pagedefault:zoom").is_err());
+        let script = Script::parse(
+            "agentpreview:collapse,agentpreview:corner:top-left,agentpreview:select:2,\
+             pagedefault:agenttabs:pane,agentpreview:take,agentpreview:handback",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::AgentPreview(AgentPreviewStep::Collapse),
+                &Step::AgentPreview(AgentPreviewStep::Corner(
+                    crate::agent_preview::PreviewCorner::TopLeft
+                )),
+                &Step::AgentPreview(AgentPreviewStep::Select(2)),
+                &Step::BrowserPageDefault(
+                    crate::browser_settings::BrowserPageRow::AgentTabs,
+                    "pane".to_owned()
+                ),
+                &Step::AgentPreview(AgentPreviewStep::Take),
+                &Step::AgentPreview(AgentPreviewStep::HandBack),
+            ]
+        );
+        assert!(Script::parse("agentpreview:corner:middle").is_err());
+        assert!(Script::parse("agentpreview:select:0").is_err());
         assert!(Script::parse("pagedefault:font:serif").is_err());
         assert!(Script::parse("viewportsize:600").is_err());
+    }
+
+    #[test]
+    fn profile_steps_name_a_profile_to_add_or_pick() {
+        let script = Script::parse("profileadd:Work,profilemenu,profile:Work")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserProfileAdd("Work".to_owned()),
+                &Step::Gesture(".profile-chip".to_owned(), 1, Gesture::Click),
+                &Step::BrowserProfilePick("Work".to_owned()),
+            ]
+        );
+        assert!(Script::parse("profileadd:").is_err());
+        assert!(Script::parse("profile:").is_err());
+    }
+
+    #[test]
+    fn import_steps_open_the_sheet_pick_a_source_tick_and_run() {
+        let script = Script::parse(
+            "importopen:Work,importsource:Firefox: default,importsearch:exa,importtick:example.com,importrun",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::BrowserImport(ImportStep::Open("Work".to_owned())),
+                &Step::BrowserImport(ImportStep::Source("Firefox: default".to_owned())),
+                &Step::BrowserImport(ImportStep::Search("exa".to_owned())),
+                &Step::BrowserImport(ImportStep::Tick("example.com".to_owned())),
+                &Step::BrowserImport(ImportStep::Run),
+            ]
+        );
+        assert!(Script::parse("importopen:").is_err());
+        assert!(Script::parse("importtick:").is_err());
     }
 
     #[test]
@@ -2300,8 +2962,9 @@ mod tests {
 
     #[test]
     fn the_tab_steps_take_a_position_from_one() {
-        let script = Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2")
-            .unwrap_or_else(|err| panic!("{err}"));
+        let script =
+            Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2,browsertabmenu:1")
+                .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             steps_of(&script),
             [
@@ -2310,6 +2973,7 @@ mod tests {
                 &Step::CloseTab(1),
                 &Step::OpenRowInTab(3),
                 &Step::Gesture(STRIP_TAB.to_owned(), 2, Gesture::RightClick),
+                &Step::Gesture(".bp-tabs .bp-tab".to_owned(), 1, Gesture::RightClick),
             ]
         );
         for bad in [
@@ -2318,6 +2982,7 @@ mod tests {
             "opentab:x",
             "tabmenu:0",
             "tabmenu",
+            "browsertabmenu:0",
         ] {
             assert!(Script::parse(bad).is_err(), "{bad}");
         }

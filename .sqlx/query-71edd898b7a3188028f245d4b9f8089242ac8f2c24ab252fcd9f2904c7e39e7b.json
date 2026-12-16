@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO browser_profiles (id, name, folder, is_default, original, created_at, updated_at)\n             VALUES (?1, ?2, ?3, 0, 0, ?4, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "71edd898b7a3188028f245d4b9f8089242ac8f2c24ab252fcd9f2904c7e39e7b"
+}

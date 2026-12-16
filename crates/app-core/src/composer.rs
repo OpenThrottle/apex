@@ -6,12 +6,13 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    AgentStatus, Attachment, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository,
-    RepositoryId, WorktreeRepository,
+    AgentStatus, Attachment, BrowserProfileId, Chat, ChatAccess, ChatId, ChatSubject, Checkout,
+    CheckoutId, CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId,
+    Repository, RepositoryId, WorktreeRepository,
 };
 use ot_client::{
-    BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry, TurnSettings,
+    BrowserProfile, BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry,
+    TurnSettings,
 };
 
 use crate::agents::{self, DriverChoiceView};
@@ -31,6 +32,7 @@ use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::file_icon::{FileIconKind, file_icon};
 use crate::model_picker::{self, ModelPickerState, ModelPickerView};
+use crate::page_chips::{self, PageChipInput, PageChipKind, PageChipView};
 use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::SessionCommand;
@@ -142,6 +144,19 @@ pub enum Event {
     BrowserToggled(bool),
     /// `browser.status` arrived: whether a browser is installed and a site could be signed in.
     BrowserStatusLoaded(BrowserStatus),
+    /// `browserProfiles.list` arrived: the profiles a thread may pick beside its Browser switch.
+    BrowserProfilesLoaded(Vec<BrowserProfile>),
+    /// A profile was picked beside the Browser switch (`None`: the default one). A new thread
+    /// keeps it until its first send; an existing one saves it (`chat.setBrowserProfile`), and it
+    /// applies from the thread's next turn.
+    BrowserProfileSelected(Option<BrowserProfileId>),
+    /// `chat.setBrowserProfile` went through; this is the chat as it stands.
+    BrowserProfileSaved(Chat),
+    /// `chat.setBrowserProfile` failed: the pick goes back to the chat's.
+    BrowserProfileSaveFailed {
+        chat_id: ChatId,
+        failure: ClientFailure,
+    },
     /// `chat.setBrowser` went through; this is the chat as it stands.
     BrowserSaved(Chat),
     /// `chat.setBrowser` failed: the toggle goes back to the chat's setting.
@@ -190,7 +205,16 @@ pub enum Event {
         images: Vec<ImageInput>,
         paste_has_text: bool,
     },
-    /// Take the chip with this id ([`ComposerAttachmentView::id`]) out of the draft.
+    /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
+    /// chip whose crop, if any, uploads as an image does. It is added whatever the driver, which
+    /// then gets its text alone when it cannot take images. Ignored while sending or read-only.
+    PageChipAdded(PageChipInput),
+    /// A file to point the agent at (a Browser pane recording, plan 01a27bad): `@path` at the end
+    /// of the draft, as an `@` mention picked from the menu writes it. The composer takes images
+    /// only, so other files go in this way. Ignored while sending or read-only.
+    PathMentioned(String),
+    /// Take the chip with this id ([`ComposerAttachmentView::id`], [`PageChipView::id`]) out of
+    /// the draft.
     AttachmentRemoved(u64),
     /// `attachment.upload` answered for the chip `local`.
     AttachmentUploaded {
@@ -262,6 +286,29 @@ pub struct BrowserToggleView {
     pub disabled_reason: Option<String>,
     /// A note beside the toggle that does not disable it: no site is signed in yet.
     pub hint: Option<String>,
+}
+
+/// The browser profile picker beside the Browser switch (plan 01a27bad-f70c). Drawn only when
+/// there is more than one profile to pick from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserProfilePickerView {
+    pub visible: bool,
+    /// The profile the thread uses.
+    pub label: String,
+    /// For a tooltip: what the picker does and when a change applies.
+    pub description: String,
+    pub options: Vec<BrowserProfileChoiceView>,
+    pub can_change: bool,
+}
+
+/// One profile in the picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserProfileChoiceView {
+    pub id: String,
+    pub label: String,
+    /// "Default profile", or empty.
+    pub detail: String,
+    pub selected: bool,
 }
 
 /// One checkout the agent may work in.
@@ -410,6 +457,8 @@ pub struct ComposerView {
     pub access_modes: Vec<AccessChoiceView>,
     /// The thread's browser switch, beside access. Off for a new thread.
     pub browser: BrowserToggleView,
+    /// The browser profile the thread uses, beside the switch.
+    pub browser_profile: BrowserProfilePickerView,
     /// The target picker: checkouts grouped by repository.
     pub target_groups: Vec<TargetGroupView>,
     /// The search box's text.
@@ -486,6 +535,9 @@ pub struct ComposerView {
     /// The draft's images, in the order attached: chips above the draft with a preview, a
     /// remove button and their upload state.
     pub attachments: Vec<ComposerAttachmentView>,
+    /// The draft's page element and page region chips (plan 01a27bad), in the order added. Drawn
+    /// whatever the driver: one that cannot take images gets their text alone.
+    pub page_chips: Vec<PageChipView>,
     /// The driver can take images: draw the attach button and accept pasted or dropped images.
     /// Hide them when false.
     pub attach_visible: bool,
@@ -777,6 +829,12 @@ pub struct ComposerScreen {
     browser: bool,
     /// The browser as `browser.status` last said; `None` until it has.
     browser_status: Option<BrowserStatus>,
+    /// The browser profiles, as `browserProfiles.list` last said.
+    browser_profiles: Vec<BrowserProfile>,
+    /// The profile the thread picked; `None` uses the default. Never remembered across threads.
+    browser_profile: Option<BrowserProfileId>,
+    /// The thread's pick as the daemon last said, to go back to when a change is refused.
+    browser_profile_saved: Option<BrowserProfileId>,
     targets: Vec<CheckoutId>,
     /// Where a new chat's targets came from while the user has not picked any (see
     /// [`Self::default_targets`]); `None` once they pick, and for an existing chat.
@@ -906,6 +964,12 @@ pub(crate) const fn access_text(access: ChatAccess) -> (&'static str, &'static s
 }
 
 impl ComposerScreen {
+    /// The thread the draft is for; `None` for a new one.
+    #[must_use]
+    pub const fn chat_id(&self) -> Option<ChatId> {
+        self.chat_id
+    }
+
     /// A composer starting from `prefs` (already with the new session's access applied, see
     /// [`ChatPrefs::for_new_session`]).
     #[must_use]
@@ -934,6 +998,9 @@ impl ComposerScreen {
             access: ChatAccess::Supervised,
             browser: false,
             browser_status: None,
+            browser_profiles: Vec::new(),
+            browser_profile: None,
+            browser_profile_saved: None,
             targets: Vec::new(),
             targets_default: None,
             remember: false,
@@ -1225,6 +1292,8 @@ impl ComposerScreen {
             chat.access
         };
         self.browser = chat.browser;
+        self.browser_profile = chat.browser_profile_id;
+        self.browser_profile_saved = chat.browser_profile_id;
         self.targets.clone_from(&chat.targets);
         self.targets_default = None;
         self.remember = remember;
@@ -1888,8 +1957,11 @@ impl ComposerScreen {
                         self.driver = self.default_driver();
                         self.apply_prefs();
                         self.synced = chat_id.is_none();
-                        // Never remembered: each new thread starts without the browser.
+                        // Never remembered: each new thread starts without the browser, on
+                        // the default profile.
                         self.browser = false;
+                        self.browser_profile = None;
+                        self.browser_profile_saved = None;
                     }
                 }
                 effects
@@ -1900,6 +1972,8 @@ impl ComposerScreen {
                     self.synced = true;
                 } else if Some(chat.id) == self.chat_id {
                     self.browser = chat.browser;
+                    self.browser_profile = chat.browser_profile_id;
+                    self.browser_profile_saved = chat.browser_profile_id;
                 }
                 Vec::new()
             }
@@ -2032,6 +2106,44 @@ impl ComposerScreen {
                 self.browser_status = Some(status);
                 Vec::new()
             }
+            Event::BrowserProfilesLoaded(profiles) => {
+                self.browser_profiles = profiles;
+                Vec::new()
+            }
+            Event::BrowserProfileSelected(profile) => {
+                if !self.online || self.read_only() {
+                    return Vec::new();
+                }
+                // Picking the default profile follows the default, should it change later.
+                let profile = profile.filter(|id| {
+                    self.browser_profiles
+                        .iter()
+                        .any(|p| p.id == *id && !p.is_default)
+                });
+                if profile == self.browser_profile {
+                    return Vec::new();
+                }
+                self.browser_profile = profile;
+                match self.chat_id {
+                    Some(chat_id) => vec![Effect::SetChatBrowserProfile { chat_id, profile }],
+                    None => Vec::new(),
+                }
+            }
+            Event::BrowserProfileSaved(chat) => {
+                if Some(chat.id) == self.chat_id {
+                    self.browser_profile = chat.browser_profile_id;
+                    self.browser_profile_saved = chat.browser_profile_id;
+                }
+                Vec::new()
+            }
+            Event::BrowserProfileSaveFailed { chat_id, failure } => {
+                if Some(chat_id) == self.chat_id {
+                    // The daemon kept the old pick.
+                    self.browser_profile = self.browser_profile_saved;
+                    self.error = failure.display();
+                }
+                Vec::new()
+            }
             Event::BrowserSaved(chat) => {
                 if Some(chat.id) == self.chat_id {
                     self.browser = chat.browser;
@@ -2103,7 +2215,7 @@ impl ComposerScreen {
                 effects.push(Effect::SendChat {
                     token: self.token,
                     chat_id: self.chat_id,
-                    prompt: self.draft.trim().to_owned(),
+                    prompt: self.send_prompt(),
                     driver: self.chat_id.is_none().then(|| self.driver.clone()),
                     settings: TurnSettings {
                         subject: self.subject,
@@ -2114,16 +2226,15 @@ impl ComposerScreen {
                             && self.browser
                             && !self.browser_unsupported())
                         .then_some(true),
+                        browser_profile_id: self.browser_profile.filter(|_| {
+                            self.chat_id.is_none() && self.browser && !self.browser_unsupported()
+                        }),
                         targets: Some(self.send_targets())
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
                         plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
                     },
-                    attachments: self
-                        .attachments
-                        .iter()
-                        .filter_map(DraftAttachment::uploaded)
-                        .collect(),
+                    attachments: self.send_attachments(),
                 });
                 self.attachment_error = None;
                 effects
@@ -2163,7 +2274,7 @@ impl ComposerScreen {
                 if paste_has_text || images.is_empty() || self.attach_blocker().is_some() {
                     return Vec::new();
                 }
-                let checked = attachments::check(images, self.attachments.len());
+                let checked = attachments::check(images, self.image_count());
                 self.attachment_error = checked.error;
                 checked
                     .accepted
@@ -2177,6 +2288,7 @@ impl ComposerScreen {
                             mime,
                             byte_size: image.bytes.len() as u64,
                             upload: Upload::InFlight,
+                            page: None,
                         });
                         Effect::UploadAttachment {
                             local,
@@ -2186,6 +2298,20 @@ impl ComposerScreen {
                         }
                     })
                     .collect()
+            }
+            Event::PageChipAdded(chip) => self.add_page_chip(chip),
+            Event::PathMentioned(path) => {
+                if self.sending.is_none() && !self.read_only() && !path.is_empty() {
+                    let mut draft = std::mem::take(&mut self.draft);
+                    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+                        draft.push(' ');
+                    }
+                    draft.push_str(&composer_editor::mention_text(&path));
+                    self.caret = Some(composer_editor::utf16_len(&draft));
+                    self.draft = draft;
+                    self.error = None;
+                }
+                Vec::new()
             }
             Event::AttachmentRemoved(local) => {
                 if self.sending.is_none() {
@@ -2445,31 +2571,32 @@ impl ComposerScreen {
         if let Some(reason) = self.driver_warning() {
             return Some(Blocker::Reason(reason));
         }
-        if self.draft.trim().is_empty() {
+        if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.page.is_some()) {
             return Some(Blocker::Empty);
         }
         let caps = self.caps()?;
-        if !self.attachments.is_empty() {
+        // A page chip's crop counts only for a driver that takes images; without one its text
+        // goes alone.
+        let images = self
+            .attachments
+            .iter()
+            .filter(|a| a.has_image() && (a.page.is_none() || caps.images));
+        if images.clone().next().is_some() {
             if !caps.images {
                 return Some(Blocker::Reason(format!(
                     "{} cannot take images: remove them to send",
                     caps.name
                 )));
             }
-            if self
-                .attachments
-                .iter()
+            if images
+                .clone()
                 .any(|a| matches!(a.upload, Upload::Failed(_)))
             {
                 return Some(Blocker::Reason(
                     "Remove the images that failed to upload".to_owned(),
                 ));
             }
-            if self
-                .attachments
-                .iter()
-                .any(|a| matches!(a.upload, Upload::InFlight))
-            {
+            if images.clone().any(|a| matches!(a.upload, Upload::InFlight)) {
                 return Some(Blocker::Reason(
                     "Waiting for the images to upload…".to_owned(),
                 ));
@@ -2506,12 +2633,89 @@ impl ComposerScreen {
         if self.sending.is_some() {
             return Some("Sending…".to_owned());
         }
-        if self.attachments.len() >= MAX_TURN_ATTACHMENTS {
+        if self.image_count() >= MAX_TURN_ATTACHMENTS {
             return Some(format!(
                 "A message can carry at most {MAX_TURN_ATTACHMENTS} images"
             ));
         }
         None
+    }
+
+    /// How many of the draft's chips carry an image: picked ones and page chips' crops.
+    fn image_count(&self) -> usize {
+        self.attachments.iter().filter(|a| a.has_image()).count()
+    }
+
+    /// Add a page element or page region chip; its crop uploads when it is an image the limits
+    /// allow, and the chip goes as text alone when it is not.
+    fn add_page_chip(&mut self, chip: PageChipInput) -> Vec<Effect> {
+        if self.sending.is_some() || self.read_only() {
+            return Vec::new();
+        }
+        let name = match chip.context.kind() {
+            PageChipKind::Element => "page-element.png",
+            PageChipKind::Region => "page-region.png",
+        };
+        let crop = chip.crop.and_then(|crop| {
+            let crop = ImageInput {
+                file_name: name.to_owned(),
+                ..crop
+            };
+            attachments::check(vec![crop], self.image_count())
+                .accepted
+                .into_iter()
+                .next()
+        });
+        self.attachment_seq += 1;
+        let local = self.attachment_seq;
+        let Some((mime, image)) = crop else {
+            self.attachments.push(DraftAttachment {
+                local,
+                file_name: name.to_owned(),
+                mime: ot_client::domain::AttachmentMime::Png,
+                byte_size: 0,
+                upload: Upload::NoImage,
+                page: Some(chip.context),
+            });
+            return Vec::new();
+        };
+        self.attachments.push(DraftAttachment {
+            local,
+            file_name: image.file_name.clone(),
+            mime,
+            byte_size: image.bytes.len() as u64,
+            upload: Upload::InFlight,
+            page: Some(chip.context),
+        });
+        vec![Effect::UploadAttachment {
+            local,
+            file_name: image.file_name,
+            mime,
+            bytes: image.bytes,
+        }]
+    }
+
+    /// The prompt a send carries: the draft, then each page chip as untrusted page content.
+    fn send_prompt(&self) -> String {
+        let images = self.caps().is_some_and(|c| c.images);
+        page_chips::prompt_with_chips(
+            &self.draft,
+            self.attachments.iter().filter_map(|a| {
+                let page = a.page.as_ref()?;
+                Some((page, images && a.uploaded().is_some()))
+            }),
+        )
+    }
+
+    /// The images a send carries, in the order attached: page chips' crops only when the driver
+    /// takes images.
+    fn send_attachments(&self) -> Vec<ot_client::domain::AttachmentId> {
+        let images = self.caps().is_some_and(|c| c.images);
+        self.attachments
+            .iter()
+            .filter(|a| a.page.is_none() || images)
+            .filter_map(DraftAttachment::uploaded)
+            .collect()
     }
 
     /// Where the thread runs, for the access popover: a new chat's new worktree, else its first
@@ -2736,6 +2940,7 @@ impl ComposerScreen {
             efforts: efforts.clone(),
             access_modes: access_modes.clone(),
             browser: self.browser_view(),
+            browser_profile: self.browser_profile_view(),
             target_groups: self.target_groups(max),
             target_filter: self.target_picker.query().to_owned(),
             target_summary: self.target_summary(),
@@ -2833,7 +3038,17 @@ impl ComposerScreen {
                 && self.chat_id.is_some()
                 && !self.targets.is_empty(),
             worktree: self.worktree_picker(None),
-            attachments: self.attachments.iter().map(DraftAttachment::view).collect(),
+            attachments: self
+                .attachments
+                .iter()
+                .filter(|a| a.page.is_none())
+                .map(DraftAttachment::view)
+                .collect(),
+            page_chips: self
+                .attachments
+                .iter()
+                .filter_map(DraftAttachment::page_view)
+                .collect(),
             attach_visible: self.attach_visible(),
             can_attach: self.attach_blocker().is_none(),
             attach_disabled_reason: self.attach_blocker().filter(|_| self.attach_visible()),
@@ -2852,6 +3067,52 @@ impl ComposerScreen {
     /// the capabilities have loaded, and then not assumed.
     fn browser_unsupported(&self) -> bool {
         self.caps().is_some_and(|caps| !caps.mcp)
+    }
+
+    fn browser_profile_view(&self) -> BrowserProfilePickerView {
+        if self.browser_profiles.len() < 2 || self.browser_unsupported() {
+            return BrowserProfilePickerView::default();
+        }
+        let current = self
+            .browser_profile
+            .filter(|id| self.browser_profiles.iter().any(|p| p.id == *id))
+            .or_else(|| {
+                self.browser_profiles
+                    .iter()
+                    .find(|p| p.is_default)
+                    .map(|p| p.id)
+            });
+        let label = self
+            .browser_profiles
+            .iter()
+            .find(|p| Some(p.id) == current)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let description = if self.chat_id.is_some() {
+            "The browser profile whose sign-ins the agent uses. A change applies from the thread's next turn."
+        } else {
+            "The browser profile whose sign-ins the agent uses."
+        };
+        BrowserProfilePickerView {
+            visible: true,
+            label,
+            description: description.to_owned(),
+            options: self
+                .browser_profiles
+                .iter()
+                .map(|p| BrowserProfileChoiceView {
+                    id: p.id.to_string(),
+                    label: p.name.clone(),
+                    detail: if p.is_default {
+                        "Default profile".to_owned()
+                    } else {
+                        String::new()
+                    },
+                    selected: Some(p.id) == current,
+                })
+                .collect(),
+            can_change: self.online && !self.read_only(),
+        }
     }
 
     fn browser_view(&self) -> BrowserToggleView {
@@ -3736,6 +3997,7 @@ mod tests {
                     worktree: None,
                     plan_id: None,
                     browser: None,
+                    browser_profile_id: None,
                 },
                 attachments: Vec::new(),
             }]
@@ -3914,6 +4176,103 @@ mod tests {
             plan_id: None,
         });
         assert!(!screen.view(false).browser.enabled, "never remembered");
+    }
+
+    fn browser_profile(name: &str, is_default: bool) -> BrowserProfile {
+        let id = BrowserProfileId::new_v7();
+        BrowserProfile {
+            id,
+            name: name.to_owned(),
+            location: ot_client::BrowserLocation::new(None, format!("/Users/me/{id}")),
+            is_default,
+            original: is_default,
+        }
+    }
+
+    #[test]
+    fn the_profile_picker_shows_with_several_profiles_and_a_new_threads_pick_rides_its_send() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.update(Event::BrowserStatusLoaded(browser_status(true, true)));
+        let first = browser_profile("Default", true);
+        screen.update(Event::BrowserProfilesLoaded(vec![first.clone()]));
+        assert!(
+            !screen.view(false).browser_profile.visible,
+            "one profile: nothing to pick"
+        );
+
+        let work = browser_profile("Work", false);
+        screen.update(Event::BrowserProfilesLoaded(vec![
+            first.clone(),
+            work.clone(),
+        ]));
+        let picker = screen.view(false).browser_profile;
+        assert!(picker.visible && picker.can_change);
+        assert_eq!(picker.label, "Default");
+        assert_eq!(picker.options.len(), 2);
+        assert_eq!(picker.options[0].detail, "Default profile");
+        assert!(picker.options[0].selected && !picker.options[1].selected);
+
+        // A new thread keeps the pick until its first send, and sends it with the browser on.
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(work.id))),
+            []
+        );
+        assert_eq!(screen.view(false).browser_profile.label, "Work");
+        screen.update(Event::BrowserToggled(true));
+        screen.update(Event::DraftChanged("look it up".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { settings, .. }] = sent.as_slice() else {
+            panic!("one send, got {sent:?}");
+        };
+        assert_eq!(settings.browser_profile_id, Some(work.id));
+    }
+
+    #[test]
+    fn an_existing_threads_profile_pick_saves_the_chat_and_a_refusal_goes_back() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        let first = browser_profile("Default", true);
+        let work = browser_profile("Work", false);
+        screen.update(Event::BrowserProfilesLoaded(vec![
+            first.clone(),
+            work.clone(),
+        ]));
+        let existing = chat("old", 1, false);
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing.clone()),
+            plan_id: None,
+        });
+        let picker = screen.view(false).browser_profile;
+        assert!(picker.description.contains("next turn"));
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(work.id))),
+            [Effect::SetChatBrowserProfile {
+                chat_id: existing.id,
+                profile: Some(work.id)
+            }]
+        );
+        screen.update(Event::BrowserProfileSaveFailed {
+            chat_id: existing.id,
+            failure: ClientFailure::new(
+                crate::client::FailureKind::NotFound,
+                "browser profile not found",
+            ),
+        });
+        assert_eq!(screen.view(false).browser_profile.label, "Default");
+
+        // Picking the default profile follows the default: it saves no profile.
+        let mut saved = existing.clone();
+        saved.browser_profile_id = Some(work.id);
+        screen.update(Event::BrowserProfileSaved(saved));
+        assert_eq!(screen.view(false).browser_profile.label, "Work");
+        assert_eq!(
+            screen.update(Event::BrowserProfileSelected(Some(first.id))),
+            [Effect::SetChatBrowserProfile {
+                chat_id: existing.id,
+                profile: None
+            }]
+        );
     }
 
     #[test]
@@ -6003,6 +6362,157 @@ mod tests {
         let sent = screen.update(Event::SendTapped);
         assert!(
             matches!(sent.as_slice(), [Effect::SendChat { attachments, .. }] if attachments == &[id])
+        );
+    }
+
+    fn page_element() -> PageChipInput {
+        PageChipInput {
+            context: crate::page_chips::PageContext::Element {
+                url: "https://example.com/login".to_owned(),
+                selector: "form > button".to_owned(),
+                text: "Sign in".to_owned(),
+                outer_html: "<button>Sign in</button>".to_owned(),
+            },
+            crop: Some(png("")),
+        }
+    }
+
+    #[test]
+    fn a_recording_goes_in_as_an_at_mention_at_the_end_of_the_draft() {
+        let mut screen = imaging();
+        screen.update(Event::DraftChanged("Look at this".to_owned()));
+        let effects = screen.update(Event::PathMentioned(
+            "/data/chats/c1/recordings/recording-20261216-103105.gif".to_owned(),
+        ));
+        assert_eq!(effects, []);
+        assert_eq!(
+            screen.view(false).draft,
+            "Look at this @/data/chats/c1/recordings/recording-20261216-103105.gif "
+        );
+        // A path with a space is quoted, and a draft ending in a space gets no second one.
+        screen.update(Event::DraftChanged("x ".to_owned()));
+        screen.update(Event::PathMentioned("/tmp/my rec.gif".to_owned()));
+        assert_eq!(screen.view(false).draft, "x @\"/tmp/my rec.gif\" ");
+    }
+
+    #[test]
+    fn a_page_chip_sends_untrusted_page_content_and_its_crop() {
+        let mut screen = imaging();
+        let chip = page_element();
+        let effects = screen.update(Event::PageChipAdded(chip.clone()));
+        let [
+            Effect::UploadAttachment {
+                local, file_name, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("its crop uploads: {effects:?}");
+        };
+        assert_eq!(file_name, "page-element.png");
+        let v = screen.view(false);
+        assert!(v.attachments.is_empty(), "not drawn as an image chip");
+        let [page] = v.page_chips.as_slice() else {
+            panic!("one page chip: {:?}", v.page_chips);
+        };
+        assert_eq!(page.kind, PageChipKind::Element);
+        assert_eq!(
+            (page.title.as_str(), page.detail.as_str()),
+            ("Sign in", "example.com")
+        );
+        assert_eq!(page.image_key, Some(format!("local-{local}")));
+        assert_eq!(
+            v.send_disabled_reason.as_deref(),
+            Some("Waiting for the images to upload…")
+        );
+
+        let (done, id) = uploaded(*local);
+        screen.update(done);
+        let sent = screen.update(Event::SendTapped);
+        let [
+            Effect::SendChat {
+                prompt,
+                attachments,
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("a send: {sent:?}");
+        };
+        assert_eq!(attachments, &[id]);
+        assert_eq!(
+            prompt,
+            &page_chips::prompt_with_chips("look", [(&chip.context, true)])
+        );
+        assert!(
+            prompt.starts_with("look\n\nThe user pointed at this page element:\n<page-content")
+        );
+        assert!(prompt.contains("(screenshot attached)"));
+    }
+
+    #[test]
+    fn a_driver_without_images_gets_page_chips_as_text_alone() {
+        let mut screen = imaging();
+        let repositories = screen.repositories.clone();
+        let checkouts = screen.checkouts.clone();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts,
+            repositories,
+        });
+        screen.update(Event::DraftChanged(String::new()));
+        let region = PageChipInput {
+            context: crate::page_chips::PageContext::Region {
+                url: "https://example.com/".to_owned(),
+                rect: crate::page_chips::PageRect {
+                    x: 0,
+                    y: 10,
+                    width: 200,
+                    height: 50,
+                },
+                note: "this".to_owned(),
+            },
+            crop: None,
+        };
+        assert_eq!(screen.update(Event::PageChipAdded(region.clone())), []);
+        let element = page_element();
+        let _ = screen.update(Event::PageChipAdded(element.clone()));
+        let v = screen.view(false);
+        assert!(!v.attach_visible, "no image chips for this driver");
+        assert_eq!(v.page_chips.len(), 2, "but page chips all the same");
+        assert_eq!(v.page_chips[0].image_key, None, "a region with no crop");
+        assert!(
+            v.can_send,
+            "a chip is enough, its crop upload does not hold it"
+        );
+
+        let sent = screen.update(Event::SendTapped);
+        let [
+            Effect::SendChat {
+                prompt,
+                attachments,
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("a send: {sent:?}");
+        };
+        assert!(attachments.is_empty());
+        assert_eq!(
+            prompt,
+            &page_chips::prompt_with_chips(
+                "",
+                [(&region.context, false), (&element.context, false)]
+            )
+        );
+        assert!(!prompt.contains("screenshot"), "{prompt}");
+
+        screen.update(Event::Sent {
+            token: 1,
+            chat: chat("t", 0, false),
+        });
+        assert!(
+            screen.view(false).page_chips.is_empty(),
+            "sent with the turn"
         );
     }
 

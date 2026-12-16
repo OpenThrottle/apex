@@ -27,6 +27,8 @@ pub enum OpenTabKind {
     /// A loop or a chain (a stack of the Loops view).
     Loop,
     Schedule,
+    /// A standalone Browser page (plan 01a27bad).
+    Browser,
     /// A list, or another page of a sidebar section (a project, a repository, Settings): drawn
     /// with the section's icon.
     Section {
@@ -95,6 +97,8 @@ pub(super) enum Subject {
     Thread(Option<ChatId>),
     Loop(StackKey),
     Schedule(ScheduleId),
+    /// A Browser page, by its page id.
+    Browser(ChatId),
     /// Any other page, by its route.
     Page(Route),
 }
@@ -106,6 +110,7 @@ impl Subject {
             Self::Thread(_) => OpenTabKind::Thread,
             Self::Loop(_) => OpenTabKind::Loop,
             Self::Schedule(_) => OpenTabKind::Schedule,
+            Self::Browser(_) => OpenTabKind::Browser,
             Self::Page(route) => OpenTabKind::Section {
                 section: route.tab(),
             },
@@ -120,6 +125,7 @@ impl Subject {
             Self::Thread(None) => "New thread".to_owned(),
             Self::Loop(_) => "Loop".to_owned(),
             Self::Schedule(_) => "Schedule".to_owned(),
+            Self::Browser(_) => super::BROWSER_PAGE_TITLE.to_owned(),
             Self::Page(Route::ProjectEditor) => "Project".to_owned(),
             Self::Page(Route::ScheduleEditor) => "Schedule".to_owned(),
             Self::Page(route) => tab_title(route.tab()).to_owned(),
@@ -258,6 +264,7 @@ impl App {
             },
             Route::LoopDetail(key) => Subject::Loop(key),
             Route::Schedule(id) => Subject::Schedule(id),
+            Route::Browser(id) => Subject::Browser(id),
             route => Subject::Page(route),
         }
     }
@@ -284,6 +291,7 @@ impl App {
                 .filter(|title| !title.is_empty()),
             Subject::Loop(key) => self.loops.stack_title(*key),
             Subject::Schedule(id) => self.scheduled.name_of(*id).map(str::to_owned),
+            Subject::Browser(id) => self.known_browser_page_title(*id),
             Subject::Page(route) => match route {
                 Route::Project(id) => self.catalog.project(*id).map(|p| p.project.name.clone()),
                 Route::Repository(id)
@@ -336,7 +344,7 @@ impl App {
                     _ => Live::Idle,
                 })
             }
-            Subject::Page(_) => Some(Live::Idle),
+            Subject::Browser(_) | Subject::Page(_) => Some(Live::Idle),
         }
     }
 

@@ -77,6 +77,10 @@ pub enum TabTarget {
     Link {
         url: String,
     },
+    /// A standalone Browser page (plan 01a27bad), by the id `browser.pages.create` gave it.
+    Browser {
+        page_id: String,
+    },
 }
 
 impl Intent {
@@ -199,6 +203,7 @@ impl App {
             TabTarget::Thread { chat_id: None } => thread(None),
             TabTarget::Thread { chat_id: Some(id) } => thread(Some(parse(id)?)),
             TabTarget::Link { url } => thread(Some(parse_chat_link(url)?)),
+            TabTarget::Browser { page_id } => Place::on(vec![Route::Browser(parse(page_id)?)]),
             TabTarget::Schedule { schedule_id } => {
                 let id: ScheduleId = parse(schedule_id)?;
                 Place::on(vec![Route::Scheduled, Route::Schedule(id)])

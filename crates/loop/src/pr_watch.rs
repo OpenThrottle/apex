@@ -12,12 +12,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job, Jobs, JobsError};
 use ot_store::domain::{CheckoutKind, RepositoryId, UnixMillis, pr_number};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::{Forge, ForgeError, ForgeRegistry, PullRequest, PullRequestState};
+use crate::restack::Restacker;
 
 /// The job kind of a pull request watch.
 pub const PR_WATCH: &str = "pr_watch";
@@ -77,6 +79,10 @@ pub struct WatchReport {
     pub asked: usize,
     /// Merges recorded.
     pub merged: usize,
+    /// Open pull requests stacked on a merged one that were moved onto the default branch.
+    pub restacked: usize,
+    /// Stacked pull requests left as they were, with the reason on the run.
+    pub restack_refused: usize,
     /// Pull requests not asked about or not recorded: no forge, no folder, a forge error, or (for
     /// a chat) an answer about another pull request.
     pub skipped: usize,
@@ -98,15 +104,18 @@ pub struct PullRequestWatcher {
     store: Store,
     forges: Arc<ForgeRegistry>,
     config: PrWatchConfig,
+    restacker: Restacker,
 }
 
 impl PullRequestWatcher {
     #[must_use]
-    pub const fn new(store: Store, forges: Arc<ForgeRegistry>, config: PrWatchConfig) -> Self {
+    pub fn new(store: Store, forges: Arc<ForgeRegistry>, config: PrWatchConfig) -> Self {
+        let restacker = Restacker::new(store.clone(), Arc::clone(&forges), Git::new("git"));
         Self {
             store,
             forges,
             config,
+            restacker,
         }
     }
 
@@ -174,13 +183,18 @@ impl PullRequestWatcher {
                 continue;
             };
             if answer.state == PullRequestState::Merged
-                && self
+                && let Some(merged) = self
                     .store
                     .set_run_pr_merged(run.run_id, &answer.url, UnixMillis::now())
                     .await?
-                    .is_some()
             {
                 report.merged += 1;
+                let restacked = self
+                    .restacker
+                    .restack_children(&merged, repository_id, cancel)
+                    .await?;
+                report.restacked += restacked.restacked;
+                report.restack_refused += restacked.refused;
             }
         }
         Ok(report)
