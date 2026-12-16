@@ -7,7 +7,9 @@ experimental = ["setup-scripts"]
 [test-groups]
 # Tests that spawn `otd`, `ot` or `ot-mcp`, or wait on a stub CLI, against a fixed deadline. At
 # load averages of 20 to 42 they timed out when many ran at once (OT plan 01a239ed), so at most
-# four run together; every other test keeps the full parallelism.
+# four run together; every other test keeps the full parallelism. ot-chat's `apps::` tests left
+# the group once they stopped building their server inside the test (OT plan 01a27d9c): they
+# start a small prebuilt binary and answer in about a second.
 heavy = { max-threads = 4 }
 
 [scripts.setup.test-bins]
@@ -28,6 +30,15 @@ command = "cargo xtask test-bins"
 # grace period, so a PTY child can exit cleanly first.
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
+[profile.default.junit]
+# Every run writes each test's duration to <target>/nextest/default/junit.xml, for finding the slow
+# tests behind a slow gate: the gate output an agent sees is truncated, so it cannot (OT plan
+# 01a27d9c). It stays local, nothing uploads it. Only failures keep their output, so the file stays
+# small; AGENTS.md § Speed has a one-liner that lists the slowest tests.
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
 [[profile.default.overrides]]
 # ot-search's model tests load and run the embedding model on CPU: similarities_match_v1 took up to
 # 162 s under that load, so they get ten minutes rather than a higher ceiling for everyone.
@@ -40,7 +51,6 @@ filter = """
         & (test(/^loop_runs::/) | test(/^lifecycle::/) | test(/^cli_mcp::/) | test(/^cli_repo::/)))
     | (package(ot-mcp) & kind(test))
     | (package(ot) & kind(test) & test(/^(loop_cmd|browser)::/))
-    | (package(ot-chat) & kind(test) & test(/^apps::/))
     | (package(ot-loop) & test(/^forge::forgejo::/))
 """
 test-group = "heavy"

@@ -2,8 +2,8 @@
 //! 01a2344c). It speaks stdio by default; add it as an MCP server and turn it on:
 //!
 //! ```bash
-//! cargo build -p ot-chat --example mcp_app_server
-//! ot mcp add --custom --name demo-app --command "$PWD/target/debug/examples/mcp_app_server" --enable
+//! cargo build --workspace --bin mcp_app_server
+//! ot mcp add --custom --name demo-app --command "$PWD/target/debug/mcp_app_server" --enable
 //! ```
 //!
 //! `--http <addr>` serves the same tools on a streamable-HTTP endpoint instead (plan d8f58049),
@@ -12,7 +12,7 @@
 //! remote instance:
 //!
 //! ```bash
-//! target/debug/examples/mcp_app_server --http 127.0.0.1:8931 --require-header 'Authorization: Bearer demo'
+//! target/debug/mcp_app_server --http 127.0.0.1:8931 --require-header 'Authorization: Bearer demo'
 //! ot mcp add --custom --name demo-http --url http://127.0.0.1:8931/mcp --secret-header Authorization --enable
 //! printf 'Bearer demo' | ot mcp set-secret demo-http Authorization
 //! ```

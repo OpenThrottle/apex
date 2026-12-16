@@ -188,6 +188,14 @@ A red night is that plan in OT, ready for a loop; a run that could not finish no
 Keep crates small: the compile loop is the agent loop. Linux links with mold (`.cargo/config.toml`;
 install it). Prefer `cargo check` while iterating.
 
+Every `cargo nextest run` (so every gate) writes each test's duration to
+`target/nextest/default/junit.xml`, replacing the last run's (`.config/nextest.toml`; local only).
+After a slow gate, list the slowest tests with:
+
+```bash
+sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target/nextest/default/junit.xml | sort -rn | head -20
+```
+
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
 workspace. On macOS the worktree setup list seeds a new worktree's `target/` with a copy-on-write
 clone of the primary checkout's (`.openthrottle/scripts/seed-target.sh`; `OT_SEED_TARGET=0` turns it
