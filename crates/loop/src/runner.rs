@@ -59,11 +59,12 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    ArtifactKind, BranchNaming, CheckoutKind, DriverCapabilities, LoopListKind, NEEDS_REVIEW_TAG,
-    NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
-    RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats, TaskCheckOutcome, TaskDraft,
-    TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis, WorkStatus, WorktreeCommandKind,
-    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
+    ArtifactKind, BranchNaming, CheckoutId, CheckoutKind, DriverCapabilities, LoopListKind,
+    NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch,
+    PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
+    TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
+    WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
+    unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -1877,10 +1878,10 @@ impl Inner {
         let (path, created, taken) = match worktree::own(&self.git, &placement, cancel).await? {
             Some(own) => (own, false, None),
             None => match self
-                .take_over_slot(&repository, &forge.remote, placement, cancel)
+                .take_over_slot(run.plan_id, &repository, &forge.remote, placement, cancel)
                 .await?
             {
-                Some((taken_path, taken)) => (taken_path, false, Some(taken)),
+                Some((taken_path, taken, moved)) => (taken_path, false, Some((taken, moved))),
                 None => {
                     let (path, created) =
                         self.create_worktree(&repository, placement, cancel).await?;
@@ -1904,15 +1905,26 @@ impl Inner {
             self.store.set_run_checkout(run.id, &path_text).await?;
         }
         drop(locked);
-        if let Some(taken) = taken {
+        if let Some((taken, moved)) = taken {
+            let line = match moved {
+                Moved::Stayed => format!(
+                    "[loop] reusing worktree {path_text} (was {}, {}) for {branch}",
+                    taken.was, taken.target
+                ),
+                Moved::From(old) => format!(
+                    "[loop] reusing worktree {path_text} (was {} at {}, {}) for {branch}",
+                    taken.was,
+                    old.display(),
+                    taken.target
+                ),
+                Moved::Failed(why) => format!(
+                    "[loop] reusing worktree {path_text} (was {}, {}) for {branch}; it keeps \
+                     its folder name: {why}",
+                    taken.was, taken.target
+                ),
+            };
             PlanOutput::new(self.store.clone(), run.plan_id)
-                .line(
-                    None,
-                    &format!(
-                        "[loop] reusing worktree {path_text} (was {}, {}) for {branch}",
-                        taken.was, taken.target
-                    ),
-                )
+                .line(None, &line)
                 .await;
         }
         if run.branch.as_deref().map(str::trim) != Some(branch.as_str()) {
@@ -2003,19 +2015,32 @@ impl Inner {
         Ok(found.filter(|u| Some(u.branch.as_str()) != default_branch))
     }
 
-    /// Look for a worktree a finished plan left, to take over for a run whose plan has none
+    /// Look for a worktree a finished plan left, to take over for a run of `plan`, which has none
     /// (see [`worktree::take_over`]): a managed worktree of the repository that no unsettled run
-    /// and no chat uses, most recently used first. The caller holds the repository's lock, and
-    /// links the run to the worktree before releasing it.
+    /// and no chat uses, and whose plans are all settled, most recently used first. A worktree
+    /// where any other plan with a run in it is `BLOCKED`, `IN_PROGRESS`, `PENDING` or `QUEUED`
+    /// is that plan's still: its next run, or a person fixing it, expects its branch there (OT
+    /// plan 01a27d90). A plan that is `COMPLETED`, `CANCELED` or `SKIPPED`, or deleted, lets it
+    /// go. When none is taken, each worktree left alone for a reason only it has (not one that
+    /// is simply in use) is named in a `[loop]` line with why.
+    ///
+    /// A worktree taken over is moved to the folder a new worktree for the run's branch would
+    /// get (see [`worktree::move_to`]), and its checkout row follows it, keeping its id, so the
+    /// run, the store and the app all see the new path and nobody takes the folder for the plan
+    /// that left it. A move that fails leaves it where it was ([`Moved::Failed`]); the run goes
+    /// on there. The caller holds the repository's lock, and links the run to the worktree
+    /// before releasing it.
     async fn take_over_slot(
         &self,
+        plan: ot_store::domain::PlanId,
         repository: &Repository,
         remote: &str,
         placement: worktree::Placement<'_>,
         cancel: &CancellationToken,
-    ) -> Result<Option<(PathBuf, worktree::TakenOver)>, Stop> {
+    ) -> Result<Option<(PathBuf, worktree::TakenOver, Moved)>, Stop> {
         let cutoff = UnixMillis::now().plus_millis(-reaper::CHAT_UNDO_MILLIS);
         let mut candidates = Vec::new();
+        let mut skipped = Vec::new();
         for checkout in self.store.list_checkouts(Some(repository.id)).await? {
             if checkout.kind != CheckoutKind::Worktree
                 || !checkout.managed
@@ -2029,6 +2054,22 @@ impl Inner {
                 Err(err) => return Err(err.into()),
             };
             if usage.open_plan_runs > 0 || usage.live_chats > 0 || usage.active_turns > 0 {
+                continue;
+            }
+            let unsettled: Vec<String> = self
+                .store
+                .checkout_unsettled_plans(checkout.id)
+                .await?
+                .into_iter()
+                .filter(|(id, _)| *id != plan)
+                .map(|(id, status)| format!("plan {} is {status}", &id.to_string()[..8]))
+                .collect();
+            if !unsettled.is_empty() {
+                skipped.push(format!(
+                    "{}: {}, not settled",
+                    checkout.path,
+                    unsettled.join(", ")
+                ));
                 continue;
             }
             let used = [
@@ -2045,7 +2086,7 @@ impl Inner {
                 .checkout_slot_state(checkout.id)
                 .await?
                 .pr_head_sha;
-            candidates.push((used, checkout.path, pr_head));
+            candidates.push((used, checkout.id, checkout.path, pr_head));
         }
         candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
         let takeover = worktree::Takeover {
@@ -2056,19 +2097,85 @@ impl Inner {
             submodules: placement.submodules,
         };
         let mut fetched = false;
-        for (_, folder, pr_head) in candidates {
+        for (_, id, folder, pr_head) in candidates {
             let candidate = worktree::Candidate {
                 path: Path::new(&folder),
                 pr_head: pr_head.as_deref(),
             };
             match worktree::take_over(&self.git, candidate, takeover, &mut fetched, cancel).await? {
-                Ok(taken) => return Ok(Some((PathBuf::from(folder), taken))),
+                Ok(taken) => {
+                    let (path, moved) = self
+                        .move_taken(id, Path::new(&folder), placement, cancel)
+                        .await?;
+                    return Ok(Some((path, taken, moved)));
+                }
                 Err(why) => {
                     tracing::debug!(%folder, %why, "worktree not taken over");
+                    skipped.push(format!("{folder}: {why}"));
                 }
             }
         }
+        if !skipped.is_empty() {
+            PlanOutput::new(self.store.clone(), plan)
+                .line(
+                    None,
+                    &format!(
+                        "[loop] no idle worktree to take over, so making a new one; left alone:\n{}",
+                        skipped
+                            .iter()
+                            .map(|line| format!("- {line}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                )
+                .await;
+        }
         Ok(None)
+    }
+
+    /// Move the worktree taken over at `from` (checkout `id`) to the run's folder name and point
+    /// its checkout row there (see [`Self::take_over_slot`]). Never fails the run over it: a
+    /// failed move, or a store that would not take the new path (the folder is moved back
+    /// then), leaves it at `from`.
+    async fn move_taken(
+        &self,
+        id: CheckoutId,
+        from: &Path,
+        placement: worktree::Placement<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(PathBuf, Moved), Stop> {
+        let to = match worktree::move_to(&self.git, placement.primary, from, placement.path, cancel)
+            .await?
+        {
+            Ok(to) if to == from => return Ok((to, Moved::Stayed)),
+            Ok(to) => to,
+            Err(why) => {
+                tracing::warn!(from = %from.display(), %why, "taken-over worktree not moved");
+                return Ok((from.to_path_buf(), Moved::Failed(why)));
+            }
+        };
+        let to_text = to.to_string_lossy().into_owned();
+        match self
+            .store
+            .repoint_checkout(id, &to_text, Some(placement.branch.to_owned()))
+            .await
+        {
+            Ok(_) => Ok((to, Moved::From(from.to_path_buf()))),
+            Err(err) => {
+                tracing::warn!(%err, to = %to_text, "could not point the checkout at the moved worktree");
+                match worktree::move_to(&self.git, placement.primary, &to, from, cancel).await? {
+                    Ok(back) if back == from => Ok((
+                        back,
+                        Moved::Failed(format!(
+                            "moved it to {to_text} but the store would not take that path ({err}), so it was moved back"
+                        )),
+                    )),
+                    // Still at the new name: the runner registers it there, and the old row's
+                    // folder is gone, which the reaper handles.
+                    _ => Ok((to, Moved::From(from.to_path_buf()))),
+                }
+            }
+        }
     }
 
     /// Put a reused worktree's branch on the run's recorded base (see [`Workspace::align`]) and
@@ -5514,6 +5621,16 @@ impl Handler for PlanRunner {
             HandlerError::fatal(reason)
         })
     }
+}
+
+/// What became of a taken-over worktree's folder (see `Inner::move_taken`).
+enum Moved {
+    /// It already had the run's folder name.
+    Stayed,
+    /// It was moved from this folder.
+    From(PathBuf),
+    /// It stayed where it was, for this reason.
+    Failed(String),
 }
 
 #[cfg(test)]

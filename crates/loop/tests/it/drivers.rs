@@ -3272,3 +3272,163 @@ async fn without_screen_recording_the_commands_are_not_allowed_but_images_are_re
     );
     Ok(())
 }
+
+/// Two plans run one after the other in a fresh fixture (see [`take_over_after`]).
+struct TakeOver {
+    fx: Fixture,
+    /// The first plan's id, first eight characters.
+    first: String,
+    done: ot_store::domain::PlanRun,
+    next: ot_store::domain::PlanRun,
+    /// The second plan's output.
+    output: String,
+}
+
+impl TakeOver {
+    /// The second run works in the first run's worktree: the same checkout row.
+    fn taken(&self) -> bool {
+        self.next.checkout_id.is_some() && self.next.checkout_id == self.done.checkout_id
+    }
+}
+
+/// Run one plan to completion, set its status to `status`, then run a second plan. With `lock`,
+/// the first run's worktree is locked before the second run, so `git worktree move` refuses it.
+async fn take_over_after(status: WorkStatus, lock: bool) -> anyhow::Result<TakeOver> {
+    let fx = Fixture::new().await?;
+    let first = fx.plan("chore", None).await?;
+    let (done, result) = fx
+        .run(first, "codex", Fake::new("codex", None), None)
+        .await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    ensure!(done.status == RunStatus::Completed, "{done:?}");
+    ensure!(
+        done.pr_number.is_some(),
+        "the first run opened no PR: {done:?}"
+    );
+    fx.store
+        .update_plan(
+            first,
+            PlanPatch {
+                status: Some(status),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    if lock {
+        let path = done
+            .checkout
+            .as_deref()
+            .context("the first run has no checkout")?;
+        let out = Command::new("git")
+            .args(["worktree", "lock", "--reason", "test", path])
+            .current_dir(path)
+            .output()?;
+        ensure!(out.status.success(), "{out:?}");
+    }
+    // Another title, so another branch: both ids start with the same eight characters.
+    let second = fx.plan("chore", None).await?;
+    fx.store
+        .update_plan(
+            second,
+            PlanPatch {
+                title: Some("Next".to_owned()),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    let (next, result) = fx
+        .run(second, "codex", Fake::new("codex", None), None)
+        .await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    let output = fx.output_text(second).await?;
+    Ok(TakeOver {
+        fx,
+        first: first.to_string()[..8].to_owned(),
+        done,
+        next,
+        output,
+    })
+}
+
+/// The branch checked out in `path`.
+fn branch_in(path: &str) -> anyhow::Result<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(path)
+        .output()?;
+    ensure!(out.status.success(), "{out:?}");
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+#[tokio::test]
+async fn a_blocked_plans_worktree_is_not_taken_over_and_the_output_says_why() -> anyhow::Result<()>
+{
+    let t = take_over_after(WorkStatus::Blocked, false).await?;
+    let output = &t.output;
+    assert!(!t.taken(), "{output}");
+    assert!(
+        output.contains(&format!("plan {} is BLOCKED, not settled", t.first)),
+        "{output}"
+    );
+    assert!(!output.contains("reusing worktree"), "{output}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_completed_plans_worktree_is_taken_over_and_moved_to_the_runs_folder_name()
+-> anyhow::Result<()> {
+    let t = take_over_after(WorkStatus::Completed, false).await?;
+    let output = &t.output;
+    assert!(t.taken(), "{output}");
+    let old = t.done.checkout.as_deref().context("no first checkout")?;
+    let new = t.next.checkout.as_deref().context("no second checkout")?;
+    assert_ne!(old, new, "{output}");
+    assert!(!Path::new(old).exists(), "the old folder is gone: {old}");
+    let (old_path, new_path) = (Path::new(old), Path::new(new));
+    assert_eq!(old_path.parent(), new_path.parent());
+    let leaf = new_path
+        .file_name()
+        .context("no folder name")?
+        .to_string_lossy();
+    assert!(
+        leaf.contains("next"),
+        "named for the new run's branch: {leaf}"
+    );
+    let branch = t.next.branch.as_deref().context("no branch")?;
+    assert_eq!(branch_in(new)?, branch);
+    // The checkout row moved with it, keeping its id.
+    let id = t.next.checkout_id.context("no checkout id")?;
+    let row =
+        t.fx.store
+            .get_checkout(id)
+            .await?
+            .context("the checkout row is gone")?;
+    assert_eq!(row.path, new);
+    assert_eq!(row.branch.as_deref(), Some(branch));
+    assert!(
+        output.contains(&format!("reusing worktree {new} (was "))
+            && output.contains(&format!(" at {old}, ")),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_taken_over_worktree_that_cannot_move_keeps_its_folder() -> anyhow::Result<()> {
+    let t = take_over_after(WorkStatus::Completed, true).await?;
+    let output = &t.output;
+    assert!(t.taken(), "{output}");
+    assert_eq!(t.next.status, RunStatus::Completed, "{:?}", t.next);
+    let old = t.done.checkout.as_deref().context("no first checkout")?;
+    assert_eq!(t.next.checkout.as_deref(), Some(old), "{output}");
+    assert_eq!(
+        branch_in(old)?,
+        t.next.branch.as_deref().context("no branch")?
+    );
+    assert!(
+        output.contains(&format!("reusing worktree {old} (was "))
+            && output.contains("it keeps its folder name: could not move it to "),
+        "{output}"
+    );
+    Ok(())
+}

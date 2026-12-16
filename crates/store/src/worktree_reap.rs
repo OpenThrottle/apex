@@ -1,7 +1,7 @@
 //! What worktree cleanup (OT plan 4ae66d2c) reads and writes: how a managed checkout is used, and the
 //! `worktree.*` decision events.
 
-use ot_api::domain::{CheckoutId, RepositoryId, UnixMillis};
+use ot_api::domain::{CheckoutId, PlanId, RepositoryId, UnixMillis, WorkStatus};
 use ot_api::{WorktreeCleanupEntry, WorktreeCleanupEvent};
 
 use crate::{Store, StoreError};
@@ -64,6 +64,36 @@ impl Store {
             latest_completed: row.latest_completed.unwrap_or(false),
             pr_head_sha: row.pr_head_sha,
         })
+    }
+
+    /// The plans with a run on `id` (by link or by path) that are not settled: `BLOCKED`,
+    /// `IN_PROGRESS`, `PENDING` or `QUEUED`, oldest id first. A loop never takes over a worktree
+    /// such a plan still has (OT plan 01a27d90): its next run, or a person fixing it, expects to
+    /// find the plan's branch there. A deleted plan's runs are gone with it, so it never counts.
+    pub async fn checkout_unsettled_plans(
+        &self,
+        id: CheckoutId,
+    ) -> Result<Vec<(PlanId, WorkStatus)>, StoreError> {
+        let id = id.to_string();
+        sqlx::query!(
+            r#"SELECT DISTINCT p.id AS "id!", p.status AS "status!"
+               FROM repository_checkouts c
+               JOIN plan_runs r ON r.checkout_id = c.id OR r.checkout = c.path
+               JOIN plans p ON p.id = r.plan_id
+               WHERE c.id = ?1
+                 AND p.status IN ('BLOCKED', 'IN_PROGRESS', 'PENDING', 'QUEUED')
+               ORDER BY p.id"#,
+            id,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let plan: PlanId = row.id.parse().map_err(StoreError::corrupt)?;
+            let status: WorkStatus = row.status.parse().map_err(StoreError::corrupt)?;
+            Ok((plan, status))
+        })
+        .collect()
     }
 
     /// How `id` is used. A chat deleted at or before `chat_cutoff` no longer counts as live: pass
