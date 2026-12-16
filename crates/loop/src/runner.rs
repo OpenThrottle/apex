@@ -108,9 +108,10 @@ use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner};
 use ot_git::browser_config::CONFIG_PATH as BROWSER_CONFIG_PATH;
+use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
 use ot_git::custom_worktree::{self, ListDecision, ListKind};
 use ot_git::loop_config::CONFIG_PATH;
-use ot_git::{Git, GitError, resolves, slug};
+use ot_git::{Git, GitError, HookCheck, check_commit_msg, resolves, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
 /// The longest task summary kept.
@@ -436,6 +437,8 @@ struct Ctx<'a> {
     /// The repository's approved verify commands (plan 01a26879); `None` when it has none, and
     /// then no task gets a screenshot folder.
     verify: Option<RunVerify>,
+    /// The repository's commit style, detected once when the worktree was ready.
+    conventions: Arc<CommitConventions>,
 }
 
 /// A run's approved verify commands, and whether its agents are offered them.
@@ -707,11 +710,92 @@ fn header(kind: &str, subject: &str) -> String {
     cut(&format!("{kind}: {subject}"), MAX_HEADER)
 }
 
+/// Why a task is blocked when the commit-msg hook refused its message after every corrected try.
+fn commit_message_blocked(output: &str) -> String {
+    format!(
+        "the commit-msg hook refused the commit's message, even after the corrected tries:\n{}",
+        tail(output, 20)
+    )
+}
+
+/// What a generator is told when asked to correct a message the commit-msg hook refused.
+fn refusal_details(refused: &str, output: &str) -> String {
+    format!(
+        "\n\nThe commit message below was refused by the repository's commit-msg hook. \
+         Write a corrected message that breaks none of the rules the hook reports: if it \
+         asks for a scope, give one in the header as `type(scope): subject`, and if the \
+         header is too long, shorten it.\n\nRefused message:\n{}\n\nHook output:\n{}",
+        refused.trim(),
+        tail(output, 20)
+    )
+}
+
+/// A generated header line in the repository's style: the type is the runner's `kind`, but a
+/// scope the generator wrote after a refusal is kept (the hook may demand one).
+fn restyled_header(conv: &CommitConventions, kind: &str, first: &str, keep_scope: bool) -> String {
+    let subject = header_subject(first);
+    match (
+        conv.style,
+        keep_scope.then(|| header_scope(first)).flatten(),
+    ) {
+        (CommitStyle::FreeForm, _) => styled_header(conv, kind, first, &[]),
+        (CommitStyle::Conventional, Some(scope)) => header(&format!("{kind}({scope})"), subject),
+        (CommitStyle::Conventional, None) => styled_header(conv, kind, subject, &[]),
+    }
+}
+
+/// A header in the repository's style (OT plan 01a2801b). Conventional with no rules is exactly
+/// [`header`]; with rules it gains the scope they require and respects `header-max-length`,
+/// cutting the subject and never the scope. Free-form has no type: the subject alone, capitalised
+/// when most of the repository's recent subjects are.
+fn styled_header(conv: &CommitConventions, kind: &str, subject: &str, paths: &[String]) -> String {
+    let line = subject
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('.');
+    let max = conv.max_header().map_or(MAX_HEADER, |m| m.min(MAX_HEADER));
+    match conv.style {
+        CommitStyle::FreeForm => {
+            let mut chars = line.chars();
+            let text: String = match chars.next() {
+                Some(first) if conv.capitalises() => first.to_uppercase().chain(chars).collect(),
+                Some(first) => std::iter::once(first).chain(chars).collect(),
+                None => "Update".to_owned(),
+            };
+            cut(&text, max)
+        }
+        CommitStyle::Conventional => {
+            let scope = conv.scope(paths);
+            if scope.is_none() && conv.max_header().is_none() {
+                return header(kind, subject);
+            }
+            let prefix = match scope {
+                Some(scope) => format!("{kind}({scope}): "),
+                None => format!("{kind}: "),
+            };
+            let mut chars = line.chars();
+            let text: String = chars
+                .next()
+                .map(|first| first.to_lowercase().chain(chars).collect())
+                .unwrap_or_else(|| "update".to_owned());
+            let room = max.saturating_sub(prefix.chars().count());
+            format!("{prefix}{}", cut(&text, room).trim_end())
+        }
+    }
+}
+
 /// A task's commit message: header plus the `Plan-Id:` / `Task-Id:` footers.
-fn task_message(plan: &Plan, task: &Task) -> String {
+fn task_message(plan: &Plan, task: &Task, conv: &CommitConventions, paths: &[String]) -> String {
     format!(
         "{}\n\nPlan-Id: {}\nTask-Id: {}\n",
-        header(commit_type(task.category.as_deref()), &task.title),
+        styled_header(
+            conv,
+            commit_type(task.category.as_deref()),
+            &task.title,
+            paths
+        ),
         plan.id,
         task.id
     )
@@ -720,13 +804,21 @@ fn task_message(plan: &Plan, task: &Task) -> String {
 /// The message of a commit that answers round `round` of a task's review. Its type is the one the
 /// task's first commit took (the task's category, else the plan's), so a review never turns a
 /// `docs` or `chore` plan's squash into a `fix:`.
-fn review_message(plan: &Plan, task: &Task, round: TaskReviewId) -> String {
+fn review_message(
+    plan: &Plan,
+    task: &Task,
+    round: TaskReviewId,
+    conv: &CommitConventions,
+    paths: &[String],
+) -> String {
     let category = task.category.as_deref().unwrap_or(&plan.category);
     format!(
         "{}\n\nPlan-Id: {}\nTask-Id: {}\nReview-Id: {round}\n",
-        header(
+        styled_header(
+            conv,
             commit_type(Some(category)),
-            &format!("address review of {}", task.title.trim_start())
+            &format!("address review of {}", task.title.trim_start()),
+            paths
         ),
         plan.id,
         task.id
@@ -735,8 +827,8 @@ fn review_message(plan: &Plan, task: &Task, round: TaskReviewId) -> String {
 
 /// The squash commit's message: a header for the plan, the task commits' subjects, and every
 /// footer they carried.
-fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
-    let mut message = header(run_type(plan, commits), &plan.title);
+fn squash_message(plan: &Plan, commits: &[worktree::Commit], conv: &CommitConventions) -> String {
+    let mut message = styled_header(conv, run_type(plan, commits), &plan.title, &[]);
     message.push_str("\n\n");
     for commit in commits {
         message.push_str(&format!("- {}\n", commit.subject));
@@ -1238,6 +1330,17 @@ impl Inner {
             .await?;
         let session_folders = SessionFolders::new(Arc::clone(&driver));
         let run_gate = run.gate.clone();
+        let conventions = Arc::new(
+            commit_conventions::collect(
+                &self.git,
+                &ws.path,
+                Some(&ws.primary),
+                &ws.base,
+                &ConfigCommand::default(),
+                cancel,
+            )
+            .await,
+        );
         let mut ctx = Ctx {
             run,
             plan,
@@ -1260,6 +1363,7 @@ impl Inner {
             announced_share: AtomicUsize::new(0),
             gate: GateLog::new(run_gate),
             verify,
+            conventions,
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
         // reused worktree may have lost its setup or hold a stale one, and a command that is
@@ -2335,30 +2439,20 @@ impl Inner {
         &self,
         plan: &Plan,
         commits: &[worktree::Commit],
-        ws: &Workspace,
-        cancel: &CancellationToken,
+        conventions: &CommitConventions,
         refusal: Option<(&str, &str)>,
     ) -> Option<String> {
         let subjects: Vec<String> = commits.iter().map(|c| format!("- {}", c.subject)).collect();
         // The conventions go before the plan's context, which is cut short and which a generator
         // may lose from the end.
         let mut landed = format!("The commits being squashed:\n{}", subjects.join("\n"));
-        if let Some(conventions) =
-            crate::commit_conventions::collect(&self.git, &ws.path, &ws.base, cancel).await
-        {
+        if let Some(conventions) = conventions.describe() {
             landed.push_str("\n\n");
             landed.push_str(&conventions);
         }
         let mut details = finished_work(plan, landed);
         if let Some((refused, output)) = refusal {
-            details.push_str(&format!(
-                "\n\nThe commit message below was refused by the repository's commit-msg hook. \
-                 Write a corrected message that breaks none of the rules the hook reports: if it \
-                 asks for a scope, give one in the header as `type(scope): subject`, and if the \
-                 header is too long, shorten it.\n\nRefused message:\n{}\n\nHook output:\n{}",
-                refused.trim(),
-                tail(output, 20)
-            ));
+            details.push_str(&refusal_details(refused, output));
         }
         let text = self
             .config
@@ -2371,8 +2465,7 @@ impl Inner {
         // The type is the runner's (`run_type`); only the generated subject is kept.
         let mut lines = text.trim_start().lines();
         let first = lines.next()?;
-        let subject = header_subject(first);
-        if subject.is_empty() {
+        if header_subject(first).is_empty() {
             return None;
         }
         // A generated footer would be wrong; only the commits' own are kept.
@@ -2380,17 +2473,123 @@ impl Inner {
             .filter(|line| !line.starts_with("Plan-Id:") && !line.starts_with("Task-Id:"))
             .collect();
         let kind = run_type(plan, commits);
-        let kind = match refusal.and(header_scope(first)) {
-            Some(scope) => format!("{kind}({scope})"),
-            None => kind.to_owned(),
-        };
-        let header = header(&kind, subject);
+        let header = restyled_header(conventions, kind, first, refusal.is_some());
         let body = body.join("\n");
         let footers = squash_footers(plan, commits);
         Some(wrap_body(&match body.trim() {
             "" => format!("{header}\n{footers}"),
             body => format!("{header}\n\n{body}\n{footers}"),
         }))
+    }
+
+    /// A corrected header for a task-level `refused` message, from the generator: `None` with no
+    /// generator or nothing usable. The refused message's body and footers are kept as they are.
+    async fn corrected_message(
+        &self,
+        conv: &CommitConventions,
+        kind: &str,
+        refused: &str,
+        output: &str,
+    ) -> Option<String> {
+        let (first, rest) = refused.split_once('\n').unwrap_or((refused, ""));
+        let mut details = String::new();
+        if let Some(conventions) = conv.describe() {
+            details.push_str(&conventions);
+        }
+        details.push_str(&refusal_details(refused, output));
+        let text = self
+            .config
+            .textgen
+            .generate(
+                TextKind::CommitMessage,
+                &TextContext::new(first.to_owned()).with_details(details),
+            )
+            .await?;
+        let generated = text.trim_start().lines().next()?;
+        if header_subject(generated).is_empty() {
+            return None;
+        }
+        let header = restyled_header(conv, kind, generated, true);
+        Some(format!("{header}\n{rest}"))
+    }
+
+    /// Commit everything in `ws` with `message`, after the repository's commit-msg hook accepted
+    /// it (plan 01a2801b, decisions 4-6). A message the hook refuses is rewritten, not the code:
+    /// the generator is asked for a corrected one up to [`SQUASH_MESSAGE_RETRIES`] times, or, with
+    /// none, the header is rebuilt once from the conventions; the footers stay. One that is still
+    /// refused comes back as [`Committed::MessageRefused`]. With the message accepted the commit
+    /// runs every hook, and a refusal then is a code problem, [`Committed::Refused`]. A git too
+    /// old for `git hook run` judges a refusal by the commit's own output. Never `--no-verify`.
+    async fn commit_checked(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        task_id: Option<TaskId>,
+        kind: &str,
+        message: String,
+    ) -> Result<Committed, GitError> {
+        let git = &self.git;
+        let mut message = message;
+        let mut retries = 0;
+        let mut rebuilt = false;
+        loop {
+            let check = check_commit_msg(git, &ws.path, &message, ctx.cancel).await?;
+            let unavailable = check == HookCheck::Unavailable;
+            let output = match check {
+                HookCheck::Refused(output) => output,
+                HookCheck::Accepted | HookCheck::Unavailable => {
+                    match ws.commit(git, &message, ctx.cancel).await? {
+                        Committed::Refused(output)
+                            if unavailable && worktree::commit_msg_refused(&output) =>
+                        {
+                            output
+                        }
+                        done => return Ok(done),
+                    }
+                }
+            };
+            if retries == SQUASH_MESSAGE_RETRIES {
+                return Ok(Committed::MessageRefused(output));
+            }
+            retries += 1;
+            let rules = worktree::failed_rules(&output);
+            let rule = if rules.is_empty() {
+                "unknown".to_owned()
+            } else {
+                rules.join(", ")
+            };
+            ctx.out
+                .line(
+                    task_id,
+                    &format!(
+                        "[loop] the commit-msg hook refused the commit message ({rule}); \
+                         retry {retries} of {SQUASH_MESSAGE_RETRIES}"
+                    ),
+                )
+                .await;
+            if let Some(corrected) = self
+                .corrected_message(&ctx.conventions, kind, &message, &output)
+                .await
+            {
+                message = corrected;
+                continue;
+            }
+            // Nobody to ask: one deterministic try, the header rebuilt from the conventions.
+            let (first, rest) = message.split_once('\n').unwrap_or((&message, ""));
+            let subject = match ctx.conventions.style {
+                CommitStyle::FreeForm => first.trim(),
+                CommitStyle::Conventional => header_subject(first),
+            };
+            let rebuilt_message = format!(
+                "{}\n{rest}",
+                styled_header(&ctx.conventions, kind, subject, &[])
+            );
+            if rebuilt || rebuilt_message == message {
+                return Ok(Committed::MessageRefused(output));
+            }
+            rebuilt = true;
+            message = rebuilt_message;
+        }
     }
 
     /// Squash `commits` with `first`, the run's generated (or else the plan's own) message. A
@@ -2411,20 +2610,32 @@ impl Inner {
         let mut message = first.unwrap_or_else(|| derived.to_owned());
         let mut retries = 0;
         loop {
-            let err = match ws.squash(&self.git, &message, ctx.cancel).await {
-                Ok(head) => return Ok(Ok((message, head))),
-                Err(err) => err,
-            };
-            let output = err.to_string();
-            if !worktree::commit_msg_refused(&output) {
-                if generated {
-                    tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
-                    generated = false;
-                    derived.clone_into(&mut message);
-                    continue;
+            let check = check_commit_msg(&self.git, &ws.path, &message, ctx.cancel).await?;
+            // The hook's own verdict: its refusal is the message's, and its acceptance means a
+            // later refusal is another hook's. Only a git without `git hook run` has to guess.
+            let output = match check {
+                HookCheck::Refused(output) => output,
+                known @ (HookCheck::Accepted | HookCheck::Unavailable) => {
+                    match ws.squash(&self.git, &message, ctx.cancel).await {
+                        Ok(head) => return Ok(Ok((message, head))),
+                        Err(err) => {
+                            let output = err.to_string();
+                            let refused = known == HookCheck::Unavailable
+                                && worktree::commit_msg_refused(&output);
+                            if !refused {
+                                if generated {
+                                    tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
+                                    generated = false;
+                                    derived.clone_into(&mut message);
+                                    continue;
+                                }
+                                return Err(err.into());
+                            }
+                            output
+                        }
+                    }
                 }
-                return Err(err.into());
-            }
+            };
             let rules = worktree::failed_rules(&output);
             let rule = if rules.is_empty() {
                 "unknown".to_owned()
@@ -2454,8 +2665,7 @@ impl Inner {
                 .generated_squash_message(
                     &ctx.plan,
                     commits,
-                    ws,
-                    ctx.cancel,
+                    &ctx.conventions,
                     Some((&message, &output)),
                 )
                 .await
@@ -2910,10 +3120,7 @@ impl Inner {
         let mut fix_used = false;
         let mut validation_fix_used = false;
         let mut validation_skipped = false;
-        let message = match &round {
-            Some(round) => review_message(&ctx.plan, task, round.id),
-            None => task_message(&ctx.plan, task),
-        };
+        let round_id = round.as_ref().map(|r| r.id);
         let mut reported: Option<TaskCaveats> = None;
         let (summary, agent_session, committed) = loop {
             if turn.cancelled {
@@ -3030,7 +3237,19 @@ impl Inner {
                 TaskCheckOutcome::Passed
             };
             self.record_task_check(ctx, task, outcome, checked).await?;
-            match ctx.ws.commit(git, &message, cancel).await? {
+            let paths = ctx.ws.dirty_paths(git, cancel).await;
+            let message = match round_id {
+                Some(round) => review_message(&ctx.plan, task, round, &ctx.conventions, &paths),
+                None => task_message(&ctx.plan, task, &ctx.conventions, &paths),
+            };
+            let kind = commit_type(match round_id {
+                Some(_) => Some(task.category.as_deref().unwrap_or(&ctx.plan.category)),
+                None => task.category.as_deref(),
+            });
+            match self
+                .commit_checked(ctx, &ctx.ws, Some(task.id), kind, message)
+                .await?
+            {
                 Committed::Sha(sha) => {
                     self.record_commit(ctx, &ctx.ws, task.id, &sha).await?;
                     ctx.out
@@ -3075,6 +3294,10 @@ impl Inner {
                 }
                 Committed::Refused(output) => {
                     let reason = format!("the commit was refused twice:\n{}", tail(&output, 20));
+                    return self.block(ctx, task, session.id, &reason).await;
+                }
+                Committed::MessageRefused(output) => {
+                    let reason = commit_message_blocked(&output);
                     return self.block(ctx, task, session.id, &reason).await;
                 }
             }
@@ -4178,9 +4401,12 @@ impl Inner {
             .generated_pull_request(&ctx.plan, commits, &diff_stat)
             .await
         {
-            Some((subject, summary)) => (header(kind, &subject), summary),
+            Some((subject, summary)) => (
+                styled_header(&ctx.conventions, kind, &subject, &[]),
+                summary,
+            ),
             None => (
-                header(kind, header_subject(message)),
+                styled_header(&ctx.conventions, kind, header_subject(message), &[]),
                 pr_body::fallback_summary(&ctx.plan, tasks),
             ),
         };
@@ -4318,7 +4544,7 @@ impl Inner {
         }
         // The squash leaves the tasks' commits behind: record any a crash kept from its row.
         self.record_landed(ctx, ws).await?;
-        let derived = squash_message(&ctx.plan, &commits);
+        let derived = squash_message(&ctx.plan, &commits, &ctx.conventions);
         let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
         let before = ws.head(git, ctx.cancel).await?;
         let mut message = derived.clone();
@@ -4326,7 +4552,7 @@ impl Inner {
             before.clone()
         } else {
             let generated = self
-                .generated_squash_message(&ctx.plan, &commits, ws, ctx.cancel, None)
+                .generated_squash_message(&ctx.plan, &commits, &ctx.conventions, None)
                 .await;
             let squashing = Instant::now();
             let head = match self
@@ -4885,8 +5111,16 @@ impl Inner {
                 return Ok(false);
             }
         }
-        match ws
-            .commit(git, &task_message(&ctx.plan, task), ctx.cancel)
+        let paths = ws.dirty_paths(git, ctx.cancel).await;
+        let message = task_message(&ctx.plan, task, &ctx.conventions, &paths);
+        match self
+            .commit_checked(
+                ctx,
+                ws,
+                task_id,
+                commit_type(task.category.as_deref()),
+                message,
+            )
             .await?
         {
             Committed::Sha(sha) => {
@@ -4919,6 +5153,19 @@ impl Inner {
                     )
                     .await;
                 self.park(ctx, ws, "refused fix").await?;
+                Ok(false)
+            }
+            Committed::MessageRefused(output) => {
+                ctx.out
+                    .line(
+                        task_id,
+                        &format!(
+                            "[loop] {}; the plan is blocked",
+                            commit_message_blocked(&output)
+                        ),
+                    )
+                    .await;
+                self.park(ctx, ws, "refused fix message").await?;
                 Ok(false)
             }
         }
@@ -5305,6 +5552,7 @@ impl Inner {
             gate: GateLog::new(None),
             // A race candidate gets no screenshot folder: only the winner's work lands.
             verify: None,
+            conventions: Arc::clone(&ctx.conventions),
         };
         if let Some(hooks) = &self.config.hooks
             && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin)
@@ -5374,10 +5622,16 @@ impl Inner {
             result.finish = Finish::OverBudget;
             return Ok(());
         }
-        let message = task_message(&ctx.plan, task);
-        match cctx
-            .ws
-            .commit(git, &message, cancel)
+        let paths = cctx.ws.dirty_paths(git, cancel).await;
+        let message = task_message(&ctx.plan, task, &ctx.conventions, &paths);
+        match self
+            .commit_checked(
+                ctx,
+                &cctx.ws,
+                Some(task.id),
+                commit_type(task.category.as_deref()),
+                message,
+            )
             .await
             .map_err(|e| e.to_string())?
         {
@@ -5392,6 +5646,7 @@ impl Inner {
             Committed::Refused(output) => {
                 return Err(format!("the commit was refused:\n{}", tail(&output, 20)));
             }
+            Committed::MessageRefused(output) => return Err(commit_message_blocked(&output)),
         }
         let numstat = git
             .run(&cctx.ws.path, &["diff", "--numstat", start, "HEAD"], cancel)
@@ -5823,6 +6078,106 @@ mod tests {
         }
     }
 
+    fn plain() -> CommitConventions {
+        CommitConventions::detect(false, None, &[])
+    }
+
+    fn free_form() -> CommitConventions {
+        let subjects: Vec<String> = ["Add login page", "Fix crash on start", "Add search"]
+            .map(str::to_owned)
+            .to_vec();
+        let conv = CommitConventions::detect(false, None, &subjects);
+        assert_eq!(conv.style, CommitStyle::FreeForm);
+        conv
+    }
+
+    fn sample_task(plan: &Plan) -> Task {
+        Task {
+            id: ot_store::domain::TaskId::new_v7(),
+            plan_id: plan.id,
+            title: "Add the export button.".to_owned(),
+            description: None,
+            category: Some("feature".to_owned()),
+            status: ot_store::domain::WorkStatus::InProgress,
+            summary: None,
+            sort_order: 0,
+            created_at: ot_store::domain::UnixMillis(0),
+            updated_at: ot_store::domain::UnixMillis(0),
+            completed_at: None,
+            assignee: None,
+            requirements: Vec::new(),
+            wave: None,
+            parent_task_id: None,
+            skill_slug: None,
+            review: None,
+            caveats: None,
+        }
+    }
+
+    #[test]
+    fn conventional_with_no_rules_is_byte_identical() {
+        let plan = squash_plan();
+        let task = sample_task(&plan);
+        assert_eq!(
+            task_message(&plan, &task, &plain(), &["a/b.rs".to_owned()]),
+            format!(
+                "{}\n\nPlan-Id: {}\nTask-Id: {}\n",
+                header("feat", &task.title),
+                plan.id,
+                task.id
+            )
+        );
+        assert_eq!(
+            task_message(&plan, &task, &plain(), &[]).lines().next(),
+            Some("feat: add the export button")
+        );
+    }
+
+    #[test]
+    fn free_form_messages_have_no_type_and_keep_the_footers() {
+        let plan = squash_plan();
+        let task = sample_task(&plan);
+        let conv = free_form();
+        let message = task_message(&plan, &task, &conv, &[]);
+        assert_eq!(
+            message,
+            format!(
+                "Add the export button\n\nPlan-Id: {}\nTask-Id: {}\n",
+                plan.id, task.id
+            )
+        );
+        let round = TaskReviewId::new_v7();
+        let review = review_message(&plan, &task, round, &conv, &[]);
+        assert!(review.starts_with("Address review of Add the export button\n"));
+        assert!(review.contains(&format!("Review-Id: {round}\n")));
+        let commits = [commit("Add the export button")];
+        let squash = squash_message(&plan, &commits, &conv);
+        assert!(squash.starts_with("Make the gate's timing-sensitive tests pass under load\n"));
+        assert!(!squash.lines().next().unwrap_or_default().contains(':'));
+        assert_eq!(
+            styled_header(&conv, "feat", "make a thing.", &[]),
+            "Make a thing"
+        );
+    }
+
+    #[test]
+    fn a_required_scope_is_added_and_the_subject_is_cut_not_the_scope() {
+        let rules = ot_git::commit_conventions::LintRules {
+            scope_enum: vec!["web".to_owned(), "api".to_owned()],
+            header_max_length: Some(30),
+            ..Default::default()
+        };
+        let conv = CommitConventions::detect(true, Some(rules), &[]);
+        let line = styled_header(
+            &conv,
+            "feat",
+            "Add a very long subject that cannot fit",
+            &["api/x.rs".to_owned()],
+        );
+        assert!(line.starts_with("feat(api): add a very"), "{line}");
+        assert!(line.chars().count() <= 30, "{line}");
+    }
+
     #[test]
     fn a_review_fix_commit_takes_its_type_from_the_category() {
         let mut plan = squash_plan();
@@ -5849,7 +6204,7 @@ mod tests {
         };
         let round = TaskReviewId::new_v7();
         let subject = |plan: &Plan, task: &Task| {
-            review_message(plan, task, round)
+            review_message(plan, task, round, &plain(), &[])
                 .lines()
                 .next()
                 .unwrap_or_default()
@@ -5871,23 +6226,25 @@ mod tests {
         assert!(subject(&plan, &task).starts_with("chore: "));
         let first = worktree::Commit {
             sha: String::new(),
-            subject: task_message(&plan, &task)
+            subject: task_message(&plan, &task, &plain(), &[])
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .to_owned(),
-            message: task_message(&plan, &task),
+            message: task_message(&plan, &task, &plain(), &[]),
         };
         let fix = worktree::Commit {
             sha: String::new(),
             subject: subject(&plan, &task),
-            message: review_message(&plan, &task, round),
+            message: review_message(&plan, &task, round, &plain(), &[]),
         };
         assert_eq!(
-            squash_message(&plan, std::slice::from_ref(&first))
+            squash_message(&plan, std::slice::from_ref(&first), &plain())
                 .lines()
                 .next(),
-            squash_message(&plan, &[first, fix]).lines().next(),
+            squash_message(&plan, &[first, fix], &plain())
+                .lines()
+                .next(),
             "a review does not change the squash's type"
         );
     }
@@ -5924,7 +6281,7 @@ mod tests {
                 ),
             },
         ];
-        let message = squash_message(&plan, &commits);
+        let message = squash_message(&plan, &commits, &plain());
         for line in message.lines() {
             assert!(line.chars().count() <= MAX_HEADER, "too long: {line:?}");
         }
@@ -6008,7 +6365,7 @@ mod tests {
         let chores = [commit("chore: one"), commit("chore(app): two")];
         plan.category = "Feature".to_owned();
         assert_eq!(run_type(&plan, &chores), "feat");
-        assert!(squash_message(&plan, &chores).starts_with("feat: make the gate's"));
+        assert!(squash_message(&plan, &chores, &plain()).starts_with("feat: make the gate's"));
         plan.category = "bug".to_owned();
         assert_eq!(run_type(&plan, &chores), "fix");
 

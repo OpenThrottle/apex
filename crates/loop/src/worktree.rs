@@ -171,6 +171,9 @@ pub(crate) enum Committed {
     Nothing,
     /// Git or a hook refused; what it printed.
     Refused(String),
+    /// The repository's commit-msg hook refused the message, even after the corrected tries; what
+    /// the hook printed. A message problem, never one for the agent's fix turn.
+    MessageRefused(String),
 }
 
 /// `~` and `~/…` expanded against `home`; anything else as it is.
@@ -722,6 +725,25 @@ impl Workspace {
         let args = self.scoped(&["status", "--porcelain", "--untracked-files=all"]);
         let status = git.run(&self.path, &args, cancel).await?;
         Ok(!status.trim().is_empty())
+    }
+
+    /// The paths with uncommitted changes (untracked files included); empty when it cannot say.
+    pub(crate) async fn dirty_paths(&self, git: &Git, cancel: &CancellationToken) -> Vec<String> {
+        let args = self.scoped(&["status", "--porcelain", "--untracked-files=all"]);
+        match git.run(&self.path, &args, cancel).await {
+            Ok(status) => status
+                .lines()
+                .filter_map(|line| line.get(3..))
+                .map(|path| {
+                    path.rsplit(" -> ")
+                        .next()
+                        .unwrap_or(path)
+                        .trim_matches('"')
+                        .to_owned()
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Stash every uncommitted change, untracked files included, as `message`. Returns whether

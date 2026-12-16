@@ -283,7 +283,7 @@ impl DriverCheck for Fixed {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -1412,7 +1412,8 @@ async fn run_named(
 }
 
 /// A run that commits its task and then fails at the squash, whose message (unlike a task
-/// commit's) lists commits as bullets, which a `commit-msg` hook refuses while it runs.
+/// commit's) lists commits as bullets, which a `prepare-commit-msg` hook refuses while it runs.
+/// (A `commit-msg` hook would be a message problem: the run would block on it, by design.)
 async fn run_failing_at_the_squash(
     fx: &Fixture,
     plan: PlanId,
@@ -1427,7 +1428,7 @@ async fn run_failing_at_the_squash(
         &repo,
         &["config", "core.hooksPath", &hooks.to_string_lossy()],
     )?;
-    let hook = hooks.join("commit-msg");
+    let hook = hooks.join("prepare-commit-msg");
     std::fs::write(&hook, "#!/bin/sh\n! grep -q '^- ' \"$1\"\n")?;
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
     let forge = Arc::new(FakeForge::new(None));
@@ -3430,5 +3431,133 @@ async fn a_taken_over_worktree_that_cannot_move_keeps_its_folder() -> anyhow::Re
             && output.contains("it keeps its folder name: could not move it to "),
         "{output}"
     );
+    Ok(())
+}
+
+/// Answers every commit message with a scoped header, as a generator told a hook wants a scope.
+#[derive(Debug)]
+struct Scoper;
+
+impl Generator for Scoper {
+    fn label(&self) -> String {
+        "scoper".to_owned()
+    }
+
+    fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a> {
+        let answer = match prompt.kind {
+            TextKind::CommitMessage => Ok("chore(app): scoped subject".to_owned()),
+            _ => Err(GenError::Unavailable("not scripted".to_owned())),
+        };
+        Box::pin(async move { answer })
+    }
+}
+
+/// Run `plan` with `script` as the repository's `hook` (`commit-msg` or `pre-commit`), a generator
+/// when `generator` is set, and the agent it ran with.
+async fn run_with_hook(
+    fx: &Fixture,
+    plan: PlanId,
+    hook: &str,
+    script: &str,
+    generator: Option<Arc<dyn Generator>>,
+) -> anyhow::Result<(ot_store::domain::PlanRun, Arc<Fake>)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let hooks = fx.root.join("repo/.git/hooks");
+    std::fs::create_dir_all(&hooks)?;
+    let file = hooks.join(hook);
+    std::fs::write(&file, script)?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let agent = Fake::new("codex", None);
+    let textgen = generator.map_or_else(TextGen::default, TextGen::new);
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        RunnerConfig {
+            textgen,
+            ..RunnerConfig::new(fx.worktrees())
+        },
+        Drivers::default().with("codex", agent.clone()),
+        Arc::new(ForgeRegistry::fake_with(
+            fx.store.clone(),
+            Arc::new(FakeForge::new(None)),
+        )),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    let _ = runner.handle(lease.job, CancellationToken::new()).await;
+    Ok((fx.store.get_run(run.id).await?.context("run gone")?, agent))
+}
+
+const NEEDS_SCOPE: &str = "#!/bin/sh\nhead -n1 \"$1\" | grep -q '^[a-z]*(' || { echo 'scope may not be empty' >&2; exit 1; }\n";
+
+#[tokio::test]
+async fn a_refused_message_is_rewritten_without_the_agents_fix_turn() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let (run, agent) =
+        run_with_hook(&fx, plan, "commit-msg", NEEDS_SCOPE, Some(Arc::new(Scoper))).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    // One turn per task: the refusal never reached the agent.
+    assert_eq!(agent.requests().len(), 1, "{:?}", agent.requests().len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unsatisfiable_hook_blocks_the_task_naming_the_hook() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let (run, agent) = run_with_hook(
+        &fx,
+        plan,
+        "commit-msg",
+        "#!/bin/sh\necho 'a ticket key is required' >&2\nexit 1\n",
+        None,
+    )
+    .await?;
+    assert_ne!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(agent.requests().len(), 1);
+    let tasks = fx.store.list_tasks(plan).await?;
+    let blocked = tasks
+        .iter()
+        .find(|t| t.status == WorkStatus::Blocked)
+        .context("no blocked task")?;
+    let summary = blocked.summary.as_deref().unwrap_or_default();
+    assert!(summary.contains("commit-msg hook"), "{summary}");
+    assert!(summary.contains("a ticket key is required"), "{summary}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pre_commit_refusal_still_gets_one_agent_fix_turn() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx.plan("chore", None).await?;
+    let (run, agent) = run_with_hook(
+        &fx,
+        plan,
+        "pre-commit",
+        "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n",
+        None,
+    )
+    .await?;
+    assert_ne!(run.status, RunStatus::Completed, "{run:?}");
+    // The task's turn and its one fix turn.
+    assert_eq!(agent.requests().len(), 2);
+    let tasks = fx.store.list_tasks(plan).await?;
+    let summary = tasks
+        .iter()
+        .find_map(|t| t.summary.clone())
+        .unwrap_or_default();
+    assert!(summary.contains("refused twice"), "{summary}");
     Ok(())
 }

@@ -21,7 +21,8 @@ use ot_api::{
     FileChangeKind, FileDiff, GitActionError, GitActionStep, RepoActionResult, RepoChanges,
     RepoDiff, RpcResult, ShipMessages,
 };
-use ot_git::{ChangeKind, CommitRequest, DiffBase, Git, GitError, LineKind};
+use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
+use ot_git::{ChangeKind, CommitRequest, DiffBase, Git, GitError, HookCheck, LineKind};
 use ot_loop::{Forge, PullRequestRequest};
 use ot_textgen::{PullRequestText, TextContext, TextKind};
 use tokio::sync::Semaphore;
@@ -218,7 +219,7 @@ fn summary_of(diff: &ot_git::Diff) -> String {
 }
 
 /// The header of a commit made for a chat when nothing better is known.
-fn fallback_message(chat: &Chat) -> String {
+fn fallback_message(chat: &Chat, conventions: &CommitConventions) -> String {
     let title: String = chat
         .title
         .split_whitespace()
@@ -227,6 +228,16 @@ fn fallback_message(chat: &Chat) -> String {
         .chars()
         .take(60)
         .collect();
+    if conventions.style == CommitStyle::FreeForm {
+        return if conventions.capitalises() {
+            let mut chars = title.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        } else {
+            title
+        };
+    }
     format!("chore: changes from chat \"{title}\"")
 }
 
@@ -532,14 +543,39 @@ impl Service {
         }
     }
 
-    /// A commit message from the text model (when one is set up) for the working tree's changes.
-    async fn generated_commit_message(&self, chat: &Chat, git: &Git, dir: &Path) -> Option<String> {
+    /// A commit message from the text model (when one is set up) for the working tree's changes,
+    /// in the repository's own commit style. `refusal` is a message the commit-msg hook refused
+    /// and what the hook said, to be corrected.
+    async fn generated_commit_message(
+        &self,
+        chat: &Chat,
+        git: &Git,
+        dir: &Path,
+        conventions: &CommitConventions,
+        refusal: Option<(&str, &str)>,
+    ) -> Option<String> {
         let textgen = &self.textgen_settings.textgen;
         textgen.generator()?;
         let diff = ot_git::diff(git, dir, &DiffBase::Head, &CancellationToken::new())
             .await
             .ok()?;
-        let context = TextContext::new(chat.title.clone()).with_details(summary_of(&diff));
+        let mut details = summary_of(&diff);
+        if let Some(conventions) = conventions.describe() {
+            details.push_str("\n\n");
+            details.push_str(&conventions);
+        }
+        if let Some((refused, output)) = refusal {
+            details.push_str(&format!(
+                "\n\nThe commit message below was refused by the repository's commit-msg hook. \
+                 Write a corrected message that breaks none of the rules the hook reports.\n\n\
+                 Refused message:\n{}\n\nHook output:\n{}",
+                refused.trim(),
+                output.trim()
+            ));
+        }
+        let context = TextContext::new(chat.title.clone())
+            .with_details(details)
+            .with_free_form(conventions.style == CommitStyle::FreeForm);
         let text = textgen.generate(TextKind::CommitMessage, &context).await?;
         text.lines()
             .next()
@@ -573,6 +609,34 @@ impl Service {
         (!pr.title.is_empty()).then_some((pr.title, pr.body))
     }
 
+    /// `message` if the repository's commit-msg hook accepts it (or there is none, or git cannot
+    /// run it by name); else the generator's correction, once. `Err` is the hook's output when
+    /// the message, or its correction, is refused.
+    async fn hook_checked(
+        &self,
+        chat: &Chat,
+        git: &Git,
+        dir: &Path,
+        conventions: &CommitConventions,
+        message: String,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
+        let output = match ot_git::check_commit_msg(git, dir, &message, cancel).await {
+            Ok(HookCheck::Refused(output)) => output,
+            _ => return Ok(message),
+        };
+        let retry = self
+            .generated_commit_message(chat, git, dir, conventions, Some((&message, &output)))
+            .await;
+        let Some(retry) = retry else {
+            return Err(output);
+        };
+        match ot_git::check_commit_msg(git, dir, &retry, cancel).await {
+            Ok(HookCheck::Refused(output)) => Err(output),
+            _ => Ok(retry),
+        }
+    }
+
     /// Commit the group's changes. Sets `result.committed`, or `result.error` on a failure.
     async fn commit_step(
         &self,
@@ -583,12 +647,45 @@ impl Service {
         result: &mut RepoActionResult,
     ) {
         let git = Git::new("git");
+        let cancel = CancellationToken::new();
         let message = match message.filter(|message| !message.trim().is_empty()) {
             Some(message) => message,
-            None => match self.generated_commit_message(chat, &git, &group.path).await {
-                Some(message) => message,
-                None => fallback_message(chat),
-            },
+            None => {
+                let conventions = commit_conventions::collect(
+                    &git,
+                    &group.path,
+                    None,
+                    "HEAD",
+                    &ConfigCommand::default(),
+                    &cancel,
+                )
+                .await;
+                let message = match self
+                    .generated_commit_message(chat, &git, &group.path, &conventions, None)
+                    .await
+                {
+                    Some(message) => message,
+                    None => fallback_message(chat, &conventions),
+                };
+                // The repository's own commit-msg hook, whatever tool it is, judges the message
+                // before the commit: a refusal is a message problem. One retry with what it said.
+                match self
+                    .hook_checked(chat, &git, &group.path, &conventions, message, &cancel)
+                    .await
+                {
+                    Ok(message) => message,
+                    Err(output) => {
+                        result.error = Some(failure(
+                            GitActionStep::Commit,
+                            format!(
+                                "the commit-msg hook refused the commit message:\n{}",
+                                output.trim()
+                            ),
+                        ));
+                        return;
+                    }
+                }
+            }
         };
         let outcome = ot_git::commit(
             &git,
@@ -745,7 +842,9 @@ impl Service {
         let title = title
             .filter(|title| !title.trim().is_empty())
             .or_else(|| generated.as_ref().map(|(title, _)| title.clone()))
-            .unwrap_or_else(|| fallback_message(chat));
+            .unwrap_or_else(|| {
+                fallback_message(chat, &CommitConventions::detect(false, None, &[]))
+            });
         let body = body
             .or_else(|| generated.map(|(_, body)| body))
             .unwrap_or_else(|| format!("Opened from chat \"{}\".", chat.title.trim()));
@@ -1125,6 +1224,138 @@ mod tests {
         (app, lib, sub)
     }
 
+    /// A generator that answers with each of `answers` in turn and records its prompts.
+    #[derive(Debug)]
+    struct Scripted {
+        answers: std::sync::Mutex<std::collections::VecDeque<String>>,
+        prompts: Arc<std::sync::Mutex<Vec<ot_textgen::Prompt>>>,
+    }
+
+    impl ot_textgen::Generator for Scripted {
+        fn label(&self) -> String {
+            "scripted".to_owned()
+        }
+
+        fn complete<'a>(&'a self, prompt: &'a ot_textgen::Prompt) -> ot_textgen::GenFuture<'a> {
+            self.prompts.lock().expect("lock").push(prompt.clone());
+            let answer = self.answers.lock().expect("lock").pop_front();
+            Box::pin(async move { answer.ok_or(ot_textgen::GenError::Unusable) })
+        }
+    }
+
+    fn script(
+        service: &Service,
+        answers: &[&str],
+    ) -> Arc<std::sync::Mutex<Vec<ot_textgen::Prompt>>> {
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        service
+            .textgen_settings
+            .textgen
+            .set_generator(Some(Arc::new(Scripted {
+                answers: std::sync::Mutex::new(answers.iter().map(|a| (*a).to_owned()).collect()),
+                prompts: prompts.clone(),
+            })));
+        prompts
+    }
+
+    fn free_form_history(dir: &Path) {
+        for subject in ["Add login page", "Fix crash on start", "Add search"] {
+            write(dir, &format!("{}.txt", subject.len()), subject);
+            sh(dir, &["add", "-A"]);
+            sh(dir, &["commit", "-q", "-m", subject]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chat_commit_in_a_free_form_repo_is_free_form() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        free_form_history(&lib);
+        let (_, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        let prompts = script(&service, &["Add the b file\n\nIt holds b."]);
+        write(&lib, "b.txt", "b\n");
+
+        let result = service.chat_commit(chat, checkout, None, None).await?;
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result.committed.as_ref().map(|c| c.subject.as_str()),
+            Some("Add the b file")
+        );
+        let prompts = prompts.lock().expect("lock");
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            !prompts[0].system.contains("type(scope)"),
+            "{}",
+            prompts[0].system
+        );
+        assert!(
+            prompts[0].user.contains("- Add login page"),
+            "{}",
+            prompts[0].user
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn require_capital(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = dir.join(".git/hooks/commit-msg");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\nhead -n1 \"$1\" | grep -q '^[A-Z]' || { echo 'subject must be capitalised' >&2; exit 1; }\n",
+        )
+        .expect("hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_chat_commit_message_is_retried_once_with_the_hook_output()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        free_form_history(&lib);
+        require_capital(&lib);
+        let (_, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        let prompts = script(&service, &["add the b file", "Add the b file"]);
+        write(&lib, "b.txt", "b\n");
+
+        let result = service.chat_commit(chat, checkout, None, None).await?;
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result.committed.as_ref().map(|c| c.subject.as_str()),
+            Some("Add the b file")
+        );
+        {
+            let prompts = prompts.lock().expect("lock");
+            assert_eq!(prompts.len(), 2);
+            assert!(
+                prompts[1].user.contains("subject must be capitalised"),
+                "{}",
+                prompts[1].user
+            );
+
+            // Refused twice: the hook's output is the commit step's error, and nothing is committed.
+        }
+        let again = script(&service, &["still lower", "also lower"]);
+        write(&lib, "c.txt", "c\n");
+        let result = service.chat_commit(chat, checkout, None, None).await?;
+        assert!(result.committed.is_none());
+        let error = result.error.expect("an error");
+        assert_eq!(error.step, GitActionStep::Commit);
+        assert!(
+            error.message.contains("subject must be capitalised"),
+            "{}",
+            error.message
+        );
+        assert_eq!(again.lock().expect("lock").len(), 2);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn changes_are_one_group_per_target_and_one_per_submodule() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1262,6 +1493,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let service = open(dir.path()).await?;
         let (_, lib, _) = workspace(dir.path());
+        write(&lib, "history.txt", "h\n");
+        sh(&lib, &["add", "-A"]);
+        sh(
+            &lib,
+            &["commit", "-q", "-m", "feat: a conventional history"],
+        );
         let (_, lib_checkout) = register(&service, "lib", &lib).await?;
         let chat = chat_of(&service, vec![lib_checkout]).await?;
         write(&lib, "b.txt", "b\n");

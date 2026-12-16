@@ -6,6 +6,8 @@
 pub mod browser_config;
 mod clone;
 mod commit;
+pub mod commit_conventions;
+mod commit_msg_hook;
 pub mod custom_worktree;
 mod diff;
 mod files;
@@ -23,6 +25,7 @@ mod worktree;
 
 pub use clone::{CloneError, CloneProgress, clone, is_ssh_access_failure, parse_progress};
 pub use commit::{CommitOutcome, CommitRequest, commit};
+pub use commit_msg_hook::{HookCheck, check_commit_msg};
 pub use diff::{
     Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
     diff_commit,
