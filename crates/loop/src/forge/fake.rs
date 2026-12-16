@@ -442,6 +442,7 @@ mod tests {
             base: "main".to_owned(),
             draft: true,
             head_sha: "0".repeat(40),
+            own_history: "0".repeat(40),
             title: "feat: x".to_owned(),
             body: String::new(),
         }

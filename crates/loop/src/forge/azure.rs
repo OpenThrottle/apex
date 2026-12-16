@@ -566,15 +566,8 @@ impl AzureForge {
         ] {
             check_name(what, name)?;
         }
-        let refspec = format!("HEAD:refs/heads/{}", request.branch);
-        // Never forced: a branch that moved on the remote needs a human.
-        run(
-            &self.git,
-            &request.worktree,
-            &["push", "--", &request.remote, &refspec],
-            cancel,
-        )
-        .await?;
+        // Pushed through the shared helper: plain, or a lease over the loop's own earlier squash.
+        super::push_branch(&self.git, None, request, cancel).await?;
         if let Ok(Some(pr)) = self
             .find(&request.worktree, &repo, &request.branch, "active", cancel)
             .await
@@ -799,6 +792,7 @@ mod tests {
             base: "main".to_owned(),
             draft,
             head_sha: "abc".to_owned(),
+            own_history: "abc".to_owned(),
             title: "feat: x".to_owned(),
             body: "the body".to_owned(),
         }
@@ -829,7 +823,7 @@ mod tests {
         assert!(!log.contains("pr create"), "{log}");
         assert_eq!(
             bin.log("git").trim(),
-            "git push -- origin HEAD:refs/heads/feat/x"
+            "git ls-remote -- origin refs/heads/feat/x\ngit push -- origin HEAD:refs/heads/feat/x"
         );
         Ok(())
     }

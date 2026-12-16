@@ -43,7 +43,7 @@ pub use snapshot::{
 };
 pub use status::{ChangeKind, Status, StatusEntry, status};
 pub use worktree::{
-    ListedWorktree, Placement, base_ref, branch_of, delete_branch, head, list_worktrees,
-    parse_worktree_list, prepare, remote_default_branch, remove_worktree, resolves, slug,
-    valid_branch,
+    ListedWorktree, Placement, base_ref, base_ref_noting, branch_of, delete_branch, head,
+    list_worktrees, parse_worktree_list, prepare, remote_default_branch, remove_worktree, resolves,
+    slug, valid_branch,
 };

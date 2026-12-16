@@ -6,7 +6,10 @@
 //!   ┌──────────────────────── boundary: lease? cancel requested? ── yes ──▶ settle CANCELLED
 //!   │                                 │ no
 //!   │                     next task (IN_PROGRESS first, then PENDING/QUEUED, by sort order)
-//!   │                                 │ none left ──▶ stamp the run as finishing ──▶ squash ── final gate (finalValidationCommands on
+//!   │                                 │ none left ──▶ stamp the run as finishing ──▶ fetch the base branch, rebase onto
+//!   │                                 │      its tip (new run base; a failed fetch carries on and says so in the PR body;
+//!   │                                 │      a conflict ──▶ abort, BLOCKED "Rebase onto <base> conflicted", FAILED, no push)
+//!   │                                 │      ──▶ squash ── final gate (finalValidationCommands on
 //!   │                                 │      the squashed head) ── forge PR ──▶ settle COMPLETED
 //!   │                                 │      gate red ──▶ fix turn ── commit ── squash again ── gate
 //!   │                                 │      again, at most twice (the last task's agent session)
@@ -87,8 +90,8 @@ use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_
 use crate::output::{self, Lines, PlanOutput};
 use crate::pr_body::{self, BodyTask};
 use crate::prompt::{
-    PromptInput, PromptVerify, build_prompt, commit_fix_prompt, final_fix_prompt, tail,
-    validation_fix_prompt,
+    PromptInput, PromptVerify, build_prompt, commit_fix_prompt, final_fix_prompt,
+    rebase_conflict_prompt, tail, validation_fix_prompt,
 };
 use crate::race::{
     self, CandidateResult, DiffSize, Finish, RaceCandidate, RaceConfig, Tiebreak, Validation,
@@ -120,6 +123,14 @@ const TIMEOUT_EXIT: i32 = 124;
 /// How many fix turns a red final gate gets before the plan is blocked.
 const FINAL_FIX_ATTEMPTS: u32 = 2;
 /// The title of the task a red final validation adds.
+/// What [`Inner::refresh_for_finish`] did.
+enum FinishRefresh {
+    /// Went on; the note, when the fetch failed, goes in the pull request body.
+    Went(Option<String>),
+    /// The rebase conflicted and was aborted.
+    Conflicted { base: String, output: String },
+}
+
 const FINAL_FAILED_TITLE: &str = "Final validation failed";
 /// The `BLOCKED` task added when the commit-msg hook refuses the squash message every time.
 const SQUASH_REFUSED_TITLE: &str = "Squash commit message refused";
@@ -4155,7 +4166,18 @@ impl Inner {
                 return Ok(());
             }
         };
-        let ws = retargeted.as_ref().unwrap_or(&ctx.ws);
+        let mut owned = retargeted.unwrap_or_else(|| ctx.ws.clone());
+        // Before the fetch-and-rebase: the rebase rewrites the commits that held the loop's
+        // earlier pushed squash, so a later capture would lose it.
+        let own_history = owned.head(&self.git, ctx.cancel).await?;
+        let fetch_note = match self.refresh_for_finish(ctx, &mut owned).await? {
+            FinishRefresh::Went(note) => note,
+            FinishRefresh::Conflicted { base, output } => {
+                self.block_on_rebase(ctx, &base, &output).await?;
+                return Ok(());
+            }
+        };
+        let ws = &owned;
         let git = &self.git;
         let commits = ws.commits(git, ctx.cancel).await?;
         if commits.is_empty() {
@@ -4262,6 +4284,10 @@ impl Inner {
             Some(block) => format!("{}\n\n{body}", block.notice(&ws.path)),
             None => body,
         };
+        let body = match &fetch_note {
+            Some(note) => format!("{body}\n\n{note}"),
+            None => body,
+        };
         let body = format!("{body}\n\nOpened by the OT Loop (run {}).", ctx.run.id);
         let resolved = &ws.forge;
         let request = PullRequestRequest {
@@ -4274,6 +4300,7 @@ impl Inner {
             // setting is for pull requests a person opens from the app (OT plan 01a26736).
             draft: true,
             head_sha: head.clone(),
+            own_history,
             title,
             body,
         };
@@ -4340,6 +4367,252 @@ impl Inner {
                 Ok(())
             }
         }
+    }
+
+    /// At finish, before the squash: fetch the base branch and rebase the branch onto its tip
+    /// (see [`Workspace::refresh`]), and make that tip the run's base on the row and in `ws`, so
+    /// the squash, the final gate and the pull request work from it. A failed fetch (offline)
+    /// carries on from the run's base and returns a note for the pull request body. A conflict
+    /// was aborted by `refresh`; the caller blocks the plan.
+    async fn refresh_for_finish(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &mut Workspace,
+    ) -> Result<FinishRefresh, Stop> {
+        let git = &self.git;
+        let (refreshed, fetch_failure) = match ws.refresh_noting(git, true, ctx.cancel).await {
+            Err(GitError::Cancelled) => return Err(Stop::LeaseLost),
+            Err(err) => {
+                let note = format!(
+                    "Could not fetch the base branch `{}` when this pull request was made, so it \
+                     is built on `{}`, the base the run had; it may be behind the base branch.",
+                    ws.base,
+                    short(&ws.base_sha)
+                );
+                ctx.out
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] could not fetch the base branch {}, so the squash and the \
+                             pull request are on the run's base {}: {err}",
+                            ws.base,
+                            short(&ws.base_sha)
+                        ),
+                    )
+                    .await;
+                return Ok(FinishRefresh::Went(Some(note)));
+            }
+            Ok(done) => done,
+        };
+        let line = match refreshed {
+            worktree::Refreshed::UpToDate { base, base_sha } => {
+                let newer = base_sha != ws.base_sha
+                    && ot_git::is_ancestor(git, &ws.path, &ws.base_sha, &base_sha, ctx.cancel)
+                        .await?;
+                if newer {
+                    self.store
+                        .set_run_base(ctx.run.id, &base, &base_sha)
+                        .await?;
+                    ws.base = base;
+                    ws.base_sha = base_sha;
+                }
+                format!(
+                    "[loop] the branch is already on {} ({})",
+                    ws.base,
+                    short(&ws.base_sha)
+                )
+            }
+            worktree::Refreshed::Rebased {
+                base,
+                base_sha,
+                from,
+                head,
+            } => {
+                self.store
+                    .set_run_base(ctx.run.id, &base, &base_sha)
+                    .await?;
+                ws.base = base;
+                ws.base_sha = base_sha;
+                format!(
+                    "[loop] rebased the branch's commits from {} onto {} ({}), now the run's \
+                     base; the branch is at {}",
+                    short(&from),
+                    ws.base,
+                    short(&ws.base_sha),
+                    short(&head)
+                )
+            }
+            worktree::Refreshed::Conflict {
+                base,
+                base_sha,
+                output,
+            } => {
+                ctx.out
+                    .line(
+                        None,
+                        &format!(
+                            "[loop] rebasing onto {base} ({}) conflicted; an agent turn resolves it",
+                            short(&base_sha)
+                        ),
+                    )
+                    .await;
+                let resolved = self
+                    .resolve_rebase_conflict(ctx, ws, &base, &base_sha, &output)
+                    .await?;
+                match resolved {
+                    Ok(head) => {
+                        self.store
+                            .set_run_base(ctx.run.id, &base, &base_sha)
+                            .await?;
+                        ws.base = base;
+                        ws.base_sha = base_sha;
+                        format!(
+                            "[loop] the agent resolved the rebase onto {} ({}); the branch is at {}",
+                            ws.base,
+                            short(&ws.base_sha),
+                            short(&head)
+                        )
+                    }
+                    Err(output) => {
+                        ctx.out
+                            .line(
+                                None,
+                                &format!(
+                                    "[loop] the rebase onto {base} ({}) was not resolved and was \
+                                     aborted",
+                                    short(&base_sha)
+                                ),
+                            )
+                            .await;
+                        return Ok(FinishRefresh::Conflicted { base, output });
+                    }
+                }
+            }
+        };
+        let mut note = None;
+        let mut line = line;
+        if let Some(why) = fetch_failure {
+            line = format!(
+                "{line}\n[loop] could not fetch the base branch, so that is the latest this \
+                 machine had: {}",
+                reason_line(&why)
+            );
+            note = Some(format!(
+                "Could not fetch the base branch `{}` when this pull request was made, so it is \
+                 built on `{}`, the latest this machine had; it may be behind the base branch.",
+                ws.base,
+                short(&ws.base_sha)
+            ));
+        }
+        ctx.out.line(None, &line).await;
+        Ok(FinishRefresh::Went(note))
+    }
+
+    /// The finish's rebase conflicted: add a `BLOCKED` task holding the conflict output, block
+    /// the plan and settle the run `FAILED`. Nothing is pushed.
+    /// A stopped finish rebase onto `base` (at `base_sha`): one turn in the last worked task's
+    /// session resolves it. `Ok(head)` when no rebase is in progress and the branch has the base
+    /// tip. Otherwise (the turn failed, hit a usage limit, replied `BLOCKED:` or left the rebase
+    /// unfinished) the rebase is aborted and the conflict output, with the conflicted files, comes
+    /// back as `Err`.
+    async fn resolve_rebase_conflict(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        base: &str,
+        base_sha: &str,
+        output: &str,
+    ) -> Result<Result<String, String>, Stop> {
+        let git = &self.git;
+        let files = ws.conflicted_files(git, ctx.cancel).await?;
+        let listed = if files.is_empty() {
+            output.to_owned()
+        } else {
+            format!("conflicted files: {}\n{output}", files.join(", "))
+        };
+        let tasks = self.store.list_tasks(ctx.plan.id).await?;
+        let done: Vec<Task> = tasks
+            .into_iter()
+            .filter(|t| t.status == WorkStatus::Completed)
+            .collect();
+        let Some(fixer) = Self::gate_fixer(ctx, &done) else {
+            ws.abort_rebase(git, ctx.cancel).await?;
+            return Ok(Err(listed));
+        };
+        let task_id = fixer.task.id;
+        let session = fixer
+            .session_id
+            .clone()
+            .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
+        let ask = Ask {
+            model: fixer.model.as_deref(),
+            effort: fixer.effort.as_deref(),
+        };
+        let prompt = rebase_conflict_prompt(&ctx.plan.title, base, base_sha, &files, output);
+        let turn = self.turn(ctx, task_id, session, prompt, ask).await?;
+        let failure = if turn.cancelled {
+            ws.abort_rebase(git, ctx.cancel).await?;
+            return Err(Stop::Fail("cancelled".to_owned()));
+        } else if !matches!(turn.outcome, Outcome::Success) {
+            Some("the agent's turn did not finish")
+        } else if turn.result.as_deref().and_then(blocked_reply).is_some() {
+            Some("the agent replied BLOCKED")
+        } else if ws.rebase_in_progress(git, ctx.cancel).await? {
+            Some("the rebase is still in progress")
+        } else if !ot_git::is_ancestor(git, &ws.path, base_sha, "HEAD", ctx.cancel).await? {
+            Some("the branch does not contain the base tip")
+        } else {
+            None
+        };
+        if let Some(why) = failure {
+            ctx.out.line(Some(task_id), &format!("[loop] {why}")).await;
+            if ws.rebase_in_progress(git, ctx.cancel).await? {
+                ws.abort_rebase(git, ctx.cancel).await?;
+            }
+            self.park(ctx, ws, "rebase conflict").await?;
+            return Ok(Err(listed));
+        }
+        Ok(Ok(ws.head(git, ctx.cancel).await?))
+    }
+
+    async fn block_on_rebase(&self, ctx: &Ctx<'_>, base: &str, output: &str) -> Result<(), Stop> {
+        let title = format!("Rebase onto {base} conflicted");
+        let summary = blocked_summary(
+            &format!(
+                "rebasing the branch onto the latest {base} conflicted, and the rebase was \
+                 aborted:\n{}",
+                tail(output, VALIDATION_TAIL)
+            ),
+            &ctx.ws.path,
+            "",
+        );
+        let mut task = NewTask::new(ctx.plan.id, &title);
+        task.description = Some(
+            "The branch could not be rebased onto the latest base branch before the pull \
+             request. Nothing was pushed: rebase by hand and resolve the conflicts."
+                .to_owned(),
+        );
+        let created = self
+            .store
+            .create_tasks(vec![TaskDraft {
+                task,
+                status: Some(WorkStatus::Blocked),
+                summary: Some(summary.clone()),
+            }])
+            .await?;
+        ctx.out
+            .line(
+                created.first().map(|task| task.id),
+                &format!("[loop] {title}; the plan is blocked"),
+            )
+            .await;
+        self.store
+            .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+            .await?;
+        let reason = format!("{title}: {}", reason_line(&summary));
+        self.settle(ctx, RunStatus::Failed, None, None, &reason)
+            .await?;
+        Ok(())
     }
 
     /// A red final gate: an agent gets up to [`FINAL_FIX_ATTEMPTS`] fix turns, all in one session

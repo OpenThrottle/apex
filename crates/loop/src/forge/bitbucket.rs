@@ -8,8 +8,7 @@
 //! logged and never part of an error message.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +19,6 @@ use ot_store::domain::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -397,15 +395,8 @@ impl BitbucketForge {
                 return Err(failed(format!("{name:?} is not a {what} name")));
             }
         }
-        // Never forced: a branch that moved on the remote needs a human.
-        let refspec = format!("HEAD:refs/heads/{}", request.branch);
-        run_git(
-            &self.git,
-            &request.worktree,
-            &["push", "--", &request.remote, &refspec],
-            cancel,
-        )
-        .await?;
+        // Pushed through the shared helper: plain, or a lease over the loop's own earlier squash.
+        super::push_branch(&self.git, None, request, cancel).await?;
         if let Some(open) = self.find(&request.branch, &["OPEN"], cancel).await?
             && let Some(id) = open.get("id").and_then(Value::as_i64)
         {
@@ -438,37 +429,6 @@ fn workspace_and_slug(remote_url: &str) -> Option<(String, String)> {
     let (workspace, slug) = (parts.next()?, parts.next()?);
     (parts.next().is_none() && !workspace.is_empty() && !slug.is_empty())
         .then(|| (workspace.to_owned(), slug.to_owned()))
-}
-
-/// Run `git` in `dir` with a typed argv; its stdout on success.
-async fn run_git(
-    program: &OsString,
-    dir: &PathBuf,
-    args: &[&str],
-    cancel: &CancellationToken,
-) -> Result<String, ForgeError> {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::select! {
-        output = command.output() => output.map_err(|err| failed(format!(
-            "could not run {}: {err}", program.to_string_lossy()
-        )))?,
-        () = cancel.cancelled() => return Err(ForgeError::Cancelled),
-    };
-    if !output.status.success() {
-        return Err(failed(format!(
-            "{} {} failed: {}",
-            program.to_string_lossy(),
-            args.iter().take(1).copied().collect::<Vec<_>>().join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// A pull request's state as Bitbucket names it. A declined or superseded one is closed.
@@ -831,6 +791,7 @@ mod tests {
             base: "main".to_owned(),
             draft,
             head_sha: "abc".to_owned(),
+            own_history: "abc".to_owned(),
             title: "A title".to_owned(),
             body: "A body".to_owned(),
         }

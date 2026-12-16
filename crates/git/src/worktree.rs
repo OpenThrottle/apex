@@ -116,7 +116,7 @@ pub async fn resolves(git: &Git, dir: &Path, rev: &str, cancel: &CancellationTok
 /// recorded, whatever the primary checkout is on.
 ///
 /// With `start_from_remote`, the branch is fetched from `remote` first (a failed fetch is a
-/// warning, never an error) and the start is the branch's configured upstream, else
+/// warning, never an error (see [`base_ref_noting`])) and the start is the branch's configured upstream, else
 /// `<remote>/<branch>`, else the local branch. Without it, the local branch wins and the remote
 /// copy is only the fallback when no local branch exists.
 pub async fn base_ref(
@@ -127,6 +127,29 @@ pub async fn base_ref(
     start_from_remote: bool,
     cancel: &CancellationToken,
 ) -> Result<String, GitError> {
+    base_ref_noting(
+        git,
+        primary,
+        default_branch,
+        remote,
+        start_from_remote,
+        cancel,
+    )
+    .await
+    .map(|(base, _)| base)
+}
+
+/// [`base_ref`], also returning why the fetch failed when a configured remote could not be
+/// fetched (the ref is then whatever is local).
+pub async fn base_ref_noting(
+    git: &Git,
+    primary: &Path,
+    default_branch: Option<&str>,
+    remote: &str,
+    start_from_remote: bool,
+    cancel: &CancellationToken,
+) -> Result<(String, Option<String>), GitError> {
+    let mut fetch_failure = None;
     let branch = match default_branch.map(str::trim).filter(|b| !b.is_empty()) {
         Some(branch) => branch.to_owned(),
         None => git
@@ -140,7 +163,7 @@ pub async fn base_ref(
     }
     let mut candidates = Vec::new();
     if start_from_remote {
-        fetch_base(git, primary, remote, &branch, cancel).await?;
+        fetch_failure = fetch_base(git, primary, remote, &branch, cancel).await?;
         if let Some(upstream) = upstream_of(git, primary, &branch, cancel).await {
             candidates.push(upstream);
         }
@@ -152,7 +175,7 @@ pub async fn base_ref(
     }
     for candidate in candidates {
         if resolves(git, primary, &candidate, cancel).await {
-            return Ok(candidate);
+            return Ok((candidate, fetch_failure));
         }
     }
     Err(GitError::Failed(format!(
@@ -169,23 +192,23 @@ async fn fetch_base(
     remote: &str,
     branch: &str,
     cancel: &CancellationToken,
-) -> Result<(), GitError> {
+) -> Result<Option<String>, GitError> {
     if remote.starts_with('-') {
-        return Ok(());
+        return Ok(None);
     }
     let configured = git
         .output(primary, &["remote", "get-url", remote], cancel)
         .await?;
     if !configured.success {
         tracing::debug!(remote, "no such remote; starting from the local branch");
-        return Ok(());
+        return Ok(None);
     }
     match git.run(primary, &["fetch", remote, branch], cancel).await {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(None),
         Err(GitError::Cancelled) => Err(GitError::Cancelled),
         Err(err) => {
             tracing::warn!(remote, branch, %err, "could not fetch the base branch; using what is local");
-            Ok(())
+            Ok(Some(err.to_string()))
         }
     }
 }
