@@ -1688,7 +1688,8 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .mcp-entry-fields { flex-direction: row; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .mcp-entry-fields .ws-input { width: calc(180px * var(--ot-text-scale)); }
 .mcp-area { resize: vertical; font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); }
-.mcp-server .ws-switch, .mcp-server .switch { flex: none; }
+.mcp-settings-server .ws-switch, .mcp-settings-server .switch { flex: none; }
+.mcp-settings-server .mcp-transport { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
 .mcp-import { margin-bottom: var(--ot-space-md); }
 .mcp-import > .ws-row, .mcp-import > .ws-note { border-top: 1px solid var(--ot-color-border); }
 .mcp-import > :first-child { border-top: none; }
