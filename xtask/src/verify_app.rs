@@ -152,7 +152,17 @@ const SCENARIOS: &[Scenario] = &[
         open_plan: true,
         window: None,
         script: "sleep:1500,newtab,tab:chats,sleep:1200,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
-                 shot:tab-menu,menuitem:1,inwindow:2,sleep:2500,shot:moved-window",
+                 shot:tab-menu,menuitem:2,inwindow:2,sleep:2500,shot:moved-window",
+    },
+    Scenario {
+        name: "tabs-pinned",
+        about: "Pin Tab from a tab's right-click menu: the pinned tab as an icon at the left of the strip, the menu offering Unpin, and a 520 px window's tab list with it first",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        script: "sleep:1500,newtab,tab:chats,sleep:1200,newtab,tab:usage,sleep:1200,tabmenu:2,sleep:500,\
+                 shot:menu,menuitem:1,sleep:800,selecttab:2,sleep:500,shot:pinned,tabmenu:1,sleep:500,\
+                 shot:unpin-menu,menuescape,window:520x700,sleep:1500,tabsbutton,sleep:700,shot:narrow-list",
     },
     Scenario {
         name: "feedback",

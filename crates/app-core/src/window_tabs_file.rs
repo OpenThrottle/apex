@@ -134,6 +134,9 @@ pub struct SavedTab {
     /// The stack under Settings, when the tab is on Settings ("Back to app").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_return: Vec<SavedRoute>,
+    /// Pinned: it sits with the pinned tabs and the close-tab key skips it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
     /// Its back and forward, while the tab moves to another window (Move Tab to New Window, a
     /// tab dragged out). Never written: the file keeps no history.
     #[serde(skip)]
@@ -252,6 +255,7 @@ mod tests {
                             chat_id: Some("c".to_owned()),
                         }),
                         settings_return: Vec::new(),
+                        pinned: false,
                         history: None,
                     },
                 ],

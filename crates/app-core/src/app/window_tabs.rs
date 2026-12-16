@@ -50,6 +50,11 @@ pub enum WindowTabInput {
     /// leaves the active tab as it was, its stack, history and scroll included; otherwise the
     /// new tab is selected. A target that opens nothing (see [`TabTarget`]) adds no tab.
     Open { target: TabTarget, background: bool },
+    /// Pin a tab: it moves to the end of the pinned tabs, which sit before the others. ⌘W skips
+    /// a pinned tab; closing it from its menu (`Close` with its id) still works.
+    Pin { id: String },
+    /// Unpin a tab: it moves to the start of the other tabs.
+    Unpin { id: String },
 }
 
 /// One tab: a navigation stack with its own history and scroll.
@@ -74,6 +79,8 @@ pub(super) struct WindowTab {
     /// Brought back from the last launch and not moved since: a plan, thread, schedule, project
     /// or repository on it that turns out gone sends it back to its list.
     pub(super) restored: bool,
+    /// Pinned: sorts before the unpinned tabs, and the close-tab key skips it.
+    pub(super) pinned: bool,
 }
 
 impl WindowTab {
@@ -185,6 +192,15 @@ fn with_all<R>(
     let mut active = tabs.active;
     let out = f(&mut all, &mut active, tabs);
     let active = active.min(all.len().saturating_sub(1));
+    // Pinned tabs come first, each group in its own order.
+    let active_id = all
+        .get(active.min(all.len().saturating_sub(1)))
+        .map(|t| t.id);
+    all.sort_by_key(|t| !t.pinned);
+    let active = active_id
+        .and_then(|id| all.iter().position(|t| t.id == id))
+        .unwrap_or(active)
+        .min(all.len().saturating_sub(1));
     *tab = all.remove(active);
     tabs.others = all;
     tabs.active = active;
@@ -199,6 +215,7 @@ impl App {
             WindowTabInput::New => self.new_window_tab(),
             WindowTabInput::Close { id } => {
                 let id = match id {
+                    None if self.tab.pinned => None,
                     None => Some(self.tab.id),
                     Some(id) => self.window_tab_id(&id),
                 };
@@ -236,6 +253,8 @@ impl App {
                     self.open_window_tab(place, background);
                 }
             }
+            WindowTabInput::Pin { id } => self.set_window_tab_pinned(&id, true),
+            WindowTabInput::Unpin { id } => self.set_window_tab_pinned(&id, false),
             WindowTabInput::Move { id, to } => {
                 if let Some(from) = self.window_tab_index(&id) {
                     let to = usize::try_from(to).unwrap_or(usize::MAX);
@@ -367,6 +386,25 @@ impl App {
             if !background {
                 *active += 1;
             }
+        });
+    }
+
+    /// Pin or unpin the tab `id` names: pinned goes to the end of the pinned tabs, unpinned to
+    /// the start of the others. Does nothing when it is already so.
+    fn set_window_tab_pinned(&mut self, id: &str, pinned: bool) {
+        let Some(from) = self.window_tab_index(id) else {
+            return;
+        };
+        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
+            if all[from].pinned == pinned {
+                return;
+            }
+            let active_id = all[*active].id;
+            let mut moved = all.remove(from);
+            moved.pinned = pinned;
+            let at = all.iter().filter(|t| t.pinned).count();
+            all.insert(at, moved);
+            *active = all.iter().position(|t| t.id == active_id).unwrap_or(0);
         });
     }
 
@@ -519,6 +557,107 @@ mod tests {
 
     fn open_section(app: &mut App, tab: Tab) {
         intent(app, Intent::OpenTab { tab });
+    }
+
+    fn pin(app: &mut App, id: u64) {
+        tabs(app, Input::Pin { id: id.to_string() });
+    }
+
+    fn unpin(app: &mut App, id: u64) {
+        tabs(app, Input::Unpin { id: id.to_string() });
+    }
+
+    fn four_tabs() -> App {
+        let mut app = app();
+        for _ in 0..3 {
+            tabs(&mut app, Input::New);
+        }
+        select(&mut app, 1);
+        app
+    }
+
+    #[test]
+    fn pinning_moves_a_tab_to_the_end_of_the_pinned_group_and_unpinning_to_the_start_of_the_rest() {
+        let mut app = four_tabs();
+        pin(&mut app, 3);
+        assert_eq!(
+            order(&app),
+            (vec![3, 1, 2, 4], 1),
+            "the active tab stays active"
+        );
+        pin(&mut app, 4);
+        assert_eq!(order(&app).0, vec![3, 4, 1, 2]);
+        pin(&mut app, 1);
+        assert_eq!(order(&app).0, vec![3, 4, 1, 2]);
+        unpin(&mut app, 3);
+        assert_eq!(
+            order(&app).0,
+            vec![4, 1, 3, 2],
+            "the start of the others, after 4 and 1"
+        );
+        unpin(&mut app, 3);
+        assert_eq!(order(&app).0, vec![4, 1, 3, 2], "already unpinned");
+        let view = app.view().open_tabs;
+        let pinned: Vec<bool> = view.tabs.iter().map(|t| t.pinned).collect();
+        assert_eq!(pinned, [true, true, false, false]);
+    }
+
+    #[test]
+    fn pinned_tabs_stay_first_when_others_open_or_move() {
+        let mut app = four_tabs();
+        pin(&mut app, 2);
+        select(&mut app, 2);
+        tabs(&mut app, Input::New);
+        assert_eq!(
+            order(&app).0,
+            vec![2, 5, 1, 3, 4],
+            "a new tab opens after the pinned ones"
+        );
+        tabs(
+            &mut app,
+            Input::Move {
+                id: "4".to_owned(),
+                to: 0,
+            },
+        );
+        assert_eq!(order(&app).0, vec![2, 4, 5, 1, 3]);
+        tabs(
+            &mut app,
+            Input::Move {
+                id: "2".to_owned(),
+                to: 3,
+            },
+        );
+        assert_eq!(order(&app).0[0], 2, "a pinned tab does not leave the group");
+    }
+
+    #[test]
+    fn the_close_key_skips_a_pinned_tab_but_its_menu_closes_it() {
+        let mut app = four_tabs();
+        pin(&mut app, 1);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(order(&app), (vec![1, 2, 3, 4], 0));
+        tabs(
+            &mut app,
+            Input::Close {
+                id: Some("1".to_owned()),
+            },
+        );
+        assert_eq!(order(&app).0, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn a_pinned_tab_is_saved_and_comes_back_pinned() {
+        let mut app = four_tabs();
+        pin(&mut app, 3);
+        let saved = app.saved_tabs();
+        let json = serde_json::to_string(&saved).expect("saved");
+        let saved = serde_json::from_str(&json).expect("loaded");
+        let mut again = App::new(AppConfig::default(), None, 0);
+        again.restore_tabs(saved);
+        let view = again.view().open_tabs;
+        let pinned: Vec<bool> = view.tabs.iter().map(|t| t.pinned).collect();
+        assert_eq!(pinned, [true, false, false, false]);
     }
 
     #[test]

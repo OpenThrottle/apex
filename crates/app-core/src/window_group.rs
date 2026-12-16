@@ -972,6 +972,7 @@ mod tests {
                 chat_id: Some(chat.to_string()),
             }),
             settings_return: Vec::new(),
+            pinned: false,
             history: None,
         }
     }
@@ -981,6 +982,7 @@ mod tests {
             stack: vec![SavedRoute::Plans],
             thread: None,
             settings_return: Vec::new(),
+            pinned: false,
             history: None,
         }
     }

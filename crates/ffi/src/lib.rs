@@ -568,6 +568,7 @@ pub struct OpenTabView {
     pub title: String,
     pub state: OpenTabState,
     pub active: bool,
+    pub pinned: bool,
 }
 
 /// The window's open tabs: see `ot_app_core::OpenTabsView`.
@@ -5963,6 +5964,8 @@ pub enum WindowTabInput {
     Reopen,
     Move { id: String, to: u32 },
     Open { target: TabTarget, background: bool },
+    Pin { id: String },
+    Unpin { id: String },
 }
 
 /// Something a tab can be opened on: see `ot_app_core::TabTarget`.

@@ -24368,15 +24368,17 @@ public struct OpenTabView: Equatable, Hashable {
     public var title: String
     public var state: OpenTabState
     public var active: Bool
+    public var pinned: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, kind: OpenTabKind, title: String, state: OpenTabState, active: Bool) {
+    public init(id: String, kind: OpenTabKind, title: String, state: OpenTabState, active: Bool, pinned: Bool) {
         self.id = id
         self.kind = kind
         self.title = title
         self.state = state
         self.active = active
+        self.pinned = pinned
     }
 
     
@@ -24399,7 +24401,8 @@ public struct FfiConverterTypeOpenTabView: FfiConverterRustBuffer {
                 kind: FfiConverterTypeOpenTabKind.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 state: FfiConverterTypeOpenTabState.read(from: &buf), 
-                active: FfiConverterBool.read(from: &buf)
+                active: FfiConverterBool.read(from: &buf), 
+                pinned: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -24409,6 +24412,7 @@ public struct FfiConverterTypeOpenTabView: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterTypeOpenTabState.write(value.state, into: &buf)
         FfiConverterBool.write(value.active, into: &buf)
+        FfiConverterBool.write(value.pinned, into: &buf)
     }
 }
 
@@ -73362,6 +73366,10 @@ public enum WindowTabInput: Equatable, Hashable {
     )
     case `open`(target: TabTarget, background: Bool
     )
+    case pin(id: String
+    )
+    case unpin(id: String
+    )
 
 
 
@@ -73404,6 +73412,12 @@ public struct FfiConverterTypeWindowTabInput: FfiConverterRustBuffer {
         )
         
         case 9: return .`open`(target: try FfiConverterTypeTabTarget.read(from: &buf), background: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 10: return .pin(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .unpin(id: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -73455,6 +73469,16 @@ public struct FfiConverterTypeWindowTabInput: FfiConverterRustBuffer {
             writeInt(&buf, Int32(9))
             FfiConverterTypeTabTarget.write(target, into: &buf)
             FfiConverterBool.write(background, into: &buf)
+            
+        
+        case let .pin(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .unpin(id):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(id, into: &buf)
             
         }
     }

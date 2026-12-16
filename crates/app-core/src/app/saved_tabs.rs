@@ -163,6 +163,7 @@ fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
         } else {
             Vec::new()
         },
+        pinned: tab.pinned,
         history: None,
     }
 }
@@ -204,6 +205,7 @@ pub(super) fn moving_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> Sav
 pub(super) fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
     let mut tab = WindowTab::on(id, load_stack(&saved.stack));
     tab.restored = true;
+    tab.pinned = saved.pinned;
     if let Some(history) = &saved.history {
         tab.history = History {
             back: load_steps(&history.back),

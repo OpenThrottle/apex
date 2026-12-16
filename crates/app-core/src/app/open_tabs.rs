@@ -60,6 +60,8 @@ pub struct OpenTabView {
     pub title: String,
     pub state: OpenTabState,
     pub active: bool,
+    /// Pinned tabs sit first in the strip, as an icon only.
+    pub pinned: bool,
 }
 
 /// The window's tabs, in order, for the strip and the narrow window's tabs button.
@@ -366,6 +368,7 @@ impl App {
             title,
             state,
             active,
+            pinned: tab.pinned,
         }
     }
 
