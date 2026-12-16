@@ -58,9 +58,41 @@ pub(crate) fn output(command: &mut Command) -> anyhow::Result<String> {
     String::from_utf8(out.stdout).context("command output was not UTF-8")
 }
 
-/// `cargo`, as the one running this xtask (respects `CARGO` from the toolchain).
+/// Variables `cargo run` sets to describe xtask itself, which no inner cargo should see.
+///
+/// `CARGO_MANIFEST_DIR` is the one that bites: `ring`'s build script tracks it, so an inner
+/// cargo that inherits xtask's value rebuilds `ring` and everything above it whenever the last
+/// build of the same `target/` ran without it (a plain `cargo` command), and that plain command
+/// rebuilds them all again afterwards. The rest are stripped so a build script that starts
+/// tracking one cannot bring the problem back. `CARGO` and the `RUSTUP_*` variables stay, so
+/// the inner cargo uses the same toolchain.
+const XTASK_IDENTITY_VARS: [&str; 16] = [
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_PKG_AUTHORS",
+    "CARGO_PKG_DESCRIPTION",
+    "CARGO_PKG_HOMEPAGE",
+    "CARGO_PKG_LICENSE",
+    "CARGO_PKG_LICENSE_FILE",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_README",
+    "CARGO_PKG_REPOSITORY",
+    "CARGO_PKG_RUST_VERSION",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+];
+
+/// `cargo`, as the one running this xtask (respects `CARGO` from the toolchain), without the
+/// variables in [`XTASK_IDENTITY_VARS`]. Every cargo xtask starts goes through here.
 pub(crate) fn cargo() -> Command {
-    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    for name in XTASK_IDENTITY_VARS {
+        command.env_remove(name);
+    }
+    command
 }
 
 /// Body shared by the hooks that sync skill links: quiet, never fails the git command.
@@ -147,6 +179,25 @@ mod tests {
         dir.join(".agents/skills/dangling")
             .symlink_metadata()
             .is_ok()
+    }
+
+    #[test]
+    fn cargo_strips_xtask_identity_but_keeps_the_toolchain() {
+        let command = cargo();
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        for name in XTASK_IDENTITY_VARS {
+            assert!(removed.iter().any(|r| r == name), "{name} is not removed");
+        }
+        for kept in ["CARGO", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "RUSTUP_HOME"] {
+            assert!(
+                !removed.iter().any(|r| r == kept),
+                "{kept} must reach the inner cargo"
+            );
+        }
     }
 
     #[test]
