@@ -474,7 +474,10 @@ pub(crate) struct TakenOver {
 }
 
 /// Move a finished plan's worktree to this run's branch, keeping its ignored files (`target/`):
-/// `git checkout` of the branch from the recorded base, never a reset. `Ok(Err(why))` says why
+/// `git checkout` of the branch from the recorded base, never a reset. A plan is finished when it
+/// is `COMPLETED`, `CANCELED` or `SKIPPED` (or deleted): the caller (`take_over_slot` in the
+/// runner) never offers a worktree where any plan with a run in it is `BLOCKED`, `IN_PROGRESS`,
+/// `PENDING` or `QUEUED`, as that plan still expects its branch there. `Ok(Err(why))` says why
 /// the worktree was left alone. It is taken only when all hold: the folder is a worktree on a
 /// branch; nothing is uncommitted or untracked (ignored files and the runner's own settings file
 /// aside); no `ot-loop ` stash of that branch is waiting (the runner stashes an unfinished task
@@ -561,6 +564,59 @@ pub(crate) async fn take_over(
     init_submodules(git, path, takeover.submodules, cancel).await?;
     let target = target_size(path.join("target")).await;
     Ok(Ok(TakenOver { was, target }))
+}
+
+/// Move a worktree taken over (see [`take_over`]) from `from` to the folder a new worktree for
+/// the run's branch would get: `path` when it is free, else the first free `<path>-2`,
+/// `<path>-3`, ... (the rule [`create`] follows), with `git worktree move`, so nobody going by
+/// the folder's name takes it for the plan that left it. `Ok(Ok(new))` is where it is now
+/// (`from` itself when that already is the name); `Ok(Err(why))` says why it stayed at `from`
+/// (a process holds the folder, the worktree is locked or has submodules, no name is free).
+/// The caller holds the repository's lock.
+pub(crate) async fn move_to(
+    git: &Git,
+    primary: &Path,
+    from: &Path,
+    path: &Path,
+    cancel: &CancellationToken,
+) -> Result<Result<PathBuf, String>, GitError> {
+    if from == path {
+        return Ok(Ok(from.to_path_buf()));
+    }
+    let target = if path.exists() {
+        match free_sibling(path) {
+            Ok(target) => target,
+            Err(err) => return Ok(Err(err.to_string())),
+        }
+    } else {
+        path.to_path_buf()
+    };
+    if let Some(parent) = target.parent()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        return Ok(Err(format!(
+            "could not move it to {}: could not create {}: {err}",
+            target.display(),
+            parent.display()
+        )));
+    }
+    let from_text = from.to_string_lossy();
+    let target_text = target.to_string_lossy();
+    let out = git
+        .output(
+            primary,
+            &["worktree", "move", &from_text, &target_text],
+            cancel,
+        )
+        .await?;
+    if !out.success {
+        return Ok(Err(format!(
+            "could not move it to {}: {}",
+            target.display(),
+            out.combined.trim()
+        )));
+    }
+    Ok(Ok(target))
 }
 
 /// How long measuring a `target/` folder may take before it is reported as unknown.

@@ -14,8 +14,8 @@ use crate::common::{Daemon, Timing};
 use anyhow::{Context, ensure};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
-    ArtifactKind, CheckoutKind, CommandOutcome, ContextItem, ContextItemId, ContextKind,
-    ContextOverrideMode, ContextSource, Decision, GateRecord, GateScope, NewCheckout,
+    ArtifactKind, CheckoutId, CheckoutKind, CommandOutcome, ContextItem, ContextItemId,
+    ContextKind, ContextOverrideMode, ContextSource, Decision, GateRecord, GateScope, NewCheckout,
     NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask, OutputChunk,
     Plan, PlanRun, Reported, Repository, RunId, RunStatus, SettingKey, SettingsScope, SkillScope,
     Task, TaskCheckOutcome, TaskPatch, TurnStatus, WorkStatus, parse_commit_footers,
@@ -1945,7 +1945,7 @@ async fn worktree_setup_runs_before_the_loops_own_setup_and_again_in_a_reused_wo
     let run_config = json!({"run": {
         "setupCommands": [format!("echo loop >> '{}'", log.display())]
     }});
-    let mut worktrees = Vec::new();
+    let mut checkouts = Vec::new();
     let mut expected = Vec::new();
     for title in ["Slot one", "Slot two"] {
         let (plan, _) = loop_plan_titled(
@@ -1965,9 +1965,11 @@ async fn worktree_setup_runs_before_the_loops_own_setup_and_again_in_a_reused_wo
             scratch.repo.display()
         ));
         expected.push("loop".to_owned());
-        worktrees.push(worktree);
+        checkouts.push(run.checkout_id);
     }
-    assert_eq!(worktrees[0], worktrees[1], "the second run reused it");
+    // Taken over (and moved to the second run's folder name): the same checkout row.
+    assert!(checkouts[0].is_some());
+    assert_eq!(checkouts[0], checkouts[1], "the second run reused it");
     // Once per run, not per task, and ahead of the loop's own setup both times.
     assert_eq!(lines_of(&log), expected);
     Ok(())
@@ -3784,14 +3786,18 @@ async fn a_run_takes_a_finished_plans_worktree_and_keeps_its_target() -> anyhow:
     let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
     let chunks = output(&client, &plan).await?;
     assert_eq!(run.status, RunStatus::Completed, "{run:?}");
-    // The same folder, now on the second plan's branch, linked to the second run, with `target/`.
-    assert_eq!(run.checkout.as_deref(), old.to_str());
+    // The same worktree, moved to the second plan's folder name, on its branch, linked to the
+    // second run through the same checkout, with `target/`.
     assert_eq!(run.checkout_id, first.checkout_id);
-    let branch = on_branch(&old)?;
+    let new = PathBuf::from(run.checkout.clone().context("no checkout")?);
+    assert_ne!(new, old);
+    assert!(!old.exists(), "the old folder name is gone");
+    assert_eq!(new.parent(), old.parent());
+    let branch = on_branch(&new)?;
     assert_ne!(branch, was);
     assert_eq!(run.branch.as_deref(), Some(branch.as_str()));
     assert_eq!(
-        std::fs::read_to_string(old.join("target/marker"))?,
+        std::fs::read_to_string(new.join("target/marker"))?,
         "warm",
         "target/ survived"
     );
@@ -3799,7 +3805,11 @@ async fn a_run_takes_a_finished_plans_worktree_and_keeps_its_target() -> anyhow:
         has_line(
             &chunks,
             None,
-            &format!("[loop] reusing worktree {} (was {was}, ", old.display())
+            &format!(
+                "[loop] reusing worktree {} (was {was} at {}, ",
+                new.display(),
+                old.display()
+            )
         ),
         "{chunks:?}"
     );
@@ -3821,7 +3831,7 @@ async fn a_run_takes_a_finished_plans_worktree_and_keeps_its_target() -> anyhow:
         git(&scratch.repo, &["rev-parse", &was])?,
         first.head_sha.context("no head")?
     );
-    assert_eq!(uncommitted(&old)?, "");
+    assert_eq!(uncommitted(&new)?, "");
     assert_eq!(scratch.pull_requests()?.len(), 2);
     Ok(())
 }
@@ -3919,7 +3929,7 @@ async fn pushed_hand_worktree(
     client: &Client,
     repository: &Repository,
     managed: bool,
-) -> anyhow::Result<PathBuf> {
+) -> anyhow::Result<(PathBuf, CheckoutId)> {
     let origin = scratch.repo.with_file_name("origin.git");
     std::fs::create_dir_all(&origin)?;
     git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
@@ -3951,8 +3961,9 @@ async fn pushed_hand_worktree(
             foreign_skill_injection_enabled: false,
             managed,
         })
-        .await?;
-    Ok(path)
+        .await
+        .map(|checkout| (path, checkout.id))
+        .map_err(Into::into)
 }
 
 #[tokio::test]
@@ -3970,14 +3981,19 @@ async fn only_a_managed_worktree_is_taken_and_one_pushed_to_the_remote_is_enough
             loop_plan_titled("Slot only", &client, &repository, &["Only"], None).await?;
         let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
         assert_eq!(run.status, RunStatus::Completed, "{run:?}");
-        // Managed: pushed to origin is as good as a recorded pull request. Not managed (made by a
-        // person or the skill): never touched.
+        // Managed: pushed to origin is as good as a recorded pull request, so it is taken and
+        // moved to the run's folder name. Not managed (made by a person or the skill): never
+        // touched.
         assert_eq!(
-            run.checkout.as_deref() == hand.to_str(),
+            run.checkout_id == Some(hand.1),
             managed,
             "managed = {managed}: {run:?}"
         );
-        assert_eq!(on_branch(&hand)? == "hand", !managed);
+        assert_ne!(run.checkout.as_deref(), hand.0.to_str());
+        assert_eq!(hand.0.exists(), !managed);
+        if !managed {
+            assert_eq!(on_branch(&hand.0)?, "hand");
+        }
     }
     Ok(())
 }
@@ -3989,7 +4005,7 @@ async fn two_runs_starting_together_never_take_the_same_worktree() -> anyhow::Re
     let otd = scratch.daemon(&claude).await?;
     let client = otd.unix().await?;
     let repository = register(&client, &scratch.repo).await?;
-    let (_, _, old) = finish_plan(&client, &repository).await?;
+    let (_, first, old) = finish_plan(&client, &repository).await?;
 
     // Both agents hold once they are in their worktrees, so both runs are in flight at once.
     std::fs::write(scratch.fake.join("hold"), "")?;
@@ -4004,15 +4020,16 @@ async fn two_runs_starting_together_never_take_the_same_worktree() -> anyhow::Re
         )
         .await?;
     }
-    let checkouts = [
-        client.run_get(a.id).await?.context("run gone")?.checkout,
-        client.run_get(b.id).await?.context("run gone")?.checkout,
+    let runs = [
+        client.run_get(a.id).await?.context("run gone")?,
+        client.run_get(b.id).await?.context("run gone")?,
     ];
+    let checkouts = runs.each_ref().map(|run| run.checkout.clone());
     assert_ne!(checkouts[0], checkouts[1], "{checkouts:?}");
+    // The one that took it moved it to its own folder name; the checkout row went with it.
     assert_eq!(
-        checkouts
-            .iter()
-            .filter(|c| c.as_deref() == old.to_str())
+        runs.iter()
+            .filter(|run| run.checkout_id == first.checkout_id)
             .count(),
         1,
         "exactly one took {old:?}: {checkouts:?}"
@@ -4040,15 +4057,18 @@ async fn a_plan_run_again_after_its_worktree_moved_on_gets_one_on_its_own_branch
     // (the fix for a review comment, say) cannot take it back.
     let (second, _) = loop_plan_titled("Slot two", &client, &repository, &["Second"], None).await?;
     let run_two = wait_until_settled(&client, start(&client, &second).await?.id).await?;
-    assert_eq!(run_two.checkout.as_deref(), old.to_str(), "{run_two:?}");
-    let second_branch = on_branch(&old)?;
-    std::fs::write(old.join("review.txt"), "in progress\n")?;
+    // Taken over: the same checkout, moved to the second plan's folder name.
+    assert_eq!(run_two.checkout_id, run_one.checkout_id, "{run_two:?}");
+    let moved = PathBuf::from(run_two.checkout.clone().context("no checkout")?);
+    assert_ne!(moved, old);
+    let second_branch = on_branch(&moved)?;
+    std::fs::write(moved.join("review.txt"), "in progress\n")?;
 
     add_task(&client, &first, "Address the review", "implementation").await?;
     let again = wait_until_settled(&client, start(&client, &first).await?.id).await?;
     assert_eq!(again.status, RunStatus::Completed, "{again:?}");
     let fresh = PathBuf::from(again.checkout.context("no checkout")?);
-    assert_ne!(fresh, old);
+    assert_ne!(fresh, moved);
     assert!(fresh.starts_with(&scratch.worktrees), "{fresh:?}");
     // On the plan's own branch, with the first run's commit under the fix; the moved folder is
     // untouched.
@@ -4056,8 +4076,8 @@ async fn a_plan_run_again_after_its_worktree_moved_on_gets_one_on_its_own_branch
     assert_eq!(again.branch.as_deref(), Some(first_branch.as_str()));
     let kept = run_one.head_sha.context("no head")?;
     git(&fresh, &["merge-base", "--is-ancestor", &kept, "HEAD"]).ok();
-    assert_eq!(on_branch(&old)?, second_branch);
-    assert!(old.join("review.txt").is_file());
+    assert_eq!(on_branch(&moved)?, second_branch);
+    assert!(moved.join("review.txt").is_file());
     assert_eq!(uncommitted(&fresh)?, "");
     Ok(())
 }

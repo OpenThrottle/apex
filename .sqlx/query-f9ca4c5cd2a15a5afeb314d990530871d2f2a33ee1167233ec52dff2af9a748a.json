@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT p.id AS \"id!\", p.status AS \"status!\"\n               FROM repository_checkouts c\n               JOIN plan_runs r ON r.checkout_id = c.id OR r.checkout = c.path\n               JOIN plans p ON p.id = r.plan_id\n               WHERE c.id = ?1\n                 AND p.status IN ('BLOCKED', 'IN_PROGRESS', 'PENDING', 'QUEUED')\n               ORDER BY p.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f9ca4c5cd2a15a5afeb314d990530871d2f2a33ee1167233ec52dff2af9a748a"
+}
