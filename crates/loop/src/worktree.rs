@@ -1132,9 +1132,69 @@ impl Workspace {
     }
 }
 
+/// Whether `output` (a refused `git commit`'s) says the **commit-msg** hook refused the message,
+/// as opposed to a pre-commit hook (lint-staged, a formatter) refusing the code. Git itself does
+/// not name the hook; husky does (`husky - commit-msg script failed`), and commitlint prints
+/// one `✖ … [rule]` line per broken rule. A pre-commit failure is never a message problem.
+pub(crate) fn commit_msg_refused(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("pre-commit script failed") || lower.contains("pre-commit hook") {
+        return false;
+    }
+    lower.contains("commit-msg") || !failed_rules(output).is_empty()
+}
+
+/// The rules a commit lint reported broken in `output`: the `[rule]` at the end of each `✖` line
+/// (`✖ scope may not be empty [scope-empty]` is `scope-empty`).
+pub(crate) fn failed_rules(output: &str) -> Vec<String> {
+    let mut rules: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let line = line.trim_end();
+        if !line.contains(['✖', '✗', '×']) {
+            continue;
+        }
+        let Some(inner) = line.strip_suffix(']').and_then(|l| l.rsplit_once('[')) else {
+            continue;
+        };
+        let rule = inner.1;
+        if !rule.is_empty()
+            && rule
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !rules.iter().any(|r| r == rule)
+        {
+            rules.push(rule.to_owned());
+        }
+    }
+    rules
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COMMITLINT: &str = "💬 Pre Commit\n  - Lint Staged\n💬 Commit Lint\n⧗   input: docs: add x\n\
+        ✖   scope may not be empty [scope-empty]\n\
+        ✖   header must not be longer than 100 characters, current length is 105 [header-max-length]\n\
+        ✖   found 2 problems, 0 warnings\nhusky - commit-msg script failed (code 1)";
+
+    #[test]
+    fn a_commit_lint_refusal_is_a_commit_msg_refusal_with_its_rules() {
+        assert!(commit_msg_refused(COMMITLINT));
+        assert_eq!(
+            failed_rules(COMMITLINT),
+            ["scope-empty", "header-max-length"]
+        );
+    }
+
+    #[test]
+    fn a_pre_commit_failure_is_not_a_message_refusal() {
+        let output =
+            "💬 Pre Commit\n✖ eslint found 3 errors\nhusky - pre-commit script failed (code 1)";
+        assert!(!commit_msg_refused(output));
+        assert!(!commit_msg_refused("fatal: unable to write new index file"));
+        assert!(failed_rules(output).is_empty());
+    }
 
     use std::process::Command;
     use std::sync::Arc;

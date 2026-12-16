@@ -121,6 +121,10 @@ const TIMEOUT_EXIT: i32 = 124;
 const FINAL_FIX_ATTEMPTS: u32 = 2;
 /// The title of the task a red final validation adds.
 const FINAL_FAILED_TITLE: &str = "Final validation failed";
+/// The `BLOCKED` task added when the commit-msg hook refuses the squash message every time.
+const SQUASH_REFUSED_TITLE: &str = "Squash commit message refused";
+/// How many corrected messages the generator is asked for after a commit-msg hook refuses one.
+const SQUASH_MESSAGE_RETRIES: usize = 2;
 /// The placeholder per-task commands may use for the commit the task started from.
 const TASK_START_SHA: &str = "{taskStartSha}";
 
@@ -645,6 +649,17 @@ fn header_subject(header: &str) -> &str {
         Some((kind, subject)) if !kind.trim().is_empty() && !kind.contains(' ') => subject.trim(),
         _ => line,
     }
+}
+
+/// The scope of a conventional `header` (`feat(loop): add y` is `loop`); `None` when it has none.
+fn header_scope(header: &str) -> Option<&str> {
+    let (kind, _) = header.trim().split_once(':')?;
+    if kind.contains(' ') {
+        return None;
+    }
+    let (_, scope) = kind.split_once('(')?;
+    let scope = scope.trim_end_matches('!').strip_suffix(')')?.trim();
+    (!scope.is_empty() && !scope.contains(' ')).then_some(scope)
 }
 
 /// The conventional-commit type of `header` (`feat(loop)!: …` is `feat`); `chore` when it has
@@ -2175,17 +2190,39 @@ impl Inner {
     }
 
     /// The squash commit's message from the text generator, with the task commits' footers;
-    /// `None` when nothing usable was generated.
+    /// `None` when nothing usable was generated. With a `refusal` (the message a commit-msg hook
+    /// refused and what the hook printed) the generator is asked for a corrected one, and a scope
+    /// it writes in the header is kept: the type is still the runner's, but a repository whose
+    /// lint demands a scope would refuse a header without one.
     async fn generated_squash_message(
         &self,
         plan: &Plan,
         commits: &[worktree::Commit],
+        ws: &Workspace,
+        cancel: &CancellationToken,
+        refusal: Option<(&str, &str)>,
     ) -> Option<String> {
         let subjects: Vec<String> = commits.iter().map(|c| format!("- {}", c.subject)).collect();
-        let details = finished_work(
-            plan,
-            format!("The commits being squashed:\n{}", subjects.join("\n")),
-        );
+        // The conventions go before the plan's context, which is cut short and which a generator
+        // may lose from the end.
+        let mut landed = format!("The commits being squashed:\n{}", subjects.join("\n"));
+        if let Some(conventions) =
+            crate::commit_conventions::collect(&self.git, &ws.path, &ws.base, cancel).await
+        {
+            landed.push_str("\n\n");
+            landed.push_str(&conventions);
+        }
+        let mut details = finished_work(plan, landed);
+        if let Some((refused, output)) = refusal {
+            details.push_str(&format!(
+                "\n\nThe commit message below was refused by the repository's commit-msg hook. \
+                 Write a corrected message that breaks none of the rules the hook reports: if it \
+                 asks for a scope, give one in the header as `type(scope): subject`, and if the \
+                 header is too long, shorten it.\n\nRefused message:\n{}\n\nHook output:\n{}",
+                refused.trim(),
+                tail(output, 20)
+            ));
+        }
         let text = self
             .config
             .textgen
@@ -2196,7 +2233,8 @@ impl Inner {
             .await?;
         // The type is the runner's (`run_type`); only the generated subject is kept.
         let mut lines = text.trim_start().lines();
-        let subject = header_subject(lines.next()?);
+        let first = lines.next()?;
+        let subject = header_subject(first);
         if subject.is_empty() {
             return None;
         }
@@ -2204,13 +2242,137 @@ impl Inner {
         let body: Vec<&str> = lines
             .filter(|line| !line.starts_with("Plan-Id:") && !line.starts_with("Task-Id:"))
             .collect();
-        let header = header(run_type(plan, commits), subject);
+        let kind = run_type(plan, commits);
+        let kind = match refusal.and(header_scope(first)) {
+            Some(scope) => format!("{kind}({scope})"),
+            None => kind.to_owned(),
+        };
+        let header = header(&kind, subject);
         let body = body.join("\n");
         let footers = squash_footers(plan, commits);
         Some(wrap_body(&match body.trim() {
             "" => format!("{header}\n{footers}"),
             body => format!("{header}\n\n{body}\n{footers}"),
         }))
+    }
+
+    /// Squash `commits` with `first`, the run's generated (or else the plan's own) message. A
+    /// message the commit-msg hook refuses goes back to the generator with the hook's output, up
+    /// to [`SQUASH_MESSAGE_RETRIES`] times, never with `--no-verify`; the one that still fails
+    /// comes back as `Err` with the hook's last output. A generated message refused for another
+    /// reason (a pre-commit hook) falls back to `derived`, as it always did, and any other
+    /// failure is the caller's to settle.
+    async fn squash_with_retries(
+        &self,
+        ctx: &Ctx<'_>,
+        ws: &Workspace,
+        commits: &[worktree::Commit],
+        first: Option<String>,
+        derived: &str,
+    ) -> Result<Result<(String, String), String>, Stop> {
+        let mut generated = first.is_some();
+        let mut message = first.unwrap_or_else(|| derived.to_owned());
+        let mut retries = 0;
+        loop {
+            let err = match ws.squash(&self.git, &message, ctx.cancel).await {
+                Ok(head) => return Ok(Ok((message, head))),
+                Err(err) => err,
+            };
+            let output = err.to_string();
+            if !worktree::commit_msg_refused(&output) {
+                if generated {
+                    tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
+                    generated = false;
+                    derived.clone_into(&mut message);
+                    continue;
+                }
+                return Err(err.into());
+            }
+            let rules = worktree::failed_rules(&output);
+            let rule = if rules.is_empty() {
+                "unknown".to_owned()
+            } else {
+                rules.join(", ")
+            };
+            if retries == SQUASH_MESSAGE_RETRIES {
+                return Ok(Err(output));
+            }
+            retries += 1;
+            tracing::info!(
+                run_id = %ctx.run.id,
+                retry = retries,
+                rule = %rule,
+                "the commit-msg hook refused the squash message; asking for a corrected one"
+            );
+            ctx.out
+                .line(
+                    None,
+                    &format!(
+                        "[loop] the commit-msg hook refused the squash message ({rule}); \
+                         retry {retries} of {SQUASH_MESSAGE_RETRIES}"
+                    ),
+                )
+                .await;
+            match self
+                .generated_squash_message(
+                    &ctx.plan,
+                    commits,
+                    ws,
+                    ctx.cancel,
+                    Some((&message, &output)),
+                )
+                .await
+            {
+                Some(corrected) => {
+                    generated = true;
+                    message = corrected;
+                }
+                // Nobody to ask: the hook's refusal stands.
+                None => return Ok(Err(output)),
+            }
+        }
+    }
+
+    /// The squash message was refused by the commit-msg hook after every retry: add a `BLOCKED`
+    /// task with the hook's last output, block the plan and settle the run `FAILED`.
+    async fn block_on_commit_message(&self, ctx: &Ctx<'_>, output: &str) -> Result<(), Stop> {
+        let summary = blocked_summary(
+            &format!(
+                "the commit-msg hook refused the squash commit's message, even after {SQUASH_MESSAGE_RETRIES} \
+                 corrected tries:\n{}",
+                tail(output, 20)
+            ),
+            &ctx.ws.path,
+            "",
+        );
+        let mut task = NewTask::new(ctx.plan.id, SQUASH_REFUSED_TITLE);
+        task.description = Some(
+            "The commit-msg hook refused the message the runner wrote for the squash commit. \
+             The branch is kept as it is, with every task's commit: squash it by hand with a \
+             message the hook accepts."
+                .to_owned(),
+        );
+        let created = self
+            .store
+            .create_tasks(vec![TaskDraft {
+                task,
+                status: Some(WorkStatus::Blocked),
+                summary: Some(summary.clone()),
+            }])
+            .await?;
+        ctx.out
+            .line(
+                created.first().map(|task| task.id),
+                &format!("[loop] {SQUASH_REFUSED_TITLE}; the plan is blocked"),
+            )
+            .await;
+        self.store
+            .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+            .await?;
+        let reason = format!("{SQUASH_REFUSED_TITLE}: {}", reason_line(&summary));
+        self.settle(ctx, RunStatus::Failed, None, None, &reason)
+            .await?;
+        Ok(())
     }
 
     /// The pull request's title subject and `## Summary` from the text generator; `None` when
@@ -4015,21 +4177,22 @@ impl Inner {
         let mut head = if already {
             before.clone()
         } else {
-            let generated = self.generated_squash_message(&ctx.plan, &commits).await;
+            let generated = self
+                .generated_squash_message(&ctx.plan, &commits, ws, ctx.cancel, None)
+                .await;
             let squashing = Instant::now();
-            let head = match generated {
-                Some(generated) => match ws.squash(git, &generated, ctx.cancel).await {
-                    Ok(head) => {
-                        message = generated;
-                        head
-                    }
-                    // A hook refused the generated message: the plan's own is the fallback.
-                    Err(err) => {
-                        tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
-                        ws.squash(git, &derived, ctx.cancel).await?
-                    }
-                },
-                None => ws.squash(git, &derived, ctx.cancel).await?,
+            let head = match self
+                .squash_with_retries(ctx, ws, &commits, generated, &derived)
+                .await?
+            {
+                Ok((used, head)) => {
+                    message = used;
+                    head
+                }
+                Err(output) => {
+                    self.block_on_commit_message(ctx, &output).await?;
+                    return Ok(());
+                }
             };
             let took = squashing.elapsed();
             ctx.timings.add_squash(took);
@@ -5052,6 +5215,18 @@ impl Handler for PlanRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_header_scope_is_read_back() {
+        assert_eq!(
+            header_scope("docs(native-apps): add x"),
+            Some("native-apps")
+        );
+        assert_eq!(header_scope("feat(loop)!: add x"), Some("loop"));
+        assert_eq!(header_scope("docs: add x"), None);
+        assert_eq!(header_scope("docs(): add x"), None);
+        assert_eq!(header_scope("add x (later): y"), None);
+    }
 
     /// nextest output as validation recorded it: `passed` PASS lines, then `failure`, then the
     /// run's summary, cut to the tail the runner keeps and headed as `validate` heads it.
