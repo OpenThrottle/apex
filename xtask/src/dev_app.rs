@@ -6,7 +6,7 @@
 //! unpackaged run: it registers no daemon and repairs no MCP entry.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::bail;
@@ -29,6 +29,18 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
         "--bin",
         EXECUTABLE,
     ]))?;
+    let app = bundle(root)?;
+    println!("{}", app.display());
+    println!(
+        "Open it with: open -n '{}' --env OT_SOURCE=daemon --env OTD_SOCKET=<socket>",
+        app.display()
+    );
+    Ok(())
+}
+
+/// Wrap the built `ot-app` in `target/dev-app/OpenThrottle Dev.app`, signed ad hoc, and return
+/// the bundle. `verify-app` runs a scenario from it when the scenario needs a bundle id.
+pub(crate) fn bundle(root: &Path) -> anyhow::Result<PathBuf> {
     let target = target_dir(root)?;
     let app = target.join(format!("dev-app/{NAME}.app"));
     if app.exists() {
@@ -46,15 +58,17 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
             .args(["--force", "--sign", "-", "--identifier", BUNDLE_ID])
             .arg(&app),
     )?;
-    println!("{}", app.display());
-    println!(
-        "Open it with: open -n '{}' --env OT_SOURCE=daemon --env OTD_SOCKET=<socket>",
-        app.display()
-    );
-    Ok(())
+    Ok(app)
+}
+
+/// The executable inside [`bundle`]'s bundle.
+pub(crate) fn executable(app: &Path) -> PathBuf {
+    app.join("Contents/MacOS").join(EXECUTABLE)
 }
 
 fn info_plist() -> String {
+    // Its own bundle id, so it can be made the default browser without touching the release app.
+    let url_types = crate::apple::WEB_URL_TYPES;
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -69,8 +83,18 @@ fn info_plist() -> String {
     <key>CFBundleShortVersionString</key><string>0.0.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Dictate messages to your agents.</string>
-</dict>
+{url_types}</dict>
 </plist>
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_dev_app_declares_web_links() {
+        let plist = super::info_plist();
+        assert!(plist.contains("<key>CFBundleURLTypes</key>"));
+        assert!(plist.contains("<string>http</string><string>https</string>"));
+    }
 }

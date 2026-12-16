@@ -522,7 +522,9 @@ fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
         ScreenView::Skills { .. } | ScreenView::SkillPage { .. }
     );
     let on_loops = matches!(view.screen, ScreenView::Loops | ScreenView::LoopDetail);
+    let on_browser = matches!(view.screen, ScreenView::Browser { .. });
     let content_class = if on_chats
+        || on_browser
         || on_schedules
         || on_issues
         || on_projects
@@ -598,6 +600,17 @@ fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
                 },
                 ScreenView::ScheduleEditor { view, list, detail } => rsx! {
                     ScheduledLayout { list, detail, editor: Some(view), online }
+                },
+                ScreenView::Browser { page_id, view } => rsx! {
+                    div { class: "review browser-page",
+                        crate::browser_pane::BrowserPane {
+                            key: "{page_id}",
+                            view,
+                            chat_id: page_id.clone(),
+                            agent: None,
+                            standalone: true,
+                        }
+                    }
                 },
             }
         }

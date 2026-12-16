@@ -785,6 +785,11 @@ pub trait AppClient: Send + Sync + 'static {
         source_profile: String,
         hosts: Vec<String>,
     ) -> impl Future<Output = Fallible<ot_client::BrowserImported>> + Send;
+    /// `browser.pages.create`: a new standalone Browser page (plan 01a27bad); its id stands for a
+    /// thread's in `browser.tabs.*`.
+    fn create_browser_page(&self) -> impl Future<Output = Fallible<ChatId>> + Send;
+    /// `browser.pages.remove`: a Browser page and its tabs.
+    fn remove_browser_page(&self, page_id: ChatId) -> impl Future<Output = Fallible<bool>> + Send;
     /// `browser.tabs.subscribe`: a thread's tabs now and on every change (plan 01a27bad).
     fn subscribe_browser_tabs(
         &self,
@@ -2777,6 +2782,18 @@ impl AppClient for ot_client::Client {
         hosts: Vec<String>,
     ) -> Fallible<ot_client::BrowserImported> {
         OtApiClient::browser_import_cookies(self, Some(profile), browser, source_profile, hosts)
+            .await
+            .map_err(failure)
+    }
+
+    async fn create_browser_page(&self) -> Fallible<ChatId> {
+        OtApiClient::browser_pages_create(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_browser_page(&self, page_id: ChatId) -> Fallible<bool> {
+        OtApiClient::browser_pages_remove(self, page_id)
             .await
             .map_err(failure)
     }

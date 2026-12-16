@@ -78,10 +78,10 @@ pub use attachment::{
     MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
 };
 pub use browser_pages::{
-    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, PAGE_ZOOM_LEVELS,
-    PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS, SearchEngine, SearchPreset,
-    check_search_template, new_window_target, page_color_scheme, page_zoom, recording_frame_rate,
-    search_engine,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
+    PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS, SearchEngine,
+    SearchPreset, check_search_template, new_window_target, opened_link_target, page_color_scheme,
+    page_zoom, recording_frame_rate, search_engine,
 };
 pub use browser_sites::{BROWSER_SITES_APPROVAL_KIND, BrowserSiteList, BrowserSites};
 pub use chain::{

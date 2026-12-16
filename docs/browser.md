@@ -339,6 +339,72 @@ The address bar treats text as an address when it is an `http` or `https` URL, a
 after a leading `?` is searched for. Another scheme (`file:`, `javascript:`) is refused, never
 searched for.
 
+### Browser pages
+
+A Browser page is a browser of its own in the window's tab strip, outside any thread: ⌘K's **New
+browser tab** opens one. It has the pane's tabs, address bar and engines, and its tabs are kept
+as a thread's are. A page lasts until the window tab showing it is closed for good (no longer
+among the closed tabs ⇧⌘T brings back); its tabs go with it.
+
+## Links open in OpenThrottle
+
+On a Mac, OpenThrottle can be the browser macOS opens links in, so a link you click in Mail,
+Slack or a terminal lands in the app. Windows and Linux cannot register it yet.
+
+### Make it the default browser
+
+**Settings › Browser › Default browser** shows what opens web links now. Choose **Make
+OpenThrottle the default browser**, and macOS asks you to confirm in its own dialog (for `http`,
+then `https`; decline the first and nothing changes). The row follows your answer within a couple
+of seconds. To switch back, pick another browser in System Settings › Desktop & Dock › Default web
+browser, or in that browser's own settings.
+
+Only the app bundle can register: the release app and `cargo xtask dev-app`'s
+`OpenThrottle Dev.app` both declare `http` and `https`. A bare `cargo run` build says it cannot
+and offers no button. When you make OpenThrottle the default, it remembers the browser that was
+the default before, by bundle id, in `~/.openthrottle/apex/previous-browser`.
+
+A link that starts the app is not lost: it waits until the app is up and `otd` answers, then
+opens like any other.
+
+### Where a link goes
+
+One link router decides, for a link macOS opens in the app and for one you click inside it (in a
+reply or a sent message):
+
+| Link | Opens |
+| --- | --- |
+| A thread link (`openthrottle://chat/<id>`, what Copy Link copies) | That thread |
+| An `http` or `https` page | An in-app browser tab: natively on this machine, otherwise streamed (see [Local tabs are drawn natively](#local-tabs-are-drawn-natively)) |
+| A pull request of a repository OpenThrottle knows | A browser tab, for now (see below) |
+| A prompt link (`openthrottle://prompt?text=…`) | Nothing, for now (see below) |
+| Another scheme (`mailto:`, `tel:`, `zoommtg:`) | The browser before OpenThrottle, which knows what to do with it |
+
+**Pull request and prompt links wait for their features.** The router already recognises a pull
+request of a known repository (GitHub, GitLab, Bitbucket and Azure DevOps URL shapes, matched
+against the repositories' remotes) and a prompt link. Until OpenThrottle has a pull requests page,
+a pull request opens as a browser tab like any page; until prompt links exist, one opens nothing,
+since a browser tab cannot show an `openthrottle:` address. Each will open in-app (the PR view, a
+new draft) once its feature ships.
+
+**Where a page lands** depends on **Settings › Browser › Pages › Links opened from other apps**:
+
+- **Browser tab** (the default): the [Browser page](#browser-pages) on screen, or a new one.
+- **Focused thread's pane**: the Browser pane of the thread on screen, shown beside the chat. With
+  no thread on screen, a Browser page as above.
+
+A link opened from another app never goes back to the system browser, which is now OpenThrottle.
+A link clicked inside the app opens in the Browser page or thread pane on screen, and in the
+system browser when neither is.
+
+### Open in another browser
+
+A browser tab's right-click menu has **Open in <browser>**, with **Copy Address** and **Close
+Tab**. While OpenThrottle is the default, it hands the page to the browser that was the default
+before; otherwise to the current default. It is missing when there is no other browser to name:
+OpenThrottle is the default and the one before it is unknown, for example because it was made the
+default from System Settings rather than from the app.
+
 ## Watching the agent's tabs
 
 The tabs an agent opens in the browser are its own, but you can watch them from its thread, and

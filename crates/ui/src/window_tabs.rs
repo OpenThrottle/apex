@@ -155,6 +155,7 @@ fn kind_icon(kind: OpenTabKind) -> &'static str {
         OpenTabKind::Plan => ICON_PLAN,
         OpenTabKind::Loop => tab_icon(Tab::Loops),
         OpenTabKind::Schedule => tab_icon(Tab::Scheduled),
+        OpenTabKind::Browser => crate::browser_pane::ICON_GLOBE,
         OpenTabKind::Section { section } => tab_icon(section),
     }
 }

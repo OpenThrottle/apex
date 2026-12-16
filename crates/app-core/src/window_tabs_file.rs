@@ -221,6 +221,10 @@ pub enum SavedRoute {
     Schedule {
         schedule_id: String,
     },
+    /// A standalone Browser page (plan 01a27bad), by its page id: its browser tabs are otd's.
+    Browser {
+        page_id: String,
+    },
 }
 
 /// Read the tabs in `dir`. A missing, unreadable or older-version file is none.

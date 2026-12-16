@@ -559,6 +559,7 @@ pub enum OpenTabKind {
     Plan,
     Loop,
     Schedule,
+    Browser,
     Section { section: Tab },
 }
 
@@ -2046,6 +2047,15 @@ pub enum Intent {
         url: String,
     },
     OpenInBrowserPane {
+        url: String,
+    },
+    NewBrowserPage {
+        url: Option<String>,
+    },
+    OpenLink {
+        url: String,
+    },
+    OpenOpenedLink {
         url: String,
     },
     ShowSampleToasts,
@@ -6121,6 +6131,9 @@ pub enum TabTarget {
     },
     Link {
         url: String,
+    },
+    Browser {
+        page_id: String,
     },
 }
 
@@ -10261,6 +10274,7 @@ pub enum BrowserPageRow {
     ColorScheme,
     NewWindow,
     Search,
+    OpenedLinks,
     AgentTabs,
     RecordingFrameRate,
     RecordingInput,
@@ -10303,6 +10317,7 @@ pub struct BrowserPagesView {
     pub new_window: BrowserChoiceRowView,
     pub search: BrowserChoiceRowView,
     pub custom_search: Option<BrowserCustomSearchView>,
+    pub opened_links: BrowserChoiceRowView,
     pub agent_tabs: BrowserChoiceRowView,
     pub recording_frame_rate: BrowserChoiceRowView,
     pub recording_input: BrowserChoiceRowView,
@@ -10855,6 +10870,10 @@ pub enum ScreenView {
         view: ScheduleEditorView,
         list: ScheduledView,
         detail: Option<ScheduleDetailView>,
+    },
+    Browser {
+        page_id: String,
+        view: BrowserPaneView,
     },
 }
 

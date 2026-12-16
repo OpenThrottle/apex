@@ -133,6 +133,9 @@ mod native_browser;
 mod daemon_agent;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
+mod default_browser;
+
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 mod claude_code;
 
 #[cfg(target_os = "ios")]
@@ -706,6 +709,8 @@ fn main() {
     {
         daemon_agent::start(&home());
         // The banner's Open Login Items… and Try Again reach the agent, when there is one.
+        // Settings › Browser's Make OpenThrottle the default browser.
+        ot_ui::set_default_browser_host(default_browser::HOST);
         if daemon_agent::handle().is_some() {
             ot_ui::set_daemon_host(ot_ui::DaemonHost {
                 open_login_items: daemon_agent::open_login_items,
@@ -801,10 +806,16 @@ fn main() {
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     ))]
-    let config = config.with_custom_event_handler(|event, _| {
-        if matches!(event, dioxus::desktop::tao::event::Event::LoopDestroyed) {
-            ot_ui::window_group().save_at_quit();
+    let config = config.with_custom_event_handler(|event, _| match event {
+        dioxus::desktop::tao::event::Event::LoopDestroyed => ot_ui::window_group().save_at_quit(),
+        // Links macOS opens with the app (it is the default browser), at launch too: those wait
+        // until a window's app and otd are up (`ot_ui::open_opened_links`).
+        #[cfg(target_os = "macos")]
+        dioxus::desktop::tao::event::Event::Opened { urls } => {
+            windows::show_last_used();
+            ot_ui::open_opened_links(urls.iter().map(ToString::to_string));
         }
+        _ => {}
     });
     #[cfg(all(
         feature = "desktop",

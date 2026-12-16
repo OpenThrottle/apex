@@ -1,28 +1,31 @@
 //! The Browser pane's page defaults (plan 01a27bad), as the pane applies them: the zoom a tab
 //! opens at and the steps ⌘+ and ⌘- take, the colour scheme pages see, where a link that opens a
-//! new window goes, and what the address bar does with text that is not an address (it searches).
+//! new window goes, what the address bar does with text that is not an address (it searches), and
+//! where a page opened from outside the app lands.
 //!
 //! The values are otd's global settings (`browser.pageZoom`, `browser.pageColorScheme`,
-//! `browser.newWindowTarget`, `browser.searchEngine`, `browser.agentTabsFloat`, where an
+//! `browser.newWindowTarget`, `browser.searchEngine`, `browser.openedLinkTarget`,
+//! `browser.agentTabsFloat`, where an
 //! agent's tabs show, and the recording's `browser.recordingFrameRate` and
 //! `browser.recordingShowInput`), edited in Settings › Browser
 //! ([`crate::browser_settings`]) and read into [`PageDefaults`].
 
 use ot_client::SettingEntry;
 use ot_client::domain::{
-    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, PAGE_ZOOM_LEVELS,
-    PageColorScheme, SearchEngine, SettingKey, new_window_target, page_color_scheme, page_zoom,
-    recording_frame_rate, search_engine,
+    DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
+    PAGE_ZOOM_LEVELS, PageColorScheme, SearchEngine, SettingKey, new_window_target,
+    opened_link_target, page_color_scheme, page_zoom, recording_frame_rate, search_engine,
 };
 
 use crate::browser_pane::{ONLY_WEB, normalize_address};
 
 /// The keys [`PageDefaults`] is read from, in the order Settings › Browser lists them.
-pub const PAGE_KEYS: [SettingKey; 7] = [
+pub const PAGE_KEYS: [SettingKey; 8] = [
     SettingKey::BrowserPageZoom,
     SettingKey::BrowserPageColorScheme,
     SettingKey::BrowserNewWindowTarget,
     SettingKey::BrowserSearchEngine,
+    SettingKey::BrowserOpenedLinkTarget,
     SettingKey::BrowserAgentTabsFloat,
     SettingKey::BrowserRecordingFrameRate,
     SettingKey::BrowserRecordingShowInput,
@@ -36,6 +39,9 @@ pub struct PageDefaults {
     pub color_scheme: PageColorScheme,
     pub new_window: NewWindowTarget,
     pub search: SearchEngine,
+    /// Where a page opened from outside the app lands (`browser.openedLinkTarget`): a Browser
+    /// page, or the focused thread's Browser pane.
+    pub opened_links: OpenedLinkTarget,
     /// A thread agent's new tab floats over the chat as a live preview; off, it opens in the
     /// thread's Browser pane (`browser.agentTabsFloat`, [`crate::agent_preview`]).
     pub agent_tabs_float: bool,
@@ -52,6 +58,7 @@ impl Default for PageDefaults {
             color_scheme: PageColorScheme::default(),
             new_window: NewWindowTarget::default(),
             search: SearchEngine::default(),
+            opened_links: OpenedLinkTarget::default(),
             agent_tabs_float: true,
             recording_fps: DEFAULT_RECORDING_FRAME_RATE,
             recording_show_input: true,
@@ -71,6 +78,9 @@ impl PageDefaults {
                 self.new_window = new_window_target(&entry.value);
             }
             SettingKey::BrowserSearchEngine => self.search = search_engine(&entry.value),
+            SettingKey::BrowserOpenedLinkTarget => {
+                self.opened_links = opened_link_target(&entry.value);
+            }
             SettingKey::BrowserAgentTabsFloat => {
                 self.agent_tabs_float = entry.value.as_bool().unwrap_or(true);
             }

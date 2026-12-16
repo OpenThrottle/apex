@@ -22,6 +22,7 @@ mod commander;
 mod common;
 mod composer;
 mod connection_state;
+mod default_browser;
 mod detail;
 mod dock;
 mod drawer;
@@ -103,6 +104,7 @@ pub use connection_state::{
     ConnectionState, DaemonHost, report_daemon_lifecycle, report_daemon_replaced, send_intent,
     set_daemon_host, use_connection_state,
 };
+pub use default_browser::{DefaultBrowserHost, open_opened_links, set_default_browser_host};
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
 pub use native_browser::{
@@ -111,6 +113,7 @@ pub use native_browser::{
 use ot_app_core::AppView;
 pub use ot_app_core::browser_engine::{BrowserEngine, EngineHost, url_host};
 pub use ot_app_core::browser_pane::{BrowserNativeAction, BrowserNativeRequest, BrowserPaneInput};
+pub use ot_app_core::default_browser::{DefaultBrowserStatus, PreviousBrowser};
 pub use ot_app_core::domain::{annotate_expression, pick_expression};
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
@@ -280,6 +283,8 @@ impl std::fmt::Debug for Dictation {
 enum PlatformRequest {
     Copy(String),
     Open(String),
+    /// `Effect::OpenInPreviousBrowser`: a scheme the app does not handle.
+    OpenInPrevious(String),
 }
 
 /// Hands the driver's clipboard and link requests to the UI thread.
@@ -294,6 +299,10 @@ impl ot_app_core::Platform for ChannelPlatform {
     fn open_url(&self, url: &str) {
         let _ = self.0.send(PlatformRequest::Open(url.to_owned()));
     }
+
+    fn open_in_previous_browser(&self, url: &str) {
+        let _ = self.0.send(PlatformRequest::OpenInPrevious(url.to_owned()));
+    }
 }
 
 /// Carries out one request from the driver; links go to `opener` (the system browser in the app,
@@ -306,6 +315,12 @@ fn perform(
     match request {
         PlatformRequest::Copy(text) => common::copy_text(&text),
         PlatformRequest::Open(url) => common::open_with(&url, opener, failed),
+        // The browser before OpenThrottle, when the launcher knows one; else the system's opener.
+        PlatformRequest::OpenInPrevious(url) => {
+            if !default_browser::open_in_other_browser(&url) {
+                common::open_with(&url, opener, failed);
+            }
+        }
     }
 }
 
@@ -355,6 +370,8 @@ pub fn App(launch: Launch) -> Element {
         // What the launcher reported about the daemon before this app started.
         app_windows::register(window, &controller);
         connection_state::replay_daemon_lifecycle(&controller);
+        // Links macOS opened the app with, before it was up.
+        default_browser::replay_opened_links(&controller);
         let starter = controller.clone();
         if launch.start_intent_delay.is_zero() {
             for intent in launch.start_intents.iter().cloned() {

@@ -778,6 +778,12 @@ impl BrowserPaneModel {
         self.resize_stream()
     }
 
+    /// Where the client runs, as the engine rule sees it.
+    #[must_use]
+    pub const fn engine_host(&self) -> &EngineHost {
+        &self.engine_host
+    }
+
     /// The pane shows.
     #[must_use]
     pub const fn visible(&self) -> bool {
@@ -786,6 +792,28 @@ impl BrowserPaneModel {
 
     fn selected(&self) -> Option<&BrowserTab> {
         self.tabs.iter().find(|tab| tab.selected)
+    }
+
+    /// The selected tab's page title (a native page's as its webview reported it), else its
+    /// host: what a Browser page's window tab is called (plan 01a27bad).
+    #[must_use]
+    pub fn selected_title(&self) -> Option<String> {
+        let tab = self.selected()?;
+        let title = self
+            .native_live
+            .get(&tab.id)
+            .map(|(_, title)| title.trim())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| tab.title.trim());
+        if !title.is_empty() {
+            return Some(title.to_owned());
+        }
+        let rest = tab
+            .url
+            .split_once("://")
+            .map_or(tab.url.as_str(), |(_, r)| r);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        (!host.is_empty()).then(|| host.to_owned())
     }
 
     fn selected_id(&self) -> Option<BrowserTabId> {

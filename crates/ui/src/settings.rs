@@ -1058,6 +1058,11 @@ fn BrowserPages(view: BrowserPagesView) -> Element {
                 }
             }
             BrowserChoiceSegments {
+                id: "browser-opened-links".to_owned(),
+                view: view.opened_links.clone(),
+                enabled,
+            }
+            BrowserChoiceSegments {
                 id: "browser-agent-tabs".to_owned(),
                 view: view.agent_tabs.clone(),
                 enabled,
@@ -1266,6 +1271,7 @@ fn BrowserSection(view: BrowserSettingsView) -> Element {
                     oncommit: |text| browser(BrowserInput::LocationCommitted { text }),
                     onreset: |_| browser(BrowserInput::ResetLocation),
                 }
+                crate::default_browser::DefaultBrowserRow {}
                 BrowserSites { view: view.sites.clone() }
             }
             BrowserProfiles { view: view.profiles.clone() }

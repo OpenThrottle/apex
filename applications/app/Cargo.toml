@@ -33,10 +33,12 @@ rfd.workspace = true
 # Registering `otd` as a login item in the packaged macOS app (`src/daemon_agent.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["NSData", "NSDictionary", "NSError"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSFileManager", "NSURL"] }
 # A native Browser tab's region snapshot for region annotations (`src/native_browser/snapshot.rs`).
 block2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep"] }
+# The default browser: what opens web links, asking macOS to make it this app, and handing a
+# link to the browser before it (`src/default_browser.rs`).
+objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSRunningApplication", "NSWorkspace", "block2"] }
 objc2-core-foundation.workspace = true
 objc2-web-kit = { workspace = true, features = ["WKSnapshotConfiguration", "WKWebView"] }
 objc2-service-management.workspace = true

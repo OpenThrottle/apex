@@ -889,6 +889,18 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
         }
+        Effect::CreateBrowserPage { url } => {
+            let outcome = client.create_browser_page().await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::BrowserPageCreated { url, outcome });
+        }
+        Effect::RemoveBrowserPage { page_id } => {
+            if let Err(failure) = client.remove_browser_page(page_id).await {
+                out.failed(&failure);
+            }
+        }
         Effect::LoadBrowser => {
             let event = match client.browser_status().await {
                 Ok(status) => browser_settings::Event::Loaded(status),
@@ -3027,6 +3039,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RevealPath { .. }
         | Effect::OpenInEditor { .. }
         | Effect::OpenUrl { .. }
+        | Effect::OpenInPreviousBrowser { .. }
         | Effect::Reconnect
         | Effect::RetryPace { .. }
         | Effect::StartingDeadline { .. }

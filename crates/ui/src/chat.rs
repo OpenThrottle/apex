@@ -437,6 +437,7 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
                 },
                 PromptSegment::Link { url } => {
                     if ot_app_core::markdown::is_safe_link(&url) {
+                        let open = Intent::OpenLink { url: url.clone() };
                         rsx! {
                             a {
                                 key: "{n}",
@@ -445,6 +446,10 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
                                 "data-tip": "{url}",
                                 target: "_blank",
                                 rel: "noopener noreferrer",
+                                onclick: move |event| {
+                                    event.prevent_default();
+                                    send(open.clone());
+                                },
                                 "{url}"
                             }
                         }

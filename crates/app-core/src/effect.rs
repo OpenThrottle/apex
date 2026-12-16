@@ -389,6 +389,15 @@ pub enum Effect {
     TestTextGen {
         config: ot_client::TextGenConfig,
     },
+    /// `browser.pages.create` (plan 01a27bad): answered as `Event::BrowserPageCreated`, which
+    /// carries `url` back.
+    CreateBrowserPage {
+        url: Option<String>,
+    },
+    /// `browser.pages.remove`: a Browser page no tab can come back to any more. Nothing answers.
+    RemoveBrowserPage {
+        page_id: ChatId,
+    },
     /// Read the browser profile's state (plan 01a25310).
     LoadBrowser,
     /// Read the Browser pane's page defaults (`crate::browser_pages::PAGE_KEYS`, global):
@@ -1272,6 +1281,12 @@ pub enum Effect {
     /// Open `url` in the default browser (`Platform::open_url`). Only a link
     /// `ot_markdown::is_safe_link` accepts is ever asked for.
     OpenUrl {
+        url: String,
+    },
+    /// Open `url` in the browser that was the default before OpenThrottle
+    /// (`Platform::open_in_previous_browser`, plan 01a27bad): a scheme the app does not handle.
+    /// Only a link `ot_markdown::is_safe_link` accepts is ever asked for.
+    OpenInPreviousBrowser {
         url: String,
     },
     // ----- scheduled runs (plan 9be2c046) -----

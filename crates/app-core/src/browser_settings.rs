@@ -17,8 +17,8 @@
 //! refusing it is shown under the row.
 
 use ot_client::domain::{
-    NewWindowTarget, PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES, SEARCH_PRESETS,
-    SearchEngine, SettingKey, check_search_template,
+    NewWindowTarget, OpenedLinkTarget, PAGE_ZOOM_LEVELS, PageColorScheme, RECORDING_FRAME_RATES,
+    SEARCH_PRESETS, SearchEngine, SettingKey, check_search_template,
 };
 use std::collections::HashMap;
 
@@ -118,6 +118,8 @@ pub enum BrowserPageRow {
     ColorScheme,
     NewWindow,
     Search,
+    /// Where a page opened from outside the app lands (plan 01a27bad).
+    OpenedLinks,
     /// Where a thread agent's new tab shows (plan 01a27bad).
     AgentTabs,
     /// A recording's frames a second (plan 01a27bad).
@@ -141,6 +143,7 @@ impl BrowserPageRow {
             Self::ColorScheme => SettingKey::BrowserPageColorScheme,
             Self::NewWindow => SettingKey::BrowserNewWindowTarget,
             Self::Search => SettingKey::BrowserSearchEngine,
+            Self::OpenedLinks => SettingKey::BrowserOpenedLinkTarget,
             Self::AgentTabs => SettingKey::BrowserAgentTabsFloat,
             Self::RecordingFrameRate => SettingKey::BrowserRecordingFrameRate,
             Self::RecordingInput => SettingKey::BrowserRecordingShowInput,
@@ -264,6 +267,9 @@ pub struct BrowserPagesView {
     pub new_window: BrowserChoiceRowView,
     pub search: BrowserChoiceRowView,
     pub custom_search: Option<BrowserCustomSearchView>,
+    /// Where a page opened from outside the app lands: a Browser page, or the focused thread's
+    /// Browser pane.
+    pub opened_links: BrowserChoiceRowView,
     /// Where a thread agent's new tab shows: floating over the chat, or in the Browser pane.
     pub agent_tabs: BrowserChoiceRowView,
     /// The frame rate a recording of a tab is made at.
@@ -494,6 +500,10 @@ impl BrowserSettings {
                 None => return Vec::new(),
             },
             BrowserPageRow::NewWindow => match NewWindowTarget::parse(id) {
+                Some(target) => Value::String(target.as_str().to_owned()),
+                None => return Vec::new(),
+            },
+            BrowserPageRow::OpenedLinks => match OpenedLinkTarget::parse(id) {
                 Some(target) => Value::String(target.as_str().to_owned()),
                 None => return Vec::new(),
             },
@@ -1332,6 +1342,20 @@ impl BrowserSettings {
             search_options,
             search_selected,
         );
+        // A new no-project thread joins these once scratch threads exist (plan 01a27bad).
+        let opened_links = row(
+            BrowserPageRow::OpenedLinks,
+            "Links opened from other apps",
+            "Where a page lands when another app opens a link in OpenThrottle. With the pane picked and no thread on screen, a page opens in a Browser tab.",
+            vec![
+                owned(OpenedLinkTarget::BrowserPage.as_str(), "Browser tab"),
+                owned(
+                    OpenedLinkTarget::ThreadPane.as_str(),
+                    "Focused thread's pane",
+                ),
+            ],
+            pages.opened_links.as_str(),
+        );
         let agent_tabs = row(
             BrowserPageRow::AgentTabs,
             "Agent tabs",
@@ -1398,6 +1422,7 @@ impl BrowserSettings {
             new_window,
             search,
             custom_search,
+            opened_links,
             agent_tabs,
             recording_frame_rate,
             recording_input,
@@ -2199,6 +2224,47 @@ mod tests {
                 },
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn opened_links_land_in_a_browser_tab_until_the_pane_is_picked() {
+        let mut model = with_pages();
+        let view = model.view().pages;
+        assert_eq!(selected(&view.opened_links), ["Browser tab"]);
+        assert_eq!(
+            view.opened_links
+                .options
+                .iter()
+                .map(|option| option.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Browser tab", "Focused thread's pane"]
+        );
+        let effects = input(
+            &mut model,
+            BrowserInput::ChoosePageOption {
+                row: BrowserPageRow::OpenedLinks,
+                id: OpenedLinkTarget::ThreadPane.as_str().to_owned(),
+            },
+        );
+        assert_eq!(
+            effects,
+            [Effect::WriteBrowserPageSetting {
+                key: SettingKey::BrowserOpenedLinkTarget,
+                value: json!("threadPane"),
+            }]
+        );
+        model.update(Event::PageWritten(page(
+            SettingKey::BrowserOpenedLinkTarget,
+            json!("threadPane"),
+        )));
+        assert_eq!(
+            selected(&model.view().pages.opened_links),
+            ["Focused thread's pane"]
+        );
+        assert_eq!(
+            model.page_defaults().map(|p| p.opened_links),
+            Some(OpenedLinkTarget::ThreadPane)
         );
     }
 

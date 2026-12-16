@@ -172,6 +172,7 @@ fn encode(target: &TabTarget) -> String {
         TabTarget::ListedIssue { key } => vec!["listed-issue", key],
         TabTarget::Reference { id } => vec!["reference", id],
         TabTarget::Link { url } => vec!["link", url],
+        TabTarget::Browser { page_id } => vec!["browser", page_id],
     };
     serde_json::to_string(&parts).unwrap_or_default()
 }
@@ -217,6 +218,7 @@ fn decode(text: &str) -> Option<TabTarget> {
         "listed-issue" => TabTarget::ListedIssue { key: next()? },
         "reference" => TabTarget::Reference { id: next()? },
         "link" => TabTarget::Link { url: next()? },
+        "browser" => TabTarget::Browser { page_id: next()? },
         _ => return None,
     })
 }
@@ -247,6 +249,8 @@ fn open_here(target: &TabTarget) -> Option<Intent> {
         TabTarget::Link { url } => Intent::OpenChat {
             chat_id: Some(ot_app_core::chat_ref::parse_chat_link(&url)?.to_string()),
         },
+        // A Browser page opens only as a tab of its own.
+        TabTarget::Browser { .. } => return None,
     })
 }
 

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT EXISTS (SELECT 1 FROM chats WHERE id = ?1) AS \"exists!: bool\"",
+  "query": "SELECT (EXISTS (SELECT 1 FROM chats WHERE id = ?1)\n                      OR EXISTS (SELECT 1 FROM browser_pages WHERE id = ?1)) AS \"exists!: bool\"",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "2003f0fca730960d3c1aa00d34019d2e4a6e8957bbbe977cb256d0622943e33f"
+  "hash": "e06d04e13ff0406f294336443f94e4b083f272a38ac50f9f69d88ea0a2634ce0"
 }

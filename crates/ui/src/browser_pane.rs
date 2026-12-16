@@ -75,7 +75,7 @@ const ICON_RELOAD: &str = "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5";
 const ICON_STOP: &str = "M7 7l10 10M17 7L7 17";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
 const ICON_CLOSE: &str = "M7 7l10 10M17 7L7 17";
-const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z";
+pub(crate) const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9z";
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
 const ICON_KEYBOARD: &str = "M3 7h18v10H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10";
@@ -378,6 +378,10 @@ pub fn BrowserPane(
     view: BrowserPaneView,
     chat_id: String,
     agent: Option<ot_app_core::agent_preview::AgentPreviewView>,
+    /// A standalone Browser page (plan 01a27bad), not a thread's pane: it has no composer, so
+    /// the tools that attach to one (pick, annotate, record) are left out.
+    #[props(default)]
+    standalone: bool,
 ) -> Element {
     let controller: Controller = use_context();
     let ids = use_hook(|| {
@@ -551,6 +555,9 @@ pub fn BrowserPane(
         }));
     }
 
+    // A tab's right-click menu: the tab, its address, and where the pointer was.
+    let mut tab_menu = use_signal(|| None::<(String, String, f64, f64)>);
+
     let id = chat_id.clone();
     let send = move |input: BrowserPaneInput| pane(Some(id.clone()), input);
     let frame_src = view
@@ -593,6 +600,15 @@ pub fn BrowserPane(
                             let tab_id = tab.id.clone();
                             move |_| send(BrowserPaneInput::SelectTab { tab_id: tab_id.clone() })
                         },
+                        oncontextmenu: {
+                            let tab_id = tab.id.clone();
+                            let url = tab.url.clone();
+                            move |event: MouseEvent| {
+                                event.prevent_default();
+                                let at = event.client_coordinates();
+                                tab_menu.set(Some((tab_id.clone(), url.clone(), at.x, at.y)));
+                            }
+                        },
                         span { class: if tab.loading { "bp-tab-icon loading" } else { "bp-tab-icon" },
                             Icon { d: ICON_GLOBE }
                         }
@@ -611,6 +627,22 @@ pub fn BrowserPane(
                                 }
                             },
                             Icon { d: ICON_CLOSE }
+                        }
+                    }
+                }
+                if let Some((tab_id, url, x, y)) = tab_menu() {
+                    crate::open_in_tab::ContextMenu {
+                        key: "{x},{y}",
+                        x,
+                        y,
+                        on_close: move |()| tab_menu.set(None),
+                        TabMenuItems {
+                            url,
+                            on_close_tab: {
+                                let send = send.clone();
+                                move |()| send(BrowserPaneInput::CloseTab { tab_id: tab_id.clone() })
+                            },
+                            on_done: move |()| tab_menu.set(None),
                         }
                     }
                 }
@@ -660,6 +692,7 @@ pub fn BrowserPane(
                     },
                     Icon { d: reload_or_stop.1 }
                 }
+                if !standalone {
                 button {
                     class: "icon-btn bp-pick",
                     aria_label: "{view.picker_label}",
@@ -695,6 +728,7 @@ pub fn BrowserPane(
                         move |_| send(BrowserPaneInput::ToggleRecording)
                     },
                     Icon { d: ICON_RECORD }
+                }
                 }
                 ViewportMenu { viewport: view.viewport.clone(), chat_id: chat_id.clone() }
                 if let Some(label) = view.engine_label.clone() {
@@ -1166,6 +1200,49 @@ fn device_rect(area: NativeRect, device: Option<&BrowserDeviceView>) -> NativeRe
             height: device.height,
         },
         None => area,
+    }
+}
+
+/// A browser tab's right-click menu: **Open in <the other browser>** (the one before OpenThrottle
+/// while the app is the default browser, else the default; plan 01a27bad), Copy Address and
+/// Close Tab. A tab with no address yet offers Close Tab only.
+#[component]
+fn TabMenuItems(url: String, on_close_tab: EventHandler<()>, on_done: EventHandler<()>) -> Element {
+    let has_url = !url.trim().is_empty();
+    let open_in = has_url
+        .then(crate::default_browser::open_in_other_label)
+        .flatten();
+    let open_url = url.clone();
+    rsx! {
+        if let Some(label) = open_in {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    crate::default_browser::open_in_other_browser(&open_url);
+                },
+                span { class: "menu-label", "{label}" }
+            }
+        }
+        if has_url {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    crate::common::copy_text(&url);
+                },
+                span { class: "menu-label", "Copy Address" }
+            }
+        }
+        button {
+            role: "menuitem",
+            class: if has_url { "menu-sep-above" } else { "" },
+            onclick: move |_| {
+                on_done.call(());
+                on_close_tab.call(());
+            },
+            span { class: "menu-label", "Close Tab" }
+        }
     }
 }
 
