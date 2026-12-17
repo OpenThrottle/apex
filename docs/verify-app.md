@@ -112,6 +112,8 @@ sets one.
 
 ## Add a scenario
 
+A change that only adds a scenario keeps `cargo xtask ci --base` scoped: `verify_app.rs` is on `XTASK_EXEMPT` in `xtask/src/ci.rs`, so the gate lints and tests `xtask` alone.
+
 Add a `Scenario` to `SCENARIOS` in `xtask/src/verify_app.rs`: a name, a one-line `about`, whether it opens
 the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`), a window size or
 `None` (`window`), whether the app is a paired client over TCP+TLS instead of a local one
