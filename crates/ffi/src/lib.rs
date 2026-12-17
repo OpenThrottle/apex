@@ -27,6 +27,7 @@ use ot_app_core::charts::{
     BarSegment, ChartPoint, HoverPoint, PathCommand, ProportionBar, SeriesPath, Tick,
     TimeSeriesChart, TooltipSide, XLabel,
 };
+use ot_app_core::context_media::ContextPreviewView;
 use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, FeedbackKind, HideReason, IntervalUnit, IssuePriorityRank,
@@ -38,6 +39,7 @@ use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
 };
 use ot_app_core::pairing::{self, PairScreen};
+use ot_app_core::plan_context::PlanContextActionView;
 use ot_app_core::{
     AccessChoiceView, AccessShieldView, ActionFormView, ActionRunNoteView, ActionRunRowView,
     ActionRunState, ActionSettingsRowView, ActionSuggestionRowView, ActionSuggestionsView,
@@ -177,6 +179,7 @@ use ot_app_core::{
     IssuesUnavailableView, IssuesView, JiraSettingsView, LinearSettingsView, LinkedWorkView,
     NewIssueSheetView, PickerRowView, PickerView,
 };
+use ot_app_core::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
 use ot_app_core::{
     BesidePaneView, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView,
 };
@@ -1049,6 +1052,39 @@ pub struct GroupResultView {
 }
 
 #[uniffi::remote(Enum)]
+pub enum AttachVisualInput {
+    Open { call_id: String },
+    Pick { plan_id: String },
+    Cancel,
+}
+
+#[uniffi::remote(Record)]
+pub struct AttachVisualView {
+    pub call_id: String,
+    pub title: String,
+    pub intro: String,
+    pub groups: Vec<AttachPlanGroupView>,
+    pub loading: bool,
+    pub busy: bool,
+    pub empty: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AttachPlanGroupView {
+    pub label: String,
+    pub plans: Vec<AttachPlanView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AttachPlanView {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub attaching: bool,
+}
+
+#[uniffi::remote(Enum)]
 pub enum RewindInput {
     Start { turn_id: String },
     SetDropPushed { value: bool },
@@ -1812,6 +1848,9 @@ pub enum Intent {
         call_id: String,
     },
     LeaveAppFullscreen,
+    AttachVisual {
+        input: AttachVisualInput,
+    },
     AnswerAppAsk {
         call_id: String,
         ask_id: u64,
@@ -3886,6 +3925,7 @@ pub struct ChatView {
     pub browser: BrowserPaneView,
     pub agent_tabs: AgentTabsView,
     pub rewind: Option<RewindView>,
+    pub attach_visual: Option<AttachVisualView>,
     pub thread_repositories: ThreadRepositoriesView,
     pub worktree_prompts: Vec<WorktreePromptView>,
     pub chat_id: Option<String>,
@@ -5483,6 +5523,7 @@ pub enum ContextSourceKind {
     RepoFile,
     Url,
     Thread,
+    Visual,
 }
 
 #[uniffi::remote(Enum)]
@@ -5566,6 +5607,21 @@ pub enum PlanContextInput {
     Exclude { item_id: String },
     Restore { item_id: String },
     Pin { item_id: String },
+    Promote { item_id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanContextActionView {
+    pub label: String,
+    pub intent: Intent,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ContextPreviewView {
+    Loading,
+    Visual { label: String, html: String },
+    Image { label: String, image_key: String },
+    Failed { message: String },
 }
 
 #[uniffi::remote(Record)]
@@ -5574,8 +5630,9 @@ pub struct PlanContextRowView {
     pub title: String,
     pub detail: String,
     pub badges: Vec<ContextBadgeView>,
-    pub action_label: String,
-    pub intent: Intent,
+    pub own: bool,
+    pub preview: Option<ContextPreviewView>,
+    pub actions: Vec<PlanContextActionView>,
 }
 
 #[uniffi::remote(Record)]
@@ -5618,6 +5675,7 @@ pub struct ContextRowView {
     pub can_refresh: bool,
     pub can_cancel_refresh: bool,
     pub open: Option<ToolbarActionView>,
+    pub preview: Option<ContextPreviewView>,
 }
 
 #[uniffi::remote(Record)]

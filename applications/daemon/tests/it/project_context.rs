@@ -5,8 +5,9 @@ use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{
     AvatarMime, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_TEXT_MAX_BYTES, ChatId, CheckoutKind,
     ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode,
-    ContextSource, ContextSourceKind, NewCheckout, NewContextItem, NewContextSource, NewPlan,
-    NewProject, NewRepository, Patch, PlanContextOverride, PlanId, ProjectId, RepositoryId,
+    ContextOwner, ContextSource, ContextSourceKind, NewCheckout, NewContextItem, NewContextSource,
+    NewPlan, NewProject, NewRepository, Patch, PlanContextOverride, PlanId, ProjectId,
+    RepositoryId,
 };
 use ot_client::{
     AgentWork, Base64Bytes, Client, ClientError, Conflict, ContextItemSummary,
@@ -56,7 +57,7 @@ fn new_item(
     source: NewContextSource,
 ) -> NewContextItem {
     NewContextItem {
-        project_id,
+        owner: project_id.into(),
         kind,
         title: title.to_owned(),
         source,
@@ -752,5 +753,123 @@ async fn a_plan_overrides_its_projects_context() -> anyhow::Result<()> {
         codes::NOT_FOUND,
         "plan"
     ));
+    Ok(())
+}
+
+/// A plan's own visual goes through `project.context.create`, reaches only its plan (also one with
+/// no project), is listed with its owner, and is promoted to the project by `plan.context.promote`.
+#[tokio::test]
+async fn a_visual_is_a_plans_own_context_until_it_is_promoted() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let p = project(&client, "Apex").await?;
+    let (plan_id, other, loose) = (
+        plan(&client, Some(p)).await?,
+        plan(&client, Some(p)).await?,
+        plan(&client, None).await?,
+    );
+    let visual = |owner: ContextOwner, title: &str, visual_id: &str| NewContextItem {
+        owner,
+        kind: ContextKind::Design,
+        title: title.to_owned(),
+        source: NewContextSource::Visual {
+            visual_id: visual_id.to_owned(),
+        },
+        feeds_plans: true,
+    };
+    let id = client
+        .visual_record("<html><title>Tabs</title><body>Boards</body></html>".to_owned())
+        .await?
+        .id;
+
+    let missing = "f".repeat(64);
+    assert!(refused(
+        client
+            .project_context_create(visual(plan_id.into(), "x", &missing), None)
+            .await,
+        codes::NOT_FOUND,
+        "visual"
+    ));
+    assert!(refused(
+        client
+            .project_context_create(visual(plan_id.into(), "x", "nope"), None)
+            .await,
+        codes::INVALID,
+        "visualId"
+    ));
+    let spec_visual = NewContextItem {
+        kind: ContextKind::Spec,
+        ..visual(plan_id.into(), "x", &id)
+    };
+    assert!(refused(
+        client.project_context_create(spec_visual, None).await,
+        codes::INVALID,
+        "source"
+    ));
+
+    let mine = client
+        .project_context_create(visual(plan_id.into(), "", &id), None)
+        .await?;
+    assert_eq!(mine.title, "Tabs");
+    assert_eq!(mine.owner, ContextOwner::Plan { plan_id });
+    assert!(!mine.feeds_plans);
+    assert_eq!(
+        mine.source,
+        ContextSource::Visual {
+            visual_id: id.clone()
+        }
+    );
+    assert_eq!(
+        client.project_context_get(mine.id).await?,
+        Some(mine.clone())
+    );
+    let alone = client
+        .project_context_create(visual(loose.into(), "Alone", &id), None)
+        .await?;
+
+    let own = client.plan_context_effective(plan_id).await?;
+    assert_eq!(titles(&own.items), ["Tabs"]);
+    assert_eq!(
+        own.items[0].source,
+        ContextSourceSummary::Visual {
+            visual_id: id.clone()
+        }
+    );
+    assert_eq!(own.items[0].owner, ContextOwner::Plan { plan_id });
+    assert_eq!(
+        titles(&client.plan_context_effective(loose).await?.items),
+        ["Alone"]
+    );
+    assert!(client.plan_context_effective(other).await?.items.is_empty());
+    assert!(client.project_context_list(p).await?.is_empty());
+    assert!(refused(
+        client
+            .plan_context_set_override(other, mine.id, ContextOverrideMode::Include)
+            .await,
+        codes::INVALID,
+        "itemId:"
+    ));
+
+    assert!(refused(
+        client.plan_context_promote(loose, alone.id).await,
+        codes::INVALID,
+        "planId:"
+    ));
+    let promoted = client.plan_context_promote(plan_id, mine.id).await?;
+    assert_eq!(titles(&promoted.items), ["Tabs"]);
+    assert_eq!(
+        promoted.overrides,
+        [PlanContextOverride {
+            item_id: mine.id,
+            mode: ContextOverrideMode::Include
+        }]
+    );
+    assert_eq!(
+        promoted.items[0].owner,
+        ContextOwner::Project { project_id: p }
+    );
+    assert_eq!(titles(&client.project_context_list(p).await?), ["Tabs"]);
+    assert!(client.plan_context_effective(other).await?.items.is_empty());
     Ok(())
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_context_overrides (plan_id, item_id, mode)\n             VALUES (?1, ?2, 'include')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c6e7137ba39738aa78be693371d1be14bc56f08018951a19845bfaebf4485f44"
+}

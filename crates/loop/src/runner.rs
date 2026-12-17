@@ -59,9 +59,9 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    ArtifactKind, BranchNaming, CheckoutId, CheckoutKind, DriverCapabilities, LoopListKind,
-    NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch,
-    PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
+    ArtifactKind, BranchNaming, CheckoutId, CheckoutKind, ContextSource, DriverCapabilities,
+    LoopListKind, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan,
+    PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
     TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
     WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
     unhideable_skills_warning,
@@ -84,7 +84,9 @@ use crate::commands::{
     FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, ResolvedVerify, resolve_loop_commands,
 };
 use crate::config::{CommandList, RunConfig, configured_driver};
-use crate::context::{PromptContext, resolve_context};
+use crate::context::{
+    ContextMedia, PromptContext, VisualRenderer, clear_context_files, resolve_context,
+};
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::gate::GateLog;
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
@@ -213,6 +215,8 @@ struct Inner {
     forges: Arc<ForgeRegistry>,
     stub: StubPlanRunner,
     git: Git,
+    /// Draws a visual design to a PNG for the agent; `None` leaves the agent the HTML.
+    visual_renderer: Option<Arc<dyn VisualRenderer>>,
 }
 
 /// Why a run stopped before settling itself.
@@ -1080,6 +1084,7 @@ impl PlanRunner {
                 forges,
                 stub,
                 git,
+                visual_renderer: None,
             }),
         }
     }
@@ -1102,6 +1107,15 @@ impl PlanRunner {
     pub fn with_driver_check(mut self, check: Arc<dyn DriverCheck>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.availability = check;
+        }
+        self
+    }
+
+    /// Draw the visual designs of a run's context to PNGs for its agents with `renderer`.
+    #[must_use]
+    pub fn with_visual_renderer(mut self, renderer: Arc<dyn VisualRenderer>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.visual_renderer = Some(renderer);
         }
         self
     }
@@ -1646,6 +1660,9 @@ impl Inner {
         pr: Option<(i64, Option<&str>)>,
         reason: &str,
     ) -> Result<(), StoreError> {
+        // The design files are for the run's agents: gone before the worktree is handed back.
+        let worktree = ctx.ws.path.clone();
+        let _ = tokio::task::spawn_blocking(move || clear_context_files(&worktree)).await;
         ctx.out.line(None, &ctx.timings.summary_line()).await;
         ctx.gate.set_head(head_sha);
         self.save_gate(ctx).await?;
@@ -2984,10 +3001,25 @@ impl Inner {
             }
         }
 
-        // The tree is clean here, so a file is read as the branch has it.
-        if ctx.context.is_none() {
-            ctx.context = Some(self.project_context(ctx).await?);
-        }
+        // The tree is clean here, so a file is read as the branch has it. Its text is read once
+        // per attempt; the design files are written again for every task, so a design added or
+        // changed between tasks is picked up.
+        let fresh = self.project_context(ctx).await?;
+        ctx.context = Some(match ctx.context.take() {
+            None => fresh,
+            Some(old) => fresh
+                .into_iter()
+                .map(|item| {
+                    let same = |other: &&PromptContext| {
+                        other.kind == item.kind && other.title == item.title && !other.files
+                    };
+                    match old.iter().find(same) {
+                        Some(kept) if !item.files => kept.clone(),
+                        _ => item,
+                    }
+                })
+                .collect(),
+        });
         ctx.timings.begin_task();
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
@@ -5232,10 +5264,31 @@ impl Inner {
     /// from the run's worktree. Empty for a plan with no project.
     async fn project_context(&self, ctx: &Ctx<'_>) -> Result<Vec<PromptContext>, Stop> {
         let items = self.store.effective_context(ctx.plan.id).await?;
+        let mut media = HashMap::new();
+        for item in &items {
+            match &item.source {
+                ContextSource::Visual { visual_id } => {
+                    let id = visual_id.strip_prefix("ot-visual:").unwrap_or(visual_id);
+                    let html = self.store.get_visual(id).await?;
+                    media.insert(item.id, ContextMedia::Html(html));
+                }
+                ContextSource::Authored {
+                    has_image: true, ..
+                } => {
+                    if let Some(image) = self.store.get_context_image(item.id).await? {
+                        media.insert(item.id, ContextMedia::Image(image));
+                    }
+                }
+                _ => {}
+            }
+        }
         let (repository, worktree) = (ctx.repository, ctx.ws.path.clone());
-        tokio::task::spawn_blocking(move || resolve_context(items, repository, &worktree))
-            .await
-            .map_err(|err| Stop::Fail(format!("could not read the project context: {err}")))
+        let renderer = self.visual_renderer.clone();
+        tokio::task::spawn_blocking(move || {
+            resolve_context(items, repository, &worktree, &media, renderer.as_deref())
+        })
+        .await
+        .map_err(|err| Stop::Fail(format!("could not read the project context: {err}")))
     }
 
     /// Put an uncommitted leftover of a failed fix attempt aside, so the branch is clean.

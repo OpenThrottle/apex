@@ -20,6 +20,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
 - `threads-bulk`: the Threads list with three rows picked (`pick:1,pickrange:3`), the bulk bar in the
   tab strip's place.
+- `plan-designs-light`, `plan-designs-dark`: the seeded plan's Context with its own visual drawn in the sandboxed frame and a design picture, labelled apart from the project's items (`scrollcontext` brings the last one into view; `OT_APP_SCHEME` picks the scheme, set by the scenario's name suffix).
+- `attach-visual`: a thread whose agent drew a visual (`{visualchat}` in a script starts it): its
+  Attach to plan… button (`attachvisual`), the plan picker with the thread's project's plans first
+  (`attachpick:<n>` picks one), the toast, the same visual attached again (already attached), and
+  the plan's Context holding it once.
 - `plan-chat`: the seeded plan with its docked strip and compact composer, a message sent from it
   (`docksend`), and the Chat tab at full height (`plantab:chat`).
 - `plan-tabs-narrow`: the seeded plan in a 520 px window: icon tabs with only the selected one
@@ -115,7 +120,7 @@ bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
-`plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
+`attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `docksend:<text>` (send from the plan

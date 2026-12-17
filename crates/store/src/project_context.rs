@@ -3,7 +3,7 @@
 
 use ot_api::domain::{
     AvatarMime, ChatId, ContextCreator, ContextCreatorKind, ContextError, ContextItem,
-    ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode, ContextSource,
+    ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode, ContextOwner, ContextSource,
     ContextSourceKind, JobId, NewContextItem, NewContextSource, PlanContextOverride, PlanId,
     ProjectId, UnixMillis, check_context_image, check_context_snapshot, check_context_summary,
 };
@@ -11,6 +11,7 @@ use sqlx::SqliteConnection;
 
 use crate::events::{Change, record_change};
 use crate::projects::require_project;
+use crate::search::html_title;
 use crate::{Store, StoreError};
 
 /// The job kind that summarizes a thread item; its payload is `{"itemId": …}`.
@@ -37,7 +38,9 @@ pub struct TranscriptTurn {
 /// A `project_context_items` row and what is derived for it, before the domain types check it.
 struct ContextRow {
     id: String,
-    project_id: String,
+    project_id: Option<String>,
+    plan_id: Option<String>,
+    visual_id: Option<String>,
     kind: String,
     title: String,
     source: String,
@@ -71,7 +74,7 @@ macro_rules! select_items {
     ($tail:tt, $($arg:expr),+ $(,)?) => {
         sqlx::query_as!(
             ContextRow,
-            r#"SELECT i.id AS "id!", i.project_id AS "project_id!", i.kind AS "kind!",
+            r#"SELECT i.id AS "id!", i.project_id, i.plan_id, i.visual_id, i.kind AS "kind!",
                       i.title AS "title!", i.source AS "source!", i.body, i.repository_id, i.path,
                       i.url, i.snapshot, i.fetched_at, i.chat_id, i.summary, i.summarized_at,
                       i.feeds_plans AS "feeds_plans!: bool", i.created_by AS "created_by!",
@@ -122,6 +125,9 @@ impl TryFrom<ContextRow> for ContextItem {
                 fetched_at: row.fetched_at.map(UnixMillis),
                 fetch_error: row.fetch_error,
             },
+            ContextSourceKind::Visual => ContextSource::Visual {
+                visual_id: row.visual_id.ok_or_else(missing)?,
+            },
             ContextSourceKind::Thread => ContextSource::Thread {
                 chat_id: row
                     .chat_id
@@ -151,9 +157,18 @@ impl TryFrom<ContextRow> for ContextItem {
                     .map_err(StoreError::corrupt)?,
             },
         };
+        let owner = match (row.project_id, row.plan_id) {
+            (Some(project_id), None) => ContextOwner::Project {
+                project_id: project_id.parse().map_err(StoreError::corrupt)?,
+            },
+            (None, Some(plan_id)) => ContextOwner::Plan {
+                plan_id: plan_id.parse().map_err(StoreError::corrupt)?,
+            },
+            _ => return Err(StoreError::corrupt("a context item has no single owner")),
+        };
         Ok(Self {
             id: row.id.parse().map_err(StoreError::corrupt)?,
-            project_id: row.project_id.parse().map_err(StoreError::corrupt)?,
+            owner,
             kind: row.kind.parse().map_err(StoreError::corrupt)?,
             title: row.title,
             source,
@@ -168,6 +183,14 @@ impl TryFrom<ContextRow> for ContextItem {
 
 /// The most characters of a failed fetch's reason an item keeps.
 const FETCH_ERROR_MAX: usize = 500;
+
+/// The change an item's edit announces: its project's context, or its plan's.
+fn changed(item: &ContextItem) -> Change {
+    match item.owner {
+        ContextOwner::Project { project_id } => Change::ProjectContextChanged(project_id),
+        ContextOwner::Plan { plan_id } => Change::PlanContextChanged(plan_id),
+    }
+}
 
 /// A broken limit, as the caller's mistake; the message names the field.
 fn invalid(err: ContextError) -> StoreError {
@@ -233,6 +256,8 @@ impl Store {
         creator: ContextCreator,
     ) -> Result<ContextItem, StoreError> {
         new.validate().map_err(invalid)?;
+        // A plan's own item reaches its plan whatever this says, so it never feeds plans.
+        let feeds_plans = new.feeds_plans && new.owner.project_id().is_some();
         let created_by = creator.kind().as_str();
         let (created_by_plan, created_by_chat) = match creator {
             ContextCreator::User => (None, None),
@@ -242,12 +267,13 @@ impl Store {
             ),
         };
         let id = ContextItemId::new_v7().to_string();
-        let project = new.project_id.to_string();
+        let project = new.owner.project_id().map(|id| id.to_string());
+        let plan = new.owner.plan_id().map(|id| id.to_string());
         let kind = new.kind.as_str();
-        let title = new.title.trim();
+        let mut title = new.title.trim().to_owned();
         let source = new.source.kind().as_str();
-        let (mut body, mut repository, mut path, mut url, mut chat) =
-            (None, None, None, None, None);
+        let (mut body, mut repository, mut path, mut url, mut chat, mut visual) =
+            (None, None, None, None, None, None);
         match new.source {
             NewContextSource::Authored { body: text } => body = Some(text),
             NewContextSource::RepoFile {
@@ -259,10 +285,26 @@ impl Store {
             }
             NewContextSource::Url { url: address } => url = Some(address),
             NewContextSource::Thread { chat_id } => chat = Some(chat_id.to_string()),
+            NewContextSource::Visual { visual_id } => visual = Some(visual_id),
         }
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
-        require_project(&mut tx, &project).await?;
+        if let Some(project) = &project {
+            require_project(&mut tx, project).await?;
+        }
+        if let Some(plan) = &plan {
+            plan_project(&mut tx, plan).await?;
+        }
+        if let Some(visual) = &visual {
+            let html = sqlx::query_scalar!("SELECT html FROM visuals WHERE id = ?1", visual)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(StoreError::NotFound("visual"))?;
+            // A visual item without a title of its own takes the visual's.
+            if title.is_empty() {
+                title = html_title(&html);
+            }
+        }
         if let Some(chat) = &chat {
             // No foreign key guards this one: a deleted chat keeps its items.
             sqlx::query_scalar!(
@@ -275,12 +317,12 @@ impl Store {
         }
         sqlx::query!(
             "INSERT INTO project_context_items
-                 (id, project_id, kind, title, source, body, repository_id, path, url, chat_id,
-                  feeds_plans, sort_order, created_at, updated_at, created_by,
+                 (id, project_id, plan_id, kind, title, source, body, repository_id, path, url,
+                  chat_id, visual_id, feeds_plans, sort_order, created_at, updated_at, created_by,
                   created_by_plan_id, created_by_chat_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+             VALUES (?1, ?2, ?17, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?18, ?11,
                      (SELECT coalesce(max(sort_order), 0) + ?12
-                      FROM project_context_items WHERE project_id = ?2),
+                      FROM project_context_items WHERE project_id IS ?2 AND plan_id IS ?17),
                      ?13, ?13, ?14, ?15, ?16)",
             id,
             project,
@@ -292,18 +334,20 @@ impl Store {
             path,
             url,
             chat,
-            new.feeds_plans,
+            feeds_plans,
             SORT_GAP,
             now.0,
             created_by,
             created_by_plan,
             created_by_chat,
+            plan,
+            visual,
         )
         .execute(&mut *tx)
         .await
         .map_err(|err| StoreError::or_missing(err, "repository"))?;
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -343,6 +387,12 @@ impl Store {
         let mut tx = self.begin().await?;
         let current = require_item(&mut tx, &id).await?;
         patch.validate(current.source.kind()).map_err(invalid)?;
+        if patch.feeds_plans == Some(true) && current.owner.plan_id().is_some() {
+            return Err(StoreError::Invalid(
+                "feedsPlans: a plan's own context item reaches its plan; it feeds no other"
+                    .to_owned(),
+            ));
+        }
         let title = patch.title.as_deref().map(str::trim);
         let (set_body, body) = patch.body.into_parts();
         // An authored item always has a body; a cleared one is empty.
@@ -382,7 +432,7 @@ impl Store {
         .await
         .map_err(|err| StoreError::or_missing(err, "repository"))?;
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -418,7 +468,7 @@ impl Store {
         if updated == 0 {
             return Ok(item);
         }
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -453,7 +503,7 @@ impl Store {
         if updated == 0 {
             return Ok(item);
         }
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -501,7 +551,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -529,7 +579,7 @@ impl Store {
         if cancelled == 0 {
             return Ok(item);
         }
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, UnixMillis::now()).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -594,7 +644,7 @@ impl Store {
             return Ok(false);
         }
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -640,7 +690,7 @@ impl Store {
         sqlx::query!("DELETE FROM project_context_items WHERE id = ?1", id)
             .execute(&mut *tx)
             .await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, UnixMillis::now()).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -734,7 +784,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -762,7 +812,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let item = require_item(&mut tx, &id).await?;
-        let change = Change::ProjectContextChanged(item.project_id);
+        let change = changed(&item);
         let event = record_change(&mut tx, change, now).await?;
         tx.commit().await?;
         self.publish_changes([event]);
@@ -807,8 +857,13 @@ impl Store {
         let mode = mode.as_str();
         let mut tx = self.begin().await?;
         let project = plan_project(&mut tx, &plan).await?;
-        let owner = require_item(&mut tx, &item).await?.project_id.to_string();
-        if project != Some(owner) {
+        let owner = require_item(&mut tx, &item).await?.owner;
+        if owner.plan_id().is_some() {
+            return Err(StoreError::Invalid(
+                "itemId: a plan's own context item has no override".to_owned(),
+            ));
+        }
+        if project != owner.project_id().map(|id| id.to_string()) {
             return Err(StoreError::Invalid(
                 "itemId: the context item is not in the plan's project".to_owned(),
             ));
@@ -893,18 +948,74 @@ impl Store {
         let plan = plan_id.to_string();
         let mut tx = self.pool.begin().await?;
         plan_project(&mut tx, &plan).await?;
-        select_items!(
-            "JOIN plans p ON p.project_id = i.project_id
+        let mut items = select_items!("WHERE i.plan_id = ?1 ORDER BY i.sort_order, i.id", plan)
+            .fetch_all(&mut *tx)
+            .await?;
+        items.extend(
+            select_items!(
+                "JOIN plans p ON p.project_id = i.project_id
              LEFT JOIN plan_context_overrides o ON o.plan_id = p.id AND o.item_id = i.id
              WHERE p.id = ?1
                AND CASE o.mode WHEN 'exclude' THEN 0 WHEN 'include' THEN 1 ELSE i.feeds_plans END
              ORDER BY i.sort_order, i.id",
-            plan,
+                plan,
+            )
+            .fetch_all(&mut *tx)
+            .await?,
+        );
+        items.into_iter().map(ContextItem::try_from).collect()
+    }
+
+    /// Move a plan's own item to the plan's project, so that other plans can include it. The plan
+    /// keeps it: `feeds_plans` stays off and the plan gets an `include` override. Refused when the
+    /// plan has no project, or the item is not the plan's own.
+    pub async fn promote_context_item(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> Result<ContextItem, StoreError> {
+        let plan = plan_id.to_string();
+        let id = item_id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let project = plan_project(&mut tx, &plan).await?.ok_or_else(|| {
+            StoreError::Invalid("planId: the plan has no project to promote to".to_owned())
+        })?;
+        let item = require_item(&mut tx, &id).await?;
+        if item.owner.plan_id() != Some(plan_id) {
+            return Err(StoreError::Invalid(
+                "itemId: the context item is not one of the plan's own".to_owned(),
+            ));
+        }
+        sqlx::query!(
+            "UPDATE project_context_items SET
+                 project_id = ?2, plan_id = NULL, feeds_plans = 0, updated_at = ?3,
+                 sort_order = (SELECT coalesce(max(sort_order), 0) + ?4
+                               FROM project_context_items WHERE project_id = ?2)
+             WHERE id = ?1",
+            id,
+            project,
+            now.0,
+            SORT_GAP,
         )
-        .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .map(ContextItem::try_from)
-        .collect()
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO plan_context_overrides (plan_id, item_id, mode)
+             VALUES (?1, ?2, 'include')",
+            plan,
+            id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let item = require_item(&mut tx, &id).await?;
+        let events = [
+            record_change(&mut tx, changed(&item), now).await?,
+            record_change(&mut tx, Change::PlanContextChanged(plan_id), now).await?,
+        ];
+        tx.commit().await?;
+        self.publish_changes(events);
+        self.wake_search();
+        Ok(item)
     }
 }

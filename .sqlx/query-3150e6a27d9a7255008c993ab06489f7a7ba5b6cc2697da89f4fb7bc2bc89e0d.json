@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT i.id AS \"id!\", i.project_id AS \"project_id!\", i.kind AS \"kind!\",\n                      i.title AS \"title!\", i.source AS \"source!\", i.body, i.repository_id, i.path,\n                      i.url, i.snapshot, i.fetched_at, i.chat_id, i.summary, i.summarized_at,\n                      i.feeds_plans AS \"feeds_plans!: bool\", i.created_by AS \"created_by!\",\n                      i.created_by_plan_id, i.created_by_chat_id, i.sort_order AS \"sort_order!\",\n                      i.created_at AS \"created_at!\", i.updated_at AS \"updated_at!\",\n                      EXISTS (SELECT 1 FROM project_context_images m WHERE m.item_id = i.id)\n                          AS \"has_image!: bool\",\n                      EXISTS (SELECT 1 FROM chat_turns t\n                              WHERE t.chat_id = i.chat_id\n                                AND max(t.created_at, coalesce(t.finished_at, 0))\n                                    > i.summarized_at)\n                          AS \"stale!: bool\",\n                      NOT EXISTS (SELECT 1 FROM chats c\n                                  WHERE c.id = i.chat_id AND c.deleted_at IS NULL)\n                          AS \"source_deleted!: bool\",\n                      EXISTS (SELECT 1 FROM jobs j\n                              WHERE j.id = i.summary_job_id\n                                AND j.status IN ('QUEUED', 'RUNNING'))\n                          AS \"summarizing!: bool\",\n                      i.summary_error, i.fetch_error\n               FROM project_context_items i WHERE i.project_id = ?1 ORDER BY i.sort_order, i.id",
+  "query": "SELECT i.id AS \"id!\", i.project_id, i.plan_id, i.visual_id, i.kind AS \"kind!\",\n                      i.title AS \"title!\", i.source AS \"source!\", i.body, i.repository_id, i.path,\n                      i.url, i.snapshot, i.fetched_at, i.chat_id, i.summary, i.summarized_at,\n                      i.feeds_plans AS \"feeds_plans!: bool\", i.created_by AS \"created_by!\",\n                      i.created_by_plan_id, i.created_by_chat_id, i.sort_order AS \"sort_order!\",\n                      i.created_at AS \"created_at!\", i.updated_at AS \"updated_at!\",\n                      EXISTS (SELECT 1 FROM project_context_images m WHERE m.item_id = i.id)\n                          AS \"has_image!: bool\",\n                      EXISTS (SELECT 1 FROM chat_turns t\n                              WHERE t.chat_id = i.chat_id\n                                AND max(t.created_at, coalesce(t.finished_at, 0))\n                                    > i.summarized_at)\n                          AS \"stale!: bool\",\n                      NOT EXISTS (SELECT 1 FROM chats c\n                                  WHERE c.id = i.chat_id AND c.deleted_at IS NULL)\n                          AS \"source_deleted!: bool\",\n                      EXISTS (SELECT 1 FROM jobs j\n                              WHERE j.id = i.summary_job_id\n                                AND j.status IN ('QUEUED', 'RUNNING'))\n                          AS \"summarizing!: bool\",\n                      i.summary_error, i.fetch_error\n               FROM project_context_items i WHERE i.id = ?1",
   "describe": {
     "columns": [
       {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "project_id!",
+        "name": "project_id",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,8 +26,30 @@
         }
       },
       {
-        "name": "kind!",
+        "name": "plan_id",
         "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "visual_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_context_items",
+            "name": "visual_id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -38,7 +60,7 @@
       },
       {
         "name": "title!",
-        "ordinal": 3,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +71,7 @@
       },
       {
         "name": "source!",
-        "ordinal": 4,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +82,7 @@
       },
       {
         "name": "body",
-        "ordinal": 5,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +93,7 @@
       },
       {
         "name": "repository_id",
-        "ordinal": 6,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +104,7 @@
       },
       {
         "name": "path",
-        "ordinal": 7,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +115,7 @@
       },
       {
         "name": "url",
-        "ordinal": 8,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +126,7 @@
       },
       {
         "name": "snapshot",
-        "ordinal": 9,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +137,7 @@
       },
       {
         "name": "fetched_at",
-        "ordinal": 10,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +148,7 @@
       },
       {
         "name": "chat_id",
-        "ordinal": 11,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +159,7 @@
       },
       {
         "name": "summary",
-        "ordinal": 12,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +170,7 @@
       },
       {
         "name": "summarized_at",
-        "ordinal": 13,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -159,7 +181,7 @@
       },
       {
         "name": "feeds_plans!: bool",
-        "ordinal": 14,
+        "ordinal": 16,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +192,7 @@
       },
       {
         "name": "created_by!",
-        "ordinal": 15,
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +203,7 @@
       },
       {
         "name": "created_by_plan_id",
-        "ordinal": 16,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -192,7 +214,7 @@
       },
       {
         "name": "created_by_chat_id",
-        "ordinal": 17,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +225,7 @@
       },
       {
         "name": "sort_order!",
-        "ordinal": 18,
+        "ordinal": 20,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +236,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 19,
+        "ordinal": 21,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -225,7 +247,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 20,
+        "ordinal": 22,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -236,31 +258,31 @@
       },
       {
         "name": "has_image!: bool",
-        "ordinal": 21,
-        "type_info": "Integer",
-        "origin": "Expression"
-      },
-      {
-        "name": "stale!: bool",
-        "ordinal": 22,
-        "type_info": "Integer",
-        "origin": "Expression"
-      },
-      {
-        "name": "source_deleted!: bool",
         "ordinal": 23,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "summarizing!: bool",
+        "name": "stale!: bool",
         "ordinal": 24,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "summary_error",
+        "name": "source_deleted!: bool",
         "ordinal": 25,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "summarizing!: bool",
+        "ordinal": 26,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "summary_error",
+        "ordinal": 27,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -271,7 +293,7 @@
       },
       {
         "name": "fetch_error",
-        "ordinal": 26,
+        "ordinal": 28,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -286,7 +308,9 @@
     },
     "nullable": [
       false,
-      false,
+      true,
+      true,
+      true,
       false,
       false,
       false,
@@ -314,5 +338,5 @@
       true
     ]
   },
-  "hash": "e8b9e0db06847a2b3050e5a6bc9172bb1326d3654007b28a02d19ab07dc04cc4"
+  "hash": "3150e6a27d9a7255008c993ab06489f7a7ba5b6cc2697da89f4fb7bc2bc89e0d"
 }

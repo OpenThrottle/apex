@@ -278,7 +278,7 @@ impl Rig {
 
     async fn attach(&self) -> anyhow::Result<ContextItem> {
         let item = json!({
-            "projectId": self.project, "kind": "thread", "title": "Talk",
+            "owner": {"type": "project", "projectId": self.project}, "kind": "thread", "title": "Talk",
             "source": {"type": "thread", "chatId": self.chat},
         });
         self.call("project.context.create", json!({"item": item}))

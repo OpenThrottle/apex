@@ -1743,6 +1743,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .surface-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .surface-bar .icon-btn { border: 0; background: none; padding: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); color: inherit; }
 .surface-bar .icon-btn:hover { color: var(--ot-color-text); }
+/* The plan picker of Attach to plan… (plan 01a27cfe). */
+.attach-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.attach-plan { width: 100%; }
 /* Full screen fills the chat (`.chat` holds it), the whole screen on a phone. */
 .chat { position: relative; }
 .app-fullscreen { position: absolute; inset: 0; z-index: 25; display: flex; flex-direction: column; background: var(--ot-color-surface); }
@@ -2820,7 +2823,11 @@ button.issue-act:hover .issue-act-text, .issue-pr:hover .issue-act-text { text-d
 .plan-ctx { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .plan-ctx-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .plan-ctx-rows.off .plan-ctx-title { color: var(--ot-color-text-muted); }
-.plan-ctx-row { display: flex; align-items: flex-start; gap: var(--ot-space-sm); }
+.plan-ctx-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--ot-space-sm); }
+.ctx-preview { flex: 0 0 100%; min-width: 0; box-sizing: border-box; }
+.ctx-preview.error { color: var(--ot-color-tone-danger); }
+.ctx-preview-img { display: block; max-width: 100%; max-height: calc(360px * var(--ot-text-scale)); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
+.ctx-row.has-preview { flex-wrap: wrap; }
 .plan-ctx-row .row-main { flex: 1; min-width: 0; }
 .plan-ctx-row .link { flex: none; }
 .plan-ctx-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }

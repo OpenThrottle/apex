@@ -76,6 +76,7 @@ pub mod agents;
 pub mod app;
 pub mod appearance;
 pub mod appearance_preview;
+pub mod attach_visual;
 pub mod attachments;
 pub mod avatars;
 pub mod badge;
@@ -98,6 +99,7 @@ pub mod composer;
 pub mod composer_editor;
 pub mod composer_popover;
 pub mod connection;
+pub mod context_media;
 pub mod control_tip;
 pub mod conversation;
 pub mod default_browser;
@@ -227,6 +229,7 @@ pub use appearance::{
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
 };
 pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
+pub use attach_visual::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
 pub use attachments::{
     AttachmentImage, AttachmentImages, AttachmentKind, AttachmentState, ComposerAttachmentView,
     FileInput, TurnAttachmentView,

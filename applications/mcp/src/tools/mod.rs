@@ -27,6 +27,8 @@ mod terminals;
 mod threads;
 mod visuals;
 
+pub(crate) use visuals::render_html_to_stdout;
+
 use crate::support::ToolDef;
 use crate::toolsets::Toolsets;
 

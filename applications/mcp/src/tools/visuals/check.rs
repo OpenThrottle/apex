@@ -17,6 +17,42 @@ pub(super) async fn check_visual(shared: Arc<Shared>, args: Show) -> ToolResult 
     check(args, shared.cwd().map(Path::to_path_buf), &Platform).await
 }
 
+/// `ot-mcp --render-html`: the visual HTML on stdin drawn as the chat shows it, light, and the PNG
+/// on stdout. The loop runs this to give an agent a picture of a design. Fails when nothing drew.
+pub(crate) async fn render_html_to_stdout() -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+
+    use anyhow::Context;
+    use base64::Engine;
+
+    let mut html = String::new();
+    std::io::stdin()
+        .read_to_string(&mut html)
+        .context("reading the visual")?;
+    let preview = sandbox::preview(&html, false);
+    let job = Job {
+        width: preview.width,
+        pages: vec![Page {
+            scheme: Scheme::Light,
+            html: preview.page,
+        }],
+    };
+    let shots = match Platform.render(&job).await {
+        Rendered::Shots(shots) => shots,
+        Rendered::Unavailable(reason) | Rendered::Failed(reason) => anyhow::bail!(reason),
+    };
+    let png = shots
+        .into_iter()
+        .find_map(|shot| shot.png)
+        .context("nothing was drawn")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .context("reading the snapshot")?;
+    std::io::stdout()
+        .write_all(&bytes)
+        .context("writing the snapshot")
+}
+
 /// The check, with the renderer to use: the platform's, or a test's fake.
 async fn check(args: Show, cwd: Option<PathBuf>, renderer: &dyn Renderer) -> ToolResult {
     let (visual, images) = tokio::task::spawn_blocking(move || prepare(args, cwd.as_deref()))

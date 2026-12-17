@@ -2,8 +2,8 @@
 //! `plan.context.*`.
 
 use ot_domain::{
-    AvatarMime, ChatId, ContextCreator, ContextItem, ContextItemId, ContextKind, ContextSource,
-    ContextSourceKind, PlanContextOverride, PlanId, ProjectId, RepositoryId, UnixMillis,
+    AvatarMime, ChatId, ContextCreator, ContextItem, ContextItemId, ContextKind, ContextOwner,
+    ContextSource, ContextSourceKind, PlanContextOverride, PlanId, RepositoryId, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,8 @@ use crate::Base64Bytes;
 #[serde(rename_all = "camelCase")]
 pub struct ContextItemSummary {
     pub id: ContextItemId,
-    pub project_id: ProjectId,
+    /// The project or the one plan the item belongs to.
+    pub owner: ContextOwner,
     pub kind: ContextKind,
     pub title: String,
     pub source: ContextSourceSummary,
@@ -86,6 +87,10 @@ pub enum ContextSourceSummary {
         /// Why the last job wrote none.
         summary_error: Option<String>,
     },
+    /// A kept visual, by the id of its `visuals` row.
+    Visual {
+        visual_id: String,
+    },
 }
 
 impl ContextSourceSummary {
@@ -96,6 +101,7 @@ impl ContextSourceSummary {
             Self::RepoFile { .. } => ContextSourceKind::RepoFile,
             Self::Url { .. } => ContextSourceKind::Url,
             Self::Thread { .. } => ContextSourceKind::Thread,
+            Self::Visual { .. } => ContextSourceKind::Visual,
         }
     }
 }
@@ -146,6 +152,7 @@ impl From<ContextSource> for ContextSourceSummary {
                 summarizing,
                 summary_error,
             },
+            ContextSource::Visual { visual_id } => Self::Visual { visual_id },
         }
     }
 }
@@ -157,13 +164,14 @@ impl From<ContextItem> for ContextItemSummary {
             ContextSource::RepoFile { .. } => None,
             ContextSource::Url { snapshot, .. } => snapshot.as_ref(),
             ContextSource::Thread { summary, .. } => summary.as_ref(),
+            ContextSource::Visual { .. } => None,
         };
         let text_chars =
             text.map(|text| u64::try_from(text.trim().chars().count()).unwrap_or(u64::MAX));
         Self {
             text_chars,
             id: item.id,
-            project_id: item.project_id,
+            owner: item.owner,
             kind: item.kind,
             title: item.title,
             source: item.source.into(),
@@ -189,8 +197,9 @@ pub struct ContextImage {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanContext {
-    /// The project's `feedsPlans` items, minus those the plan excludes, plus those it includes,
-    /// in the project's order. Empty for a plan with no project.
+    /// The plan's own items (oldest first), then its project's `feedsPlans` items, minus those
+    /// the plan excludes, plus those it includes, in the project's order. A plan with no project
+    /// has only its own.
     pub items: Vec<ContextItemSummary>,
     /// The plan's overrides of its project's items, in the project's order.
     pub overrides: Vec<PlanContextOverride>,

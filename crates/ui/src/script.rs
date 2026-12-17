@@ -318,6 +318,11 @@ fn page_code(step: &PageStep) -> String {
         // A turn with a size, inside the transcript's visible box. It looks again for a while: the
         // view that brought the turn may not have reached the page yet, and the next view (when
         // the step would be tried again) can be much later than the turn.
+        PageStep::PlanContextEnd => "const rows = document.querySelectorAll('.plan-ctx-row');
+               const last = rows[rows.length - 1];
+               if (!last) dioxus.send('no context item on the page');
+               else { last.scrollIntoView({ block: 'end' }); dioxus.send(''); }"
+            .to_owned(),
         PageStep::TranscriptShown => "const look = () => {
                const thread = document.querySelector('.thread');
                const inner = thread && thread.querySelector('.thread-inner');

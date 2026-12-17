@@ -4664,6 +4664,15 @@ impl AppClient for MemoryDaemon {
         Err(ClientFailure::new(FailureKind::NotFound, "no such visual"))
     }
 
+    async fn visual_for_tool_call(
+        &self,
+        _chat_id: ChatId,
+        _call_id: String,
+    ) -> Fallible<Option<String>> {
+        self.reach()?;
+        Ok(None)
+    }
+
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
         self.reach()?;
         self.chat_cancel_now(chat_id)
@@ -4999,6 +5008,24 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<ot_client::PlanContext> {
         self.reach()?;
         self.plan_context_override_now(plan_id, item_id, mode)
+    }
+
+    async fn plan_context_promote(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> Fallible<ot_client::PlanContext> {
+        self.reach()?;
+        self.plan_context_promote_now(plan_id, item_id)
+    }
+
+    /// The demo keeps no pictures.
+    async fn project_context_image(
+        &self,
+        _id: ContextItemId,
+    ) -> Fallible<Option<ot_client::ContextImage>> {
+        self.reach()?;
+        Ok(None)
     }
 
     async fn project_context_get(&self, id: ContextItemId) -> Fallible<Option<ContextItem>> {

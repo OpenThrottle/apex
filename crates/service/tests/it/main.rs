@@ -30,3 +30,4 @@ mod scheduling;
 mod task_status_stream;
 mod terminals_stop;
 mod usage_summary;
+mod visuals_backfill;

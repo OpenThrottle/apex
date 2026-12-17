@@ -12,6 +12,9 @@
 //! --browser`, as an agent would: it calls its `open` tool with each address over MCP, a tab each,
 //! and keeps the server, and so the tabs, open for [`BROWSE_HOLD_SECS`] before the turn ends. otd learns the tab as the agent's, so a
 //! sandbox has an agent tab to watch with no agent CLI.
+//!
+//! **A visual turn.** The prompt `scripted-visual` ends the turn with a finished `show_visual`
+//! call drawing [`VISUAL_HTML`], so a thread has a visual to attach.
 
 use std::sync::Arc;
 
@@ -31,6 +34,14 @@ pub const FIX_LINE: &str = "scripted fix for review";
 
 /// What a browsing turn's prompt starts with, before the address.
 pub(crate) const BROWSE_PREFIX: &str = "scripted-browse ";
+
+/// What a visual turn's prompt is: the agent draws [`VISUAL_HTML`] with `show_visual`.
+pub(crate) const VISUAL_PROMPT: &str = "scripted-visual";
+
+/// The HTML a visual turn's `show_visual` call carries. A sandbox that wants the call's visual
+/// kept (`visual.record`) records this same text.
+pub(crate) const VISUAL_HTML: &str =
+    "<title>Scripted tabs</title><h1>Tabs</h1><p>Pinned and plain</p>";
 
 /// How long a browsing turn keeps its tab open.
 pub(crate) const BROWSE_HOLD_SECS: u32 = 300;
@@ -175,6 +186,22 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        if request.prompt.trim() == VISUAL_PROMPT {
+            let input = serde_json::json!({ "html": VISUAL_HTML }).to_string();
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\ntool visual-1 %s\\nresult visual-1\\ndone\\n' {}",
+                        quoted(&input)
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         let change = if matches!(request.session, Session::Resume(_)) {
             format!("echo '{FIX_LINE}' >> {SCRIPTED_FILE}")
         } else {
@@ -205,6 +232,22 @@ impl Decoder for ScriptedDecoder {
             Some("session") => vec![AgentEvent::SessionStarted {
                 session_id: words.next().unwrap_or_default().to_owned(),
                 model: None,
+            }],
+            Some("tool") => {
+                let id = words.next().unwrap_or_default().to_owned();
+                let rest = line.trim_start().splitn(3, char::is_whitespace).nth(2);
+                vec![AgentEvent::ToolCall {
+                    id,
+                    name: "mcp__openthrottle-apex__show_visual".to_owned(),
+                    input: rest
+                        .and_then(|json| serde_json::from_str(json).ok())
+                        .unwrap_or_default(),
+                }]
+            }
+            Some("result") => vec![AgentEvent::ToolResult {
+                id: words.next().unwrap_or_default().to_owned(),
+                output: "Shown.".to_owned(),
+                is_error: false,
             }],
             Some("done") => vec![AgentEvent::Finished {
                 outcome: Outcome::Success,

@@ -915,6 +915,15 @@ impl Service {
         // The local endpoint may be slow or down: its models come on in the background too.
         let service = self.clone();
         tokio::spawn(async move { service.refresh_local_models(false).await });
+        // Visuals shown before every one was kept get their row (plan 01a27cfe): idempotent.
+        let service = self.clone();
+        tokio::spawn(async move {
+            match service.backfill_visuals().await {
+                Ok(0) => {}
+                Ok(added) => tracing::info!(added, "kept the HTML of earlier visuals"),
+                Err(err) => tracing::warn!(%err, "could not backfill the kept visuals"),
+            }
+        });
         // A full rescan of every project folder and the folder watchers; never holds up startup.
         let service = self.clone();
         tokio::spawn(async move { service.discovery.rescan_all(&service.store).await });
@@ -948,6 +957,13 @@ impl Service {
                 registry: ot_loop::RegistryCheck(self.drivers.clone()),
             }))
             .with_browser_check(Arc::new(browser::Installed(self.config.browser.clone())))
+            .with_visual_renderer(Arc::new(ot_loop::McpVisualRenderer {
+                command: self
+                    .config
+                    .builtin_mcp
+                    .as_ref()
+                    .map_or_else(|| "ot-mcp".into(), |builtin| builtin.command.clone()),
+            }))
             .with_permission_check(Arc::new(permissions::ScreenRecording(Arc::clone(
                 &self.config.permissions,
             )))),

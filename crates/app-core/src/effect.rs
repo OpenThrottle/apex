@@ -1163,6 +1163,21 @@ pub enum Effect {
     LoadVisual {
         id: String,
     },
+    /// Read the plans the "Attach to plan…" picker offers, the thread's project's (`project`, its
+    /// name) first, then every plan. Reports `attach_visual::Event::PlansLoaded`.
+    LoadAttachPlans {
+        chat_id: ChatId,
+        call_id: String,
+        project: Option<String>,
+    },
+    /// Attach the visual of tool call `call_id` of chat `chat_id` to plan `plan_id` as a design the
+    /// plan owns, unless it already has it. Reports `attach_visual::Event::Done`.
+    AttachVisual {
+        chat_id: ChatId,
+        call_id: String,
+        plan_id: PlanId,
+        plan_title: String,
+    },
     /// Write the composer's remembered choices (the driver's own: a file next to the cache).
     SaveChatPrefs {
         prefs: ChatPrefs,
@@ -1457,10 +1472,25 @@ pub enum Effect {
         generation: u64,
     },
     /// `plan.context.effective`, then the project's items it chooses from; `generation` as above.
+    /// A plan without a project reads only its own items.
     LoadPlanContext {
         plan_id: PlanId,
-        project_id: ProjectId,
+        project_id: Option<ProjectId>,
         generation: u64,
+    },
+    /// Move a plan's own item to its project (`plan.context.promote`).
+    PromotePlanContext {
+        plan_id: PlanId,
+        item_id: ContextItemId,
+        seq: u64,
+    },
+    /// Fetch what an item shows: a visual's HTML (`visual.get`) or a design's image
+    /// (`project.context.image`, into the image cache under `context_media::image_key`).
+    LoadContextMedia {
+        target: crate::context_media::MediaTarget,
+        item_id: ContextItemId,
+        updated_at: ot_client::domain::UnixMillis,
+        visual_id: Option<String>,
     },
     /// Set or (`None`) clear a plan's override of an item.
     SetPlanContext {

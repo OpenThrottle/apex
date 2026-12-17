@@ -10,10 +10,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Args as ClapArgs, Subcommand};
 use ot_client::domain::{
-    ContextItem, ContextItemId, ContextKind, ContextOverrideMode, ContextSource, NewContextItem,
-    NewContextSource, PlanId, ProjectId, RepositoryId,
+    ContextItem, ContextItemId, ContextKind, ContextOverrideMode, ContextOwner, ContextSource,
+    NewContextItem, NewContextSource, PlanId, ProjectId, RepositoryId, check_context_image,
+    is_visual_record_id,
 };
-use ot_client::{Client, ContextItemSummary, ContextSourceSummary, OtApiClient, PlanContext};
+use ot_client::{
+    Base64Bytes, Client, ContextItemSummary, ContextSourceSummary, OtApiClient, PlanContext,
+};
 
 use crate::daemon::{Where, connect};
 use crate::project::resolve;
@@ -38,6 +41,7 @@ pub(crate) enum ContextAction {
 pub(crate) enum PlanAction {
     /// Show the context a plan's prompts get: its project's default items, minus those the plan
     /// excludes, plus those it includes. The flags change that first; each may be repeated.
+    #[command(args_conflicts_with_subcommands = true)]
     Context(PlanContextArgs),
 }
 
@@ -64,17 +68,31 @@ pub(crate) struct ShowArgs {
 }
 
 #[derive(Debug, ClapArgs)]
-#[command(group = ArgGroup::new("source").required(true).args(["body_file", "repo_file", "url", "chat"]))]
+#[command(group = ArgGroup::new("source").required(true).args(["body_file", "repo_file", "url", "chat", "visual", "image"]))]
 pub(crate) struct AddArgs {
     #[command(flatten)]
     at: Where,
     /// The project's id or exact name.
     project: String,
-    /// What the item is. A thread needs `--chat`; a spec or design takes any other source.
-    #[arg(long, value_name = "spec|design|thread")]
-    kind: ContextKind,
-    /// The item's title.
+    #[command(flatten)]
+    item: ItemArgs,
+    /// Leave it out of the project's plans, except those that include it.
     #[arg(long)]
+    no_feed: bool,
+    /// The item as one JSON object.
+    #[arg(long)]
+    json: bool,
+}
+
+/// What an item is and where its content comes from: shared by a project's and a plan's add.
+#[derive(Debug, ClapArgs)]
+pub(crate) struct ItemArgs {
+    /// What the item is. A thread needs `--chat`; a spec or design takes any other source. A
+    /// `--visual` or `--image` is a design, so it may be left out.
+    #[arg(long, value_name = "spec|design|thread")]
+    kind: Option<ContextKind>,
+    /// The item's title. May be left out for a `--visual`: it takes the visual's own.
+    #[arg(long, default_value = "")]
     title: String,
     /// Copy the markdown in this file (`-` for stdin) into OT.
     #[arg(long, value_name = "FILE")]
@@ -84,7 +102,7 @@ pub(crate) struct AddArgs {
     repo_file: Option<String>,
     /// Which of the project's repositories `--repo-file` is in, by id or exact name. Needed only
     /// when the project has several.
-    #[arg(long, value_name = "REPOSITORY", conflicts_with_all = ["body_file", "url", "chat"])]
+    #[arg(long, value_name = "REPOSITORY", conflicts_with_all = ["body_file", "url", "chat", "visual", "image"])]
     repo: Option<String>,
     /// Snapshot the text of this web page.
     #[arg(long)]
@@ -92,12 +110,47 @@ pub(crate) struct AddArgs {
     /// Summarize this chat, given by its id or its openthrottle://chat/<id> link.
     #[arg(long)]
     chat: Option<String>,
-    /// Leave it out of the project's plans, except those that include it.
-    #[arg(long)]
-    no_feed: bool,
+    /// A kept visual: `ot-visual:<id>` as `show_visual` names it, or `<chat>#<tool call id>`
+    /// (the chat's id or openthrottle://chat/ link) for the call that showed it.
+    #[arg(long, value_name = "REF")]
+    visual: Option<String>,
+    /// A PNG, JPEG or WebP file of at most 2 MB, as a design's image.
+    #[arg(long, value_name = "FILE")]
+    image: Option<PathBuf>,
+}
+
+#[derive(Debug, ClapArgs)]
+#[command(group = ArgGroup::new("source").required(true).args(["body_file", "repo_file", "url", "chat", "visual", "image"]))]
+pub(crate) struct PlanAddArgs {
+    /// The plan's id. (Its own name: the parent's `plan` would be taken for it.)
+    #[arg(value_name = "PLAN")]
+    plan_id: PlanId,
+    #[command(flatten)]
+    item: ItemArgs,
     /// The item as one JSON object.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct PromoteArgs {
+    /// The plan's id.
+    #[arg(value_name = "PLAN")]
+    plan_id: PlanId,
+    /// The plan's own item, as `ot plan context <plan>` shows it.
+    item: ContextItemId,
+    /// The plan's context afterwards as one JSON object.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PlanContextCommand {
+    /// Add a spec, design or thread that belongs to this plan alone: it always reaches the plan,
+    /// stays out of the project's context and goes with the plan.
+    Add(PlanAddArgs),
+    /// Move one of the plan's own items to its project; the plan keeps it.
+    Promote(PromoteArgs),
 }
 
 #[derive(Debug, ClapArgs)]
@@ -121,10 +174,12 @@ pub(crate) struct RefreshArgs {
 
 #[derive(Debug, ClapArgs)]
 pub(crate) struct PlanContextArgs {
+    #[command(subcommand)]
+    command: Option<PlanContextCommand>,
     #[command(flatten)]
     at: Where,
     /// The plan's id.
-    plan: PlanId,
+    plan: Option<PlanId>,
     /// Leave this item out of the plan.
     #[arg(long, value_name = "ITEM")]
     exclude: Vec<ContextItemId>,
@@ -165,12 +220,21 @@ pub(crate) fn run(action: ContextAction) -> anyhow::Result<()> {
 
 pub(crate) fn run_plan(action: PlanAction) -> anyhow::Result<()> {
     let PlanAction::Context(args) = action;
-    block_on(plan_context(&args))
+    block_on(async {
+        match args.command {
+            Some(PlanContextCommand::Add(add_args)) => plan_add(&args.at, add_args).await,
+            Some(PlanContextCommand::Promote(promote_args)) => {
+                promote(&args.at, &promote_args).await
+            }
+            None => plan_context(&args).await,
+        }
+    })
 }
 
 /// Where an item's content comes from and what state it is in.
 fn source_text(source: &ContextSourceSummary) -> String {
     match source {
+        ContextSourceSummary::Visual { visual_id } => format!("visual ot-visual:{visual_id}"),
         ContextSourceSummary::Authored {
             body_bytes,
             has_image,
@@ -263,7 +327,7 @@ fn item_text(item: &ContextItem) -> String {
         ContextSource::Authored { body, .. } => Some(body.as_str()),
         ContextSource::Url { snapshot, .. } => snapshot.as_deref(),
         ContextSource::Thread { summary, .. } => summary.as_deref(),
-        ContextSource::RepoFile { .. } => None,
+        ContextSource::RepoFile { .. } | ContextSource::Visual { .. } => None,
     };
     let mut out = one_line(item);
     out.push('\n');
@@ -414,41 +478,162 @@ fn warn_if_unread(item: &ContextItem) {
     }
 }
 
-async fn add(args: AddArgs) -> anyhow::Result<()> {
-    // Local arguments fail before the daemon is asked anything.
+/// The kept visual `reference` names: `ot-visual:<id>`, or `<chat>#<tool call id>`.
+async fn resolve_visual(client: &Client, reference: &str) -> anyhow::Result<String> {
+    let trimmed = reference.trim();
+    if let Some((chat, call)) = trimmed.split_once('#') {
+        let chat = chat_id(chat).with_context(|| format!("--visual {reference:?}"))?;
+        let found = client
+            .visual_for_tool_call(chat.to_string(), call.trim().to_owned())
+            .await
+            .map_err(rpc_error)?;
+        return found.map(|visual| visual.id).with_context(|| {
+            format!(
+                "--visual {reference:?}: chat {chat} has no successful show_visual call {:?}",
+                call.trim()
+            )
+        });
+    }
+    let bare = trimmed
+        .get(.."ot-visual:".len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case("ot-visual:"))
+        .map_or(trimmed, |_| &trimmed["ot-visual:".len()..])
+        .to_ascii_lowercase();
+    if !is_visual_record_id(&bare) {
+        bail!(
+            "--visual {reference:?} is neither ot-visual:<64 hex digits> nor <chat>#<tool call id>"
+        );
+    }
+    client.visual_get(bare.clone()).await.map_err(|_| {
+        anyhow::anyhow!("--visual {reference:?}: no visual is kept as ot-visual:{bare}")
+    })?;
+    Ok(bare)
+}
+
+/// The image in `path`, checked as a design's image before the daemon is asked anything.
+fn read_image(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("reading --image {}", path.display()))?;
+    check_context_image(&bytes).map_err(|err| {
+        anyhow::anyhow!(
+            "--image {} is not a usable design image: {err} (a PNG, JPEG or WebP of at most 2 MB)",
+            path.display()
+        )
+    })?;
+    Ok(bytes)
+}
+
+/// Create the item `args` describes for `owner`; `project` is where a repository file lives.
+async fn create_item(
+    client: &Client,
+    owner: ContextOwner,
+    project: Option<ProjectId>,
+    args: ItemArgs,
+    feeds_plans: bool,
+) -> anyhow::Result<ContextItem> {
+    let is_media = args.visual.is_some() || args.image.is_some();
+    let kind = match args.kind {
+        Some(kind) => kind,
+        None if is_media => ContextKind::Design,
+        None => bail!("pass --kind spec, design or thread"),
+    };
     let body = args.body_file.as_deref().map(read_body).transpose()?;
     let chat = args.chat.as_deref().map(chat_id).transpose()?;
+    let image = args.image.as_deref().map(read_image).transpose()?;
+    if image.is_some() && kind != ContextKind::Design {
+        bail!("--image is a design's image: use --kind design");
+    }
+    let source = match (body, args.repo_file, args.url, chat, args.visual, &image) {
+        (Some(body), ..) => NewContextSource::Authored { body },
+        (_, Some(path), ..) => {
+            let project = project.context("the plan has no project, so it has no --repo-file")?;
+            NewContextSource::RepoFile {
+                repository_id: repository(client, project, args.repo.as_deref()).await?,
+                path,
+            }
+        }
+        (_, _, Some(url), ..) => NewContextSource::Url { url },
+        (.., Some(chat_id), _, _) => NewContextSource::Thread { chat_id },
+        (.., Some(reference), _) => NewContextSource::Visual {
+            visual_id: resolve_visual(client, &reference).await?,
+        },
+        (.., Some(_)) => NewContextSource::Authored {
+            body: String::new(),
+        },
+        _ => bail!("pass one of --body-file, --repo-file, --url, --chat, --visual or --image"),
+    };
+    let new_item = NewContextItem {
+        owner,
+        kind,
+        title: args.title,
+        source,
+        feeds_plans,
+    };
+    match image {
+        Some(bytes) => {
+            client
+                .project_context_create_with_image(new_item, Base64Bytes(bytes), None)
+                .await
+        }
+        None => client.project_context_create(new_item, None).await,
+    }
+    .map_err(rpc_error)
+}
+
+fn print_added(item: &ContextItem, json: bool) -> anyhow::Result<()> {
+    warn_if_unread(item);
+    if json {
+        print_json(item)
+    } else {
+        println!("{}", one_line(item));
+        Ok(())
+    }
+}
+
+async fn add(args: AddArgs) -> anyhow::Result<()> {
     let client = connect(&args.at.socket()?).await?;
     let project = resolve(&client, &args.project).await?;
-    let source = match (body, args.repo_file, args.url, chat) {
-        (Some(body), ..) => NewContextSource::Authored { body },
-        (_, Some(path), ..) => NewContextSource::RepoFile {
-            repository_id: repository(&client, project, args.repo.as_deref()).await?,
-            path,
-        },
-        (_, _, Some(url), _) => NewContextSource::Url { url },
-        (.., Some(chat_id)) => NewContextSource::Thread { chat_id },
-        _ => bail!("pass one of --body-file, --repo-file, --url or --chat"),
-    };
-    let item = client
-        .project_context_create(
-            NewContextItem {
-                project_id: project,
-                kind: args.kind,
-                title: args.title,
-                source,
-                feeds_plans: !args.no_feed,
-            },
-            None,
-        )
+    let item = create_item(
+        &client,
+        project.into(),
+        Some(project),
+        args.item,
+        !args.no_feed,
+    )
+    .await?;
+    print_added(&item, args.json)
+}
+
+async fn plan_add(at: &Where, args: PlanAddArgs) -> anyhow::Result<()> {
+    let client = connect(&at.socket()?).await?;
+    let plan = client
+        .plan_get(args.plan_id)
         .await
-        .map_err(rpc_error)?;
-    warn_if_unread(&item);
+        .map_err(rpc_error)?
+        .with_context(|| format!("no plan has the id {}", args.plan_id))?;
+    let item = create_item(
+        &client,
+        args.plan_id.into(),
+        plan.project_id,
+        args.item,
+        false,
+    )
+    .await?;
+    print_added(&item, args.json)
+}
+
+async fn promote(at: &Where, args: &PromoteArgs) -> anyhow::Result<()> {
+    let client = connect(&at.socket()?).await?;
+    let context = client
+        .plan_context_promote(args.plan_id, args.item)
+        .await
+        .map_err(rpc_error)
+        .with_context(|| format!("could not promote {}", args.item))?;
     if args.json {
-        print_json(&item)?;
-    } else {
-        println!("{}", one_line(&item));
+        return print_json(&context);
     }
+    println!("promoted {} to the plan's project", args.item);
+    print!("{}", plan_text(&context, &[]));
     Ok(())
 }
 
@@ -477,6 +662,9 @@ async fn refresh(args: &RefreshArgs) -> anyhow::Result<()> {
 }
 
 async fn plan_context(args: &PlanContextArgs) -> anyhow::Result<()> {
+    let Some(plan) = args.plan else {
+        bail!("pass the plan's id, or `add` or `promote`");
+    };
     let mut named: Vec<_> = [&args.exclude, &args.include, &args.clear]
         .into_iter()
         .flatten()
@@ -494,7 +682,7 @@ async fn plan_context(args: &PlanContextArgs) -> anyhow::Result<()> {
     ] {
         for item in items {
             client
-                .plan_context_set_override(args.plan, *item, mode)
+                .plan_context_set_override(plan, *item, mode)
                 .await
                 .map_err(rpc_error)
                 .with_context(|| format!("could not {mode} {item}"))?;
@@ -502,20 +690,20 @@ async fn plan_context(args: &PlanContextArgs) -> anyhow::Result<()> {
     }
     for item in &args.clear {
         client
-            .plan_context_clear_override(args.plan, *item)
+            .plan_context_clear_override(plan, *item)
             .await
             .map_err(rpc_error)
             .with_context(|| format!("could not clear {item}"))?;
     }
     let context = client
-        .plan_context_effective(args.plan)
+        .plan_context_effective(plan)
         .await
         .map_err(rpc_error)?;
     if args.json {
         return print_json(&context);
     }
     let project = client
-        .plan_get(args.plan)
+        .plan_get(plan)
         .await
         .map_err(rpc_error)?
         .and_then(|plan| plan.project_id);
@@ -555,6 +743,8 @@ mod tests {
             "--repo-file a.md --repo x",
             "--url u",
             "--chat c",
+            "--visual ot-visual:ab",
+            "--image a.png",
         ] {
             let args = format!("add Apex --kind spec --title T {good}");
             assert!(parse(&args).is_ok(), "{good}");
@@ -564,17 +754,76 @@ mod tests {
             "add Apex --kind spec --title T --url u --chat c",
             "add Apex --kind spec --title T --url u --repo x",
             "add Apex --kind note --title T --url u",
-            "add Apex --title T --url u",
-            "add Apex --kind spec --url u",
+            "add Apex --kind spec --title T --visual v --image a.png",
+            "add Apex --kind spec --title T --visual v --repo x",
             "show nope",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
 
+    #[derive(Debug, Parser)]
+    struct PlanCli {
+        #[command(subcommand)]
+        action: PlanAction,
+    }
+
+    fn plan(args: &str) -> Result<PlanContextArgs, clap::Error> {
+        PlanCli::try_parse_from(["plan", "context"].into_iter().chain(args.split(' '))).map(|cli| {
+            let PlanAction::Context(args) = cli.action;
+            args
+        })
+    }
+
+    #[test]
+    fn a_plan_adds_and_promotes_and_still_takes_its_flags() -> anyhow::Result<()> {
+        let flags =
+            plan(&format!("{ID} --include {ID}")).map_err(|e| anyhow::anyhow!("flags: {e}"))?;
+        assert!(flags.command.is_none());
+        let add = plan(&format!("add {ID} --title T --visual ot-visual:ab"))
+            .map_err(|e| anyhow::anyhow!("add: {e}"))?;
+        assert!(matches!(add.command, Some(PlanContextCommand::Add(_))));
+        let image = plan(&format!("add {ID} --image a.png"))?;
+        assert!(matches!(image.command, Some(PlanContextCommand::Add(_))));
+        let promote = plan(&format!("promote {ID} {ID}"))?;
+        assert!(matches!(
+            promote.command,
+            Some(PlanContextCommand::Promote(_))
+        ));
+        for bad in [
+            format!("add {ID}"),
+            format!("add {ID} --body-file a --visual v"),
+            format!("promote {ID}"),
+            format!("add {ID} --include {ID} --image a.png"),
+        ] {
+            assert!(plan(&bad).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_image_is_checked_before_the_daemon_is_asked() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let text = dir.path().join("a.txt");
+        std::fs::write(&text, "no")?;
+        let err = read_image(&text).err().context("refused")?.to_string();
+        assert!(
+            err.contains("a.txt") && err.contains("PNG, JPEG or WebP"),
+            "{err}"
+        );
+        let err = read_image(&dir.path().join("none.png"))
+            .err()
+            .context("refused")?;
+        assert!(err.to_string().contains("none.png"));
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n....")?;
+        assert!(read_image(&png).is_ok());
+        Ok(())
+    }
+
     fn line(title: &str, source: serde_json::Value) -> anyhow::Result<String> {
         let item: ContextItemSummary = serde_json::from_value(json!({
-            "id": ID, "projectId": ID, "kind": "thread", "title": title, "source": source,
+            "id": ID, "owner": {"type": "project", "projectId": ID}, "kind": "thread", "title": title, "source": source,
             "feedsPlans": true, "sortOrder": 0, "createdAt": 1, "updatedAt": 1,
         }))?;
         Ok(item_line(&item))

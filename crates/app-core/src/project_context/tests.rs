@@ -78,7 +78,7 @@ impl World {
     fn item(&self, title: &str, kind: ContextKind, source: ContextSource) -> ContextItem {
         ContextItem {
             id: ContextItemId::new_v7(),
-            project_id: self.project_id,
+            owner: self.project_id.into(),
             kind,
             title: title.to_owned(),
             source,
@@ -616,7 +616,7 @@ fn a_written_spec_is_added() {
     assert_eq!(
         item,
         NewContextItem {
-            project_id: w.project_id,
+            owner: w.project_id.into(),
             kind: ContextKind::Spec,
             title: text("Go"),
             source: NewContextSource::Authored { body: text("# Go") },
@@ -1107,7 +1107,7 @@ fn the_attach_dialog_adds_the_thread_to_the_picked_project() {
         effects,
         [Effect::AttachContextThread {
             item: Box::new(NewContextItem {
-                project_id: w.project_id,
+                owner: w.project_id.into(),
                 kind: ContextKind::Thread,
                 title: text("Fix login"),
                 source: NewContextSource::Thread { chat_id },

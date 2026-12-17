@@ -89,7 +89,7 @@ impl ContextAttach {
         self.error = None;
         vec![Effect::AttachContextThread {
             item: Box::new(NewContextItem {
-                project_id,
+                owner: project_id.into(),
                 kind: ContextKind::Thread,
                 title: self.title.clone(),
                 source: NewContextSource::Thread {

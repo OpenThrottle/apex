@@ -41,6 +41,7 @@ pub use self::request_card::{
     waiting_label,
 };
 pub use self::status_strip::{StatusStripView, StripState};
+use crate::attach_visual::{self, AttachVisualModel, AttachVisualView};
 use crate::catalog::Catalog;
 use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
@@ -351,6 +352,12 @@ pub enum Event {
     Rewind {
         chat_id: Option<ChatId>,
         event: rewind::Event,
+    },
+    /// The "Attach to plan…" picker (plan 01a27cfe), asked by the user (`chat_id` `None`) or
+    /// answered by the daemon.
+    AttachVisual {
+        chat_id: Option<ChatId>,
+        event: attach_visual::Event,
     },
     /// The repositories of the thread: adding more, and the queued ones.
     ThreadRepositories {
@@ -800,6 +807,9 @@ pub struct ChatView {
     pub agent_tabs: crate::agent_preview::AgentTabsView,
     /// The rewind picker, while one is under way. Send `Intent::Rewind`.
     pub rewind: Option<RewindView>,
+    /// The plan picker of a visual's Attach to plan, while one is open. Send
+    /// `Intent::AttachVisual`.
+    pub attach_visual: Option<AttachVisualView>,
     /// The thread's repositories: add more, and the queued ones. Send
     /// `Intent::ThreadRepositories`.
     pub thread_repositories: ThreadRepositoriesView,
@@ -1452,6 +1462,7 @@ pub struct ConversationScreen {
     /// The changes panel, the rewind picker and the thread's repositories (OT plan a2a61f62).
     changes: ChatChangesModel,
     rewind: RewindModel,
+    attach_visual: AttachVisualModel,
     /// The local time zone, seconds east of UTC, for the times drawn in the thread.
     utc_offset_secs: i32,
     thread_repositories: ThreadRepositories,
@@ -1555,6 +1566,12 @@ impl ConversationScreen {
             issue_links: Vec::new(),
             changes: ChatChangesModel::new(chat_id),
             rewind: RewindModel::new(chat_id),
+            attach_visual: AttachVisualModel::new(
+                chat_id,
+                known
+                    .and_then(|item| item.detail.place.as_ref())
+                    .and_then(|place| place.project.clone()),
+            ),
             utc_offset_secs: 0,
             thread_repositories: ThreadRepositories::new(chat_id),
             approved: HashSet::new(),
@@ -1707,6 +1724,7 @@ impl ConversationScreen {
         }
         self.changes.set_online(online);
         self.rewind.set_online(online);
+        self.attach_visual.set_online(online);
         self.thread_repositories.set_online(online);
     }
 
@@ -1896,6 +1914,7 @@ impl ConversationScreen {
         if let Some(chat_id) = self.chat_id {
             self.changes.set_chat(chat_id);
             self.rewind.set_chat(chat_id);
+            self.attach_visual.set_chat(chat_id);
             self.thread_repositories.set_chat(chat_id);
         }
         if reads_again {
@@ -2047,6 +2066,13 @@ impl ConversationScreen {
             Event::Rewind { chat_id, event } => {
                 if self.is_mine(chat_id) {
                     self.rewind.update(event)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::AttachVisual { chat_id, event } => {
+                if self.is_mine(chat_id) {
+                    self.attach_visual.update(event)
                 } else {
                     Vec::new()
                 }
@@ -3622,6 +3648,7 @@ impl ConversationScreen {
             browser: crate::browser_pane::BrowserPaneView::default(),
             agent_tabs: crate::agent_preview::AgentTabsView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
+            attach_visual: self.attach_visual.view(),
             thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
             worktree_prompts: self.worktree_prompts(),
             status: thread_status.map(|status| status.view(self.clock.now_ms())),

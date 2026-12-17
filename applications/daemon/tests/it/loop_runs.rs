@@ -3385,7 +3385,7 @@ esac"#,
         Ok(client
             .project_context_create(
                 NewContextItem {
-                    project_id,
+                    owner: project_id.into(),
                     kind,
                     title: title.to_owned(),
                     source,

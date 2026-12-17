@@ -9,6 +9,7 @@ use ot_app_core::{
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
 use crate::composer::Picker;
+use crate::context_preview::ContextPreview;
 use crate::dock::Dock;
 use crate::inspector::DetailLayout;
 use crate::loops::LoopRow;
@@ -550,7 +551,7 @@ fn PlanContext(context: PlanContextView) -> Element {
     let reason = context.disabled_reason.clone();
     rsx! {
         h3 { class: "section", "Context" }
-        section { class: "card pad plan-ctx", aria_label: "Project context",
+        section { class: "card pad plan-ctx", aria_label: "Context",
             if let Some(error) = &context.error {
                 div { class: "composer-error", role: "alert", "{error}" }
             }
@@ -607,7 +608,8 @@ fn PlanContext(context: PlanContextView) -> Element {
     }
 }
 
-/// One item of the plan's context, with its one button.
+/// One item of the plan's context, with its buttons and, for a visual or an image design, what it
+/// shows under its title.
 #[component]
 fn ContextRow(row: PlanContextRowView, enabled: bool, reason: Option<String>) -> Element {
     rsx! {
@@ -623,14 +625,23 @@ fn ContextRow(row: PlanContextRowView, enabled: bool, reason: Option<String>) ->
                     }
                 }
             }
-            button {
-                r#type: "button",
-                class: "link",
-                aria_label: "{row.action_label} {row.title}",
-                disabled: !enabled,
-                "data-tip": reason.unwrap_or_default(),
-                onclick: move |_| send(row.intent.clone()),
-                "{row.action_label}"
+            for action in row.actions.iter() {
+                button {
+                    key: "{action.label}",
+                    r#type: "button",
+                    class: "link",
+                    aria_label: "{action.label} {row.title}",
+                    disabled: !enabled,
+                    "data-tip": reason.clone().unwrap_or_default(),
+                    onclick: {
+                        let intent = action.intent.clone();
+                        move |_| send(intent.clone())
+                    },
+                    "{action.label}"
+                }
+            }
+            if let Some(preview) = row.preview.clone() {
+                ContextPreview { preview }
             }
         }
     }

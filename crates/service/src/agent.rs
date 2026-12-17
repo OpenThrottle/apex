@@ -99,6 +99,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // `show_visual` keeps the HTML it inlined local images into (plan 01a2344c), at any tier like
     // the tool itself: it only adds a row the chat draws from, never changes one.
     "visual.record",
+    // The visual a chat's tool call showed, to attach it by reference (plan 01a27cfe): a read.
+    "visual.forToolCall",
 ];
 
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
@@ -131,6 +133,7 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "project.update",
     // Adding a spec, design or thread to a project's context (plan 3ec070a7).
     "project.context.create",
+    "project.context.createWithImage",
     // Project folders (OT plan a2a61f62): adding, importing and rescanning. Removing a folder,
     // committing, pushing and the worktree commands stay the user's.
     "project.addFolder",
@@ -404,6 +407,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // Project context (plan 3ec070a7): an agent reads it and adds to it; changing or deleting
     // what is there, and a plan's overrides, stay the user's.
     "plan.context.clearOverride",
+    // Making a plan's own item the project's is a deliberate act of the user's.
+    "plan.context.promote",
     "plan.context.setOverride",
     "plan.runTarget",
     "project.avatar",
@@ -627,6 +632,7 @@ mod tests {
             "project.context.delete",
             "project.context.update",
             "plan.context.setOverride",
+            "plan.context.promote",
             "loopCommands.approve",
             "loopCommands.approveVerify",
             "loopCommands.set",

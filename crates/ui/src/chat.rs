@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ActionRunNoteView, AttachmentKind, PromptSegment, TurnAttachmentView,
+    ActionRunNoteView, AttachVisualInput, AttachmentKind, PromptSegment, TurnAttachmentView,
     composer_editor::mention_text,
 };
 use ot_app_core::{
@@ -17,6 +17,7 @@ use ot_app_core::{
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
+use crate::attach_visual::AttachVisualDialog;
 use crate::browser_pane::BrowserPane;
 use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
@@ -39,6 +40,7 @@ const ICON_CHECK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM8 12l3 3 5-6";
 const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_COPY: &str = "M9 9h11v11H9zM5 15H4V4h11v1";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 const ICON_FULLSCREEN: &str = "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
 /// A delegated agent: a person with a smaller one beside them.
 const ICON_AGENT: &str = "M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M17 11a3 3 0 1 0 0-6M22 21v-1a5 5 0 0 0-4-4.9";
@@ -143,6 +145,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             }
             if let Some(rewind) = &view.rewind {
                 RewindDialog { view: rewind.clone() }
+            }
+            if let Some(attach) = &view.attach_visual {
+                AttachVisualDialog { view: attach.clone() }
             }
         }
     }
@@ -603,6 +608,9 @@ fn Surface(
     html: String,
     #[props(default)] outbox: Vec<String>,
     #[props(default)] border: bool,
+    /// Offer Attach to plan…: a visual the agent drew, not an MCP App.
+    #[props(default)]
+    attach: bool,
     fullscreen: bool,
 ) -> Element {
     let toggle_id = format!("surface-toggle-{call_id}");
@@ -637,6 +645,7 @@ fn Surface(
         )
     };
     let frame_call = call_id.clone();
+    let attach_id = call_id.clone();
     rsx! {
         div {
             class,
@@ -650,6 +659,17 @@ fn Surface(
             },
             div { class: "surface-bar",
                 span { class: "surface-title", "{label}" }
+                if attach {
+                    button {
+                        class: "icon-btn surface-attach",
+                        aria_label: "Attach to plan…",
+                        "data-tip": "Attach to plan…",
+                        onclick: move |_| send(Intent::AttachVisual {
+                            input: AttachVisualInput::Open { call_id: attach_id.clone() },
+                        }),
+                        Icon { d: ICON_ATTACH }
+                    }
+                }
                 button {
                     id: "{toggle_id}",
                     class: "icon-btn",
@@ -711,6 +731,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                 call_id: id,
                 label,
                 html,
+                attach: true,
                 fullscreen,
             }
         },

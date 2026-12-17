@@ -4,13 +4,14 @@
 //! The agent's show_visual call is stored with the turn as its `toolCall` event, and the apps
 //! render the input from there. It validates the input the way the apps read it, so "shown" is
 //! true. Local images are inlined as `data:` URLs first ([`images`]), so the sandbox, which has no
-//! file access, can show them. The input cannot carry that HTML, so when an image was inlined
-//! show_visual keeps it in otd (`visual.record`) and names it in its result
-//! (`ot-visual:<id>`), which the apps draw instead: the result stays a few words for the agent,
-//! and the visual outlives the files. check_visual prepares the input the same way and hands it to
+//! file access, can show them. The input cannot carry that HTML, so show_visual keeps every visual
+//! in otd (`visual.record`) and names it in its result (`ot-visual:<id>`), which the apps draw
+//! instead: the result stays a few words for the agent, the visual outlives the files, and has an
+//! id to be attached to a plan by. check_visual prepares the input the same way and hands it to
 //! the render check ([`crate::render`]).
 
 mod check;
+pub(crate) use check::render_html_to_stdout;
 mod images;
 
 use std::path::Path;
@@ -88,11 +89,7 @@ async fn show_visual(shared: Arc<Shared>, args: Show) -> ToolResult {
     let (visual, images) = tokio::task::spawn_blocking(move || prepare(args, cwd.as_deref()))
         .await
         .map_err(|err| ToolError::new(format!("inlining local images failed: {err}")))??;
-    let kept = if images > 0 {
-        Some(keep(&shared, &visual.html).await)
-    } else {
-        None
-    };
+    let kept = Some(keep(&shared, &visual.html).await);
     let (text, visual_ref) = shown_text(&visual, images, kept);
     let warnings = visual.warnings();
     Ok(Outcome::new(
@@ -119,8 +116,8 @@ async fn keep(shared: &Shared, html: &str) -> Result<String, ToolError> {
     Ok(recorded.id)
 }
 
-/// The result's text, and the `ot-visual:<id>` it names when the inlined HTML was kept (`kept`
-/// is `None` when no image was inlined, so the input is what the apps draw).
+/// The result's text, and the `ot-visual:<id>` it names when the HTML was kept (`kept` is `None`
+/// only where nothing tried to keep it).
 fn shown_text(
     visual: &Visual,
     images: usize,
@@ -132,7 +129,8 @@ fn shown_text(
         .and_then(|kept| kept.as_ref().ok())
         .map(|id| format!("{VISUAL_RECORD_PREFIX}{id}"));
     let detail = match (images, &visual_ref) {
-        (0, _) => format!("{bytes} bytes of HTML"),
+        (0, Some(at)) => format!("{bytes} bytes of HTML, kept as {at}"),
+        (0, None) => format!("{bytes} bytes of HTML"),
         (1, Some(at)) => format!("{bytes} bytes of HTML, 1 local image inlined, kept as {at}"),
         (n, Some(at)) => format!("{bytes} bytes of HTML, {n} local images inlined, kept as {at}"),
         (1, None) => format!("{bytes} bytes of HTML, 1 local image inlined"),
@@ -143,10 +141,17 @@ fn shown_text(
         None => format!("Shown above your reply ({detail})."),
     };
     if let Some(Err(err)) = kept {
-        text.push_str(&format!(
-            " OpenThrottle could not keep the inlined images ({err}), so the chat shows them as \
-             broken images; inline them as data: URLs yourself and call show_visual again."
-        ));
+        if images > 0 {
+            text.push_str(&format!(
+                " OpenThrottle could not keep the inlined images ({err}), so the chat shows them \
+                 as broken images; inline them as data: URLs yourself and call show_visual again."
+            ));
+        } else {
+            text.push_str(&format!(
+                " OpenThrottle could not keep the visual ({err}); it is shown, but has no id to \
+                 attach it to a plan by."
+            ));
+        }
     }
     text.push_str(&warning_line(&visual.warnings()));
     (text, visual_ref)
@@ -236,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn the_result_names_the_kept_html_only_when_an_image_was_inlined() {
+    fn the_result_names_the_kept_html() {
         let visual = Visual {
             html: "<p>x</p>".to_owned(),
             title: None,
@@ -245,6 +250,17 @@ mod tests {
         let (text, named) = shown_text(&visual, 0, None);
         assert_eq!(text, "Shown above your reply (8 bytes of HTML).");
         assert_eq!(named, None);
+        let (text, named) = shown_text(&visual, 0, Some(Ok(id.clone())));
+        assert_eq!(
+            text,
+            format!("Shown above your reply (8 bytes of HTML, kept as ot-visual:{id}).")
+        );
+        assert_eq!(named, Some(format!("ot-visual:{id}")));
+        let (text, _) = shown_text(&visual, 0, Some(Err(ToolError::new("otd is down"))));
+        assert!(
+            text.contains("could not keep the visual (otd is down)"),
+            "{text}"
+        );
         let (text, named) = shown_text(&visual, 1, Some(Ok(id.clone())));
         assert_eq!(
             text,

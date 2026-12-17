@@ -57,6 +57,10 @@ struct Args {
     /// snapshots on stdout; `ot-mcp` starts itself this way, since AppKit needs the main thread.
     #[arg(long, hide = true, conflicts_with_all = ["browser", "http"])]
     render_visual: bool,
+    /// Internal: render the visual HTML on stdin as the chat shows it (light) and write the PNG
+    /// on stdout; the loop uses it to give an agent a picture of a design (macOS).
+    #[arg(long, hide = true, conflicts_with_all = ["browser", "http", "render_visual"])]
+    render_html: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -67,11 +71,14 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(target_os = "macos"))]
         anyhow::bail!("the render check has no renderer on this platform");
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("starting the runtime")?
-        .block_on(serve(args))
+        .context("starting the runtime")?;
+    if args.render_html {
+        return runtime.block_on(tools::render_html_to_stdout());
+    }
+    runtime.block_on(serve(args))
 }
 
 async fn serve(args: Args) -> anyhow::Result<()> {

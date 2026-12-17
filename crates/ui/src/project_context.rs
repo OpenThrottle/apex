@@ -14,6 +14,7 @@ use ot_app_core::{
 use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{Banner, Checkbox, Icon, Modal, Pill, Segmented, Switch, send};
+use crate::context_preview::ContextPreview;
 use crate::drop_zone::use_drop_zone;
 
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
@@ -299,10 +300,12 @@ fn Row(
     let id = row.id.clone();
     let menu_open = menu.read().as_deref() == Some(id.as_str());
     let dragged = held.read().as_ref().is_some_and(|(_, item)| *item == id);
-    let class = match (dragged, row.feeds_plans) {
-        (true, _) => "ctx-row dragged",
-        (false, true) => "ctx-row",
-        (false, false) => "ctx-row off",
+    let class = match (dragged, row.feeds_plans, row.preview.is_some()) {
+        (true, _, _) => "ctx-row dragged",
+        (false, true, false) => "ctx-row",
+        (false, false, false) => "ctx-row off",
+        (false, true, true) => "ctx-row has-preview",
+        (false, false, true) => "ctx-row off has-preview",
     };
     let detail = match &row.detail {
         Some(detail) => format!("{} \u{b7} {detail}", row.source_label),
@@ -394,6 +397,9 @@ fn Row(
                 if menu_open {
                     RowMenu { row: row.clone(), menu }
                 }
+            }
+            if let Some(preview) = row.preview.clone() {
+                ContextPreview { preview }
             }
         }
     }
@@ -633,6 +639,8 @@ fn Sheet(view: ContextSheetView) -> Element {
                                 }
                             }
                         },
+                        // A visual is attached from a thread; its sheet has no fields to fill.
+                        ContextSourceKind::Visual => rsx! {},
                         ContextSourceKind::Thread if view.shows_summary => rsx! {
                             Body { label: "Summary", text: view.body.clone() }
                         },

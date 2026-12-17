@@ -35,21 +35,21 @@ use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind, SkillCa
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase,
     ChatAppCall, ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, ContextItemSummary, Cursor, DirectoryListing, EntityChanged,
-    FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
-    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
-    Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
-    RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SettingEntry, ShipMessages, SkillEntry,
-    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
-    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    ChatTurnsPage, Conflict, ContextImage, ContextItemSummary, Cursor, DirectoryListing,
+    EntityChanged, FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
+    IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
+    OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
+    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
+    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
+    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry,
+    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -1566,6 +1566,13 @@ pub trait AppClient: Send + Sync + 'static {
     /// The HTML kept as visual `id` (`visual.get`): a `show_visual` call's HTML with its local
     /// images inlined.
     fn visual_get(&self, id: String) -> impl Future<Output = Fallible<String>> + Send;
+    /// The id of the kept visual tool call `call_id` of chat `chat_id` showed
+    /// (`visual.forToolCall`); `None` when that call is not a kept visual.
+    fn visual_for_tool_call(
+        &self,
+        chat_id: ChatId,
+        call_id: String,
+    ) -> impl Future<Output = Fallible<Option<String>>> + Send;
     fn chat_cancel(
         &self,
         chat_id: ChatId,
@@ -1791,6 +1798,17 @@ pub trait AppClient: Send + Sync + 'static {
         item_id: ContextItemId,
         mode: Option<ContextOverrideMode>,
     ) -> impl Future<Output = Fallible<PlanContext>> + Send;
+    /// Move one of a plan's own items to its project (`plan.context.promote`); the plan keeps it.
+    fn plan_context_promote(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> impl Future<Output = Fallible<PlanContext>> + Send;
+    /// A design's image (`project.context.image`); `None` when it has none.
+    fn project_context_image(
+        &self,
+        id: ContextItemId,
+    ) -> impl Future<Output = Fallible<Option<ContextImage>>> + Send;
     /// An item with its text (`project.context.get`).
     fn project_context_get(
         &self,
@@ -4125,6 +4143,17 @@ impl AppClient for ot_client::Client {
         OtApiClient::visual_get(self, id).await.map_err(failure)
     }
 
+    async fn visual_for_tool_call(
+        &self,
+        chat_id: ChatId,
+        call_id: String,
+    ) -> Fallible<Option<String>> {
+        OtApiClient::visual_for_tool_call(self, chat_id.to_string(), call_id)
+            .await
+            .map(|found| found.map(|visual| visual.id))
+            .map_err(failure)
+    }
+
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
         OtApiClient::chat_cancel(self, chat_id)
             .await
@@ -4530,6 +4559,22 @@ impl AppClient for ot_client::Client {
             None => OtApiClient::plan_context_clear_override(self, plan_id, item_id).await,
         }
         .map_err(failure)
+    }
+
+    async fn plan_context_promote(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> Fallible<PlanContext> {
+        OtApiClient::plan_context_promote(self, plan_id, item_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_context_image(&self, id: ContextItemId) -> Fallible<Option<ContextImage>> {
+        OtApiClient::project_context_image(self, id)
+            .await
+            .map_err(failure)
     }
 
     async fn project_context_get(&self, id: ContextItemId) -> Fallible<Option<ContextItem>> {

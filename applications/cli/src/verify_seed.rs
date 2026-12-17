@@ -185,6 +185,14 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         }
         seed_race_output(&client, plan, task).await?;
         seed_context(&client, &socket, project, added.checkout.id).await?;
+        seed_plan_designs(&client, plan).await?;
+        // The HTML a `scripted-visual` turn's `show_visual` call carries
+        // (`VISUAL_HTML` in `crates/loop/src/scripted.rs`), kept as `show_visual` keeps it, so a thread that
+        // shows it has a visual to attach.
+        client
+            .visual_record(SCRIPTED_VISUAL.to_owned())
+            .await
+            .context("keeping the scripted visual")?;
         println!(
             "{}",
             json!({
@@ -196,6 +204,75 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         );
         anyhow::Ok(())
     })
+}
+
+/// The tabs artboards, as `show_visual` would draw them with the app's design tokens: what the plan
+/// page and its screenshot show inside the visual's sandboxed frame, in light and dark.
+const DESIGN_VISUAL: &str = r#"<title>Tabs: pinned and plain</title>
+<style>
+  .board { display: flex; flex-direction: column; gap: var(--ot-space-sm, 8px); padding: var(--ot-space-md, 12px); }
+  .strip { display: flex; gap: var(--ot-space-xs, 4px); align-items: center; padding: var(--ot-space-xs, 4px);
+    background: var(--ot-color-surface-raised, #eee); border: 1px solid var(--ot-color-border, #ccc); border-radius: var(--ot-radius-md, 8px); }
+  .tab { white-space: nowrap; padding: var(--ot-space-xs, 4px) var(--ot-space-md, 12px); border-radius: var(--ot-radius-sm, 6px); color: var(--ot-color-text-muted, #666); }
+  .tab.pinned { width: 28px; padding: var(--ot-space-xs, 4px); text-align: center; }
+  .tab.on { background: var(--ot-color-surface, #fff); color: var(--ot-color-text, #111); font-weight: 600; }
+  .cap { color: var(--ot-color-text-muted, #666); font-size: 12px; }
+</style>
+<div class="board">
+  <div class="cap">Board 1: plain tabs</div>
+  <div class="strip"><span class="tab on">Plan</span><span class="tab">Threads</span><span class="tab">Usage</span></div>
+  <div class="cap">Board 2: Plan is pinned, left of the rest</div>
+  <div class="strip"><span class="tab pinned on">P</span><span class="tab">Threads</span><span class="tab">Usage</span></div>
+</div>"#;
+
+const SCRIPTED_VISUAL: &str = "<title>Scripted tabs</title><h1>Tabs</h1><p>Pinned and plain</p>";
+
+/// A plan's own designs: a kept visual and a picture, so the plan page has both to draw. Written
+/// once: a plan that has items of its own keeps them.
+async fn seed_plan_designs(client: &impl OtApiClient, plan: PlanId) -> anyhow::Result<()> {
+    let context = client.plan_context_effective(plan).await?;
+    if context.items.iter().any(|i| i.owner.plan_id().is_some()) {
+        return Ok(());
+    }
+    let visual = client
+        .visual_record(DESIGN_VISUAL.to_owned())
+        .await
+        .context("keeping the design visual")?;
+    let design = |title: &str, source: NewContextSource| NewContextItem {
+        owner: plan.into(),
+        kind: ContextKind::Design,
+        title: title.to_owned(),
+        source,
+        feeds_plans: false,
+    };
+    client
+        .project_context_create(
+            design(
+                "",
+                NewContextSource::Visual {
+                    visual_id: visual.id,
+                },
+            ),
+            None,
+        )
+        .await
+        .context("attaching the design visual to the plan")?;
+    client
+        .project_context_create_with_image(
+            design(
+                "Mockup picture",
+                NewContextSource::Authored {
+                    body: String::new(),
+                },
+            ),
+            ot_client::Base64Bytes(
+                include_bytes!("../../../xtask/fixtures/verify-design.png").to_vec(),
+            ),
+            None,
+        )
+        .await
+        .context("attaching the design picture to the plan")?;
+    Ok(())
 }
 
 /// The project's context (plan 01a26736): two specs the user wrote and one an agent added, so the
@@ -212,7 +289,7 @@ async fn seed_context(
         return Ok(());
     }
     let spec = |title: &str, body: &str, feeds_plans: bool| NewContextItem {
-        project_id: project,
+        owner: project.into(),
         kind: ContextKind::Spec,
         title: title.to_owned(),
         source: NewContextSource::Authored {
