@@ -14,10 +14,10 @@
 //!
 //! Under nextest, `.config/nextest.toml`'s `test-bins` setup script (`cargo xtask test-bins`)
 //! makes those copies once, before any test, and names the folder in `OT_TEST_BINS`. It copies
-//! the `ot` and `otd` nextest's own build left in `target/debug` when they are newer than every
-//! file git sees in the worktree (a run that builds the workspace's tests builds both, after any
-//! edit), so the daemon's dependency tree compiles once per run. Otherwise, as in a run of one package that does
-//! not build them, it builds them into `<target>/test-bins` first, where nothing else builds: one
+//! the `ot` and `otd` nextest's own build left in `target/debug` when each is newer than every
+//! file that can change it (its dependency closure's packages and the shared build inputs; a run
+//! that builds the workspace's tests builds both, after any edit), so the daemon's dependency tree
+//! compiles once per run. Otherwise, as in a run of one package that does not build them, it builds them into `<target>/test-bins` first, where nothing else builds: one
 //! cold build before the tests rather than inside one (OT plan 01a241c4). Outside nextest
 //! (`cargo test`), the first test to need them does that build itself.
 
@@ -61,13 +61,21 @@ fn dir() -> anyhow::Result<&'static Path> {
     Ok(DIR.get_or_init(|| stable))
 }
 
-/// Copy the `ot` and `otd` in `<target>/debug` when both are at least as new as every file in
-/// `sources`, and return the copies' folder; `Err` says why they were not used.
-pub fn fresh_copies(target: &Path, sources: &[PathBuf]) -> anyhow::Result<Result<PathBuf, String>> {
+/// Copy the `ot` and `otd` in `<target>/debug` when each is at least as new as every file in its
+/// own entry of `sources` (the files that can change that binary), and return the copies' folder;
+/// `Err` says why they were not used. A binary with no entry is judged against no file.
+pub fn fresh_copies(
+    target: &Path,
+    sources: &[(&str, Vec<PathBuf>)],
+) -> anyhow::Result<Result<PathBuf, String>> {
     let built = target.join("debug");
     let _lock = lock(target)?;
     for bin in BINS {
-        if let Some(why) = stale(&built.join(bin), sources) {
+        let files = sources
+            .iter()
+            .find(|(name, _)| *name == bin)
+            .map_or(&[][..], |(_, files)| files.as_slice());
+        if let Some(why) = stale(&built.join(bin), files) {
             return Ok(Err(why));
         }
     }
