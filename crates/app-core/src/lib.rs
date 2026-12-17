@@ -228,8 +228,8 @@ pub use appearance::{
 };
 pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
 pub use attachments::{
-    AttachmentImage, AttachmentImages, AttachmentState, ComposerAttachmentView, ImageInput,
-    TurnAttachmentView,
+    AttachmentImage, AttachmentImages, AttachmentKind, AttachmentState, ComposerAttachmentView,
+    FileInput, TurnAttachmentView,
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};

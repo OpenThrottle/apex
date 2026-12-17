@@ -5,7 +5,7 @@
 
 use dioxus::html::{DragData, FileData, HasFileData as _};
 use dioxus::prelude::*;
-use ot_app_core::ImageInput;
+use ot_app_core::FileInput;
 use ot_file_drop::sniff;
 
 /// A drop target's state: whether a drag is over it.
@@ -62,17 +62,17 @@ impl DropZone {
     }
 }
 
-/// Reads picked or dropped files as images for `Intent::AttachChatImages`; app-core checks
+/// Reads picked or dropped files (images or text) for `Intent::AttachChatFiles`; app-core checks
 /// their type, size and count. A file that cannot be read is left out. A TIFF, BMP or HEIC, which
 /// the chat API does not take, is converted to PNG off the UI thread; if that fails the original
 /// goes on, and app-core refuses it.
-pub(crate) async fn read_images(files: Vec<FileData>) -> Vec<ImageInput> {
+pub(crate) async fn read_files(files: Vec<FileData>) -> Vec<FileInput> {
     let mut images = Vec::with_capacity(files.len());
     for file in files {
         let Ok(bytes) = file.read_bytes().await else {
             continue;
         };
-        let mut image = ImageInput {
+        let mut image = FileInput {
             file_name: file.name(),
             mime: file.content_type().unwrap_or_default(),
             bytes: bytes.to_vec(),

@@ -6,7 +6,8 @@ use dioxus::prelude::*;
 use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ActionRunNoteView, PromptSegment, TurnAttachmentView, composer_editor::mention_text,
+    ActionRunNoteView, AttachmentKind, PromptSegment, TurnAttachmentView,
+    composer_editor::mention_text,
 };
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
@@ -20,6 +21,7 @@ use crate::browser_pane::BrowserPane;
 use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
+use crate::composer::ICON_DOCUMENT;
 use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
@@ -485,10 +487,16 @@ pub(crate) fn PromptText(segments: Vec<PromptSegment>) -> Element {
 #[component]
 fn TurnImages(images: Vec<TurnAttachmentView>) -> Element {
     rsx! {
-        div { class: "turn-images", role: "list", aria_label: "Attached images",
+        div { class: "turn-images", role: "list", aria_label: "Attachments",
             for image in images {
                 div { key: "{image.id}", class: "turn-image", role: "listitem", title: "{image.file_name}",
-                    if image.failed {
+                    if image.kind == AttachmentKind::Text {
+                        span { class: "turn-text-file",
+                            span { class: "turn-text-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
+                            span { class: "turn-text-name", "{image.file_name}" }
+                            span { class: "turn-text-size", "{image.size_label}" }
+                        }
+                    } else if image.failed {
                         span { class: "turn-image-missing", "{image.file_name}" }
                     } else {
                         AttachmentThumb { image_key: image.id.clone(), name: image.file_name.clone() }

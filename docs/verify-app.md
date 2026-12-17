@@ -84,6 +84,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   over the app's own webview (`browserpick`), then on the page sent to the streamed profile, an
   element hovered with its overlay (`pickhover:120x250`) and picked into the composer as a page
   element chip (`pickclick:120x250`).
+- `text-attachments`: the fixture thread's composer with a `.md`, a `.rs` and a PNG attached
+  (`attachfiles`), then the sent turn with the same chips.
 - `page-chips`: the fixture thread's composer with a page element chip and a page region chip
   (`pagechip:element`, `pagechip:region`), each with its crop.
 - `browser-annotate`: region annotations in the fixture thread's Browser pane, on the page sent
@@ -113,7 +115,7 @@ bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
-`plantab:<label>` (a plan tab by its label, such as `chat`), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
+`plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `docksend:<text>` (send from the plan

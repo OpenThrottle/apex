@@ -2084,7 +2084,7 @@ fn a_click_picks_the_element_and_attaches_it_with_its_crop() {
                     text: "Go".to_owned(),
                     outer_html: "<button id=\"go\">Go</button>".to_owned(),
                 },
-                crop: Some(crate::ImageInput {
+                crop: Some(crate::FileInput {
                     file_name: String::new(),
                     mime: "image/png".to_owned(),
                     bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a],

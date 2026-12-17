@@ -15,7 +15,7 @@ use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
-    AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
+    AttachmentKind, AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
     ComposerAttachmentView, ComposerStyle, ComposerView, DictationModelStatus, DictationPhase,
     DictationView, EffortSliderView, FileIconKind, FileMentionView, Intent, MentionKey,
     ModelPickerAgentView, ModelPickerView, ModelRowView, PageChipKind, PageChipView,
@@ -24,7 +24,7 @@ use ot_app_core::{
 
 use crate::attachment::{image_url, pasted_images};
 use crate::common::{Icon, send};
-use crate::drop_zone::{read_images, use_drop_zone};
+use crate::drop_zone::{read_files, use_drop_zone};
 use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
@@ -54,8 +54,8 @@ const ICON_SHIELD_RISKY: &str = "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM12 
 const ICON_EDIT: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_SAVE: &str = "M5 12l5 5 9-10";
 const ICON_GLOBE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9M12 3c-2.5 2.5-3.5 5.5-3.5 9s1 6.5 3.5 9";
-/// The image types the picker offers; app-core checks the bytes either way.
-const IMAGE_TYPES: &str = "image/png,image/jpeg,image/gif,image/webp";
+/// A page with a folded corner: a text attachment's chip.
+pub(crate) const ICON_DOCUMENT: &str = "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6";
 
 /// Installed once per textarea: sends the editor's keys as `["key", name, start, end, value]` and
 /// a pasted chat link as `["paste", start, end, text]` (each with its default prevented; Rust
@@ -690,7 +690,7 @@ pub fn Composer(
                                 Some("images") => {
                                     let images = pasted_images(message.get(1));
                                     if !images.is_empty() {
-                                        send(Intent::AttachChatImages { images, paste_has_text: false });
+                                        send(Intent::AttachChatFiles { files: images, paste_has_text: false });
                                     }
                                 }
                                 Some("mention") => {
@@ -790,9 +790,9 @@ pub fn Composer(
                         return;
                     };
                     spawn(async move {
-                        let images = read_images(files).await;
+                        let images = read_files(files).await;
                         if !images.is_empty() {
-                            send(Intent::AttachChatImages { images, paste_has_text: false });
+                            send(Intent::AttachChatFiles { files: images, paste_has_text: false });
                         }
                     });
                 },
@@ -1010,7 +1010,6 @@ fn PlusMenu(
                     id: "composer-file",
                     hidden: true,
                     r#type: "file",
-                    accept: IMAGE_TYPES,
                     multiple: true,
                     tabindex: "-1",
                     aria_hidden: "true",
@@ -1018,9 +1017,9 @@ fn PlusMenu(
                     onchange: move |event| {
                         let files = event.files();
                         spawn(async move {
-                            let images = read_images(files).await;
+                            let images = read_files(files).await;
                             if !images.is_empty() {
-                                send(Intent::AttachChatImages { images, paste_has_text: false });
+                                send(Intent::AttachChatFiles { files: images, paste_has_text: false });
                             }
                         });
                     },
@@ -1338,7 +1337,7 @@ fn BrowserProfileChip(picker: BrowserProfilePickerView, disabled: bool) -> Eleme
     }
 }
 
-/// One attached image above the draft: its thumbnail, name and size, and while it uploads a
+/// One attachment above the draft: its thumbnail (a document icon for a text file), name and size, and while it uploads a
 /// running bar; a failed upload is drawn in the danger tone with why. The remove button takes it
 /// out whatever its state.
 #[component]
@@ -1366,7 +1365,11 @@ fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
             role: "listitem",
             "data-tip": "{name} · {status}",
             aria_busy: attachment.state == AttachmentState::Uploading,
-            AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
+            if attachment.kind == AttachmentKind::Text {
+                span { class: "attachment-thumb page-chip-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
+            } else {
+                AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
+            }
             div { class: "attachment-text",
                 span { class: "attachment-name", "{name}" }
                 span { class: "attachment-status", "{status}" }

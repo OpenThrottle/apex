@@ -53,7 +53,7 @@ mod apps;
 mod request_card;
 mod status_strip;
 use self::activity::{OpenState, StepBody, StepSource, TurnActivity};
-use crate::attachments::TurnAttachmentView;
+use crate::attachments::{AttachmentKind, TurnAttachmentView};
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip, when_label};
 use crate::composer::ComposerView;
 use crate::composer_editor::{PromptSegment, prompt_segments};
@@ -1917,7 +1917,13 @@ impl ConversationScreen {
             return Vec::new();
         }
         let mut effects = Vec::new();
-        for attachment in self.turns.iter().flat_map(|t| &t.turn.attachments) {
+        // A text file has no thumbnail to fetch.
+        for attachment in self
+            .turns
+            .iter()
+            .flat_map(|t| &t.turn.attachments)
+            .filter(|a| a.mime.is_image())
+        {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 self.images.entry(attachment.id)
             {
@@ -3406,6 +3412,8 @@ impl ConversationScreen {
                         id: a.id.to_string(),
                         file_name: a.file_name.clone(),
                         mime: a.mime.as_str().to_owned(),
+                        kind: AttachmentKind::of(a.mime),
+                        size_label: crate::attachments::size_label(a.byte_size),
                         loaded: state == Some(true),
                         failed: state == Some(false),
                     }

@@ -114,3 +114,20 @@ async fn attaching_to_a_missing_turn_or_image_changes_nothing() -> anyhow::Resul
     assert_eq!(unreferenced(&store, 2_000).await?, [image.id]);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_text_attachment_is_stored_and_read_back() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let attachment = Attachment {
+        id: AttachmentId::new_v7(),
+        mime: AttachmentMime::Text,
+        byte_size: 5,
+        file_name: "notes.txt".to_owned(),
+        created_at: UnixMillis(1),
+        turn_id: None,
+    };
+    store.insert_attachment(&attachment, "/a/notes.txt").await?;
+    let stored = store.get_attachment(attachment.id).await?;
+    assert_eq!(stored.map(|s| s.attachment), Some(attachment));
+    Ok(())
+}

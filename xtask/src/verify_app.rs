@@ -413,6 +413,17 @@ const SCENARIOS: &[Scenario] = &[
                  shot:agent-taken-pane,agentpreview:handback,sleep:2500,shot:agent-handed-back",
     },
     Scenario {
+        name: "text-attachments",
+        about: "the fixture thread's composer with a .md, a .rs and a PNG attached, then the sent turn with its chips",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,attachfiles,sleep:2500,\
+                 shot:composer-chips,send:Here are the files,sleep:3000,shot:sent-turn",
+    },
+    Scenario {
         name: "page-chips",
         about: "the fixture thread's composer with a page element chip and a page region chip, each with its crop",
         open_task: false,

@@ -1,6 +1,6 @@
 //! Chat image thumbnails: the composer's chips and a sent turn's images, drawn from app-core's
 //! image cache (`Controller::attachment_image`), and reading picked or dropped files into
-//! `ImageInput`s.
+//! `FileInput`s.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dioxus::prelude::*;
-use ot_app_core::ImageInput;
+use ot_app_core::FileInput;
 use ot_app_core::driver::Controller;
 
 /// How many encoded thumbnails stay in memory: app-core's own cache keeps 64 images.
@@ -47,14 +47,14 @@ pub(crate) fn image_url(key: &str) -> Option<String> {
 }
 
 /// Decodes the page script's pasted images, `[[name, type, base64], …]`.
-pub(crate) fn pasted_images(value: Option<&serde_json::Value>) -> Vec<ImageInput> {
+pub(crate) fn pasted_images(value: Option<&serde_json::Value>) -> Vec<FileInput> {
     value
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|image| {
             let field = |n: usize| image.get(n).and_then(serde_json::Value::as_str);
-            Some(ImageInput {
+            Some(FileInput {
                 file_name: field(0).unwrap_or_default().to_owned(),
                 mime: field(1).unwrap_or_default().to_owned(),
                 bytes: STANDARD.decode(field(2)?).ok()?,

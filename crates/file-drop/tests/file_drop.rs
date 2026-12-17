@@ -378,3 +378,38 @@ fn an_image_the_api_cannot_take_converts_to_png() {
     }
     assert!(convert_to_png(b"nope").is_err());
 }
+
+#[test]
+fn a_chat_takes_any_utf8_file_the_context_tab_refuses() {
+    for name in ["main.rs", "data.json", "Makefile"] {
+        let body = b"\xEF\xBB\xBFfn main() {}\n";
+        assert_eq!(
+            ot_file_drop::classify_for_chat(name, body),
+            Kind::Text {
+                title: name.to_owned(),
+                body: "fn main() {}\n".to_owned()
+            }
+        );
+        assert!(!ot_file_drop::classify(name, body).usable());
+    }
+}
+
+#[test]
+fn a_chat_refuses_what_is_not_text_with_its_own_reason() {
+    use ot_file_drop::{CHAT_BINARY, CHAT_NOT_UTF8, CHAT_TEXT_TOO_LONG, classify_for_chat};
+    assert_eq!(classify_for_chat("a", b"ab\0c"), Kind::Refused(CHAT_BINARY));
+    assert_eq!(
+        classify_for_chat("a", &[0xff, 0xfe, 0x41]),
+        Kind::Refused(CHAT_NOT_UTF8)
+    );
+    let long = vec![b'a'; 256 * 1024 + 1];
+    assert_eq!(
+        classify_for_chat("a", &long),
+        Kind::Refused(CHAT_TEXT_TOO_LONG)
+    );
+    assert!(classify_for_chat("a", &long[..256 * 1024]).usable());
+    assert_eq!(
+        classify_for_chat("a.png", &encoded(Codec::Png, 2, 2)),
+        classify("a.png", &encoded(Codec::Png, 2, 2))
+    );
+}

@@ -30,6 +30,7 @@ mod linked_issues;
 mod runner;
 pub mod scheduled_worktrees;
 pub mod snapshots;
+mod text_attachments;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;

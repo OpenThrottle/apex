@@ -422,8 +422,8 @@ fn start_intents() -> Vec<Intent> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        intents.push(Intent::AttachChatImages {
-            images: vec![ot_ui::ImageInput {
+        intents.push(Intent::AttachChatFiles {
+            files: vec![ot_ui::FileInput {
                 file_name,
                 mime: String::new(),
                 bytes,

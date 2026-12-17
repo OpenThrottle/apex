@@ -157,9 +157,10 @@ async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
 
     // Anything else, whatever its name says.
     for bytes in [
-        b"%PDF-1.7".to_vec(),
-        b"<svg/>".to_vec(),
+        b"%PDF-1.7\0\x01".to_vec(),
+        b"<svg/>\xff\xfe".to_vec(),
         b"RIFF\0\0\0\0WAVE".to_vec(),
+        b"a\0b".to_vec(),
     ] {
         assert_eq!(
             conflict(
@@ -190,6 +191,53 @@ async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
     ));
     // A refused upload leaves no file behind: only the three accepted ones are there.
     assert_eq!(files(&folder)?.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_text_file_is_stored_and_read_back_up_to_256_kib() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let folder = dir.path().join("attachments");
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::AttachmentsLocation,
+            json!(folder.to_string_lossy()),
+        )
+        .await?;
+
+    let body = "fn main() {}\n".as_bytes().to_vec();
+    let attachment = client
+        .attachment_upload("main.rs".to_owned(), Base64Bytes(body.clone()))
+        .await?;
+    assert_eq!(attachment.mime, AttachmentMime::Text);
+    assert_eq!(attachment.file_name, "main.rs");
+    let read = client.attachment_get(attachment.id).await?;
+    assert!(read.data.0 == body);
+    assert!(files(&folder)?.iter().any(|name| name.ends_with(".txt")));
+
+    let unnamed = client
+        .attachment_upload(String::new(), Base64Bytes(b"x".to_vec()))
+        .await?;
+    assert_eq!(unnamed.file_name, "file");
+
+    let max = ot_client::domain::CONTEXT_TEXT_MAX_BYTES;
+    client
+        .attachment_upload("ok.txt".to_owned(), Base64Bytes(vec![b'a'; max]))
+        .await?;
+    assert_eq!(
+        conflict(
+            client
+                .attachment_upload("big.txt".to_owned(), Base64Bytes(vec![b'a'; max + 1]))
+                .await
+        )?,
+        Conflict::AttachmentTooLarge {
+            len: max as u64 + 1,
+            max: max as u64
+        }
+    );
     Ok(())
 }
 

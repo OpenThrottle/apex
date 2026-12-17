@@ -129,7 +129,7 @@ pub use ot_app_core::window_tabs_file::load as load_saved_windows;
 pub use ot_app_core::window_tabs_file::{SavedFrame, SavedTab, SavedWindow, SavedWindows};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, ConnectionStatus, Credentials, DaemonLifecycle,
-    DictationEngine, DictationSink, ImageInput, Intent, IssueCredentialInput, IssuePickerKind,
+    DictationEngine, DictationSink, FileInput, Intent, IssueCredentialInput, IssuePickerKind,
     IssueSettingsInput, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
     ProjectDetailInput, ProjectTab, PublishInput, RepositoryDetailInput, RepositorySkillsInput,
     RepositoryTab, RewindInput, SettingsPage, SkillLibraryInput, SourceError, Tab, TaskTab,

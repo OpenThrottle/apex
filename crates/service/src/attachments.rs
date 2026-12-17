@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ot_api::domain::{
-    Attachment, AttachmentId, AttachmentMime, DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES,
-    SettingKey, SettingsScope, TURN_STAGING_PREFIX, UnixMillis, attachment_name, expand_home,
+    Attachment, AttachmentId, AttachmentMime, CONTEXT_TEXT_MAX_BYTES, DEFAULT_ATTACHMENTS_ROOT,
+    MAX_ATTACHMENT_BYTES, SettingKey, SettingsScope, TURN_STAGING_PREFIX, UnixMillis,
+    attachment_file_name, expand_home,
 };
 use ot_api::{ApiError, AttachmentData, Base64Bytes, Conflict, RpcResult};
 use tokio::sync::watch;
@@ -56,20 +57,28 @@ impl Service {
         if bytes.is_empty() {
             return Err(ApiError::Invalid("an attachment cannot be empty".to_owned()).into());
         }
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
+        let mime =
+            AttachmentMime::classify(&bytes).ok_or(ApiError::Conflict(Conflict::AttachmentType))?;
+        let max = if mime.is_image() {
+            MAX_ATTACHMENT_BYTES
+        } else {
+            CONTEXT_TEXT_MAX_BYTES
+        };
+        if bytes.len() > max {
             return Err(ApiError::Conflict(Conflict::AttachmentTooLarge {
                 len: bytes.len() as u64,
-                max: MAX_ATTACHMENT_BYTES as u64,
+                max: max as u64,
             })
             .into());
         }
-        let mime =
-            AttachmentMime::sniff(&bytes).ok_or(ApiError::Conflict(Conflict::AttachmentType))?;
         let attachment = Attachment {
             id: AttachmentId::new_v7(),
             mime,
             byte_size: bytes.len() as u64,
-            file_name: attachment_name(file_name),
+            file_name: attachment_file_name(
+                file_name,
+                if mime.is_image() { "image" } else { "file" },
+            ),
             created_at: UnixMillis::now(),
             turn_id: None,
         };

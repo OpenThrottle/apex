@@ -22,6 +22,7 @@ use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
+use crate::text_attachments::{text_attachment_block, with_text_attachments};
 use crate::worktrees::{WorktreeError, create_turn_worktrees, set_up_reused_worktrees};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -805,16 +806,30 @@ impl ChatRunner {
             paths.push(PathBuf::from(checkout.path));
         }
         let (cwd, add_dirs) = working_directories(chat.thread_folder.as_deref(), paths);
-        // The images the turn sent, as the stored files' paths (plan b8f7f54e).
+        // The images the turn sent, as the stored files' paths (plan b8f7f54e); a text file goes
+        // into the prompt instead, after what was typed (plan 01a27582).
         let ids: Vec<_> = turn.attachments.iter().map(|image| image.id).collect();
-        let images = self
+        let stored = self
             .store
             .get_attachments(&ids)
             .await
-            .map_err(|err| format!("could not look up the attached images: {err}"))?
-            .into_iter()
-            .map(|stored| PathBuf::from(stored.path))
-            .collect();
+            .map_err(|err| format!("could not look up the attached files: {err}"))?;
+        let mut images = Vec::new();
+        let mut blocks = Vec::new();
+        for item in stored {
+            if item.attachment.mime.is_image() {
+                images.push(PathBuf::from(item.path));
+                continue;
+            }
+            let name = item.attachment.file_name;
+            let bytes = tokio::fs::read(&item.path)
+                .await
+                .map_err(|err| format!("could not read the attached file {name}: {err}"))?;
+            let body = String::from_utf8(bytes)
+                .map_err(|_| format!("the attached file {name} is not valid UTF-8 text"))?;
+            blocks.push(text_attachment_block(&name, &body));
+        }
+        let prompt = with_text_attachments(&turn.prompt, &blocks);
         // The first turn opens the CLI's session under the chat's own id. A later turn with no
         // resume id (the first was interrupted before the CLI reported one) starts afresh under a
         // new id: the CLI may already hold a session for the chat id and refuses to reuse it.
@@ -828,7 +843,7 @@ impl ChatRunner {
             (None, None) => Session::New(uuid::Uuid::now_v7()),
         };
         Ok(RunRequest {
-            prompt: turn.prompt.clone(),
+            prompt,
             session,
             model: turn.model.clone(),
             permission: PermissionMode::from(turn.access),
