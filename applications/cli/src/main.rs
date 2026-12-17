@@ -1,10 +1,11 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot loop start` starts a plan's loop (plan 01a25c4d). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod browser;
 mod chain;
+mod chat;
 mod cli_tools;
 mod context;
 mod daemon;
@@ -18,6 +19,7 @@ mod path;
 mod phone_access;
 mod project;
 mod repo;
+mod run;
 mod settings;
 mod skill_usage;
 mod terminal;
@@ -127,6 +129,13 @@ enum Command {
         #[command(subcommand)]
         action: loop_cmd::Action,
     },
+    /// Start a run of a plan, list a plan's runs, show one with its tasks' statuses (`--follow`
+    /// waits for it to settle) and ask one to stop. A follow's exit code says how the run ended.
+    #[command(after_long_help = run::EXIT_CODES)]
+    Run {
+        #[command(subcommand)]
+        action: run::Action,
+    },
     /// Read the terminals the daemon holds: list them, or print what one shows as plain text
     /// (OT plan 01a2445b). Read-only.
     Terminal {
@@ -135,11 +144,18 @@ enum Command {
     },
     /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f), and
     /// see a chat's per-repository changes or rewind them (OT plan a2a61f62). A wait's exit code
-    /// says how the turn ended. Also reachable as `ot chat`.
-    #[command(alias = "chat", after_long_help = thread::EXIT_CODES)]
+    /// says how the turn ended.
+    #[command(after_long_help = thread::EXIT_CODES)]
     Thread {
         #[command(subcommand)]
         action: thread::Action,
+    },
+    /// Create a chat, send it a message and stream the reply until the turn ends, show a chat as
+    /// a transcript, or stop its turn in flight. A send's exit code says how the turn ended.
+    #[command(after_long_help = chat::EXIT_CODES)]
+    Chat {
+        #[command(subcommand)]
+        action: chat::Action,
     },
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
@@ -334,8 +350,16 @@ fn main() -> anyhow::Result<()> {
             0 => Ok(()),
             code => std::process::exit(i32::from(code)),
         },
+        Command::Run { action } => match run::run(action)? {
+            0 => Ok(()),
+            code => std::process::exit(i32::from(code)),
+        },
         Command::Terminal { action } => terminal::run(action),
         Command::Thread { action } => match thread::run(action)? {
+            0 => Ok(()),
+            code => std::process::exit(i32::from(code)),
+        },
+        Command::Chat { action } => match chat::run(action)? {
             0 => Ok(()),
             code => std::process::exit(i32::from(code)),
         },
