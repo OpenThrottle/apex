@@ -56,7 +56,7 @@ pub use commands::{
     resolve_loop_commands,
 };
 pub use config::{CommandList, RunConfig, RunConfigError, configured_driver, configured_model};
-pub use context::PromptContext;
+pub use context::{CONTEXT_DIR, McpVisualRenderer, PromptContext, VisualRenderer};
 pub use context_file::{ContextFile, read_context_file};
 pub use forge::{
     Auth, AzureForge, AzureRepo, BITBUCKET_API_URL, BitbucketForge, BoxFuture, CACHE_TTL, CliInfo,

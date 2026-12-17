@@ -40,6 +40,8 @@
 //! `viewportmenu` opens the pane's viewport menu; `viewport:<fill|freeform|preset id>` lays the
 //! selected tab out to that (`iphone-se`, `ipad-mini`: `browser_viewport::PRESETS`),
 //! `viewportrotate` rotates it and `viewportsize:<w>x<h>` drags a freeform one to that size.
+//! `attachvisual` clicks Attach to plan… on the open thread's first visual, and `attachpick:<n>`
+//! the nth plan of the picker it opens (plan 01a27cfe).
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
 //! the open thread's composer, as the element picker and region annotations will.
@@ -193,6 +195,8 @@ pub enum PageStep {
     /// Done once a turn of the open transcript is drawn inside its visible area: the check for a
     /// conversation that opens blank until it is scrolled.
     TranscriptShown,
+    /// Scroll the plan page's Context section to its last item.
+    PlanContextEnd,
     /// Click the first element matching this selector, as a tap does (`viewsheet`, `viewrow`).
     Click(String),
     /// Do `gesture` on the `nth` (from 1) element matching `selector` (plan 01a2785b's tab
@@ -295,6 +299,10 @@ enum Step {
     /// Click Open on the `n`th (1-based) row of the thread's Running dev servers (plan 01a27bad),
     /// once the properties column lists that many.
     DevServer(usize),
+    /// Click Attach to plan… on the open thread's first visual (`attachvisual`, plan 01a27cfe), or
+    /// the `n`th (1-based) plan of the picker it opens (`attachpick:<n>`), once it is listed.
+    AttachVisual,
+    AttachPick(usize),
     /// Find on the Browser pane's page, once it shows a frame: open the bar (`browserfind`, as
     /// ⌘F does) or step to the next or previous match (`findnext`, `findprev`, as ↵ and ⇧↵ do).
     BrowserFind(crate::browser_pane::BrowserPaneInput),
@@ -399,6 +407,8 @@ enum Step {
     Echo(Field, String),
     Earlier,
     Scroll(Edge),
+    /// Scroll the plan page's Context section to its end (`scrollcontext`).
+    ScrollPlanContext,
     Shown,
     Plan(String),
     /// Pick a tab of the plan on screen.
@@ -790,6 +800,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::DevServer(n)),
             _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
         },
+        "attachvisual" => one(Step::AttachVisual),
+        "attachpick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::AttachPick(n)),
+            _ => Err(format!("`{raw}`: pick a plan by its number, from 1")),
+        },
         "browserfind" => one(Step::BrowserFind(
             crate::browser_pane::BrowserPaneInput::OpenFind,
         )),
@@ -1133,6 +1148,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             "bottom" => one(Step::Scroll(Edge::Bottom)),
             _ => Err(format!("`{raw}`: scroll to `top` or `bottom`")),
         },
+        "scrollcontext" => one(Step::ScrollPlanContext),
         "shown" => one(Step::Shown),
         "plan" if !arg.is_empty() => one(Step::Plan(arg.to_owned())),
         "plantab" => one(Step::PlanTab(
@@ -1671,6 +1687,40 @@ impl Step {
                 ),
                 _ => Act::NotYet("a thread showing its Browser pane".to_owned()),
             },
+            Self::AttachVisual => {
+                let shown = open_thread(view).is_some_and(|chat| {
+                    chat.turns.iter().any(|turn| {
+                        turn.items.iter().any(|item| {
+                            matches!(item, crate::conversation::TurnItemView::Visual { .. })
+                        })
+                    })
+                });
+                if shown {
+                    Act::Page(PageStep::Gesture {
+                        selector: ".surface-attach".to_owned(),
+                        nth: 1,
+                        gesture: Gesture::Click,
+                    })
+                } else {
+                    Act::NotYet("a visual in the open thread".to_owned())
+                }
+            }
+            Self::AttachPick(n) => {
+                let listed = open_thread(view)
+                    .and_then(|chat| chat.attach_visual.as_ref())
+                    .map_or(0, |picker| {
+                        picker.groups.iter().map(|g| g.plans.len()).sum()
+                    });
+                if listed >= *n {
+                    Act::Page(PageStep::Gesture {
+                        selector: ".attach-plan".to_owned(),
+                        nth: *n,
+                        gesture: Gesture::Click,
+                    })
+                } else {
+                    Act::NotYet(format!("{n} plans in the picker (there are {listed})"))
+                }
+            }
             Self::DevServer(n) => {
                 let listed = open_thread(view)
                     .and_then(|chat| chat.drawer.as_ref())
@@ -2157,6 +2207,7 @@ impl Step {
                 Some(_) => not_yet("the conversation has no turns to show"),
                 None => not_yet(NO_CHAT),
             },
+            Self::ScrollPlanContext => Act::Page(PageStep::PlanContextEnd),
             Self::Plan(id) => Act::Send(
                 vec![Intent::OpenPlan {
                     plan_id: id.clone(),
@@ -2710,6 +2761,16 @@ mod tests {
             Step::DevServer(2)
         );
         assert!(Script::parse("devserver:0").is_err());
+        assert_eq!(
+            Script::parse("attachvisual,attachpick:2")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps
+                .iter()
+                .map(|(_, step)| step.clone())
+                .collect::<Vec<_>>(),
+            [Step::AttachVisual, Step::AttachPick(2)]
+        );
+        assert!(Script::parse("attachpick:0").is_err());
         assert!(Script::parse("devserver").is_err());
 
         let script = Script::parse("browserfind,findtype:ab,findnext,findprev")
@@ -3422,6 +3483,7 @@ mod tests {
             can_refresh: false,
             can_cancel_refresh: false,
             open: None,
+            preview: None,
         }
     }
 

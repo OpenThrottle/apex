@@ -3,8 +3,8 @@
 
 use ot_api::domain::{
     ChatId, ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextOverrideMode,
-    ContextSource, ContextSourceKind, NewContextItem, NewContextSource, PlanId, ProjectId,
-    RepositoryId,
+    ContextOwner, ContextSource, ContextSourceKind, NewContextItem, NewContextSource, PlanId,
+    ProjectId, RepositoryId,
 };
 use ot_api::{AgentWork, ApiError, Conflict, ContextItemSummary, PlanContext, RpcResult};
 
@@ -24,6 +24,27 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("context item".to_owned()).into())
+    }
+
+    /// The project whose repositories an item's file may be in: its owner, or its plan's project.
+    async fn owner_project(&self, owner: ContextOwner) -> RpcResult<ProjectId> {
+        match owner {
+            ContextOwner::Project { project_id } => Ok(project_id),
+            ContextOwner::Plan { plan_id } => self
+                .store
+                .get_plan(plan_id)
+                .await
+                .map_err(store_error)?
+                .ok_or_else(|| ApiError::NotFound("plan".to_owned()))?
+                .project_id
+                .ok_or_else(|| {
+                    ApiError::Invalid(
+                        "source: a plan with no project has no repository to take a file from"
+                            .to_owned(),
+                    )
+                    .into()
+                }),
+        }
     }
 
     /// Refuse a repository that is not linked to the project.
@@ -84,7 +105,8 @@ impl Service {
             item.feeds_plans = false;
         }
         if let NewContextSource::RepoFile { repository_id, .. } = &item.source {
-            self.require_linked(item.project_id, *repository_id).await?;
+            let project = self.owner_project(item.owner).await?;
+            self.require_linked(project, *repository_id).await?;
         }
         // An agent's URL is fetched before it is saved, so that one that may not be reached is
         // refused rather than kept (plan 01a26736, decision 4).
@@ -138,7 +160,8 @@ impl Service {
             let item = self.require_context_item(id).await?;
             // On any other source the store refuses the field itself.
             if item.source.kind() == ContextSourceKind::RepoFile {
-                self.require_linked(item.project_id, repository_id).await?;
+                let project = self.owner_project(item.owner).await?;
+                self.require_linked(project, repository_id).await?;
             }
         }
         let new_url = patch.url.is_some();
@@ -298,6 +321,18 @@ impl Service {
         self.plan_context(plan_id).await
     }
 
+    pub(crate) async fn promote_plan_context(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> RpcResult<PlanContext> {
+        self.store
+            .promote_context_item(plan_id, item_id)
+            .await
+            .map_err(store_error)?;
+        self.plan_context(plan_id).await
+    }
+
     pub(crate) async fn clear_plan_context(
         &self,
         plan_id: PlanId,
@@ -340,7 +375,7 @@ mod tests {
 
     fn url_item(project_id: ProjectId, url: &str) -> NewContextItem {
         NewContextItem {
-            project_id,
+            owner: project_id.into(),
             kind: ContextKind::Spec,
             title: "Spec".to_owned(),
             source: NewContextSource::Url {
@@ -402,7 +437,7 @@ mod tests {
     async fn an_agent_cannot_create_an_item_that_feeds_plans() -> anyhow::Result<()> {
         let (_dir, service, project) = service().await?;
         let body = |title: &str| NewContextItem {
-            project_id: project,
+            owner: project.into(),
             kind: ContextKind::Spec,
             title: title.to_owned(),
             source: NewContextSource::Authored {

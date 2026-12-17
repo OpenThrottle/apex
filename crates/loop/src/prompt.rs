@@ -799,6 +799,7 @@ mod tests {
             title: title.to_owned(),
             content: content.to_owned(),
             stale: false,
+            files: false,
         }
     }
 

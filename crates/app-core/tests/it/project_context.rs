@@ -293,12 +293,12 @@ async fn a_plan_excludes_and_pins_items_of_its_project() -> anyhow::Result<()> {
         ]
     );
     assert_eq!(context.items[1].detail, "Design · 26 characters");
-    assert_eq!(context.items[2].badges[0].label, "Pinned");
+    assert!(context.items[2].badges.iter().any(|b| b.label == "Pinned"));
     assert_eq!(titles(&context.excluded), ["Remote access"]);
     assert!(context.pinnable.is_empty() && context.budget_label.is_some());
 
     // Back in, then the pin out.
-    controller.intent(context.excluded[0].intent.clone());
+    controller.intent(context.excluded[0].actions[0].intent.clone());
     let view = frames
         .until("the item back in", |v| {
             of(v).is_some_and(|c| c.excluded.is_empty() && c.can_change)
@@ -306,7 +306,7 @@ async fn a_plan_excludes_and_pins_items_of_its_project() -> anyhow::Result<()> {
         .await?;
     let context = of(&view).ok_or_else(|| anyhow::anyhow!("no context"))?;
     assert_eq!(context.items[1].title, "Remote access");
-    controller.intent(context.items[3].intent.clone());
+    controller.intent(context.items[3].actions[0].intent.clone());
     let view = frames
         .until("the pin out", |v| {
             of(v).is_some_and(|c| !c.pinnable.is_empty() && c.can_change)

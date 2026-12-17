@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ot_api::domain::SearchSource;
+use ot_api::domain::{SearchSource, VISUAL_TITLE_MAX};
 use tokio::sync::Notify;
 
 use crate::{Store, StoreError};
@@ -61,6 +61,64 @@ const SECTION_BREAK: char = '\u{0C}';
 const NOTE_TITLE_CHARS: usize = 80;
 
 /// Non-blank parts, trimmed, joined by blank lines.
+/// The text a person sees in `html`: tags, comments, and the contents of `script` and `style`
+/// and `head` dropped, the common entities decoded, whitespace collapsed.
+pub(crate) fn html_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() / 2);
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        out.push(' ');
+        rest = &rest[open..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            rest = after.find("-->").map_or("", |end| &after[end + 3..]);
+            continue;
+        }
+        let name: String = rest[1..]
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let tag_end = rest.find('>').map_or(rest.len(), |end| end + 1);
+        rest = &rest[tag_end..];
+        if matches!(name.as_str(), "script" | "style" | "head") {
+            let close = format!("</{name}");
+            let lower = rest.to_ascii_lowercase();
+            rest = lower
+                .find(&close)
+                .map_or("", |at| &rest[at..])
+                .split_once('>')
+                .map_or("", |(_, tail)| tail);
+        }
+    }
+    out.push_str(rest);
+    let decoded = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A name for a visual with none of its own: its `<title>`, else its first heading, else
+/// "Visual"; at most [`VISUAL_TITLE_MAX`] characters.
+pub(crate) fn html_title(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let inner = |tag: &str| -> Option<String> {
+        let start = lower.find(&format!("<{tag}"))?;
+        let from = start + lower[start..].find('>')? + 1;
+        let end = from + lower[from..].find(&format!("</{tag}"))?;
+        Some(html_text(&html[from..end])).filter(|text| !text.is_empty())
+    };
+    let title = ["title", "h1", "h2", "h3"]
+        .into_iter()
+        .find_map(inner)
+        .unwrap_or_else(|| "Visual".to_owned());
+    title.chars().take(VISUAL_TITLE_MAX).collect()
+}
+
 fn join(parts: &[Option<&str>]) -> String {
     parts
         .iter()
@@ -262,9 +320,12 @@ impl Store {
                 .await?
             }
             SearchSource::Context => {
-                sqlx::query_scalar!(r#"SELECT id AS "id!" FROM project_context_items"#)
-                    .fetch_all(&self.pool)
-                    .await?
+                sqlx::query_scalar!(
+                    r#"SELECT id AS "id!" FROM project_context_items
+                       WHERE project_id IS NOT NULL"#
+                )
+                .fetch_all(&self.pool)
+                .await?
             }
         })
     }
@@ -335,28 +396,34 @@ impl Store {
             }),
             SearchSource::Chat => self.chat_search_text(id).await?,
             // Each source fills only its own columns. A path is a code span, so that Markdown
-            // keeps it as it is.
+            // keeps it as it is; a visual is its HTML's visible text, not its markup. A plan's
+            // own item is left out of the index, and so out of the project's search results.
             SearchSource::Context => sqlx::query!(
-                "SELECT project_id, title, body, snapshot, summary, path
-                 FROM project_context_items WHERE id = ?1",
+                "SELECT i.project_id, i.title, i.body, i.snapshot, i.summary, i.path,
+                        v.html AS visual_html
+                 FROM project_context_items i
+                 LEFT JOIN visuals v ON v.id = i.visual_id
+                 WHERE i.id = ?1 AND i.project_id IS NOT NULL",
                 id,
             )
             .fetch_optional(&self.pool)
             .await?
             .map(|row| {
                 let path = row.path.map(|path| format!("`{path}`"));
+                let visual = row.visual_html.as_deref().map(html_text);
                 SearchText {
                     source,
                     id: id.to_owned(),
                     plan_id: None,
                     task_id: None,
-                    project_id: Some(row.project_id),
+                    project_id: row.project_id,
                     title: row.title,
                     body: join(&[
                         row.body.as_deref(),
                         row.snapshot.as_deref(),
                         row.summary.as_deref(),
                         path.as_deref(),
+                        visual.as_deref(),
                     ]),
                 }
             }),

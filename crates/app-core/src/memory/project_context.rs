@@ -4,8 +4,8 @@
 
 use ot_client::domain::{
     ContextCreator, ContextItem, ContextItemId, ContextItemPatch, ContextKind, ContextOverrideMode,
-    ContextSource, NewContextItem, NewContextSource, Patch, PlanContextOverride, PlanId, ProjectId,
-    UnixMillis, check_context_image,
+    ContextOwner, ContextSource, NewContextItem, NewContextSource, Patch, PlanContextOverride,
+    PlanId, ProjectId, UnixMillis, check_context_image,
 };
 use ot_client::{Change, ContextItemSummary, PlanContext};
 
@@ -14,6 +14,14 @@ use crate::client::{ClientFailure, FailureKind, Fallible};
 
 fn invalid(message: impl Into<String>) -> ClientFailure {
     ClientFailure::new(FailureKind::Invalid, message)
+}
+
+/// What an item's edit announces: its project's context, or its plan's.
+fn item_change(item: &ContextItem) -> Change {
+    match item.owner {
+        ContextOwner::Project { project_id } => Change::ProjectContextChanged(project_id),
+        ContextOwner::Plan { plan_id } => Change::PlanContextChanged(plan_id),
+    }
 }
 
 fn source_of(source: NewContextSource, now: UnixMillis) -> ContextSource {
@@ -35,6 +43,7 @@ fn source_of(source: NewContextSource, now: UnixMillis) -> ContextSource {
             fetch_error: None,
             url,
         },
+        NewContextSource::Visual { visual_id } => ContextSource::Visual { visual_id },
         NewContextSource::Thread { chat_id } => ContextSource::Thread {
             chat_id,
             summary: Some("What was decided, and why.".to_owned()),
@@ -69,7 +78,7 @@ pub(super) fn seed(state: &mut State) {
         let sort_order = (state.project_context.len() as i64 + 1) * 1000;
         state.project_context.push(ContextItem {
             id: ContextItemId::new_v7(),
-            project_id,
+            owner: project_id.into(),
             kind,
             title: title.to_owned(),
             source,
@@ -169,8 +178,22 @@ impl MemoryDaemon {
             .iter()
             .find(|p| p.id == plan_id)
             .ok_or_else(|| not_found("plan"))?;
+        // The plan's own items come first, in a project or not.
+        let mut own: Vec<&ContextItem> = state
+            .project_context
+            .iter()
+            .filter(|i| i.owner == ContextOwner::Plan { plan_id })
+            .collect();
+        own.sort_by_key(|i| i.created_at);
+        let mut items: Vec<ContextItemSummary> = own
+            .into_iter()
+            .map(|i| ContextItemSummary::from(Self::context_read(state, i.clone())))
+            .collect();
         let Some(project_id) = plan.project_id else {
-            return Ok(PlanContext::default());
+            return Ok(PlanContext {
+                items,
+                overrides: Vec::new(),
+            });
         };
         let mode = |id: ContextItemId| {
             state
@@ -179,8 +202,8 @@ impl MemoryDaemon {
                 .find(|(plan, o)| *plan == plan_id && o.item_id == id)
                 .map(|(_, o)| o.mode)
         };
-        let items = Self::context_of(state, project_id);
-        let overrides = items
+        let library = Self::context_of(state, project_id);
+        let overrides = library
             .iter()
             .filter_map(|i| {
                 mode(i.id).map(|mode| PlanContextOverride {
@@ -189,14 +212,43 @@ impl MemoryDaemon {
                 })
             })
             .collect();
-        let items = items
-            .into_iter()
-            .filter(|i| match mode(i.id) {
-                Some(mode) => mode == ContextOverrideMode::Include,
-                None => i.feeds_plans,
-            })
-            .collect();
+        items.extend(library.into_iter().filter(|i| match mode(i.id) {
+            Some(mode) => mode == ContextOverrideMode::Include,
+            None => i.feeds_plans,
+        }));
         Ok(PlanContext { items, overrides })
+    }
+
+    /// Move a plan's own item to its project; the plan keeps it.
+    pub(crate) fn plan_context_promote_now(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> Fallible<PlanContext> {
+        let mut state = self.state();
+        let project_id = state
+            .plans
+            .iter()
+            .find(|p| p.id == plan_id)
+            .ok_or_else(|| not_found("plan"))?
+            .project_id
+            .ok_or_else(|| invalid("planId: the plan has no project"))?;
+        let item = state
+            .project_context
+            .iter_mut()
+            .find(|i| i.id == item_id && i.owner == ContextOwner::Plan { plan_id })
+            .ok_or_else(|| invalid("itemId: the plan does not own that item"))?;
+        item.owner = ContextOwner::Project { project_id };
+        item.feeds_plans = false;
+        state.plan_context.push((
+            plan_id,
+            PlanContextOverride {
+                item_id,
+                mode: ContextOverrideMode::Include,
+            },
+        ));
+        Self::publish(&mut state, Change::PlanContextChanged(plan_id));
+        Self::plan_context_of(&state, plan_id)
     }
 
     pub(crate) fn plan_context_now(&self, plan_id: PlanId) -> Fallible<PlanContext> {
@@ -221,7 +273,9 @@ impl MemoryDaemon {
             .iter()
             .find(|i| i.id == item_id)
             .ok_or_else(|| not_found("context item"))?;
-        if mode.is_some() && Some(item.project_id) != project_id {
+        if mode.is_some()
+            && (item.owner.project_id().is_none() || item.owner.project_id() != project_id)
+        {
             return Err(invalid(
                 "itemId: the context item is not in the plan's project",
             ));
@@ -254,7 +308,7 @@ impl MemoryDaemon {
         edit(&mut edited)?;
         edited.updated_at = UnixMillis::now();
         *item = edited.clone();
-        Self::publish(&mut state, Change::ProjectContextChanged(edited.project_id));
+        Self::publish(&mut state, item_change(&edited));
         Ok(edited)
     }
 
@@ -279,7 +333,7 @@ impl MemoryDaemon {
         let mut items: Vec<&ContextItem> = state
             .project_context
             .iter()
-            .filter(|i| i.project_id == project_id)
+            .filter(|i| i.owner.project_id() == Some(project_id))
             .collect();
         items.sort_by_key(|i| i.sort_order);
         items
@@ -313,17 +367,26 @@ impl MemoryDaemon {
             return Err(not_found("chat"));
         }
         let mut state = self.state();
-        if !state.projects.iter().any(|p| p.id == new.project_id) {
-            return Err(not_found("project"));
+        match new.owner {
+            ContextOwner::Project { project_id } => {
+                if !state.projects.iter().any(|p| p.id == project_id) {
+                    return Err(not_found("project"));
+                }
+            }
+            ContextOwner::Plan { plan_id } => {
+                if !state.plans.iter().any(|p| p.id == plan_id) {
+                    return Err(not_found("plan"));
+                }
+            }
         }
         let now = UnixMillis::now();
         let item = ContextItem {
             id: ContextItemId::new_v7(),
-            project_id: new.project_id,
+            owner: new.owner,
             kind: new.kind,
             title: new.title,
             source: source_of(new.source, now),
-            feeds_plans: new.feeds_plans,
+            feeds_plans: new.feeds_plans && new.owner.project_id().is_some(),
             created_by: ContextCreator::User,
             sort_order: state
                 .project_context
@@ -336,7 +399,7 @@ impl MemoryDaemon {
             updated_at: now,
         };
         state.project_context.push(item.clone());
-        Self::publish(&mut state, Change::ProjectContextChanged(item.project_id));
+        Self::publish(&mut state, item_change(&item));
         Ok(item)
     }
 
@@ -390,6 +453,7 @@ impl MemoryDaemon {
                     Patch::Clear => *summary = None,
                     Patch::Set(text) => *summary = Some(text),
                 },
+                ContextSource::Visual { .. } => {}
             }
             Ok(())
         })
@@ -403,7 +467,7 @@ impl MemoryDaemon {
             .position(|i| i.id == id)
             .ok_or_else(|| not_found("context item"))?;
         let item = state.project_context.remove(at);
-        Self::publish(&mut state, Change::ProjectContextChanged(item.project_id));
+        Self::publish(&mut state, item_change(&item));
         Ok(())
     }
 
@@ -416,7 +480,7 @@ impl MemoryDaemon {
         let mine: Vec<ContextItemId> = state
             .project_context
             .iter()
-            .filter(|i| i.project_id == project_id)
+            .filter(|i| i.owner.project_id() == Some(project_id))
             .map(|i| i.id)
             .collect();
         if mine.len() != ids.len() || mine.iter().any(|id| !ids.contains(id)) {

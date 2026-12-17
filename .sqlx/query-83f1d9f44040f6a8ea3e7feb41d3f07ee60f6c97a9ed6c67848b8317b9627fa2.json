@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"event_id!\", c.chat_id AS \"chat_id!\", c.payload AS \"call!\",\n                      (SELECT r.payload FROM chat_events r\n                        WHERE r.chat_id = c.chat_id AND r.kind = 'toolResult'\n                          AND json_extract(r.payload, '$.id') = ?2\n                        ORDER BY r.id DESC LIMIT 1) AS \"result: String\"\n               FROM chat_events c\n               WHERE c.chat_id = ?1 AND c.kind = 'toolCall'\n                 AND json_extract(c.payload, '$.id') = ?2\n               ORDER BY c.id DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "event_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "call!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "payload"
+          }
+        }
+      },
+      {
+        "name": "result: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "payload"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "83f1d9f44040f6a8ea3e7feb41d3f07ee60f6c97a9ed6c67848b8317b9627fa2"
+}

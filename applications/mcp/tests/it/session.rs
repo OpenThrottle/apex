@@ -106,6 +106,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "list_tasks_by_category",
     "list_terminals",
     "post_plan_message",
+    "promote_plan_context_item",
     "read_terminal",
     "record_artifact",
     "register_plan_run",
@@ -440,6 +441,7 @@ async fn project_context(
         let bad = s.err("add_project_context_item", args).await?;
         assert!(bad.contains(problem), "{extra}: {bad}");
     }
+    plan_owned_context(s, direct, apex_id, &fed_id, checkout).await?;
     let unknown = "0196a3d4-0000-7000-8000-0000000000aa";
     for (tool, args) in [
         ("list_project_context", json!({ "projectId": unknown })),
@@ -449,6 +451,184 @@ async fn project_context(
         let bad = s.err(tool, args).await?;
         assert!(bad.contains("not found"), "{tool}: {bad}");
     }
+    Ok(())
+}
+
+/// Visual and image designs, and plan-owned items (plan 01a27cfe): by each reference form, with
+/// errors that name the bad reference, and promote.
+async fn plan_owned_context(
+    s: &mut Session,
+    direct: &ot_client::Client,
+    apex_id: &str,
+    plan_id: &str,
+    checkout: CheckoutId,
+) -> anyhow::Result<()> {
+    let html = "<h1>Tabs board</h1><p>drawn</p>";
+    let kept = direct.visual_record(html.to_owned()).await?.id;
+    // `ot-visual:<id>` on a plan: a plan-owned design, titled from the visual's heading.
+    let by_ref = s
+        .ok(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "", "visual": format!("ot-visual:{kept}") }),
+        )
+        .await?;
+    assert_eq!(by_ref["item"]["kind"], json!("design"));
+    assert_eq!(
+        by_ref["item"]["owner"],
+        json!({ "type": "plan", "planId": plan_id })
+    );
+    assert_eq!(by_ref["item"]["source"]["visualId"], json!(kept));
+    assert_eq!(by_ref["item"]["feedsPlans"], json!(false));
+    let plan_item = str_at(&by_ref, "/item/id")?.to_owned();
+    // It is the plan's, not the project's.
+    let project_items = s
+        .ok("list_project_context", json!({ "projectId": apex_id }))
+        .await?;
+    assert!(
+        !array_at(&project_items, "/items")?
+            .iter()
+            .any(|item| item["id"] == json!(plan_item))
+    );
+    let plan_items = s
+        .ok("get_plan_context", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(str_at(&plan_items, "/items/0/id")?, plan_item);
+    // The bare id works too; a project owner makes a project item.
+    let bare = s
+        .ok(
+            "add_project_context_item",
+            json!({ "projectId": apex_id, "title": "Bare", "visual": kept }),
+        )
+        .await?;
+    assert_eq!(
+        bare["item"]["owner"],
+        json!({ "type": "project", "projectId": apex_id })
+    );
+    // A tool call that is no visual names the chat and the call.
+    let talk = direct
+        .chat_create(None, None, None, None, None, Some(vec![checkout]))
+        .await?;
+    let lost = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "x", "chatId": talk.id.to_string(),
+                "toolCallId": "toolu_missing" }),
+        )
+        .await?;
+    assert!(
+        lost.contains("toolu_missing") && lost.contains(&talk.id.to_string()),
+        "{lost}"
+    );
+    // Bad references name themselves.
+    let bad_ref = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "x", "visual": "ot-visual:nope" }),
+        )
+        .await?;
+    assert!(bad_ref.contains("ot-visual:nope"), "{bad_ref}");
+    let absent = "ab".repeat(32);
+    let missing = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "x", "visual": format!("ot-visual:{absent}") }),
+        )
+        .await?;
+    assert!(missing.contains(&absent), "{missing}");
+    let half = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "x", "toolCallId": "t" }),
+        )
+        .await?;
+    assert!(half.contains("chatId"), "{half}");
+    let owners = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "projectId": apex_id, "kind": "spec", "title": "x",
+                "body": "b" }),
+        )
+        .await?;
+    assert!(owners.contains("planId and projectId"), "{owners}");
+    let no_owner = s
+        .err(
+            "add_project_context_item",
+            json!({ "kind": "spec", "title": "x", "body": "b" }),
+        )
+        .await?;
+    assert!(no_owner.contains("planId and projectId"), "{no_owner}");
+
+    // An image by path.
+    let dir = tempfile::tempdir()?;
+    let png = dir.path().join("look.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0; 32]);
+    std::fs::write(&png, &bytes)?;
+    let image = s
+        .ok(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "title": "Look", "image": png.display().to_string() }),
+        )
+        .await?;
+    assert_eq!(image["item"]["kind"], json!("design"));
+    assert_eq!(image["item"]["source"]["hasImage"], json!(true));
+    let image_id = str_at(&image, "/item/id")?.parse()?;
+    let stored = direct
+        .project_context_image(image_id)
+        .await?
+        .context("image stored")?;
+    assert_eq!(stored.mime.as_str(), "image/png");
+    let gif = dir.path().join("a.gif");
+    std::fs::write(&gif, b"GIF89a....")?;
+    let wrong = dir.path().join("a.txt");
+    std::fs::write(&wrong, "not an image")?;
+    for (path, problem) in [
+        (gif, "a.gif"),
+        (wrong, "a.txt"),
+        (dir.path().join("none.png"), "none.png"),
+    ] {
+        let bad = s
+            .err(
+                "add_project_context_item",
+                json!({ "planId": plan_id, "title": "x", "image": path.display().to_string() }),
+            )
+            .await?;
+        assert!(bad.contains(problem), "{bad}");
+    }
+    let spec_image = s
+        .err(
+            "add_project_context_item",
+            json!({ "planId": plan_id, "kind": "spec", "title": "x",
+                "image": png.display().to_string() }),
+        )
+        .await?;
+    assert!(spec_image.contains("design"), "{spec_image}");
+
+    // Promote is the user's: an agent's connection is refused, and the user's works.
+    let refused = s
+        .err(
+            "promote_plan_context_item",
+            json!({ "planId": plan_id, "itemId": plan_item }),
+        )
+        .await?;
+    assert!(!refused.is_empty());
+    let promoted = direct
+        .plan_context_promote(plan_id.parse()?, plan_item.parse()?)
+        .await?;
+    assert!(
+        promoted
+            .items
+            .iter()
+            .any(|item| item.id.to_string() == plan_item)
+    );
+    let project_items = s
+        .ok("list_project_context", json!({ "projectId": apex_id }))
+        .await?;
+    assert!(
+        array_at(&project_items, "/items")?
+            .iter()
+            .any(|item| item["id"] == json!(plan_item))
+    );
     Ok(())
 }
 
@@ -573,8 +753,13 @@ async fn every_tool() -> anyhow::Result<()> {
     let too_big = s.err("show_visual", json!({ "html": huge })).await?;
     assert!(too_big.contains("bytes"), "{too_big}");
     // A local image is inlined and the HTML kept in otd, named by the result, so the chat draws
-    // it after the file is gone. A visual with no local image keeps nothing.
-    assert_eq!(shown["visual"], Value::Null);
+    // it after the file is gone. A visual with no local image is kept too, under the id of its HTML.
+    let plain = ot_client::domain::visual_record_ref(str_at(&shown, "/visual")?)
+        .context("a visual with no image is kept too")?;
+    assert_eq!(
+        direct.visual_get(plain.to_owned()).await?,
+        "<svg viewBox='0 0 10 10'></svg>"
+    );
     std::fs::write(work.join("dot.gif"), b"GIF89a....")?;
     let inlined = s
         .raw("show_visual", json!({"html": "<img src=\"dot.gif\">"}))

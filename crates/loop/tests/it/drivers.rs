@@ -487,7 +487,7 @@ async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
         .await?;
     let add = async |title: &str, feeds_plans, source| {
         let new = NewContextItem {
-            project_id: project.project.id,
+            owner: project.project.id.into(),
             kind: ContextKind::Spec,
             title: title.to_owned(),
             source,
@@ -542,6 +542,53 @@ async fn a_projects_context_is_in_every_task_prompt() -> anyhow::Result<()> {
                         ## Spec: Pinned\n\n```\nPinned text.\n```\n\n# Task\n";
         assert!(prompt.contains(expected), "{prompt}");
         assert!(!prompt.contains("Not included"), "{prompt}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plans_visual_reaches_the_agent_as_files_that_are_gone_once_the_run_settles()
+-> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let html = "<h1>Tabs board</h1>";
+    fx.store
+        .insert_visual(&"a".repeat(64), html, ot_store::domain::UnixMillis(0))
+        .await?;
+    let plan = fx.plan("chore", None).await?;
+    fx.store
+        .create_context_item(NewContextItem {
+            owner: plan.into(),
+            kind: ContextKind::Design,
+            title: "Tabs board".to_owned(),
+            source: NewContextSource::Visual {
+                visual_id: "a".repeat(64),
+            },
+            feeds_plans: false,
+        })
+        .await?;
+    let fake = Fake::new("codex", None);
+    let (run, result) = fx.run(plan, "codex", fake.clone(), None).await?;
+    result.map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let requests = fake.requests();
+    let prompt = &requests.first().context("no request")?.prompt;
+    assert!(
+        prompt.contains("- HTML: .openthrottle/context/tabs-board.html"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(html), "{prompt}");
+    let listing = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(fx.root.join("repo"))
+            .output()?
+            .stdout,
+    )?;
+    for path in listing.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+        assert!(
+            !Path::new(path).join(".openthrottle/context").exists(),
+            "{path} still has the design files"
+        );
     }
     Ok(())
 }

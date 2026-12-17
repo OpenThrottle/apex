@@ -8,7 +8,8 @@ mod project_context;
 use std::time::Instant;
 
 use ot_client::domain::{
-    Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey, SettingsScope,
+    ChatId, Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey,
+    SettingsScope,
 };
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
@@ -21,6 +22,7 @@ use crate::add_repository;
 use crate::agent_clients_settings;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
+use crate::attach_visual;
 use crate::attachments::{self, AttachmentImage, AttachmentImages};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::browser_settings;
@@ -110,6 +112,96 @@ impl Out {
 
 /// Perform one effect that needs a client. `Persist`, `Reconnect`, `Debounce` and `Subscribe` are
 /// the driver's own.
+fn attach_visual_event(chat_id: ChatId, event: attach_visual::Event) -> Event {
+    Event::Conversation(conversation::Event::AttachVisual {
+        chat_id: Some(chat_id),
+        event,
+    })
+}
+
+/// The plans the picker offers: those of the project called `project`, then every other plan.
+async fn attach_plans<C: AppClient>(
+    client: &C,
+    project: Option<&str>,
+) -> Fallible<Vec<attach_visual::PlanChoice>> {
+    let choice =
+        |item: ot_client::domain::PlanListItem, in_project: bool| attach_visual::PlanChoice {
+            id: item.plan.id,
+            title: item.plan.title,
+            status: item.plan.status,
+            in_project,
+        };
+    let mut plans = Vec::new();
+    let project_id = match project {
+        Some(name) => client
+            .project_list()
+            .await?
+            .into_iter()
+            .find(|summary| summary.project.name == name)
+            .map(|summary| summary.project.id),
+        None => None,
+    };
+    if let Some(project_id) = project_id {
+        let page = client
+            .plan_page(
+                None,
+                Some(attach_visual::PICKER_PLANS),
+                None,
+                Some(project_id),
+                None,
+                None,
+                false,
+                None,
+            )
+            .await?;
+        plans.extend(page.page.items.into_iter().map(|item| choice(item, true)));
+    }
+    let page = client
+        .plan_page(
+            None,
+            Some(attach_visual::PICKER_PLANS),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await?;
+    for item in page.page.items {
+        if !plans.iter().any(|known| known.id == item.plan.id) {
+            plans.push(choice(item, false));
+        }
+    }
+    Ok(plans)
+}
+
+/// Give plan `plan_id` the visual of tool call `call_id` as a design of its own, once.
+async fn attach_visual<C: AppClient>(
+    client: &C,
+    chat_id: ChatId,
+    call_id: &str,
+    plan_id: PlanId,
+) -> Fallible<attach_visual::Attached> {
+    let visual_id = client
+        .visual_for_tool_call(chat_id, call_id.to_owned())
+        .await?
+        .ok_or_else(|| {
+            ClientFailure::new(
+                crate::client::FailureKind::NotFound,
+                "that visual was not kept, so it cannot be attached",
+            )
+        })?;
+    let context = client.plan_context(plan_id).await?;
+    if attach_visual::already_attached(&context.items, plan_id, &visual_id) {
+        return Ok(attach_visual::Attached::AlreadyThere);
+    }
+    client
+        .project_context_create(attach_visual::new_item(plan_id, visual_id))
+        .await?;
+    Ok(attach_visual::Attached::New)
+}
+
 pub(crate) async fn perform<C: AppClient>(
     client: &C,
     effect: Effect,
@@ -2590,6 +2682,40 @@ pub(crate) async fn perform<C: AppClient>(
                 html,
             }));
         }
+        Effect::LoadAttachPlans {
+            chat_id,
+            call_id,
+            project,
+        } => {
+            let outcome = attach_plans(client, project.as_deref()).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(attach_visual_event(
+                chat_id,
+                attach_visual::Event::PlansLoaded { call_id, outcome },
+            ));
+        }
+        Effect::AttachVisual {
+            chat_id,
+            call_id,
+            plan_id,
+            plan_title,
+        } => {
+            let outcome = attach_visual(client, chat_id, &call_id, plan_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(attach_visual_event(
+                chat_id,
+                attach_visual::Event::Done {
+                    call_id,
+                    plan_id,
+                    plan_title,
+                    outcome,
+                },
+            ));
+        }
         Effect::LoadAttachment { id } => {
             let key = id.to_string();
             let loaded = if images.contains(&key) {
@@ -2970,13 +3096,15 @@ pub(crate) async fn perform<C: AppClient>(
         effect @ (Effect::LoadProjectContext { .. }
         | Effect::LoadPlanContext { .. }
         | Effect::SetPlanContext { .. }
+        | Effect::PromotePlanContext { .. }
+        | Effect::LoadContextMedia { .. }
         | Effect::LoadContextItem { .. }
         | Effect::SearchContextFiles { .. }
         | Effect::SearchContextChats { .. }
         | Effect::SaveContextItem { .. }
         | Effect::WriteProjectContext { .. }
         | Effect::AttachContextThread { .. }) => {
-            project_context::perform(client, effect, out).await;
+            project_context::perform(client, images, effect, out).await;
         }
         effect @ (Effect::LoadProjectFolders { .. }
         | Effect::AddProjectFolder { .. }

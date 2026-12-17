@@ -1,7 +1,10 @@
 //! `visual.record` and `visual.get` (plan 01a2344c): the HTML of visual replies whose local images
 //! ot-mcp inlined, kept under its SHA-256 so the chat draws it after the files are gone.
 
-use ot_api::domain::{UnixMillis, VISUAL_HTML_MAX_BYTES, is_visual_record_id};
+use ot_api::domain::{
+    UnixMillis, VISUAL_HTML_MAX_BYTES, Visual, is_visual_record_id, is_visual_tool,
+    visual_record_ref,
+};
 use ot_api::{ApiError, RecordedVisual, RpcResult};
 
 use crate::Service;
@@ -37,5 +40,75 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("visual".to_owned()).into())
+    }
+
+    /// The id of the visual that tool call `call_id` of chat `chat_id` showed: the one its result
+    /// names, else (a visual shown before every one was kept, and not yet backfilled) the row of
+    /// its input's HTML, if kept. `None` when the call is not a visual, failed, or is unknown.
+    pub async fn visual_for_tool_call(
+        &self,
+        chat_id: &str,
+        call_id: &str,
+    ) -> RpcResult<Option<String>> {
+        let Some(call) = self
+            .store
+            .visual_tool_call(chat_id, call_id)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(None);
+        };
+        if !is_visual_tool(&call.name) || call.is_error {
+            return Ok(None);
+        }
+        if let Some(id) = call.output.as_deref().and_then(visual_record_ref) {
+            return Ok(Some(id.to_owned()));
+        }
+        let Ok(visual) = Visual::from_input(&call.input) else {
+            return Ok(None);
+        };
+        let id = sha256_hex(&visual.html);
+        let kept = self
+            .store
+            .get_visual(&id)
+            .await
+            .map_err(store_error)?
+            .is_some();
+        Ok(kept.then_some(id))
+    }
+
+    /// Keep the HTML of every finished `show_visual` call whose result names no kept visual (shown
+    /// before every visual was kept), validated as the chat draws it. Idempotent: a visual already
+    /// kept is left alone. Returns how many rows it added.
+    pub async fn backfill_visuals(&self) -> Result<usize, ot_store::StoreError> {
+        const PAGE: i64 = 500;
+        let mut after = 0;
+        let mut added = 0;
+        loop {
+            let calls = self.store.visual_tool_calls_after(after, PAGE).await?;
+            let Some(last) = calls.last() else {
+                return Ok(added);
+            };
+            after = last.event_id;
+            for call in &calls {
+                if !is_visual_tool(&call.name)
+                    || call.is_error
+                    || call.output.is_none()
+                    || call.output.as_deref().and_then(visual_record_ref).is_some()
+                {
+                    continue;
+                }
+                let Ok(visual) = Visual::from_input(&call.input) else {
+                    continue;
+                };
+                if self
+                    .store
+                    .insert_visual(&sha256_hex(&visual.html), &visual.html, UnixMillis::now())
+                    .await?
+                {
+                    added += 1;
+                }
+            }
+        }
     }
 }

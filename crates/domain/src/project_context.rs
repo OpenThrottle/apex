@@ -77,10 +77,14 @@ text_enum!(ContextKind, "context kind", Spec => "spec", Design => "design", Thre
 
 impl ContextKind {
     /// Whether an item of this kind may come from `source`: a thread is always a chat, and a spec
-    /// or design never is.
+    /// or design never is; a visual is a design only.
     #[must_use]
     pub const fn allows(self, source: ContextSourceKind) -> bool {
-        matches!(self, Self::Thread) == matches!(source, ContextSourceKind::Thread)
+        match source {
+            ContextSourceKind::Thread => matches!(self, Self::Thread),
+            ContextSourceKind::Visual => matches!(self, Self::Design),
+            _ => !matches!(self, Self::Thread),
+        }
     }
 }
 
@@ -92,12 +96,60 @@ pub enum ContextSourceKind {
     RepoFile,
     Url,
     Thread,
+    /// A kept `show_visual` (plan 01a2785b's follow-up, plan-owned designs).
+    Visual,
 }
 
 text_enum!(
     ContextSourceKind, "context source",
     Authored => "authored", RepoFile => "repoFile", Url => "url", Thread => "thread",
+    Visual => "visual",
 );
+
+/// Who an item belongs to: a project, or one plan. Every item has exactly one owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ContextOwner {
+    /// In the project's library: it feeds its plans by default or not, and each plan can include
+    /// or exclude it.
+    Project { project_id: ProjectId },
+    /// Always reaches this plan and no other; deleted with it, and works without a project.
+    Plan { plan_id: PlanId },
+}
+
+impl ContextOwner {
+    #[must_use]
+    pub const fn project_id(self) -> Option<ProjectId> {
+        match self {
+            Self::Project { project_id } => Some(project_id),
+            Self::Plan { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn plan_id(self) -> Option<PlanId> {
+        match self {
+            Self::Plan { plan_id } => Some(plan_id),
+            Self::Project { .. } => None,
+        }
+    }
+}
+
+impl From<ProjectId> for ContextOwner {
+    fn from(project_id: ProjectId) -> Self {
+        Self::Project { project_id }
+    }
+}
+
+impl From<PlanId> for ContextOwner {
+    fn from(plan_id: PlanId) -> Self {
+        Self::Plan { plan_id }
+    }
+}
 
 /// Where a stored item's content comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +197,9 @@ pub enum ContextSource {
         /// Why the last job wrote none.
         summary_error: Option<String>,
     },
+    /// A kept visual, by the id of its `visuals` row (the SHA-256 of its HTML), so the HTML is
+    /// stored once. Fixed when attached: a revised visual is another row.
+    Visual { visual_id: String },
 }
 
 impl ContextSource {
@@ -155,6 +210,7 @@ impl ContextSource {
             Self::RepoFile { .. } => ContextSourceKind::RepoFile,
             Self::Url { .. } => ContextSourceKind::Url,
             Self::Thread { .. } => ContextSourceKind::Thread,
+            Self::Visual { .. } => ContextSourceKind::Visual,
         }
     }
 
@@ -173,6 +229,7 @@ impl ContextSource {
             Self::Thread { summary, .. } => {
                 summary.as_deref().map_or(Ok(()), check_context_summary)
             }
+            Self::Visual { visual_id } => check_context_visual_id(visual_id),
         }
     }
 }
@@ -229,22 +286,29 @@ impl ContextCreator {
 #[serde(rename_all = "camelCase")]
 pub struct ContextItem {
     pub id: ContextItemId,
-    pub project_id: ProjectId,
+    pub owner: ContextOwner,
     pub kind: ContextKind,
     pub title: String,
     pub source: ContextSource,
-    /// Whether the project's plans get this item unless they exclude it.
+    /// Whether the project's plans get this item unless they exclude it. Always off for a
+    /// plan-owned item, which reaches its plan regardless.
     pub feeds_plans: bool,
     /// Who added it.
     #[serde(default)]
     pub created_by: ContextCreator,
-    /// Ascending within a project.
+    /// Ascending within its owner.
     pub sort_order: i64,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }
 
 impl ContextItem {
+    /// The project that owns it; `None` for a plan-owned item.
+    #[must_use]
+    pub const fn project_id(&self) -> Option<ProjectId> {
+        self.owner.project_id()
+    }
+
     /// Check the title, the kind and source pairing, and the source's limits.
     ///
     /// # Errors
@@ -285,6 +349,10 @@ pub enum NewContextSource {
     Thread {
         chat_id: ChatId,
     },
+    /// A kept visual by its `visuals` id.
+    Visual {
+        visual_id: String,
+    },
 }
 
 impl NewContextSource {
@@ -295,6 +363,7 @@ impl NewContextSource {
             Self::RepoFile { .. } => ContextSourceKind::RepoFile,
             Self::Url { .. } => ContextSourceKind::Url,
             Self::Thread { .. } => ContextSourceKind::Thread,
+            Self::Visual { .. } => ContextSourceKind::Visual,
         }
     }
 }
@@ -303,15 +372,15 @@ const fn yes() -> bool {
     true
 }
 
-/// What a caller supplies to add an item; it goes after the project's last one.
+/// What a caller supplies to add an item; it goes after its owner's last one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewContextItem {
-    pub project_id: ProjectId,
+    pub owner: ContextOwner,
     pub kind: ContextKind,
     pub title: String,
     pub source: NewContextSource,
-    /// On unless the caller says otherwise.
+    /// On unless the caller says otherwise. A plan-owned item has none: it must be off.
     #[serde(default = "yes")]
     pub feeds_plans: bool,
 }
@@ -322,9 +391,14 @@ impl NewContextItem {
     /// # Errors
     /// The first rule it breaks.
     pub fn validate(&self) -> Result<(), ContextError> {
-        check_context_title(&self.title)?;
+        // A visual's title may be left blank: it then takes the visual's own.
+        if !matches!(self.source, NewContextSource::Visual { .. }) || !self.title.trim().is_empty()
+        {
+            check_context_title(&self.title)?;
+        }
         check_pairing(self.kind, self.source.kind())?;
         match &self.source {
+            NewContextSource::Visual { visual_id } => check_context_visual_id(visual_id),
             NewContextSource::Authored { body } => check_context_body(body),
             NewContextSource::RepoFile { path, .. } => check_context_path(path),
             NewContextSource::Url { url } => check_context_url(url),
@@ -554,6 +628,8 @@ pub enum ContextError {
     Path(String),
     #[error("url: {0:?} is not an http or https URL")]
     Url(String),
+    #[error("visualId: {0:?} is not the id of a kept visual (64 lowercase hex digits)")]
+    VisualId(String),
     #[error("image: use a PNG, JPEG or WebP")]
     ImageType,
     #[error("image: only a design has one")]
@@ -632,6 +708,18 @@ pub fn check_context_path(path: &str) -> Result<(), ContextError> {
     }
 }
 
+/// Check that `id` can be a kept visual's id.
+///
+/// # Errors
+/// [`ContextError::VisualId`].
+pub fn check_context_visual_id(id: &str) -> Result<(), ContextError> {
+    if crate::is_visual_record_id(id) {
+        Ok(())
+    } else {
+        Err(ContextError::VisualId(id.to_owned()))
+    }
+}
+
 /// Check that `url` is an `http` or `https` URL with a host.
 ///
 /// # Errors
@@ -688,7 +776,7 @@ mod tests {
 
     fn check(kind: ContextKind, source: NewContextSource) -> Result<(), ContextError> {
         NewContextItem {
-            project_id: ProjectId::new_v7(),
+            owner: ProjectId::new_v7().into(),
             kind,
             title: "Title".to_owned(),
             source,
@@ -700,7 +788,7 @@ mod tests {
     fn item(kind: ContextKind, source: ContextSource) -> ContextItem {
         ContextItem {
             id: ContextItemId::new_v7(),
-            project_id: ProjectId::new_v7(),
+            owner: ProjectId::new_v7().into(),
             kind,
             title: "Title".to_owned(),
             source,
@@ -749,6 +837,13 @@ mod tests {
                        "fetchedAt": 5, "fetchError": "HTTP 503"}),
             ),
             (
+                ContextKind::Design,
+                ContextSource::Visual {
+                    visual_id: "ab".repeat(32),
+                },
+                json!({"type": "visual", "visualId": "ab".repeat(32)}),
+            ),
+            (
                 ContextKind::Thread,
                 ContextSource::Thread {
                     chat_id,
@@ -770,13 +865,57 @@ mod tests {
             let value = serde_json::to_value(&item)?;
             assert_eq!(value["source"], wire);
             assert_eq!(value["kind"], kind.as_str());
-            for field in ["projectId", "feedsPlans", "sortOrder", "createdAt"] {
+            assert_eq!(
+                value["owner"]["type"], "project",
+                "the owner is tagged project or plan"
+            );
+            for field in ["feedsPlans", "sortOrder", "createdAt"] {
                 assert!(value.get(field).is_some(), "{field}");
             }
             assert_eq!(serde_json::from_value::<ContextItem>(value)?, item);
             assert_eq!(item.validate(), Ok(()));
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_visual_is_a_design_with_a_visual_id_and_an_owner_is_a_project_or_a_plan() {
+        let visual = |visual_id: &str| NewContextSource::Visual {
+            visual_id: visual_id.to_owned(),
+        };
+        let id = "ab".repeat(32);
+        assert_eq!(check(ContextKind::Design, visual(&id)), Ok(()));
+        for kind in [ContextKind::Spec, ContextKind::Thread] {
+            assert!(matches!(
+                check(kind, visual(&id)),
+                Err(ContextError::Pairing { .. })
+            ));
+        }
+        for bad in ["", "AB", &"a".repeat(63)] {
+            assert_eq!(
+                check(ContextKind::Design, visual(bad)),
+                Err(ContextError::VisualId(bad.to_owned()))
+            );
+        }
+        // A visual may leave its title for the visual's own.
+        let untitled = NewContextItem {
+            title: " ".to_owned(),
+            ..NewContextItem {
+                owner: ProjectId::new_v7().into(),
+                kind: ContextKind::Design,
+                title: String::new(),
+                source: visual(&id),
+                feeds_plans: false,
+            }
+        };
+        assert_eq!(untitled.validate(), Ok(()));
+        let plan = PlanId::new_v7();
+        let owner = ContextOwner::from(plan);
+        assert_eq!((owner.plan_id(), owner.project_id()), (Some(plan), None));
+        assert_eq!(
+            serde_json::to_value(owner).ok(),
+            Some(json!({"type": "plan", "planId": plan}))
+        );
     }
 
     #[test]
@@ -814,7 +953,7 @@ mod tests {
     #[test]
     fn inputs_round_trip_and_feed_plans_by_default() -> Result<(), serde_json::Error> {
         let new: NewContextItem = serde_json::from_value(json!({
-            "projectId": ProjectId::new_v7(), "kind": "thread", "title": "T",
+            "owner": {"type": "project", "projectId": ProjectId::new_v7()}, "kind": "thread", "title": "T",
             "source": {"type": "thread", "chatId": ChatId::new_v7()},
         }))?;
         assert!(new.feeds_plans);

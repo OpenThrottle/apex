@@ -63,6 +63,7 @@ mod task_time;
 mod tasks;
 mod usage;
 mod visuals;
+pub use visuals::VisualCall;
 mod worktree_commands;
 mod worktree_reap;
 mod worktree_settings;

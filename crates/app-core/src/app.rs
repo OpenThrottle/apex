@@ -970,6 +970,10 @@ pub enum Intent {
     /// Close the full screen MCP App or visual (`TurnItemView::App`'s and `Visual`'s
     /// `fullscreen`): it goes back inline.
     LeaveAppFullscreen,
+    /// The plan picker of a visual's Attach to plan (`ConversationView::attach_visual`).
+    AttachVisual {
+        input: crate::attach_visual::AttachVisualInput,
+    },
     /// Allow or deny what a sandboxed surface asked to do (`TurnItemView::AppAsk`).
     AnswerAppAsk {
         call_id: String,
@@ -5748,6 +5752,12 @@ impl App {
                 });
                 self.remember_thread_pane();
                 effects
+            }
+            Intent::AttachVisual { input } => {
+                self.conversation_intent(conversation::Event::AttachVisual {
+                    chat_id: None,
+                    event: crate::attach_visual::Event::Input(input),
+                })
             }
             Intent::Rewind { input } => self.conversation_intent(conversation::Event::Rewind {
                 chat_id: None,

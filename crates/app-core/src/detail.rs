@@ -382,7 +382,7 @@ pub struct PlanDetailView {
     pub latest_run: Option<RunRowView>,
     /// "Claude Code · Opus · medium": what the next run uses.
     pub run_summary: String,
-    /// The project context the plan's prompts get; none for a plan without a project.
+    /// The context the plan's prompts get: its own items and its project's.
     pub context: Option<PlanContextView>,
 }
 
@@ -1685,9 +1685,12 @@ mod tests {
         let mut ids = vec![other.id.as_uuid(), step.id.as_uuid(), unknown];
         ids.sort_unstable();
         let ask = Effect::ResolveItems { plan_id: p.id, ids };
-        assert_eq!(
-            load(&mut screen, &p, &tasks),
-            [Effect::Persist, ask.clone()]
+        // The plan's own context is read too, with or without a project.
+        let first = load(&mut screen, &p, &tasks);
+        assert_eq!(first[..2], [Effect::Persist, ask.clone()]);
+        assert!(
+            matches!(first[2..], [Effect::LoadPlanContext { .. }]),
+            "{first:?}"
         );
         assert!(
             screen.view().references.is_empty(),
@@ -1757,7 +1760,21 @@ mod tests {
         let mut p = plan("Plain", WorkStatus::Pending, 1);
         p.id = screen.plan_id();
         p.description = Some("No ids here, just `code`.".to_owned());
-        assert_eq!(load(&mut screen, &p, &[]), [Effect::Persist]);
+        // A plan with no project still has its own context items to read.
+        let effects = load(&mut screen, &p, &[]);
+        assert!(
+            matches!(
+                effects[..],
+                [
+                    Effect::Persist,
+                    Effect::LoadPlanContext {
+                        project_id: None,
+                        ..
+                    }
+                ]
+            ),
+            "{effects:?}"
+        );
     }
 
     #[test]

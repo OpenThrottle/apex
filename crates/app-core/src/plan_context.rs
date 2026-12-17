@@ -9,14 +9,15 @@
 //! run starts, so until then only its heading counts.
 
 use ot_client::domain::{
-    CONTEXT_BUDGET, ChatId, ContextFit, ContextKind, ContextOverrideMode, PlanId, ProjectId,
-    context_heading, context_name, fit_context,
+    CONTEXT_BUDGET, ChatId, ContextFit, ContextItemId, ContextKind, ContextOverrideMode, PlanId,
+    ProjectId, UnixMillis, context_heading, context_name, fit_context,
 };
 use ot_client::{ContextItemSummary, ContextSourceSummary, PlanContext};
 
 use crate::Intent;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, thousands};
+use crate::context_media::{ContextMedia, ContextPreviewView, Media, MediaTarget};
 use crate::effect::Effect;
 use crate::project_context::ContextBadgeView;
 use crate::toasts::Toast;
@@ -30,6 +31,8 @@ pub enum PlanContextInput {
     Restore { item_id: String },
     /// Add an item that its project does not feed by default.
     Pin { item_id: String },
+    /// Move one of the plan's own items to its project; the plan keeps it.
+    Promote { item_id: String },
 }
 
 /// What can happen to a plan's context.
@@ -51,20 +54,38 @@ pub enum Event {
     ChatChanged {
         chat_id: ChatId,
     },
+    /// What an item shows came back (`Effect::LoadContextMedia`).
+    MediaLoaded {
+        item_id: ContextItemId,
+        updated_at: UnixMillis,
+        media: Media,
+    },
 }
 
-/// One item, with the one thing that can be done to it.
+/// A button on a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanContextActionView {
+    /// "Exclude", "Include", "Pin" or "Move to project".
+    pub label: String,
+    pub intent: Intent,
+}
+
+/// One item, with what can be done to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanContextRowView {
     pub id: String,
     pub title: String,
     /// "Spec · 1,204 characters", "Design · file".
     pub detail: String,
-    /// Pinned, Cut to fit, Won't fit, Stale.
+    /// This plan or Project first, then Pinned, Cut to fit, Won't fit, Stale.
     pub badges: Vec<ContextBadgeView>,
-    /// "Exclude", "Include" or "Pin".
-    pub action_label: String,
-    pub intent: Intent,
+    /// The item is the plan's own, not its project's.
+    pub own: bool,
+    /// A visual or an image design, drawn under the title.
+    pub preview: Option<ContextPreviewView>,
+    /// "Exclude", "Include" or "Pin" for a project's item; "Move to project" for the plan's own
+    /// (none when the plan has no project).
+    pub actions: Vec<PlanContextActionView>,
 }
 
 /// A plan's context, ready to draw.
@@ -96,8 +117,9 @@ pub struct PlanContextView {
 #[derive(Debug)]
 pub(crate) struct PlanContextModel {
     plan_id: PlanId,
-    /// The plan's project: without one there is no context.
+    /// The plan's project: without one it has only its own items.
     project_id: Option<ProjectId>,
+    media: ContextMedia,
     online: bool,
     /// The plan's context and the project's items.
     data: Option<(PlanContext, Vec<ContextItemSummary>)>,
@@ -112,10 +134,11 @@ pub(crate) struct PlanContextModel {
 }
 
 impl PlanContextModel {
-    pub(crate) const fn new(plan_id: PlanId) -> Self {
+    pub(crate) fn new(plan_id: PlanId) -> Self {
         Self {
             plan_id,
             project_id: None,
+            media: ContextMedia::default(),
             online: false,
             data: None,
             counter: 0,
@@ -157,9 +180,10 @@ impl PlanContextModel {
     }
 
     pub(crate) fn load(&mut self) -> Vec<Effect> {
-        let Some(project_id) = self.project_id.filter(|_| self.online) else {
+        if !self.online {
             return Vec::new();
-        };
+        }
+        let project_id = self.project_id;
         // The write reads it when it lands.
         if self.saving.is_some() {
             return Vec::new();
@@ -196,11 +220,11 @@ impl PlanContextModel {
                     }
                     Err(failure) => self.error = failure.display(),
                 }
+                let mut effects = self.request_media();
                 if std::mem::take(&mut self.list_again) {
-                    self.load()
-                } else {
-                    Vec::new()
+                    effects.extend(self.load());
                 }
+                effects
             }
             Event::Wrote { seq, outcome } => {
                 if self.saving != Some(seq) {
@@ -212,7 +236,7 @@ impl PlanContextModel {
                         if let Some((plan, _)) = &mut self.data {
                             *plan = context;
                         }
-                        Vec::new()
+                        self.request_media()
                     }
                     Err(failure) => {
                         Toast::action_failed("Could not change the plan's context", &failure)
@@ -221,6 +245,14 @@ impl PlanContextModel {
                 // What changed while the write was out.
                 effects.extend(self.load());
                 effects
+            }
+            Event::MediaLoaded {
+                item_id,
+                updated_at,
+                media,
+            } => {
+                self.media.loaded(item_id, updated_at, media);
+                Vec::new()
             }
             Event::ChatChanged { chat_id } => {
                 let uses = |item: &ContextItemSummary| matches!(item.source, ContextSourceSummary::Thread { chat_id: id, .. } if id == chat_id);
@@ -235,6 +267,15 @@ impl PlanContextModel {
                 }
             }
         }
+    }
+
+    /// Ask for what the plan's visuals and image designs show.
+    fn request_media(&mut self) -> Vec<Effect> {
+        let Some((plan, _)) = &self.data else {
+            return Vec::new();
+        };
+        self.media
+            .request(MediaTarget::Plan(self.plan_id), &plan.items)
     }
 
     /// Why nothing can be changed now.
@@ -289,6 +330,25 @@ impl PlanContextModel {
                 .pinnable()
                 .find(|i| is(i, item_id))
                 .map(|i| (i.id, Some(ContextOverrideMode::Include))),
+            PlanContextInput::Promote { item_id } => {
+                let found = plan
+                    .items
+                    .iter()
+                    .find(|i| is(i, item_id) && i.owner.plan_id().is_some())
+                    .map(|i| i.id);
+                let (Some(item_id), Some(_)) = (found, self.project_id) else {
+                    return Vec::new();
+                };
+                let seq = self.next();
+                self.saving = Some(seq);
+                self.list_wanted = None;
+                self.list_again = false;
+                return vec![Effect::PromotePlanContext {
+                    plan_id: self.plan_id,
+                    item_id,
+                    seq,
+                }];
+            }
         };
         let Some((item_id, mode)) = change else {
             return Vec::new();
@@ -306,18 +366,24 @@ impl PlanContextModel {
         }]
     }
 
-    /// `None` for a plan without a project.
     pub(crate) fn view(&self) -> Option<PlanContextView> {
-        self.project_id?;
+        let has_project = self.project_id.is_some();
+        // The plan's own items come first, whatever their kind; the project's follow in prompt
+        // order. `sort_by_key` is stable.
         let mut effective: Vec<&ContextItemSummary> =
             self.data.iter().flat_map(|(plan, _)| &plan.items).collect();
-        effective.sort_by_key(|i| i.kind);
+        effective.sort_by_key(|i| (i.owner.plan_id().is_none(), i.kind));
         let (mut used, mut cut, mut out, mut files) = (0, 0, 0, 0);
         let items: Vec<PlanContextRowView> = effective
             .into_iter()
             .map(|item| {
-                let mut badges = Vec::new();
-                if !item.feeds_plans {
+                let own = item.owner.plan_id().is_some();
+                let mut badges = vec![if own {
+                    badge("This plan", Tone::Active)
+                } else {
+                    badge("Project", Tone::Neutral)
+                }];
+                if !own && !item.feeds_plans {
                     badges.push(badge("Pinned", Tone::Active));
                 }
                 match fit(item, CONTEXT_BUDGET - used) {
@@ -339,12 +405,14 @@ impl PlanContextModel {
                     badges.push(badge("Stale", Tone::Warning));
                 }
                 let item_id = item.id.to_string();
-                row(
-                    item,
-                    badges,
-                    "Exclude",
-                    PlanContextInput::Exclude { item_id },
-                )
+                let action = if own {
+                    // Its plan always gets it; the way to share it is to move it to the project.
+                    has_project
+                        .then_some(("Move to project", PlanContextInput::Promote { item_id }))
+                } else {
+                    Some(("Exclude", PlanContextInput::Exclude { item_id }))
+                };
+                self.row(item, badges, action)
             })
             .collect();
         let excluded = self
@@ -352,7 +420,11 @@ impl PlanContextModel {
             .map(|item| {
                 let item_id = item.id.to_string();
                 let input = PlanContextInput::Restore { item_id };
-                row(item, Vec::new(), "Include", input)
+                self.row(
+                    item,
+                    vec![badge("Project", Tone::Neutral)],
+                    Some(("Include", input)),
+                )
             })
             .collect();
         let mut pinnable: Vec<&ContextItemSummary> = self.pinnable().collect();
@@ -362,7 +434,11 @@ impl PlanContextModel {
             .map(|item| {
                 let item_id = item.id.to_string();
                 let input = PlanContextInput::Pin { item_id };
-                row(item, Vec::new(), "Pin", input)
+                self.row(
+                    item,
+                    vec![badge("Project", Tone::Neutral)],
+                    Some(("Pin", input)),
+                )
             })
             .collect();
         let mut budget_notes = Vec::new();
@@ -381,9 +457,11 @@ impl PlanContextModel {
         }
         let loading = self.data.is_none() && self.list_wanted.is_some();
         let empty_label = match &self.data {
-            Some((_, library)) if library.is_empty() => {
-                Some("Nothing yet. Add specs, designs and threads on the project's page.")
-            }
+            Some((_, library)) if library.is_empty() && items.is_empty() => Some(if has_project {
+                "Nothing yet. Add specs, designs and threads on the project's page, or attach a visual to this plan from a thread."
+            } else {
+                "Nothing attached. Attach a visual to this plan from a thread."
+            }),
             Some(_) if items.is_empty() => Some("This plan gets none of its project's context."),
             None if !self.online => Some(OFFLINE_REASON),
             _ => None,
@@ -443,36 +521,46 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn row(
-    item: &ContextItemSummary,
-    badges: Vec<ContextBadgeView>,
-    action_label: &str,
-    input: PlanContextInput,
-) -> PlanContextRowView {
-    let kind = match item.kind {
-        ContextKind::Spec => "Spec",
-        ContextKind::Design => "Design",
-        ContextKind::Thread => "Thread",
-    };
-    let size = match (&item.source, item.text_chars) {
-        (ContextSourceSummary::RepoFile { .. }, _) => "file".to_owned(),
-        (
-            ContextSourceSummary::Authored {
-                has_image: true, ..
-            },
-            Some(0),
-        ) => "picture only".to_owned(),
-        (_, None | Some(0)) => "no text yet".to_owned(),
-        (_, Some(1)) => "1 character".to_owned(),
-        (_, Some(n)) => format!("{} characters", thousands(n)),
-    };
-    PlanContextRowView {
-        id: item.id.to_string(),
-        title: item.title.clone(),
-        detail: format!("{kind} · {size}"),
-        badges,
-        action_label: action_label.to_owned(),
-        intent: Intent::PlanContext { input },
+impl PlanContextModel {
+    fn row(
+        &self,
+        item: &ContextItemSummary,
+        badges: Vec<ContextBadgeView>,
+        action: Option<(&str, PlanContextInput)>,
+    ) -> PlanContextRowView {
+        let kind = match item.kind {
+            ContextKind::Spec => "Spec",
+            ContextKind::Design => "Design",
+            ContextKind::Thread => "Thread",
+        };
+        let size = match (&item.source, item.text_chars) {
+            (ContextSourceSummary::RepoFile { .. }, _) => "file".to_owned(),
+            (ContextSourceSummary::Visual { .. }, _) => "visual".to_owned(),
+            (
+                ContextSourceSummary::Authored {
+                    has_image: true, ..
+                },
+                Some(0),
+            ) => "picture only".to_owned(),
+            (_, None | Some(0)) => "no text yet".to_owned(),
+            (_, Some(1)) => "1 character".to_owned(),
+            (_, Some(n)) => format!("{} characters", thousands(n)),
+        };
+        PlanContextRowView {
+            id: item.id.to_string(),
+            title: item.title.clone(),
+            detail: format!("{kind} · {size}"),
+            badges,
+            own: item.owner.plan_id().is_some(),
+            preview: self.media.preview(item),
+            actions: action
+                .into_iter()
+                .map(|(label, input)| PlanContextActionView {
+                    label: label.to_owned(),
+                    intent: Intent::PlanContext { input },
+                })
+                .collect(),
+        }
     }
 }
 
@@ -485,7 +573,7 @@ mod tests {
     fn item(kind: ContextKind, title: &str, chars: u64, feeds_plans: bool) -> ContextItemSummary {
         ContextItemSummary {
             id: ContextItemId::new_v7(),
-            project_id: ProjectId::new_v7(),
+            owner: ProjectId::new_v7().into(),
             kind,
             title: title.to_owned(),
             source: ContextSourceSummary::Authored {
@@ -533,11 +621,15 @@ mod tests {
     }
 
     fn labels(row: &PlanContextRowView) -> Vec<&str> {
-        row.badges.iter().map(|b| b.label.as_str()).collect()
+        row.badges
+            .iter()
+            .map(|b| b.label.as_str())
+            .filter(|l| !matches!(*l, "Project" | "This plan"))
+            .collect()
     }
 
     fn view(model: &PlanContextModel) -> PlanContextView {
-        model.view().expect("a plan in a project")
+        model.view().expect("a view")
     }
 
     /// Press a row's button, and what it writes.
@@ -545,8 +637,8 @@ mod tests {
         model: &mut PlanContextModel,
         row: &PlanContextRowView,
     ) -> (ContextItemId, Option<ContextOverrideMode>, u64) {
-        let Intent::PlanContext { input } = row.intent.clone() else {
-            panic!("{:?}", row.intent);
+        let Intent::PlanContext { input } = row.actions[0].intent.clone() else {
+            panic!("{:?}", row.actions[0].intent);
         };
         let effects = model.update(Event::Input(input));
         let [
@@ -561,17 +653,118 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_without_a_project_has_no_section_and_reads_nothing() {
+    fn a_plan_without_a_project_reads_only_its_own_items() {
+        let mut model = PlanContextModel::new(PlanId::new_v7());
+        // Offline it reads nothing.
+        assert_eq!(model.load(), []);
+        model.set_online(true);
+        let effects = model.load();
+        assert!(
+            matches!(
+                effects[..],
+                [Effect::LoadPlanContext {
+                    project_id: None,
+                    ..
+                }]
+            ),
+            "{effects:?}"
+        );
+        assert!(view(&model).loading);
+        model.set_project(Some(ProjectId::new_v7()));
+        assert!(!view(&model).loading || model.loaded());
+    }
+
+    fn own(kind: ContextKind, title: &str, source: ContextSourceSummary) -> ContextItemSummary {
+        let mut own = item(kind, title, 0, false);
+        own.owner = PlanId::new_v7().into();
+        own.source = source;
+        own
+    }
+
+    #[test]
+    fn the_plans_own_items_come_first_labelled_and_can_be_moved_to_the_project() {
+        let visual = own(
+            ContextKind::Design,
+            "Tabs",
+            ContextSourceSummary::Visual {
+                visual_id: "abc".to_owned(),
+            },
+        );
+        let library = [item(ContextKind::Spec, "Spec", 10, true), visual.clone()];
+        let mut model = model(&library, &[0, 1]);
+        let drawn = view(&model);
+        assert_eq!(titles(&drawn.items), ["Tabs", "Spec"]);
+        let badge_labels = |row: &PlanContextRowView| {
+            row.badges
+                .iter()
+                .map(|b| b.label.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(badge_labels(&drawn.items[0]), ["This plan"]);
+        assert_eq!(badge_labels(&drawn.items[1]), ["Project"]);
+        assert_eq!(drawn.items[0].detail, "Design · visual");
+        assert_eq!(drawn.items[0].preview, Some(ContextPreviewView::Loading));
+        assert_eq!(drawn.items[1].preview, None);
+        assert_eq!(drawn.items[0].actions[0].label, "Move to project");
+        let (id, _, _) = {
+            let Intent::PlanContext { input } = drawn.items[0].actions[0].intent.clone() else {
+                panic!();
+            };
+            let effects = model.update(Event::Input(input));
+            let [
+                Effect::PromotePlanContext {
+                    item_id,
+                    plan_id,
+                    seq,
+                },
+            ] = effects[..]
+            else {
+                panic!("{effects:?}");
+            };
+            assert_eq!(plan_id, model.plan_id);
+            (item_id, (), seq)
+        };
+        assert_eq!(id, visual.id);
+    }
+
+    #[test]
+    fn a_visuals_html_arrives_for_its_row_and_a_plan_without_a_project_cannot_promote() {
+        let visual = own(
+            ContextKind::Design,
+            "Tabs",
+            ContextSourceSummary::Visual {
+                visual_id: "abc".to_owned(),
+            },
+        );
         let mut model = PlanContextModel::new(PlanId::new_v7());
         model.set_online(true);
-        assert_eq!(model.load(), []);
-        assert_eq!(model.view(), None);
-        model.set_project(Some(ProjectId::new_v7()));
-        model.load();
-        assert!(view(&model).loading);
-        // Moved out of its project again.
-        model.set_project(None);
-        assert_eq!(model.view(), None);
+        let effects = model.load();
+        let [Effect::LoadPlanContext { generation, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        let effects = model.update(Event::Loaded {
+            generation,
+            outcome: Ok((context(std::slice::from_ref(&visual), &[0]), Vec::new())),
+        });
+        assert!(
+            matches!(effects[..], [Effect::LoadContextMedia { .. }]),
+            "{effects:?}"
+        );
+        model.update(Event::MediaLoaded {
+            item_id: visual.id,
+            updated_at: visual.updated_at,
+            media: Media::Html("<p>board</p>".to_owned()),
+        });
+        let drawn = view(&model);
+        assert_eq!(
+            drawn.items[0].preview,
+            Some(ContextPreviewView::Visual {
+                label: "Visual: Tabs".to_owned(),
+                html: "<p>board</p>".to_owned()
+            })
+        );
+        assert!(drawn.items[0].actions.is_empty());
+        assert!(drawn.empty_label.is_none());
     }
 
     #[test]
@@ -606,7 +799,7 @@ mod tests {
         let waiting = view(&model);
         assert!(!waiting.can_change);
         assert_eq!(waiting.disabled_reason.as_deref(), Some("Saving…"));
-        let Intent::PlanContext { input } = row.intent else {
+        let Intent::PlanContext { input } = row.actions[0].intent.clone() else {
             panic!();
         };
         assert_eq!(model.update(Event::Input(input)), []);
@@ -625,7 +818,7 @@ mod tests {
         assert_eq!(left_out.budget_label, None);
         assert!(left_out.empty_label.is_some());
         let row = left_out.excluded[0].clone();
-        assert_eq!(row.action_label, "Include");
+        assert_eq!(row.actions[0].label, "Include");
         let (id, mode, _) = press(&mut model, &row);
         assert_eq!((id, mode), (library[0].id, None));
     }
@@ -705,7 +898,7 @@ mod tests {
         let offline = view(&model);
         assert_eq!(titles(&offline.items), ["Spec"]);
         assert_eq!(offline.disabled_reason.as_deref(), Some(OFFLINE_REASON));
-        let Intent::PlanContext { input } = offline.items[0].intent.clone() else {
+        let Intent::PlanContext { input } = offline.items[0].actions[0].intent.clone() else {
             panic!();
         };
         assert_eq!(model.update(Event::Input(input)), []);

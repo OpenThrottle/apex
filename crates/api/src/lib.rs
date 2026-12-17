@@ -828,13 +828,14 @@ pub trait OtApi {
     #[method(name = "plan.runTarget", param_kind = map)]
     async fn plan_run_target(&self, plan_id: PlanId) -> RpcResult<RunTarget>;
 
-    /// What a plan's prompts get from its project's context library (plan 3ec070a7): the items
-    /// that feed plans, minus those the plan excludes, plus those it includes.
+    /// What a plan's prompts get (plan 3ec070a7): the plan's own context items, then its project's
+    /// items that feed plans, minus those the plan excludes, plus those it includes.
     #[method(name = "plan.context.effective", param_kind = map)]
     async fn plan_context_effective(&self, plan_id: PlanId) -> RpcResult<PlanContext>;
 
     /// Make a plan exclude or include one of its project's context items, whatever the item's
-    /// `feedsPlans`; returns the plan's context. An item of another project is `INVALID`.
+    /// `feedsPlans`; returns the plan's context. An item of another project, or one the plan owns,
+    /// is `INVALID`.
     #[method(name = "plan.context.setOverride", param_kind = map)]
     async fn plan_context_set_override(
         &self,
@@ -847,6 +848,16 @@ pub trait OtApi {
     /// the plan's context.
     #[method(name = "plan.context.clearOverride", param_kind = map)]
     async fn plan_context_clear_override(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> RpcResult<PlanContext>;
+
+    /// Move one of the plan's own context items to the plan's project, so other plans can include
+    /// it: the plan keeps it (an `include` override, `feedsPlans` off); returns the plan's
+    /// context. An item the plan does not own, or a plan with no project, is `INVALID`.
+    #[method(name = "plan.context.promote", param_kind = map)]
+    async fn plan_context_promote(
         &self,
         plan_id: PlanId,
         item_id: ContextItemId,
@@ -1684,7 +1695,10 @@ pub trait OtApi {
     #[method(name = "project.context.get", param_kind = map)]
     async fn project_context_get(&self, id: ContextItemId) -> RpcResult<Option<ContextItem>>;
 
-    /// Add a spec, design or thread after the project's last item. A file's repository must be
+    /// Add a spec, design or thread after its owner's last item; `owner` is a project or one plan
+    /// (`{"type": "plan", "planId": …}`), whose item always reaches that plan, has `feedsPlans`
+    /// off, and needs no project. A visual (`source` `visual`) is a design of a kept visual,
+    /// `NOT_FOUND` if no such visual is kept. A file's repository must be
     /// linked to the project (`REPOSITORY_NOT_IN_PROJECT`) and a thread's chat must exist
     /// (`NOT_FOUND`); a value over a limit is `INVALID`, with the field's name first in the
     /// message. A URL is fetched and its text kept as the snapshot before this returns; one that
@@ -1700,6 +1714,19 @@ pub trait OtApi {
     async fn project_context_create(
         &self,
         item: NewContextItem,
+        agent_work: Option<AgentWork>,
+    ) -> RpcResult<ContextItem>;
+
+    /// Add a design that is an image, in one step (as `project.context.create` of an authored,
+    /// empty design, then `project.context.setImage`): `image` is a PNG, JPEG or WebP of at most
+    /// 2 MB, else `INVALID`, and then nothing is added. `item` must be a `design` with an authored
+    /// source; its body is kept as sent. The caller and `agentWork` count as in
+    /// `project.context.create`.
+    #[method(name = "project.context.createWithImage", param_kind = map)]
+    async fn project_context_create_with_image(
+        &self,
+        item: NewContextItem,
+        image: Base64Bytes,
         agent_work: Option<AgentWork>,
     ) -> RpcResult<ContextItem>;
 
@@ -1787,6 +1814,15 @@ pub trait OtApi {
     /// names it. `NOT_FOUND` when no visual is kept under `id`.
     #[method(name = "visual.get", param_kind = map)]
     async fn visual_get(&self, id: String) -> RpcResult<String>;
+
+    /// The kept visual that tool call `call_id` of chat `chat_id` showed (`show_visual`), to
+    /// attach it by reference; null when that call is not a successful visual, or is unknown.
+    #[method(name = "visual.forToolCall", param_kind = map)]
+    async fn visual_for_tool_call(
+        &self,
+        chat_id: String,
+        call_id: String,
+    ) -> RpcResult<Option<RecordedVisual>>;
 
     /// Register a folder as a checkout (`primary` or `worktree`) of a repository. Registering a
     /// path again updates it; a path that belongs to another repository is refused. `busy` on the

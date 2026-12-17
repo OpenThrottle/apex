@@ -185,11 +185,12 @@ pub use project_action::{
 pub use project_context::{
     CONTEXT_BUDGET, CONTEXT_IMAGE_MAX_BYTES, CONTEXT_NAME_MAX, CONTEXT_SUMMARY_MAX_BYTES,
     CONTEXT_TEXT_MAX_BYTES, CONTEXT_TITLE_MAX, ContextCreator, ContextCreatorKind, ContextError,
-    ContextFit, ContextItem, ContextItemPatch, ContextKind, ContextOverrideMode, ContextParseError,
-    ContextSource, ContextSourceKind, NewContextItem, NewContextSource, PlanContextOverride,
-    check_context_body, check_context_image, check_context_path, check_context_snapshot,
-    check_context_summary, check_context_title, check_context_url, context_cut_marker,
-    context_fence, context_heading, context_name, fit_context,
+    ContextFit, ContextItem, ContextItemPatch, ContextKind, ContextOverrideMode, ContextOwner,
+    ContextParseError, ContextSource, ContextSourceKind, NewContextItem, NewContextSource,
+    PlanContextOverride, check_context_body, check_context_image, check_context_path,
+    check_context_snapshot, check_context_summary, check_context_title, check_context_url,
+    check_context_visual_id, context_cut_marker, context_fence, context_heading, context_name,
+    fit_context,
 };
 pub use project_folder::{
     DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,

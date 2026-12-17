@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT project_id, title, body, snapshot, summary, path\n                 FROM project_context_items WHERE id = ?1",
+  "query": "SELECT i.project_id, i.title, i.body, i.snapshot, i.summary, i.path,\n                        v.html AS visual_html\n                 FROM project_context_items i\n                 LEFT JOIN visuals v ON v.id = i.visual_id\n                 WHERE i.id = ?1 AND i.project_id IS NOT NULL",
   "describe": {
     "columns": [
       {
@@ -68,19 +68,31 @@
             "name": "path"
           }
         }
+      },
+      {
+        "name": "visual_html",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "visuals",
+            "name": "html"
+          }
+        }
       }
     ],
     "parameters": {
       "Right": 1
     },
     "nullable": [
+      true,
       false,
-      false,
+      true,
       true,
       true,
       true,
       true
     ]
   },
-  "hash": "0c73ce886bc0b59c2bc5a0cfd25157edf0a247508877b0bffd0995d097ece514"
+  "hash": "87bf2ce395c2152ad7e428d57c08a8da34dee509da7f019b42dd9f751809a759"
 }

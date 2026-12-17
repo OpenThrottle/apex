@@ -18,7 +18,7 @@ mod attach;
 use ot_client::domain::{
     ChatId, Checkout, CheckoutId, CheckoutKind, ContextError, ContextItem, ContextItemId,
     ContextItemPatch, ContextKind, ContextSource, ContextSourceKind, NewContextItem,
-    NewContextSource, Patch, ProjectId, RepositoryId, check_context_image,
+    NewContextSource, Patch, ProjectId, RepositoryId, UnixMillis, check_context_image,
 };
 use ot_client::{ContextItemSummary, ContextSourceSummary};
 
@@ -29,6 +29,7 @@ use crate::Intent;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
+use crate::context_media::{ContextMedia, ContextPreviewView, Media, MediaTarget};
 use crate::effect::Effect;
 use crate::project_folders::missing_repositories;
 use crate::projects::RepositoryChoiceView;
@@ -207,6 +208,12 @@ pub enum Event {
     ChatChanged {
         chat_id: ChatId,
     },
+    /// What an item shows came back (`Effect::LoadContextMedia`).
+    MediaLoaded {
+        item_id: ContextItemId,
+        updated_at: UnixMillis,
+        media: Media,
+    },
 }
 
 /// A badge on a row.
@@ -243,6 +250,8 @@ pub struct ContextRowView {
     pub can_cancel_refresh: bool,
     /// "Open thread" or "Open link".
     pub open: Option<ToolbarActionView>,
+    /// A visual or an image design, drawn under the title.
+    pub preview: Option<ContextPreviewView>,
 }
 
 /// The items of one kind.
@@ -434,6 +443,8 @@ impl Sheet {
                 });
                 self.body = summary.clone().unwrap_or_default();
             }
+            // Its HTML is fixed when attached: only the title and `feeds_plans` are edited.
+            ContextSource::Visual { .. } => {}
         }
         self.original = Some(item);
     }
@@ -452,6 +463,7 @@ impl Sheet {
                 path.rsplit('/').next().unwrap_or(path).to_owned()
             }
             ContextSourceKind::Url => short_url(self.url.trim()).to_owned(),
+            ContextSourceKind::Visual => String::new(),
             ContextSourceKind::Thread => self
                 .chat
                 .as_ref()
@@ -525,6 +537,10 @@ impl Sheet {
                     url: url.to_owned(),
                 }
             }
+            // A visual is attached from the thread that showed it, never typed into this sheet.
+            ContextSourceKind::Visual => {
+                return Err("Attach a visual from the thread that showed it".to_owned());
+            }
             ContextSourceKind::Thread => NewContextSource::Thread {
                 chat_id: self
                     .chat
@@ -534,7 +550,7 @@ impl Sheet {
             },
         };
         let item = NewContextItem {
-            project_id,
+            owner: project_id.into(),
             kind: self.kind,
             title: self.effective_title(),
             source,
@@ -683,11 +699,12 @@ pub struct ProjectContext {
     sheet: Option<Sheet>,
     deleting: Option<ContextItemId>,
     error: Option<String>,
+    media: ContextMedia,
 }
 
 impl ProjectContext {
     #[must_use]
-    pub const fn new(project_id: ProjectId) -> Self {
+    pub fn new(project_id: ProjectId) -> Self {
         Self {
             project_id,
             online: false,
@@ -700,6 +717,7 @@ impl ProjectContext {
             sheet: None,
             deleting: None,
             error: None,
+            media: ContextMedia::default(),
         }
     }
 
@@ -791,11 +809,22 @@ impl ProjectContext {
                     }
                     Err(failure) => self.error = failure.display(),
                 }
+                let mut effects = self.items.as_ref().map_or_else(Vec::new, |items| {
+                    self.media
+                        .request(MediaTarget::Project(self.project_id), items)
+                });
                 if std::mem::take(&mut self.list_again) {
-                    self.load()
-                } else {
-                    Vec::new()
+                    effects.extend(self.load());
                 }
+                effects
+            }
+            Event::MediaLoaded {
+                item_id,
+                updated_at,
+                media,
+            } => {
+                self.media.loaded(item_id, updated_at, media);
+                Vec::new()
             }
             Event::ItemLoaded { seq, outcome } => {
                 let Some(sheet) = self.sheet.as_mut().filter(|s| s.seq == seq) else {
@@ -1242,9 +1271,9 @@ impl ProjectContext {
                     summarizing,
                     ..
                 } => !source_deleted && !summarizing,
-                ContextSourceSummary::Authored { .. } | ContextSourceSummary::RepoFile { .. } => {
-                    false
-                }
+                ContextSourceSummary::Authored { .. }
+                | ContextSourceSummary::RepoFile { .. }
+                | ContextSourceSummary::Visual { .. } => false,
             })
     }
 
@@ -1394,6 +1423,7 @@ impl ProjectContext {
                     ToolbarActionView::new("Open link", Intent::OpenUrl { url: url.clone() });
                 ("Link", Some(detail), Some("Refresh snapshot"), Some(open))
             }
+            ContextSourceSummary::Visual { .. } => ("Visual", None, None, None),
             ContextSourceSummary::Thread {
                 chat_id,
                 summary_bytes,
@@ -1456,6 +1486,7 @@ impl ProjectContext {
             can_refresh: self.can_refresh(item.id),
             can_cancel_refresh,
             open,
+            preview: self.media.preview(item),
         }
     }
 

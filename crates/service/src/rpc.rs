@@ -1680,6 +1680,14 @@ impl OtApiServer for Service {
         self.clear_plan_context(plan_id, item_id).await
     }
 
+    async fn plan_context_promote(
+        &self,
+        plan_id: PlanId,
+        item_id: ContextItemId,
+    ) -> RpcResult<PlanContext> {
+        self.promote_plan_context(plan_id, item_id).await
+    }
+
     async fn plan_link_issue(
         &self,
         plan_id: PlanId,
@@ -2800,6 +2808,37 @@ impl OtApiServer for Service {
         self.create_context(item, creator).await
     }
 
+    async fn project_context_create_with_image(
+        &self,
+        item: NewContextItem,
+        image: Base64Bytes,
+        agent_work: Option<AgentWork>,
+    ) -> RpcResult<ContextItem> {
+        if item.kind != ot_api::domain::ContextKind::Design
+            || !matches!(
+                item.source,
+                ot_api::domain::NewContextSource::Authored { .. }
+            )
+        {
+            return Err(ApiError::Invalid(
+                "an image is an authored design: use kind design and an authored source".to_owned(),
+            )
+            .into());
+        }
+        // Checked first, so a bad image adds nothing.
+        ot_api::domain::check_context_image(&image.0)
+            .map_err(|err| ApiError::Invalid(format!("image: {err}")))?;
+        let created = self.project_context_create(item, agent_work).await?;
+        match self.store.set_context_image(created.id, &image.0).await {
+            Ok(item) => Ok(item),
+            Err(err) => {
+                // Best effort: do not leave a design with no image behind.
+                let _ = self.store.delete_context_item(created.id).await;
+                Err(store_error(err))
+            }
+        }
+    }
+
     async fn project_context_update(
         &self,
         id: ContextItemId,
@@ -2886,6 +2925,16 @@ impl OtApiServer for Service {
 
     async fn visual_get(&self, id: String) -> RpcResult<String> {
         self.visual_get_now(&id).await
+    }
+
+    async fn visual_for_tool_call(
+        &self,
+        chat_id: String,
+        call_id: String,
+    ) -> RpcResult<Option<RecordedVisual>> {
+        Ok(Self::visual_for_tool_call(self, &chat_id, &call_id)
+            .await?
+            .map(|id| RecordedVisual { id }))
     }
 
     async fn checkout_register(&self, checkout: NewCheckout) -> RpcResult<Checkout> {

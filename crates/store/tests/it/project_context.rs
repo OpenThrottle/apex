@@ -66,7 +66,7 @@ fn new_item(
     source: NewContextSource,
 ) -> NewContextItem {
     NewContextItem {
-        project_id,
+        owner: project_id.into(),
         kind,
         title: title.to_owned(),
         source,
@@ -625,5 +625,195 @@ async fn changes_are_recorded_and_published() -> anyhow::Result<()> {
         published.push(event.change);
     }
     assert_eq!(published, expected);
+    Ok(())
+}
+
+fn plan_item(plan_id: PlanId, title: &str) -> NewContextItem {
+    NewContextItem {
+        owner: plan_id.into(),
+        kind: ContextKind::Design,
+        title: title.to_owned(),
+        source: authored("own"),
+        feeds_plans: true,
+    }
+}
+
+const BOARD: &str = "<html><head><title>Tabs board</title><style>.x{color:red}</style></head>\
+    <body><h1>Pinned tabs</h1><p>Split&nbsp;view &amp; more</p><script>var secret=1</script></body></html>";
+const BOARD_ID: &str = "9b0c6a5f0e6d4c5c9d1a2f3e4b5a69788796a5b4c3d2e1f00112233445566778";
+
+fn visual_item(owner: impl Into<ot_api::domain::ContextOwner>, title: &str) -> NewContextItem {
+    NewContextItem {
+        owner: owner.into(),
+        kind: ContextKind::Design,
+        title: title.to_owned(),
+        source: NewContextSource::Visual {
+            visual_id: BOARD_ID.to_owned(),
+        },
+        feeds_plans: false,
+    }
+}
+
+#[tokio::test]
+async fn a_plans_own_item_reaches_only_that_plan_even_without_a_project() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = project(&store).await?;
+    let (with, without, other) = (
+        plan(&store, Some(p)).await?,
+        plan(&store, None).await?,
+        plan(&store, Some(p)).await?,
+    );
+    let shared = spec(&store, p, "Shared").await?;
+    let mine = store.create_context_item(plan_item(with, "Mine")).await?;
+    let alone = store
+        .create_context_item(plan_item(without, "Alone"))
+        .await?;
+    assert_eq!(mine.owner.plan_id(), Some(with));
+    assert!(!mine.feeds_plans, "a plan's own item never feeds plans");
+
+    assert_eq!(
+        ids(&store.effective_context(with).await?),
+        [mine.id, shared.id]
+    );
+    assert_eq!(ids(&store.effective_context(without).await?), [alone.id]);
+    assert_eq!(ids(&store.effective_context(other).await?), [shared.id]);
+    // Out of the project's list, and of what a project reorders.
+    assert_eq!(ids(&store.list_context_items(p).await?), [shared.id]);
+    // No override applies to it, and it cannot be made to feed plans.
+    let why = invalid(
+        store
+            .set_plan_context_override(other, mine.id, ContextOverrideMode::Include)
+            .await,
+    )?;
+    assert!(why.starts_with("itemId"), "{why}");
+    let patch = ContextItemPatch {
+        feeds_plans: Some(true),
+        ..ContextItemPatch::default()
+    };
+    assert!(invalid(store.update_context_item(mine.id, patch).await)?.starts_with("feedsPlans"));
+    assert_eq!(
+        missing(
+            store
+                .create_context_item(plan_item(PlanId::new_v7(), "x"))
+                .await
+        )?,
+        "plan"
+    );
+
+    // Deleting a plan deletes its own items.
+    store.delete_plan(with).await?;
+    assert!(store.get_context_item(mine.id).await?.is_none());
+    assert!(store.get_context_item(alone.id).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn promote_moves_the_item_to_the_project_and_keeps_it_in_the_plan() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = project(&store).await?;
+    let (with, other, without) = (
+        plan(&store, Some(p)).await?,
+        plan(&store, Some(p)).await?,
+        plan(&store, None).await?,
+    );
+    let mine = store.create_context_item(plan_item(with, "Mine")).await?;
+    let alone = store
+        .create_context_item(plan_item(without, "Alone"))
+        .await?;
+
+    // A plan with no project has nowhere to promote to; nor can a plan promote another's item.
+    assert!(invalid(store.promote_context_item(without, alone.id).await)?.starts_with("planId"));
+    assert!(invalid(store.promote_context_item(other, mine.id).await)?.starts_with("itemId"));
+    assert_eq!(ids(&store.effective_context(without).await?), [alone.id]);
+
+    let promoted = store.promote_context_item(with, mine.id).await?;
+    assert_eq!(promoted.owner.project_id(), Some(p));
+    assert!(!promoted.feeds_plans);
+    assert_eq!(ids(&store.list_context_items(p).await?), [mine.id]);
+    assert_eq!(ids(&store.effective_context(with).await?), [mine.id]);
+    assert!(
+        store.effective_context(other).await?.is_empty(),
+        "other plans do not get it"
+    );
+    assert_eq!(
+        store.plan_context_overrides(with).await?,
+        [PlanContextOverride {
+            item_id: mine.id,
+            mode: ContextOverrideMode::Include
+        }]
+    );
+    // It is the project's now: the other plan may include it.
+    store
+        .set_plan_context_override(other, mine.id, ContextOverrideMode::Include)
+        .await?;
+    // And promoting it again is refused: it is not the plan's own any more.
+    assert!(invalid(store.promote_context_item(with, mine.id).await)?.starts_with("itemId"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_visual_item_names_a_kept_visual_and_is_indexed_by_its_text() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = project(&store).await?;
+    let pl = plan(&store, None).await?;
+    assert_eq!(
+        missing(store.create_context_item(visual_item(p, "x")).await)?,
+        "visual"
+    );
+    assert!(
+        store
+            .insert_visual(BOARD_ID, BOARD, ot_api::domain::UnixMillis(1))
+            .await?
+    );
+
+    // Its own title, or the visual's.
+    let named = store
+        .create_context_item(visual_item(p, " Boards "))
+        .await?;
+    assert_eq!(named.title, "Boards");
+    assert_eq!(
+        named.source,
+        ContextSource::Visual {
+            visual_id: BOARD_ID.to_owned()
+        }
+    );
+    let untitled = store.create_context_item(visual_item(p, "")).await?;
+    assert_eq!(untitled.title, "Tabs board");
+    assert_eq!(store.get_context_item(named.id).await?, Some(named.clone()));
+
+    // A plan's own visual reaches its plan, with no project.
+    let own = store.create_context_item(visual_item(pl, "Own")).await?;
+    assert_eq!(ids(&store.effective_context(pl).await?), [own.id]);
+
+    // Searchable by its title and visible text, not its markup, scripts or styles.
+    let text = store
+        .search_text(ot_api::domain::SearchSource::Context, &named.id.to_string())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no text"))?;
+    assert_eq!(text.title, "Boards");
+    assert_eq!(text.body, "Pinned tabs Split view & more");
+    assert!(
+        store
+            .search_text(ot_api::domain::SearchSource::Context, &own.id.to_string())
+            .await?
+            .is_none(),
+        "a plan's own item is not in the project's search"
+    );
+
+    // A visual is a design only, and names a visual.
+    for kind in [ContextKind::Spec, ContextKind::Thread] {
+        let new = NewContextItem {
+            kind,
+            ..visual_item(p, "x")
+        };
+        assert!(invalid(store.create_context_item(new).await)?.starts_with("source"));
+    }
+    let blank = NewContextItem {
+        source: NewContextSource::Visual {
+            visual_id: "nope".to_owned(),
+        },
+        ..visual_item(p, "x")
+    };
+    assert!(invalid(store.create_context_item(blank).await)?.starts_with("visualId"));
     Ok(())
 }

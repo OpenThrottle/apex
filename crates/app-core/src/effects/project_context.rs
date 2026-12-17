@@ -5,7 +5,9 @@ use ot_client::{FileKind, FileSearchParams};
 
 use super::Out;
 use crate::app::Event;
+use crate::attachments::{AttachmentImage, AttachmentImages};
 use crate::client::{AppClient, ClientFailure, Fallible};
+use crate::context_media::{self, Media, MediaTarget};
 use crate::detail;
 use crate::effect::Effect;
 use crate::plan_context;
@@ -69,7 +71,12 @@ async fn save_item<C: AppClient>(
 }
 
 /// Perform one of the project context effects.
-pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
+pub(super) async fn perform<C: AppClient>(
+    client: &C,
+    images: &AttachmentImages,
+    effect: Effect,
+    out: &Out,
+) {
     match effect {
         Effect::LoadProjectContext {
             project_id,
@@ -91,7 +98,11 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         } => {
             let outcome = async {
                 let context = client.plan_context(plan_id).await?;
-                Ok((context, client.project_context_list(project_id).await?))
+                let library = match project_id {
+                    Some(project_id) => client.project_context_list(project_id).await?,
+                    None => Vec::new(),
+                };
+                Ok((context, library))
             }
             .await;
             let outcome = settle(out, outcome);
@@ -115,6 +126,67 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 plan_id,
                 plan_context::Event::Wrote { seq, outcome },
             ));
+        }
+        Effect::PromotePlanContext {
+            plan_id,
+            item_id,
+            seq,
+        } => {
+            let outcome = client.plan_context_promote(plan_id, item_id).await;
+            let outcome = settle(out, outcome);
+            out.send(plan_context(
+                plan_id,
+                plan_context::Event::Wrote { seq, outcome },
+            ));
+        }
+        Effect::LoadContextMedia {
+            target,
+            item_id,
+            updated_at,
+            visual_id,
+        } => {
+            let media = match visual_id {
+                Some(id) => client.visual_get(id).await.map(Media::Html),
+                None => client
+                    .project_context_image(item_id)
+                    .await
+                    .and_then(|image| {
+                        let image = image.ok_or_else(|| {
+                            ClientFailure::new(
+                                crate::client::FailureKind::NotFound,
+                                "the design has no image",
+                            )
+                        })?;
+                        let key = context_media::image_key(item_id, updated_at);
+                        images.put(
+                            key.clone(),
+                            AttachmentImage {
+                                mime: image.mime.as_str().to_owned(),
+                                bytes: image.data.0,
+                            },
+                        );
+                        Ok(Media::Image { key })
+                    }),
+            };
+            let media = settle(out, media).unwrap_or(Media::Failed);
+            out.send(match target {
+                MediaTarget::Plan(plan_id) => plan_context(
+                    plan_id,
+                    plan_context::Event::MediaLoaded {
+                        item_id,
+                        updated_at,
+                        media,
+                    },
+                ),
+                MediaTarget::Project(project_id) => context(
+                    project_id,
+                    project_context::Event::MediaLoaded {
+                        item_id,
+                        updated_at,
+                        media,
+                    },
+                ),
+            });
         }
         Effect::LoadContextItem {
             project_id,
@@ -225,11 +297,12 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             ));
         }
         Effect::AttachContextThread { item } => {
-            let project_id = item.project_id;
-            let chat_id = match &item.source {
-                ot_client::domain::NewContextSource::Thread { chat_id } => *chat_id,
-                _ => return,
+            let (Some(project_id), ot_client::domain::NewContextSource::Thread { chat_id }) =
+                (item.owner.project_id(), &item.source)
+            else {
+                return;
             };
+            let chat_id = *chat_id;
             let outcome = settle(out, client.project_context_create(*item).await).map(drop);
             out.send(Event::ContextAttached {
                 chat_id,

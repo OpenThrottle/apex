@@ -19,13 +19,21 @@ use ot_app_core::AppearanceView;
 const PREFS_KEY: &str = "appearance";
 
 /// The appearance stored in `path`, or the defaults when there is none or it cannot be read.
+/// `OT_APP_SCHEME=light|dark` wins for this run without being saved: `cargo xtask verify-app`
+/// uses it to shoot a screen in each scheme.
 #[must_use]
 pub(crate) fn load(path: &Path) -> AppearancePrefs {
-    std::fs::read_to_string(path)
+    let mut prefs = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|prefs| prefs.get(PREFS_KEY).map(AppearancePrefs::from_value))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match std::env::var("OT_APP_SCHEME").as_deref() {
+        Ok("dark") => prefs.scheme = ot_app_core::AppearanceScheme::Dark,
+        Ok("light") => prefs.scheme = ot_app_core::AppearanceScheme::Light,
+        _ => {}
+    }
+    prefs
 }
 
 /// Store `appearance` in `path`, keeping any other keys the file holds.

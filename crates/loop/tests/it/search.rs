@@ -423,7 +423,7 @@ async fn context_item(
     Ok(fx
         .store
         .create_context_item(NewContextItem {
-            project_id,
+            owner: project_id.into(),
             kind,
             title: title.to_owned(),
             source,

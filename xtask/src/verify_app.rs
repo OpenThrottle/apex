@@ -313,6 +313,39 @@ const SCENARIOS: &[Scenario] = &[
                  ctxtitle:Mockup,ctxsave,sleep:800,shot:saved",
     },
     Scenario {
+        name: "attach-visual",
+        about: "a thread's visual with its Attach to plan… button, the plan picker (the thread's project's plans first), a toast linking to the plan, the same visual attached again (already attached), then the plan's Context holding it",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1500"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:8000,shot:visual,attachvisual,sleep:2000,\
+                 shot:picker,attachpick:1,sleep:1500,shot:attached,attachvisual,sleep:2000,attachpick:1,\
+                 sleep:1500,shot:already,plan:01a2b000-0000-7000-8000-000000000002,sleep:2500,\
+                 scrollcontext,sleep:800,shot:plan-context",
+    },
+    Scenario {
+        name: "plan-designs-light",
+        about: "the seeded plan's Context: its own tabs visual in the sandboxed frame and a design picture, labelled apart from the project's items, light",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x1500"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2500,shot:plan-designs,scrollcontext,sleep:500,shot:plan-designs-picture",
+    },
+    Scenario {
+        name: "plan-designs-dark",
+        about: "the same plan Context in the dark scheme",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x1500"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2500,shot:plan-designs,scrollcontext,sleep:500,shot:plan-designs-picture",
+    },
+    Scenario {
         name: "browser-pane",
         about: "the fixture thread's Browser pane: empty, a local page streamed in it, then beside the chat",
         open_task: false,
@@ -854,14 +887,40 @@ fn serve_page() -> anyhow::Result<String> {
 /// `{agentchat}`: a thread whose agent, the scripted driver with the browser on, opens `page` and
 /// `page`'s `/docs` in tabs of its own and keeps them open (plan 01a27bad); its id.
 fn agent_chat(root: &Path, sandbox: &Sandbox, page: &str) -> anyhow::Result<String> {
+    scripted_chat(
+        root,
+        sandbox,
+        true,
+        &format!("scripted-browse {page} {page}docs"),
+    )
+}
+
+/// `{visualchat}`: a thread whose agent (the scripted driver) drew one visual with `show_visual`
+/// (plan 01a27cfe); its id.
+fn visual_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    scripted_chat(root, sandbox, false, "scripted-visual")
+}
+
+/// Start a thread on the scripted driver in the fixture repository with `prompt`; its id.
+fn scripted_chat(
+    root: &Path,
+    sandbox: &Sandbox,
+    browser: bool,
+    prompt: &str,
+) -> anyhow::Result<String> {
     let binaries = verify_sandbox::binaries(root, false)?;
-    let output = Command::new(&binaries.ot)
-        .args(["thread", "start", "--json", "--driver", "scripted", "--browser", "--socket"])
+    let mut start = Command::new(&binaries.ot);
+    start.args(["thread", "start", "--json", "--driver", "scripted"]);
+    if browser {
+        start.arg("--browser");
+    }
+    let output = start
+        .arg("--socket")
         .arg(&sandbox.socket)
         .arg("--path")
         // As registered: `/tmp` is `/private/tmp` on macOS.
         .arg(sandbox.dir.join("fixture/repo").canonicalize()?)
-        .arg(format!("scripted-browse {page} {page}docs"))
+        .arg(prompt)
         .output()
         .with_context(|| format!("running {}", binaries.ot.display()))?;
     if !output.status.success() {
@@ -929,6 +988,10 @@ fn drive(
         .as_deref()
         .unwrap_or(scenario.script)
         .replace("{root}", &root.to_string_lossy());
+    if script.contains("{visualchat}") {
+        let chat = visual_chat(root, sandbox)?;
+        script = script.replace("{visualchat}", &chat);
+    }
     if script.contains("{page}") || script.contains("{agentchat}") {
         let page = serve_page()?;
         if script.contains("{agentchat}") {
@@ -952,6 +1015,13 @@ fn drive(
         .stderr(log);
     if let Some(size) = scenario.window {
         launch.env("OT_APP_WINDOW_SIZE", size);
+    }
+    // A scenario named `…-dark` runs with the dark scheme, `…-light` with the light one.
+    launch.env_remove("OT_APP_SCHEME");
+    for scheme in ["dark", "light"] {
+        if scenario.name.ends_with(&format!("-{scheme}")) {
+            launch.env("OT_APP_SCHEME", scheme);
+        }
     }
     // A paired client: it pairs with the code, saves its credentials in the sandbox, and reaches
     // the daemon over TCP+TLS only.
