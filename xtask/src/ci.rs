@@ -27,7 +27,7 @@ use crate::{
 /// Files and folders whose change the scoped gate cannot reason about: the toolchain, the
 /// lockfile and the root manifest, workspace-wide lint and build settings, the nextest config,
 /// xtask itself (which runs the gate) and fixtures shared across crates. Any of them changed runs
-/// the whole gate.
+/// the whole gate, except an xtask file on [`XTASK_EXEMPT`].
 const UNSCOPED: &[&str] = &[
     "rust-toolchain.toml",
     "Cargo.lock",
@@ -42,16 +42,38 @@ const UNSCOPED: &[&str] = &[
     "tests/support/",
 ];
 
+/// The xtask files that cannot change a gate verdict for any other crate: subcommands that
+/// package, run or profile the app (`verify-app` scenarios, packaging, signing, repros), none of
+/// which a gate step (`ci.rs`, `validate_task.rs`, `affected.rs`, `workspace.rs`, `test_bins.rs`)
+/// calls. A change to one is scoped like crate source: clippy and nextest over `xtask`. A file
+/// not listed here, new ones included, runs the whole gate, so forgetting one is safe. Add a file
+/// only after reading its callers.
+const XTASK_EXEMPT: &[&str] = &[
+    "xtask/src/apple.rs",
+    "xtask/src/daemon_repro.rs",
+    "xtask/src/dev_app.rs",
+    "xtask/src/local_signing.rs",
+    "xtask/src/nightly.rs",
+    "xtask/src/package.rs",
+    "xtask/src/package_dioxus.rs",
+    "xtask/src/port_palettes.rs",
+    "xtask/src/profile_app.rs",
+    "xtask/src/terminal_timing.rs",
+    "xtask/src/verify_app.rs",
+    "xtask/src/verify_sandbox.rs",
+];
+
 /// The first changed file the scope cannot reason about, if any.
 fn unscoped(files: &[String]) -> Option<&str> {
     files.iter().map(String::as_str).find(|file| {
-        UNSCOPED.iter().any(|entry| {
-            if entry.ends_with('/') {
-                file.starts_with(entry)
-            } else {
-                file == entry
-            }
-        })
+        !XTASK_EXEMPT.contains(file)
+            && UNSCOPED.iter().any(|entry| {
+                if entry.ends_with('/') {
+                    file.starts_with(entry)
+                } else {
+                    file == entry
+                }
+            })
     })
 }
 
@@ -238,6 +260,41 @@ mod tests {
         ] {
             assert_eq!(unscoped(&files(&["README.md", file])), Some(file), "{file}");
         }
+    }
+
+    #[test]
+    fn an_exempt_xtask_file_can_be_scoped() {
+        assert_eq!(
+            unscoped(&files(&["xtask/src/verify_app.rs", "xtask/src/package.rs"])),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unlisted_xtask_file_runs_the_whole_gate() {
+        for file in [
+            "xtask/src/brand_new.rs",
+            "xtask/src/boundaries.rs",
+            "xtask/Cargo.toml",
+        ] {
+            assert_eq!(
+                unscoped(&files(&["xtask/src/verify_app.rs", file])),
+                Some(file),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_exempt_file_does_not_hide_an_unscoped_one() {
+        assert_eq!(
+            unscoped(&files(&[
+                "xtask/src/verify_app.rs",
+                "Cargo.lock",
+                "xtask/src/dev_app.rs"
+            ])),
+            Some("Cargo.lock")
+        );
     }
 
     #[test]

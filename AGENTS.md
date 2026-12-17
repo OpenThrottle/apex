@@ -145,7 +145,9 @@ their dependents (the output names how many), the skill layout check every time 
 checks this checkout; a failure says to run `bash skills/ot-skill-sync/scripts/sync.sh`), the other drift
 checks the changed files call for, and swift-smoke when `ot-ffi` is affected or `native/` changed. It runs the whole gate instead when the
 toolchain, `Cargo.lock`, a root `Cargo.toml` or lint config, `.cargo/`, `.config/`, `xtask/`,
-`fixtures/` or `tests/support/` changed (`UNSCOPED` in `xtask/src/ci.rs`). The scoped gate does not
+`fixtures/` or `tests/support/` changed (`UNSCOPED` in `xtask/src/ci.rs`), except an xtask file no gate
+step reaches (`verify_app.rs`, `package.rs`, … : `XTASK_EXEMPT` there), which is scoped to `xtask`'s own
+clippy and tests; a new or unlisted xtask file still runs the whole gate. The scoped gate does not
 run cargo-deny unless a manifest or `deny.toml` changed, nor the tests of crates the change does not
 reach. Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a

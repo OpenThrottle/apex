@@ -86,8 +86,11 @@ async fn start_follow_list_and_cancel_with_their_exit_codes() -> anyhow::Result<
         .to_owned();
     let cancelled = ot(&otd, &["cancel", &second]).await?;
     assert_eq!(code(&cancelled), Some(0), "{cancelled:?}");
+    // Under load the run can settle CANCELLED before the CLI's answer comes back, and the CLI
+    // reports it as already settled; both mean the cancel took.
+    let said = stdout(&cancelled);
     assert!(
-        stdout(&cancelled).contains("cancel requested"),
+        said.contains("cancel requested") || said.contains("already settled CANCELLED"),
         "{cancelled:?}"
     );
     let followed = ot(
