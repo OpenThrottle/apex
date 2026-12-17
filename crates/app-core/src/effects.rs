@@ -2559,12 +2559,17 @@ pub(crate) async fn perform<C: AppClient>(
                 mime: mime.as_str().to_owned(),
                 bytes,
             };
-            images.put(attachments::local_key(local), image.clone());
+            // A text file has no thumbnail: nothing to cache.
+            let cached = mime.is_image();
+            if cached {
+                images.put(attachments::local_key(local), image.clone());
+            }
             let result = client
                 .attachment_upload(file_name, image.bytes.clone())
                 .await;
             match &result {
-                Ok(attachment) => images.put(attachment.id.to_string(), image),
+                Ok(attachment) if cached => images.put(attachment.id.to_string(), image),
+                Ok(_) => {}
                 Err(failure) => out.failed(failure),
             }
             out.send(Event::Composer(composer::Event::AttachmentUploaded {

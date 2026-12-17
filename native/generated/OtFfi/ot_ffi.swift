@@ -12491,6 +12491,7 @@ public struct ComposerAttachmentView: Equatable, Hashable {
     public var id: String
     public var fileName: String
     public var mime: String
+    public var kind: AttachmentKind
     public var sizeLabel: String
     public var state: AttachmentState
     public var error: String?
@@ -12498,10 +12499,11 @@ public struct ComposerAttachmentView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, fileName: String, mime: String, sizeLabel: String, state: AttachmentState, error: String?, imageKey: String) {
+    public init(id: String, fileName: String, mime: String, kind: AttachmentKind, sizeLabel: String, state: AttachmentState, error: String?, imageKey: String) {
         self.id = id
         self.fileName = fileName
         self.mime = mime
+        self.kind = kind
         self.sizeLabel = sizeLabel
         self.state = state
         self.error = error
@@ -12527,6 +12529,7 @@ public struct FfiConverterTypeComposerAttachmentView: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 fileName: FfiConverterString.read(from: &buf), 
                 mime: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeAttachmentKind.read(from: &buf), 
                 sizeLabel: FfiConverterString.read(from: &buf), 
                 state: FfiConverterTypeAttachmentState.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
@@ -12538,6 +12541,7 @@ public struct FfiConverterTypeComposerAttachmentView: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.fileName, into: &buf)
         FfiConverterString.write(value.mime, into: &buf)
+        FfiConverterTypeAttachmentKind.write(value.kind, into: &buf)
         FfiConverterString.write(value.sizeLabel, into: &buf)
         FfiConverterTypeAttachmentState.write(value.state, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
@@ -15571,6 +15575,64 @@ public func FfiConverterTypeFeedbackSheetView_lift(_ buf: RustBuffer) throws -> 
 }
 
 
+public struct FileInput: Equatable, Hashable {
+    public var fileName: String
+    public var mime: String
+    public var bytes: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(fileName: String, mime: String, bytes: Data) {
+        self.fileName = fileName
+        self.mime = mime
+        self.bytes = bytes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FileInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFileInput: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileInput {
+        return
+            try FileInput(
+                fileName: FfiConverterString.read(from: &buf), 
+                mime: FfiConverterString.read(from: &buf), 
+                bytes: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FileInput, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.fileName, into: &buf)
+        FfiConverterString.write(value.mime, into: &buf)
+        FfiConverterData.write(value.bytes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileInput_lift(_ buf: RustBuffer) throws -> FileInput {
+    return try FfiConverterTypeFileInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFileInput_lower(_ value: FileInput) -> RustBuffer {
+    return FfiConverterTypeFileInput.lower(value)
+}
+
+
 public struct FileMentionView: Equatable, Hashable {
     public var label: String
     public var detail: String
@@ -17102,64 +17164,6 @@ public func FfiConverterTypeHoverPoint_lift(_ buf: RustBuffer) throws -> HoverPo
 #endif
 @Sendable public func FfiConverterTypeHoverPoint_lower(_ value: HoverPoint) -> RustBuffer {
     return FfiConverterTypeHoverPoint.lower(value)
-}
-
-
-public struct ImageInput: Equatable, Hashable {
-    public var fileName: String
-    public var mime: String
-    public var bytes: Data
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(fileName: String, mime: String, bytes: Data) {
-        self.fileName = fileName
-        self.mime = mime
-        self.bytes = bytes
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension ImageInput: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeImageInput: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ImageInput {
-        return
-            try ImageInput(
-                fileName: FfiConverterString.read(from: &buf), 
-                mime: FfiConverterString.read(from: &buf), 
-                bytes: FfiConverterData.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: ImageInput, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.fileName, into: &buf)
-        FfiConverterString.write(value.mime, into: &buf)
-        FfiConverterData.write(value.bytes, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeImageInput_lift(_ buf: RustBuffer) throws -> ImageInput {
-    return try FfiConverterTypeImageInput.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-@Sendable public func FfiConverterTypeImageInput_lower(_ value: ImageInput) -> RustBuffer {
-    return FfiConverterTypeImageInput.lower(value)
 }
 
 
@@ -26676,11 +26680,11 @@ public func FfiConverterTypeOwnerChoiceView_lift(_ buf: RustBuffer) throws -> Ow
 
 public struct PageChipInput: Equatable, Hashable {
     public var context: PageContext
-    public var crop: ImageInput?
+    public var crop: FileInput?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(context: PageContext, crop: ImageInput?) {
+    public init(context: PageContext, crop: FileInput?) {
         self.context = context
         self.crop = crop
     }
@@ -26702,13 +26706,13 @@ public struct FfiConverterTypePageChipInput: FfiConverterRustBuffer {
         return
             try PageChipInput(
                 context: FfiConverterTypePageContext.read(from: &buf), 
-                crop: FfiConverterOptionTypeImageInput.read(from: &buf)
+                crop: FfiConverterOptionTypeFileInput.read(from: &buf)
         )
     }
 
     public static func write(_ value: PageChipInput, into buf: inout [UInt8]) {
         FfiConverterTypePageContext.write(value.context, into: &buf)
-        FfiConverterOptionTypeImageInput.write(value.crop, into: &buf)
+        FfiConverterOptionTypeFileInput.write(value.crop, into: &buf)
     }
 }
 
@@ -49897,15 +49901,19 @@ public struct TurnAttachmentView: Equatable, Hashable {
     public var id: String
     public var fileName: String
     public var mime: String
+    public var kind: AttachmentKind
+    public var sizeLabel: String
     public var loaded: Bool
     public var failed: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, fileName: String, mime: String, loaded: Bool, failed: Bool) {
+    public init(id: String, fileName: String, mime: String, kind: AttachmentKind, sizeLabel: String, loaded: Bool, failed: Bool) {
         self.id = id
         self.fileName = fileName
         self.mime = mime
+        self.kind = kind
+        self.sizeLabel = sizeLabel
         self.loaded = loaded
         self.failed = failed
     }
@@ -49929,6 +49937,8 @@ public struct FfiConverterTypeTurnAttachmentView: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 fileName: FfiConverterString.read(from: &buf), 
                 mime: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeAttachmentKind.read(from: &buf), 
+                sizeLabel: FfiConverterString.read(from: &buf), 
                 loaded: FfiConverterBool.read(from: &buf), 
                 failed: FfiConverterBool.read(from: &buf)
         )
@@ -49938,6 +49948,8 @@ public struct FfiConverterTypeTurnAttachmentView: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.fileName, into: &buf)
         FfiConverterString.write(value.mime, into: &buf)
+        FfiConverterTypeAttachmentKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.sizeLabel, into: &buf)
         FfiConverterBool.write(value.loaded, into: &buf)
         FfiConverterBool.write(value.failed, into: &buf)
     }
@@ -54429,6 +54441,72 @@ public func FfiConverterTypeAppearanceScheme_lift(_ buf: RustBuffer) throws -> A
 #endif
 @Sendable public func FfiConverterTypeAppearanceScheme_lower(_ value: AppearanceScheme) -> RustBuffer {
     return FfiConverterTypeAppearanceScheme.lower(value)
+}
+
+
+
+
+public enum AttachmentKind: Equatable, Hashable {
+    
+    case image
+    case text
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AttachmentKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAttachmentKind: FfiConverterRustBuffer {
+    typealias SwiftType = AttachmentKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AttachmentKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .image
+        
+        case 2: return .text
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AttachmentKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .image:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .text:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAttachmentKind_lift(_ buf: RustBuffer) throws -> AttachmentKind {
+    return try FfiConverterTypeAttachmentKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAttachmentKind_lower(_ value: AttachmentKind) -> RustBuffer {
+    return FfiConverterTypeAttachmentKind.lower(value)
 }
 
 
@@ -60760,7 +60838,7 @@ public enum Intent: Equatable, Hashable {
     )
     case setChatDraft(text: String
     )
-    case attachChatImages(images: [ImageInput], pasteHasText: Bool
+    case attachChatFiles(files: [FileInput], pasteHasText: Bool
     )
     case attachPageChip(chip: PageChipInput
     )
@@ -61600,7 +61678,7 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 217: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 218: return .attachChatImages(images: try FfiConverterSequenceTypeImageInput.read(from: &buf), pasteHasText: try FfiConverterBool.read(from: &buf)
+        case 218: return .attachChatFiles(files: try FfiConverterSequenceTypeFileInput.read(from: &buf), pasteHasText: try FfiConverterBool.read(from: &buf)
         )
         
         case 219: return .attachPageChip(chip: try FfiConverterTypePageChipInput.read(from: &buf)
@@ -63033,9 +63111,9 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(text, into: &buf)
             
         
-        case let .attachChatImages(images,pasteHasText):
+        case let .attachChatFiles(files,pasteHasText):
             writeInt(&buf, Int32(218))
-            FfiConverterSequenceTypeImageInput.write(images, into: &buf)
+            FfiConverterSequenceTypeFileInput.write(files, into: &buf)
             FfiConverterBool.write(pasteHasText, into: &buf)
             
         
@@ -79296,6 +79374,30 @@ fileprivate struct FfiConverterOptionTypeFeedbackSheetView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeFileInput: FfiConverterRustBuffer {
+    typealias SwiftType = FileInput?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFileInput.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFileInput.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFolderBrowserView: FfiConverterRustBuffer {
     typealias SwiftType = FolderBrowserView?
 
@@ -79456,30 +79558,6 @@ fileprivate struct FfiConverterOptionTypeHighlightRange: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeHighlightRange.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionTypeImageInput: FfiConverterRustBuffer {
-    typealias SwiftType = ImageInput?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeImageInput.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeImageInput.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -84403,6 +84481,31 @@ fileprivate struct FfiConverterSequenceTypeFactView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFileInput: FfiConverterRustBuffer {
+    typealias SwiftType = [FileInput]
+
+    public static func write(_ value: [FileInput], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFileInput.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FileInput] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FileInput]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFileInput.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFileMentionView: FfiConverterRustBuffer {
     typealias SwiftType = [FileMentionView]
 
@@ -84770,31 +84873,6 @@ fileprivate struct FfiConverterSequenceTypeHoverPoint: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeHoverPoint.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeImageInput: FfiConverterRustBuffer {
-    typealias SwiftType = [ImageInput]
-
-    public static func write(_ value: [ImageInput], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeImageInput.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ImageInput] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [ImageInput]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeImageInput.read(from: &buf))
         }
         return seq
     }

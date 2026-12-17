@@ -21,7 +21,7 @@ use ot_client::{
 };
 
 use super::{BrowserEngine, BrowserNativeAction, BrowserPaneCommand, BrowserPaneModel, on_page};
-use crate::ImageInput;
+use crate::FileInput;
 use crate::page_chips::{PageChipInput, PageContext};
 
 /// The open picker.
@@ -330,7 +330,7 @@ fn streamed_chip(element: BrowserPickedElement) -> PageChipInput {
         .crop
         .as_deref()
         .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-        .map(|bytes| ImageInput {
+        .map(|bytes| FileInput {
             file_name: String::new(),
             mime: "image/png".to_owned(),
             bytes,

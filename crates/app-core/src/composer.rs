@@ -17,7 +17,7 @@ use ot_client::{
 
 use crate::agents::{self, DriverChoiceView};
 use crate::app::Intent;
-use crate::attachments::{self, ComposerAttachmentView, DraftAttachment, ImageInput, Upload};
+use crate::attachments::{self, ComposerAttachmentView, DraftAttachment, FileInput, Upload};
 use crate::catalog::Catalog;
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, ModelChoice, WidthClass};
 use crate::chat_ref::ChatRefView;
@@ -196,13 +196,14 @@ pub enum Event {
     DictationToggle,
     /// What the dictation engine reported.
     Dictation(dictation::Event),
-    /// Images picked, pasted or dropped onto the composer (plan b8f7f54e). Each one the limits
+    /// Files picked, pasted or dropped onto the composer (plans b8f7f54e, 01a27582): images, and
+    /// UTF-8 text files for any driver. Each one the limits
     /// allow becomes a chip and starts uploading; the first refusal is shown as
     /// [`ComposerView::attachment_error`]. `paste_has_text`: they came with a paste that also
     /// carried text, so the paste is text and the images are ignored. Ignored when attaching is
     /// not possible (see [`ComposerView::can_attach`]).
-    ImagesAttached {
-        images: Vec<ImageInput>,
+    FilesAttached {
+        files: Vec<FileInput>,
         paste_has_text: bool,
     },
     /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
@@ -2267,14 +2268,15 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
-            Event::ImagesAttached {
-                images,
+            Event::FilesAttached {
+                files,
                 paste_has_text,
             } => {
-                if paste_has_text || images.is_empty() || self.attach_blocker().is_some() {
+                if paste_has_text || files.is_empty() || self.attach_blocker().is_some() {
                     return Vec::new();
                 }
-                let checked = attachments::check(images, self.image_count());
+                let images_ok = self.caps().is_some_and(|c| c.images);
+                let checked = attachments::check(files, self.image_count(), images_ok);
                 self.attachment_error = checked.error;
                 checked
                     .accepted
@@ -2582,7 +2584,7 @@ impl ComposerScreen {
             .iter()
             .filter(|a| a.has_image() && (a.page.is_none() || caps.images));
         if images.clone().next().is_some() {
-            if !caps.images {
+            if !caps.images && images.clone().any(|a| a.mime.is_image()) {
                 return Some(Blocker::Reason(format!(
                     "{} cannot take images: remove them to send",
                     caps.name
@@ -2616,16 +2618,15 @@ impl ComposerScreen {
         None
     }
 
-    /// The driver can take images: the attach button is drawn.
+    /// The attach button is drawn: every driver takes text files, and images when it can.
     fn attach_visible(&self) -> bool {
-        self.caps().is_some_and(|c| c.images) && !self.read_only()
+        self.caps().is_some() && !self.read_only()
     }
 
-    /// Why images cannot be attached now; `None` when they can.
+    /// Why files cannot be attached now; `None` when they can.
     fn attach_blocker(&self) -> Option<String> {
         if !self.attach_visible() {
-            let name = self.caps().map_or("This agent", |c| c.name.as_str());
-            return Some(format!("{name} cannot take images"));
+            return Some("This agent cannot take attachments".to_owned());
         }
         if !self.online {
             return Some(OFFLINE_REASON.to_owned());
@@ -2635,7 +2636,7 @@ impl ComposerScreen {
         }
         if self.image_count() >= MAX_TURN_ATTACHMENTS {
             return Some(format!(
-                "A message can carry at most {MAX_TURN_ATTACHMENTS} images"
+                "A message can carry at most {MAX_TURN_ATTACHMENTS} attachments"
             ));
         }
         None
@@ -2657,11 +2658,11 @@ impl ComposerScreen {
             PageChipKind::Region => "page-region.png",
         };
         let crop = chip.crop.and_then(|crop| {
-            let crop = ImageInput {
+            let crop = FileInput {
                 file_name: name.to_owned(),
                 ..crop
             };
-            attachments::check(vec![crop], self.image_count())
+            attachments::check(vec![crop], self.image_count(), true)
                 .accepted
                 .into_iter()
                 .next()
@@ -6213,8 +6214,8 @@ mod tests {
         );
     }
 
-    fn png(name: &str) -> ImageInput {
-        ImageInput {
+    fn png(name: &str) -> FileInput {
+        FileInput {
             file_name: name.to_owned(),
             mime: "image/png".to_owned(),
             bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2],
@@ -6239,10 +6240,10 @@ mod tests {
         screen
     }
 
-    fn attach(screen: &mut ComposerScreen, images: Vec<ImageInput>) -> Vec<u64> {
+    fn attach(screen: &mut ComposerScreen, images: Vec<FileInput>) -> Vec<u64> {
         screen
-            .update(Event::ImagesAttached {
-                images,
+            .update(Event::FilesAttached {
+                files: images,
                 paste_has_text: false,
             })
             .into_iter()
@@ -6281,8 +6282,8 @@ mod tests {
     #[test]
     fn an_attached_image_uploads_as_a_chip_and_send_waits_for_it() {
         let mut screen = imaging();
-        let effects = screen.update(Event::ImagesAttached {
-            images: vec![png("shot.png")],
+        let effects = screen.update(Event::FilesAttached {
+            files: vec![png("shot.png")],
             paste_has_text: false,
         });
         let [
@@ -6477,7 +6478,7 @@ mod tests {
         let element = page_element();
         let _ = screen.update(Event::PageChipAdded(element.clone()));
         let v = screen.view(false);
-        assert!(!v.attach_visible, "no image chips for this driver");
+        assert!(v.attach_visible, "text files attach to any driver");
         assert_eq!(v.page_chips.len(), 2, "but page chips all the same");
         assert_eq!(v.page_chips[0].image_key, None, "a region with no crop");
         assert!(
@@ -6520,8 +6521,8 @@ mod tests {
     fn the_limits_refuse_with_clear_copy_and_a_paste_with_text_is_text() {
         let mut screen = imaging();
         assert_eq!(
-            screen.update(Event::ImagesAttached {
-                images: vec![png("a.png")],
+            screen.update(Event::FilesAttached {
+                files: vec![png("a.png")],
                 paste_has_text: true,
             }),
             [],
@@ -6529,40 +6530,55 @@ mod tests {
         );
         assert!(screen.view(false).attachments.is_empty());
 
-        let gif = ImageInput {
-            file_name: "notes.txt".to_owned(),
-            mime: "text/plain".to_owned(),
-            bytes: b"hello".to_vec(),
+        let bin = FileInput {
+            file_name: "notes.bin".to_owned(),
+            mime: String::new(),
+            bytes: vec![1, 0, 2],
         };
-        assert!(attach(&mut screen, vec![gif]).is_empty());
+        assert!(attach(&mut screen, vec![bin]).is_empty());
         assert_eq!(
             screen.view(false).attachment_error.as_deref(),
-            Some("notes.txt is not an image this can send: attach a PNG, JPEG, GIF or WebP.")
+            Some(
+                "notes.bin: That file is binary and can't be attached. Drop an image or a text file."
+            )
         );
 
-        let nine: Vec<ImageInput> = (0..9).map(|n| png(&format!("{n}.png"))).collect();
+        let nine: Vec<FileInput> = (0..9).map(|n| png(&format!("{n}.png"))).collect();
         assert_eq!(attach(&mut screen, nine).len(), MAX_TURN_ATTACHMENTS);
         let v = screen.view(false);
         assert_eq!(v.attachments.len(), MAX_TURN_ATTACHMENTS);
         assert_eq!(
             v.attachment_error.as_deref(),
-            Some("A message can carry at most 8 images.")
+            Some("A message can carry at most 8 attachments.")
         );
         assert!(!v.can_attach);
         assert_eq!(
             v.attach_disabled_reason.as_deref(),
-            Some("A message can carry at most 8 images")
+            Some("A message can carry at most 8 attachments")
         );
         assert!(attach(&mut screen, vec![png("x.png")]).is_empty(), "full");
     }
 
     #[test]
-    fn a_driver_without_images_hides_attaching() {
+    fn a_driver_without_images_takes_text_files_but_refuses_images() {
         let (mut screen, _) = ready(ChatPrefs::default());
         let v = screen.view(false);
-        assert!(!v.attach_visible && !v.can_attach);
-        assert_eq!(v.attach_disabled_reason, None, "hidden, not explained");
+        assert!(v.attach_visible && v.can_attach);
         assert!(attach(&mut screen, vec![png("a.png")]).is_empty());
+        assert_eq!(
+            screen.view(false).attachment_error.as_deref(),
+            Some("a.png: this agent cannot take images.")
+        );
+        let text = FileInput {
+            file_name: "lib.rs".to_owned(),
+            mime: String::new(),
+            bytes: b"fn main() {}".to_vec(),
+        };
+        assert_eq!(attach(&mut screen, vec![text]).len(), 1);
+        assert_eq!(
+            screen.view(false).attachments[0].kind,
+            crate::AttachmentKind::Text
+        );
 
         let mut screen = imaging();
         assert!(screen.view(false).attach_visible);

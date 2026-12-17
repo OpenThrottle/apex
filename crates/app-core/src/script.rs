@@ -43,6 +43,7 @@
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
 //! the open thread's composer, as the element picker and region annotations will.
+//! `attachfiles` attaches a sample `.md`, `.rs` and PNG to the open thread's composer, as a drop would.
 //! `browserpick` turns the pane's element picker on or off (as ⇧⌘C does) once its page can be
 //! picked from; `pickhover:<x>x<y>` moves the pointer over the streamed page there and
 //! `pickclick:<x>x<y>` clicks there, in the page area's points, while the picker is on.
@@ -310,6 +311,9 @@ enum Step {
     /// The pane's screen recording: start it, stop it, or wait until it is saved
     /// (`browserrecord:start|stop|saved`).
     BrowserRecord(RecordStep),
+    /// Attach a sample Markdown file, Rust file and PNG to the open thread's composer, as a drop
+    /// of the three would (`attachfiles`).
+    AttachFiles,
     /// Add a sample page chip of this kind to the open thread's composer (`pagechip:`).
     PageChip(crate::page_chips::PageChipKind),
     /// Size the selected Browser tab's viewport (`viewport:`, `viewportrotate`, `viewportsize:`)
@@ -878,6 +882,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "annotateadd" => one(Step::BrowserAnnotate(vec![
             crate::browser_pane::BrowserPaneInput::AddAnnotation,
         ])),
+        "attachfiles" => one(Step::AttachFiles),
         "pagechip" => match arg {
             "element" => one(Step::PageChip(crate::page_chips::PageChipKind::Element)),
             "region" => one(Step::PageChip(crate::page_chips::PageChipKind::Region)),
@@ -1365,12 +1370,38 @@ fn sample_page_chip(kind: crate::page_chips::PageChipKind) -> crate::page_chips:
     };
     crate::page_chips::PageChipInput {
         context,
-        crop: Some(crate::ImageInput {
+        crop: Some(crate::FileInput {
             file_name: String::new(),
             mime: "image/png".to_owned(),
             bytes: include_bytes!("memory/demo-screenshot.png").to_vec(),
         }),
     }
+}
+
+/// The files `attachfiles` drops: a Markdown note, a Rust source file and a PNG.
+fn sample_files() -> Vec<crate::FileInput> {
+    let file = |name: &str, mime: &str, bytes: Vec<u8>| crate::FileInput {
+        file_name: name.to_owned(),
+        mime: mime.to_owned(),
+        bytes,
+    };
+    vec![
+        file(
+            "notes.md",
+            "text/markdown",
+            b"# Notes\n\nThe retry loop should back off.\n".to_vec(),
+        ),
+        file(
+            "retry.rs",
+            "",
+            b"fn backoff(attempt: u32) -> u64 {\n    100 << attempt.min(6)\n}\n".to_vec(),
+        ),
+        file(
+            "screenshot.png",
+            "image/png",
+            include_bytes!("memory/demo-screenshot.png").to_vec(),
+        ),
+    ]
 }
 
 fn open_chat(view: &AppView) -> Option<&ChatView> {
@@ -1754,6 +1785,16 @@ impl Step {
                     Act::NotYet("the Browser pane's region annotations, ready for that".to_owned())
                 }
             }
+            Self::AttachFiles => match open_chat(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::AttachChatFiles {
+                        files: sample_files(),
+                        paste_has_text: false,
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a thread's composer on screen".to_owned()),
+            },
             Self::PageChip(kind) => match open_chat(view) {
                 Some(_) => Act::Send(
                     vec![Intent::AttachPageChip {
@@ -2707,6 +2748,13 @@ mod tests {
             ]
         );
         assert!(Script::parse("pagechip:button").is_err());
+        assert_eq!(
+            Script::parse("attachfiles")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::AttachFiles
+        );
         let script = Script::parse("browserpick,pickhover:200x150,pickclick:20x30")
             .unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();

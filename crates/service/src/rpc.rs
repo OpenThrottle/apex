@@ -3650,7 +3650,16 @@ impl OtApiServer for Service {
             Some(chat) => self.chat_driver_caps(chat).await?,
             None => self.driver_caps(&driver).await?,
         };
-        if !attachments.is_empty() && !caps.images {
+        // Only images need a driver that takes them: a text file goes into the prompt.
+        let has_images = !attachments.is_empty()
+            && self
+                .store
+                .get_attachments(&attachments)
+                .await
+                .map_err(store_error)?
+                .iter()
+                .any(|stored| stored.attachment.mime.is_image());
+        if has_images && !caps.images {
             return invalid(&format!("{} cannot take images", caps.name));
         }
         let explicit_access = given.access.is_some();

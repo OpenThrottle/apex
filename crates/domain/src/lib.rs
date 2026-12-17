@@ -75,7 +75,7 @@ pub use agent_client::{
 pub use attachment::{
     ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime, AttachmentMimeError,
     DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS,
-    MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_name,
+    MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_file_name, attachment_name,
 };
 pub use browser_pages::{
     DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,

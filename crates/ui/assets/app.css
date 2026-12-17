@@ -989,6 +989,11 @@ details > summary::-webkit-details-marker { display: none; }
 .attach-btn svg { width: 1em; height: 1em; }
 .turn-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--ot-space-xs); }
 .turn-image .attachment-thumb { width: 6rem; height: 6rem; }
+.turn-text-file { display: inline-flex; align-items: center; gap: var(--ot-space-xs); padding: var(--ot-space-xs) var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); font-size: var(--ot-font-size-caption); }
+.turn-text-icon { display: inline-flex; color: var(--ot-color-text-muted); }
+.turn-text-icon svg { width: 1.1rem; height: 1.1rem; }
+.turn-text-name { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-text-size { color: var(--ot-color-text-muted); }
 .turn-image-missing { display: inline-block; padding: var(--ot-space-xs) var(--ot-space-sm); border: 1px dashed var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 /* The composer's control row: plus, access shield, browser, then the model chip, then dictate and
    send. The fixed-size icons come first and the one variable-width control, the chip, last, so a

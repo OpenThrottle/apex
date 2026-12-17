@@ -21,7 +21,7 @@ use ot_commander::{Command, EntityKind, RowTarget};
 use crate::actions::{self, Actions, ActionsInput, ActionsSettings};
 use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
-use crate::attachments::ImageInput;
+use crate::attachments::FileInput;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
@@ -993,11 +993,12 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
-    /// Images picked, pasted or dropped onto the composer (plan b8f7f54e): each becomes a chip that
-    /// uploads. Set `paste_has_text` when they came with a paste that also carried text: the paste
-    /// is then text, and the images are ignored.
-    AttachChatImages {
-        images: Vec<ImageInput>,
+    /// Files picked, pasted or dropped onto the composer (plans b8f7f54e, 01a27582): images, and
+    /// any UTF-8 text file. Each becomes a chip that uploads; a refused one is named in the
+    /// composer's attachment error. Set `paste_has_text` when they came with a paste that also
+    /// carried text: the paste is then text, and the files are ignored.
+    AttachChatFiles {
+        files: Vec<FileInput>,
         paste_has_text: bool,
     },
     /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
@@ -5584,11 +5585,11 @@ impl App {
             Intent::SetChatDraft { text } => {
                 self.composer.update(composer::Event::DraftChanged(text))
             }
-            Intent::AttachChatImages {
-                images,
+            Intent::AttachChatFiles {
+                files,
                 paste_has_text,
-            } => self.composer.update(composer::Event::ImagesAttached {
-                images,
+            } => self.composer.update(composer::Event::FilesAttached {
+                files,
                 paste_has_text,
             }),
             Intent::AttachPageChip { chip } => {

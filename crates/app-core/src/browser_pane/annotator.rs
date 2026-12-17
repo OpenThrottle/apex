@@ -31,7 +31,7 @@ use ot_client::{
 };
 
 use super::{BrowserEngine, BrowserNativeAction, BrowserPaneCommand, BrowserPaneModel, on_page};
-use crate::ImageInput;
+use crate::FileInput;
 use crate::page_chips::{PageChipInput, PageContext, PageRect};
 
 /// A region smaller than this, either way, in points, is a click: nothing is drawn.
@@ -599,8 +599,8 @@ impl BrowserPaneModel {
     }
 }
 
-fn png_image(bytes: Vec<u8>) -> ImageInput {
-    ImageInput {
+fn png_image(bytes: Vec<u8>) -> FileInput {
+    FileInput {
         file_name: String::new(),
         mime: "image/png".to_owned(),
         bytes,

@@ -9,7 +9,7 @@
 
 use ot_client::domain::untrusted;
 
-use crate::ImageInput;
+use crate::FileInput;
 use crate::attachments::AttachmentState;
 use crate::browser_engine::url_host;
 
@@ -52,7 +52,7 @@ pub enum PageContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageChipInput {
     pub context: PageContext,
-    pub crop: Option<ImageInput>,
+    pub crop: Option<FileInput>,
 }
 
 /// Which kind of page chip, for its icon.

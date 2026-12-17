@@ -47,25 +47,25 @@ use ot_app_core::{
     AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView, AgentClientRowView,
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
     AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
-    AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentState, AvatarImage,
-    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
-    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
-    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
-    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
-    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
-    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
-    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
-    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
-    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
-    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
-    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
-    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
-    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
-    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
-    DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
-    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
-    ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, ImageInput, InFlightView,
+    AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentKind, AttachmentState,
+    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView,
+    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
+    BrowserImportSiteView, BrowserImportSourceView, BrowserImportView, BrowserInput,
+    BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView, BrowserProfilePickerView,
+    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
+    BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView, ChainInput,
+    ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
+    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
+    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
+    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
+    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
+    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
+    ConnectionView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
+    FileInput, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
+    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
     InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
     LiveThreadView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView,
     LocalModelsTestView, LoopActionOptionView, LoopActionView, LoopFileView, LoopListView,
@@ -1854,8 +1854,8 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
-    AttachChatImages {
-        images: Vec<ImageInput>,
+    AttachChatFiles {
+        files: Vec<FileInput>,
         paste_has_text: bool,
     },
     AttachPageChip {
@@ -4631,10 +4631,16 @@ pub struct AttachmentImage {
 }
 
 #[uniffi::remote(Record)]
-pub struct ImageInput {
+pub struct FileInput {
     pub file_name: String,
     pub mime: String,
     pub bytes: Vec<u8>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AttachmentKind {
+    Image,
+    Text,
 }
 
 #[uniffi::remote(Enum)]
@@ -4649,6 +4655,7 @@ pub struct ComposerAttachmentView {
     pub id: String,
     pub file_name: String,
     pub mime: String,
+    pub kind: AttachmentKind,
     pub size_label: String,
     pub state: AttachmentState,
     pub error: Option<String>,
@@ -4681,7 +4688,7 @@ pub enum PageContext {
 #[uniffi::remote(Record)]
 pub struct PageChipInput {
     pub context: PageContext,
-    pub crop: Option<ImageInput>,
+    pub crop: Option<FileInput>,
 }
 
 #[uniffi::remote(Enum)]
@@ -4707,6 +4714,8 @@ pub struct TurnAttachmentView {
     pub id: String,
     pub file_name: String,
     pub mime: String,
+    pub kind: AttachmentKind,
+    pub size_label: String,
     pub loaded: bool,
     pub failed: bool,
 }

@@ -42,10 +42,13 @@ pub enum AttachmentMime {
     Gif,
     #[serde(rename = "image/webp")]
     Webp,
+    /// A UTF-8 text file with no NUL byte (plan 01a27582), inlined into the prompt at send time.
+    #[serde(rename = "text/plain")]
+    Text,
 }
 
 impl AttachmentMime {
-    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp];
+    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp, Self::Text];
 
     /// The stored and wire form.
     #[must_use]
@@ -55,6 +58,7 @@ impl AttachmentMime {
             Self::Jpeg => "image/jpeg",
             Self::Gif => "image/gif",
             Self::Webp => "image/webp",
+            Self::Text => "text/plain",
         }
     }
 
@@ -66,7 +70,25 @@ impl AttachmentMime {
             Self::Jpeg => "jpg",
             Self::Gif => "gif",
             Self::Webp => "webp",
+            Self::Text => "txt",
         }
+    }
+
+    /// Whether this is an image (a driver takes it as one), as opposed to a text file.
+    #[must_use]
+    pub const fn is_image(self) -> bool {
+        !matches!(self, Self::Text)
+    }
+
+    /// What `bytes` are: an image by its magic bytes, else text (valid UTF-8, no NUL byte), else
+    /// `None`.
+    #[must_use]
+    pub fn classify(bytes: &[u8]) -> Option<Self> {
+        if let Some(image) = Self::sniff(bytes) {
+            return Some(image);
+        }
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        (!body.contains(&0) && std::str::from_utf8(body).is_ok()).then_some(Self::Text)
     }
 
     /// The type `bytes` are, from their magic bytes; `None` for anything else.
@@ -90,7 +112,9 @@ impl AttachmentMime {
 
 /// A MIME text that is not one of [`AttachmentMime`]'s.
 #[derive(Debug, thiserror::Error)]
-#[error("unsupported attachment type {0:?}: use image/png, image/jpeg, image/gif or image/webp")]
+#[error(
+    "unsupported attachment type {0:?}: use image/png, image/jpeg, image/gif, image/webp or text/plain"
+)]
 pub struct AttachmentMimeError(String);
 
 impl FromStr for AttachmentMime {
@@ -127,9 +151,15 @@ pub struct Attachment {
 
 /// A display name made safe to keep: its last path component (a client may send a path), control
 /// characters dropped, trimmed and cut to [`MAX_ATTACHMENT_NAME_CHARS`]. `image` when nothing is
-/// left.
+/// left (`file` for a text file, see [`attachment_file_name`]).
 #[must_use]
 pub fn attachment_name(name: &str) -> String {
+    attachment_file_name(name, "image")
+}
+
+/// [`attachment_name`] with `fallback` for a name with nothing left.
+#[must_use]
+pub fn attachment_file_name(name: &str, fallback: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = last
         .chars()
@@ -138,7 +168,7 @@ pub fn attachment_name(name: &str) -> String {
         .collect();
     let clean = clean.trim();
     if clean.is_empty() {
-        "image".to_owned()
+        fallback.to_owned()
     } else {
         clean.to_owned()
     }
@@ -186,12 +216,33 @@ mod tests {
     }
 
     #[test]
+    fn classifies_text_and_refuses_binary() {
+        assert_eq!(
+            AttachmentMime::classify(b"hello\n"),
+            Some(AttachmentMime::Text)
+        );
+        assert_eq!(
+            AttachmentMime::classify(b"\xEF\xBB\xBFhi"),
+            Some(AttachmentMime::Text)
+        );
+        assert_eq!(AttachmentMime::classify(b"a\0b"), None);
+        assert_eq!(AttachmentMime::classify(&[0xff, 0xfe, 0x41]), None);
+        assert_eq!(
+            AttachmentMime::classify(b"GIF89a.."),
+            Some(AttachmentMime::Gif)
+        );
+        assert!(!AttachmentMime::Text.is_image());
+        assert!(AttachmentMime::Png.is_image());
+    }
+
+    #[test]
     fn names_keep_only_the_last_component() {
         assert_eq!(attachment_name("/Users/me/shot.png"), "shot.png");
         assert_eq!(attachment_name("C:\\pics\\a b.jpg"), "a b.jpg");
         assert_eq!(attachment_name("  x\u{0}y.gif "), "xy.gif");
         assert_eq!(attachment_name("dir/"), "image");
         assert_eq!(attachment_name(""), "image");
+        assert_eq!(attachment_file_name("", "file"), "file");
         assert_eq!(
             attachment_name(&"a".repeat(400)).chars().count(),
             MAX_ATTACHMENT_NAME_CHARS
