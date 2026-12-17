@@ -72,7 +72,7 @@ enum Command {
     /// nextest's setup script: copies of `ot` and `otd` for the tests that spawn them, taken from
     /// this run's build when fresh, else built into `<target>/test-bins`.
     TestBins,
-    /// Delete build units and incremental dirs in `target/` that cargo could never reuse.
+    /// Delete build units and incremental dirs in `target.noindex/` that cargo could never reuse.
     Sweep {
         /// Keep every unit written in the last this many minutes, even a dead one.
         #[arg(long, default_value_t = sweep::DEFAULT_MIN_AGE_MINUTES)]
@@ -125,7 +125,7 @@ enum Command {
         #[arg(long, value_enum)]
         profile: Option<apple::BuildProfile>,
     },
-    /// Bundle the dev build of `ot-app` as `OpenThrottle Dev.app` under target/dev-app/, with its own
+    /// Bundle the dev build of `ot-app` as `OpenThrottle Dev.app` under target.noindex/dev-app/, with its own
     /// bundle id, so computer use can find it (macOS); prints the .app path.
     DevApp,
     /// Create this Mac's self-signed code-signing identity, in its own keychain under
@@ -146,7 +146,7 @@ enum Command {
         version: Option<String>,
     },
     /// Bundle the Dioxus app (`ot-app`) for this platform with `dx bundle`, into
-    /// target/package/dioxus-<os>/. On macOS: `OpenThrottle.app` with `otd`, `ot` and `ot-mcp` and
+    /// target.noindex/package/dioxus-<os>/. On macOS: `OpenThrottle.app` with `otd`, `ot` and `ot-mcp` and
     /// the login item, signed (with APPLE_SIGNING_IDENTITY, else the `local-signing` identity, else
     /// ad hoc), plus a DMG.
     PackageDioxus {
@@ -157,10 +157,10 @@ enum Command {
         #[arg(long)]
         version: Option<String>,
     },
-    /// Bundle the Dioxus app for iPhone and iPad into target/package/dioxus-ios/: signed into an
+    /// Bundle the Dioxus app for iPhone and iPad into target.noindex/package/dioxus-ios/: signed into an
     /// IPA with IOS_SIGNING_IDENTITY and IOS_PROVISIONING_PROFILE, ad hoc otherwise.
     PackageDioxusMobile {
-        /// Build for the iOS simulator (target/package/dioxus-ios-sim/), reading this Mac's daemon.
+        /// Build for the iOS simulator (target.noindex/package/dioxus-ios-sim/), reading this Mac's daemon.
         #[arg(long)]
         simulator: bool,
         /// Upload the signed IPA to TestFlight (needs the App Store Connect API key variables).

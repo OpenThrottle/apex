@@ -150,11 +150,11 @@ cargo xtask package-dioxus-mobile            # the device app; signed into an IP
 cargo xtask package-dioxus-mobile --upload   # and to TestFlight (needs the API key variables)
 ```
 
-Outputs land in `target/package/dioxus-macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-arm64.dmg`)
-and `target/package/dioxus-ios/`. `dx` must match the `dioxus` version in `Cargo.lock`
+Outputs land in `target.noindex/package/dioxus-macos/` (`OpenThrottle.app`, `OpenThrottle-<version>-macos-arm64.dmg`)
+and `target.noindex/package/dioxus-ios/`. `dx` must match the `dioxus` version in `Cargo.lock`
 (`cargo install dioxus-cli --version <it> --locked`, see [applications/AGENTS.md](../applications/AGENTS.md)).
-`package-macos` and `package-ios` build the Beta the same way into `target/package/macos/` and
-`target/package/ios/`. The commands read the same variables as the workflow: `APPLE_SIGNING_IDENTITY`;
+`package-macos` and `package-ios` build the Beta the same way into `target.noindex/package/macos/` and
+`target.noindex/package/ios/`. The commands read the same variables as the workflow: `APPLE_SIGNING_IDENTITY`;
 `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` plus `APPLE_API_KEY_P8` (or `APPLE_API_KEY_PATH`, a `.p8` file);
 `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` (a path). Notarization needs a real identity.
 A Developer ID build uses `native/apple/OpenThrottle.entitlements`: hardened runtime, no exceptions.

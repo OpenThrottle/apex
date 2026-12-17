@@ -1,3 +1,10 @@
+# Build into `target.noindex/`, not `target/`: macOS Spotlight skips a folder whose name ends in
+# `.noindex`, and an empty `target/.metadata_never_index` no longer works (macOS 27.2.1). Indexing
+# `target/` cost a median 18 % and a peak 148 % of one core during a build (OT plan 01a284ef).
+# It applies on every OS so paths stay the same everywhere. `CARGO_TARGET_DIR` still overrides it.
+[build]
+target-dir = "target.noindex"
+
 [alias]
 xtask = "run --package xtask --quiet --"
 

@@ -284,12 +284,13 @@ impl Reaper {
     /// a kept slot (the caller spares those, the next plan reuses their warm `target/`), no
     /// unsettled plan run, live chat or active chat turn uses it, its latest run settled
     /// `COMPLETED`, `git status --porcelain` is clean (the runner's own settings file aside) and
-    /// `<worktree>/target` is a real directory. A worktree that fails any of these is simply
+    /// the worktree has a build folder ([`worktree::build_output_dir`]) that is a real directory. A worktree that fails any of these is simply
     /// skipped, with no entry: most worktrees would otherwise be reported on every pass.
     ///
-    /// Only the worktree's own `target/` folder is in scope. Where cargo builds elsewhere
-    /// (`CARGO_TARGET_DIR`, or `build.target-dir` in `.cargo/config.toml`) nothing is freed. A
-    /// `target` that is a symlink is skipped, never followed and never removed.
+    /// Only the worktree's own `target/` or `target.noindex/` folder is in scope (the second is
+    /// the name a repository uses to keep macOS Spotlight out of it). Where cargo builds anywhere
+    /// else (`CARGO_TARGET_DIR`, or another `build.target-dir`) nothing is freed. A build folder
+    /// that is a symlink is skipped, never followed and never removed.
     ///
     /// In [`ReapMode::Preview`], or with the repository's dry run on, it only reports
     /// ([`CleanupAction::WouldFree`]). Otherwise the guards are checked again under the
@@ -306,11 +307,11 @@ impl Reaper {
         cancel: &CancellationToken,
     ) -> Result<Option<WorktreeCleanupEntry>, ReapError> {
         let folder = PathBuf::from(&checkout.path);
-        let target = folder.join("target");
-        // Cheapest first: most worktrees have no target/.
-        if !is_real_dir(&target) {
+        // Cheapest first: most worktrees have no build folder.
+        let Some(target) = worktree::build_output_dir(&folder) else {
             return Ok(None);
-        }
+        };
+        let name = worktree::folder_name(&target);
         if !self
             .build_output_idle(checkout, &folder, now, cancel)
             .await?
@@ -333,7 +334,7 @@ impl Reaper {
         let result = if mode == ReapMode::Preview || settings.dry_run {
             entry(
                 CleanupAction::WouldFree,
-                format!("{seen}; target/ holds {size}"),
+                format!("{seen}; {name}/ holds {size}"),
             )
         } else {
             let primary = self.primary(repository.id).await?;
@@ -357,11 +358,11 @@ impl Reaper {
             match outcome {
                 Ok(()) => entry(
                     CleanupAction::Freed,
-                    format!("{seen}; deleted target/ ({size} freed)"),
+                    format!("{seen}; deleted {name}/ ({size} freed)"),
                 ),
                 Err(err) => entry(
                     CleanupAction::Refused,
-                    format!("{seen}; could not delete target/: {err}"),
+                    format!("{seen}; could not delete {name}/: {err}"),
                 ),
             }
         };

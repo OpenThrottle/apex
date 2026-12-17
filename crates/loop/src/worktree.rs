@@ -565,7 +565,10 @@ pub(crate) async fn take_over(
         )));
     }
     init_submodules(git, path, takeover.submodules, cancel).await?;
-    let target = target_size(path.join("target")).await;
+    let target = match build_output_dir(path) {
+        Some(dir) => target_size(dir).await,
+        None => "no target/".to_owned(),
+    };
     Ok(Ok(TakenOver { was, target }))
 }
 
@@ -622,15 +625,39 @@ pub(crate) async fn move_to(
     Ok(Ok(target))
 }
 
+/// The names cargo's build folder goes by in a worktree, in the order they are looked for:
+/// the default, and the one a repository picks (`build.target-dir`) to keep macOS Spotlight out.
+const BUILD_OUTPUT_DIRS: [&str; 2] = ["target", "target.noindex"];
+
+/// The worktree's build folder: the first of [`BUILD_OUTPUT_DIRS`] in `folder` that is a real
+/// directory (a symlink is never followed), or `None`.
+pub(crate) fn build_output_dir(folder: &Path) -> Option<PathBuf> {
+    BUILD_OUTPUT_DIRS
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()))
+}
+
+/// A folder's last component, for messages (`target`, `target.noindex`).
+pub(crate) fn folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(
+        || "target".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 /// How long measuring a `target/` folder may take before it is reported as unknown.
 const TARGET_WALK: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// What a `target/` folder holds, for a log line: a quick walk that gives up after
 /// [`TARGET_WALK`].
 async fn target_size(target: PathBuf) -> String {
+    let name = folder_name(&target);
+    let unknown = format!("{name}/ size unknown");
+    let fallback = unknown.clone();
     tokio::task::spawn_blocking(move || {
         if !target.is_dir() {
-            return "no target/".to_owned();
+            return format!("no {name}/");
         }
         let deadline = std::time::Instant::now() + TARGET_WALK;
         let mut total = 0_u64;
@@ -641,7 +668,7 @@ async fn target_size(target: PathBuf) -> String {
             };
             for entry in entries.flatten() {
                 if std::time::Instant::now() > deadline {
-                    return "target/ size unknown".to_owned();
+                    return unknown;
                 }
                 let Ok(meta) = entry.metadata() else { continue };
                 if meta.is_dir() {
@@ -654,15 +681,15 @@ async fn target_size(target: PathBuf) -> String {
         #[allow(clippy::cast_precision_loss)]
         let gb = total as f64 / 1_000_000_000.0;
         if gb >= 1.0 {
-            format!("target/ {gb:.1} GB")
+            format!("{name}/ {gb:.1} GB")
         } else {
             #[allow(clippy::cast_precision_loss)]
             let mb = total as f64 / 1_000_000.0;
-            format!("target/ {mb:.0} MB")
+            format!("{name}/ {mb:.0} MB")
         }
     })
     .await
-    .unwrap_or_else(|_| "target/ size unknown".to_owned())
+    .unwrap_or(fallback)
 }
 
 /// A commit's short form, for messages.

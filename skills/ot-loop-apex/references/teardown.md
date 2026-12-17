@@ -3,7 +3,7 @@
 Loaded from `ot-loop-apex` § Finishing, once the plan's PR is open and the run is settled.
 
 The branch now lives on the remote, so removing the worktree frees it to be checked out in the
-primary checkout for manual verification, and gives back its `target/` (13–26 GB).
+primary checkout for manual verification, and gives back its `target.noindex/` (13–26 GB).
 
 1. **Confirm the PR is real.** You have its URL, and `git status` in the worktree shows the branch
    up to date with its remote and nothing uncommitted. If not, **don't tear down**: leave the

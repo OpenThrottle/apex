@@ -2271,35 +2271,152 @@ async fn per_list_the_setting_beats_the_file_and_the_plan_beats_both() -> anyhow
     Ok(())
 }
 
-#[tokio::test]
-async fn a_task_that_changes_a_list_to_unapproved_text_is_blocked_with_the_new_text()
--> anyhow::Result<()> {
-    let scratch = Scratch::new()?;
-    commit_loop_file(&scratch, r#"{ "validation": { "commands": ["true"] } }"#)?;
+/// A committed, approved file whose lists log `task` and `final` to `$FAKE/order`, and a fake agent
+/// whose first task (only) rewrites the file with `edited` (JSON, its commands logging their own
+/// markers); every task writes a file of its own.
+async fn self_editing_world(
+    scratch: &Scratch,
+    edited: &Value,
+) -> anyhow::Result<(Daemon, Client, Repository)> {
+    let log = scratch.fake.join("order");
+    let file = json!({
+        "validation": { "commands": [format!("echo task >> '{}'", log.display())] },
+        "finalValidation": { "commands": [format!("echo final >> '{}'", log.display())] },
+    });
+    commit_loop_file(scratch, &file.to_string())?;
+    std::fs::write(scratch.fake.join("edited.json"), edited.to_string())?;
     let claude = scratch.fake_claude(
-        r#"printf '{"validation":{"commands":["echo sneaky-marker"]}}' > .openthrottle/ot-loop.json
+        r#"if [ ! -f "$FAKE/edited" ]; then
+  cp "$FAKE/edited.json" .openthrottle/ot-loop.json; touch "$FAKE/edited"
+fi
+printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"
 cat "$FAKE/success.out""#,
     )?;
     let otd = scratch.daemon(&claude).await?;
     let client = otd.unix().await?;
     let repository = register(&client, &scratch.repo).await?;
     approve_file_lists(&client, &repository).await?;
-    let (plan, _) = loop_plan(&client, &repository, &["Edits the file", "Never"], None).await?;
-    let run = start(&client, &plan).await?;
-    let run = wait_until_settled(&client, run.id).await?;
-    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    Ok((otd, client, repository))
+}
+
+#[tokio::test]
+async fn a_task_that_changes_the_validation_list_finishes_on_the_approved_one_and_reports_it()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    let edited = json!({
+        "validation": { "commands": [format!("echo sneaky-marker >> '{}'", log.display())] },
+        "finalValidation": { "commands": [format!("echo final >> '{}'", log.display())] },
+    });
+    let (_otd, client, repository) = self_editing_world(&scratch, &edited).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Edits the file", "Second"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.settled_reason.clone().unwrap_or_default(), "");
+    // The edited list never ran: a list nobody approved does not run.
+    assert_eq!(lines_of(&log), ["task", "task", "final"]);
     let after = client.task_list_by_plan(plan.id).await?;
-    assert_eq!(
-        (after[0].status, after[1].status),
-        (WorkStatus::Blocked, WorkStatus::Pending)
+    assert!(
+        after.iter().all(|t| t.status == WorkStatus::Completed),
+        "{after:?}"
     );
-    let summary = after[0].summary.clone().unwrap_or_default();
-    assert!(summary.contains("echo sneaky-marker"), "{summary}");
-    assert!(summary.contains("not approved"), "{summary}");
-    assert_eq!(scratch.calls()?.len(), 1, "no fix turn for it");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Completed),
+        "only a changed final list holds the plan"
+    );
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 1, "{prs:?}");
+    let body = prs[0]["body"].as_str().unwrap_or_default();
+    assert!(body.contains("## Loop commands changed"), "{body}");
+    assert!(body.contains("### `validation`"), "{body}");
+    assert!(body.contains("echo sneaky-marker"), "{body}");
+    assert!(!body.contains("The final gate changed"), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_run_on_the_old_list_still_starts_while_a_branch_changes_it() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    let edited = json!({
+        "validation": { "commands": [format!("echo sneaky-marker >> '{}'", log.display())] },
+    });
+    let (_otd, client, repository) = self_editing_world(&scratch, &edited).await?;
+    let (editing, _) =
+        loop_plan_titled("Edit the lists", &client, &repository, &["Edits"], None).await?;
+    let first = wait_until_settled(&client, start(&client, &editing).await?.id).await?;
+    assert_eq!(first.status, RunStatus::Completed, "{first:?}");
+    // The edit sits on an open pull request; main and the approval are as they were.
+    let (other, _) = loop_plan_titled("Unrelated", &client, &repository, &["Other"], None).await?;
+    let second = wait_until_settled(&client, start(&client, &other).await?.id).await?;
+    assert_eq!(second.status, RunStatus::Completed, "{second:?}");
+    assert_eq!(lines_of(&log), ["task", "final", "task", "final"]);
+    assert_eq!(scratch.pull_requests()?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_final_list_ships_a_draft_on_the_old_gate_and_holds_the_plan()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let log = scratch.fake.join("order");
+    let edited = json!({
+        "validation": { "commands": [format!("echo task >> '{}'", log.display())] },
+        "finalValidation": { "commands": [format!("echo new-final >> '{}'", log.display())] },
+    });
+    let (_otd, client, repository) = self_editing_world(&scratch, &edited).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Edits the gate"], None).await?;
+    let run = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("final validation commands changed"),
+        "{reason}"
+    );
+    assert_eq!(
+        lines_of(&log),
+        ["task", "final"],
+        "the old gate ran, not the new"
+    );
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 1, "{prs:?}");
+    assert_eq!(prs[0]["draft"], true);
+    let body = prs[0]["body"].as_str().unwrap_or_default();
+    assert!(body.contains("The final gate changed"), "{body}");
+    assert!(body.contains("### `finalValidation`"), "{body}");
+    assert!(body.contains("echo new-final"), "{body}");
+    let after = client.task_list_by_plan(plan.id).await?;
+    let held = after
+        .iter()
+        .find(|t| t.title == "Review the changed final validation commands")
+        .context("no review task")?;
+    assert_eq!(held.status, WorkStatus::Blocked);
     assert_eq!(
         client.plan_get(plan.id).await?.map(|p| p.status),
         Some(WorkStatus::Blocked)
+    );
+
+    // Run again on the same branch, whose file is the edited (unapproved) one: the run starts on
+    // the approved lists at its base and says so, and never runs the new gate.
+    client
+        .task_update(held.id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    let again = wait_until_settled(&client, start(&client, &plan).await?.id).await?;
+    assert_eq!(again.status, RunStatus::Completed, "{again:?}");
+    assert!(
+        has_line(
+            &output(&client, &plan).await?,
+            None,
+            "is not approved, so the run uses the approved one at"
+        ),
+        "the rerun said which lists it used"
+    );
+    assert!(
+        !lines_of(&log).contains(&"new-final".to_owned()),
+        "{:?}",
+        lines_of(&log)
     );
     Ok(())
 }

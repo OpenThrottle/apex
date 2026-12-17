@@ -36,7 +36,7 @@ validation and teardown steps are apex's.
    asks for, and of [§ Finishing](#finishing) only step 1 and a settle without `headSha` /
    `prNumber`.
 3. **Check free disk space**: `bash scripts/check-disk-space.sh` from this skill's folder. A
-   worktree's `target/` grows to 13–26 GB, and a run that fills the disk dies mid-task with its work
+   worktree's `target.noindex/` grows to 13–26 GB, and a run that fills the disk dies mid-task with its work
    uncommitted. On exit 1, stop before any task starts: post the script's lines with
    `append_plan_output`, `register_plan_run`, at once `settle_plan_run(planRunId, 'FAILED')`, and
    end with the same numbers. The plan keeps its status. Never lower the threshold
@@ -91,9 +91,10 @@ iteration: tasks are added and reordered mid-run, and a run on its setup list sk
    anything destructive and on both sides of a delegation ([§ Your run row](#your-run-row)).
 3. **Validate the task:** run the validation list ([§ Validation](#validation)) with
    `{taskStartSha}` replaced by the start commit from step 1, in order, stopping at the first
-   non-zero exit. If the task changed `.openthrottle/ot-loop.json`, call `get_loop_commands` again
-   first and run what it now returns. A list that changed to unapproved text sets the task
-   `BLOCKED` with the tool's `refusal` and the new text in `summary`. Don't commit on red.
+   non-zero exit. Always the lists as `get_loop_commands` returned them at
+   [§ Setup](#setup-once-before-the-loop), even when a task changed `.openthrottle/ot-loop.json`:
+   an edited list never runs in the run that wrote it, it is reported in the PR (see
+   [§ Finishing](#finishing)) and takes effect once merged and approved. Don't commit on red.
    - **Skip it on the last task when the gate follows.** When `get_loop_commands` returns
      `skipValidationBeforeFinal: true`, this is the plan's last open task, and the `final` list is
      approved and not empty, run nothing here: the final gate covers it. Say so in the plan output
@@ -204,7 +205,7 @@ the run `STALE` after 15 minutes without a heartbeat. Your duties
 3. **Confirm one commit on top of `origin/main`:** `git rev-list --count origin/main..HEAD` is `1`
    and `git rev-list --count HEAD..origin/main` is `0`.
 4. **Run the final list once, on that commit:** the `final` commands from `get_loop_commands`
-   (re-call it first if a task changed `.openthrottle/ot-loop.json`), in the background, and wait
+   (as returned at Setup, never a task's edit of it), in the background, and wait
    for it. This is the only gate run: the headless runner gates the squashed head too, so nothing
    runs before the squash and nothing reruns after a rebase.
    - **Red:** fix it in the same commit, `git commit --amend --no-edit` after staging the fix (the
@@ -215,6 +216,14 @@ the run `STALE` after 15 minutes without a heartbeat. Your duties
      list, say so there.
 5. **Open a draft PR** with `/github-pull-request`: the plan's one push. Capture the PR number and
    the head sha.
+   - **The branch changed `.openthrottle/ot-loop.json`'s commands** (`git diff origin/main --
+     .openthrottle/ot-loop.json`): open the body with a "Loop commands changed" section giving
+     each changed block's text before and after, and saying that after merge the user approves the
+     new commands in the app (until then, loop runs on the repository are refused at start).
+   - **`finalValidation` among them:** the gate that passed the PR is the old one. Add a `BLOCKED`
+     task "Review the changed final validation commands", set the plan `BLOCKED`, and say in that
+     section that the PR stays a draft until the user has reviewed the new gate. The headless
+     runner does the same.
 6. **Settle:** `settle_plan_run(planRunId, 'COMPLETED', headSha, prNumber)`.
 7. **Stop the loop.** Do **not** merge or mark the PR ready.
 

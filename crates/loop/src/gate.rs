@@ -110,14 +110,6 @@ impl GateLog {
             .get_or_insert_with(FinalGate::default)
             .passed = passed;
     }
-
-    /// The final gate could not run: its list could not be read.
-    pub(crate) fn final_error(&self, reason: &str) {
-        let mut record = self.lock();
-        let gate = record.final_gate.get_or_insert_with(FinalGate::default);
-        gate.passed = false;
-        gate.error = Some(reason.to_owned());
-    }
 }
 
 /// What a gate command checked, from what it printed: `cargo xtask ci` says whether it ran

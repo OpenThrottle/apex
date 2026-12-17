@@ -1331,6 +1331,27 @@ async fn a_finished_worktree_beyond_the_slots_loses_its_target_and_keeps_the_res
 }
 
 #[tokio::test]
+async fn a_target_noindex_folder_is_freed_like_target() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, None)).await?;
+    let wt = built(&fx, "noindex", None).await?;
+    let dir = Path::new(&wt.path);
+    // A repository that sets `build.target-dir = "target.noindex"` to keep Spotlight out.
+    std::fs::rename(dir.join("target"), dir.join("target.noindex"))?;
+    std::fs::write(dir.join(".gitignore"), "/target\n/target.noindex\n")?;
+    git(dir, &["add", "."])?;
+    git(dir, &["commit", "-m", "chore: ignore target.noindex"])?;
+
+    let entries = fx.apply_at(HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Freed);
+    assert!(entry.reason.contains("target.noindex/"), "{}", entry.reason);
+    assert!(!dir.join("target.noindex").exists());
+    assert!(dir.join("notes.txt").is_file());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_slot_beyond_the_kept_ones_with_a_pull_request_is_freed_too() -> anyhow::Result<()> {
     let fx = fixture().await?;
     fx.settings(on(false, false, None)).await?;

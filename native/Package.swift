@@ -1,7 +1,7 @@
 // swift-tools-version:5.9
 // Lets Xcode open native/ as a package for SwiftUI Previews (File > Open native/Package.swift). The
 // shipping build is still `cargo xtask apple-app`; this is not used by it. Run
-// `cargo build -p ot-ffi` first: the package links target/debug/libot_ffi.a.
+// `cargo build -p ot-ffi` first: the package links target.noindex/debug/libot_ffi.a.
 import PackageDescription
 
 let package = Package(
@@ -20,7 +20,7 @@ let package = Package(
             path: ".",
             exclude: ["Package.swift", "apple/App", "apple/FFI", "apple/Dependencies", "smoke", "generated/OtFfi/ot_ffiFFI.h", "generated/OtFfi/ot_ffiFFI.modulemap", "README.md"],
             sources: ["apple/Shared", "generated/OtFfi/ot_ffi.swift"],
-            linkerSettings: [.unsafeFlags(["-L../target/debug", "-lot_ffi"])]
+            linkerSettings: [.unsafeFlags(["-L../target.noindex/debug", "-lot_ffi"])]
         ),
     ]
 )

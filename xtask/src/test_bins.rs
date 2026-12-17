@@ -272,7 +272,11 @@ mod tests {
         let files = super::worktree_files(&root)?;
         assert!(files.iter().any(|f| f.ends_with("Cargo.lock")));
         assert!(files.iter().any(|f| f.ends_with("xtask/src/test_bins.rs")));
-        assert!(!files.iter().any(|f| f.starts_with(root.join("target"))));
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.starts_with(root.join("target.noindex")))
+        );
         Ok(())
     }
 }

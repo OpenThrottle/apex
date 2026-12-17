@@ -1,3 +1,5 @@
+/target.noindex
+# The target dir before it moved to target.noindex (.cargo/config.toml).
 /target
 .DS_Store
 *.db

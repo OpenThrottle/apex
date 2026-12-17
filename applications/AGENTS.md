@@ -34,7 +34,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
 since `asset!` links resolve only under `dx`. Under `dx serve` they stay asset links, so CSS edits
 hot-reload.
 
-`cargo xtask dev-app` (macOS) wraps the dev build in `target/dev-app/OpenThrottle Dev.app`, bundle id
+`cargo xtask dev-app` (macOS) wraps the dev build in `target.noindex/dev-app/OpenThrottle Dev.app`, bundle id
 `ai.openthrottle.apex.dev`, for tools that find an app by its id, such as computer use. It has no
 login item, so it leaves the installed daemon alone; pass the app's environment with `open --env`.
 
@@ -43,9 +43,9 @@ are enough: keep the real `HOME`, where the agent CLIs are signed in.
 
 ```bash
 S=/tmp/ot-live; mkdir -p -m 700 $S/data   # short: a socket path holds about 100 bytes
-env -u OTD_SOCKET target/debug/otd --db $S/data/otd.db --socket $S/data/otd.sock \
+env -u OTD_SOCKET target.noindex/debug/otd --db $S/data/otd.db --socket $S/data/otd.sock \
   --sign-in off --secrets memory --textgen off --forge fake
-open -n "target/dev-app/OpenThrottle Dev.app" --env OT_SOURCE=daemon \
+open -n "target.noindex/dev-app/OpenThrottle Dev.app" --env OT_SOURCE=daemon \
   --env OTD_SOCKET=$S/data/otd.sock --env OT_APP_CACHE_DIR=$S/cache
 ```
 
@@ -64,7 +64,7 @@ reports a missing `libLLVM.dylib` on macOS, run
 `DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib" dx build --release`.
 
 `cargo xtask package-dioxus` bundles the app for the host platform with `dx bundle --release` into
-`target/package/dioxus-<os>/`. It checks `dx` against `Cargo.lock` first and sets the `libLLVM.dylib`
+`target.noindex/package/dioxus-<os>/`. It checks `dx` against `Cargo.lock` first and sets the `libLLVM.dylib`
 workaround itself. On macOS it then makes the result the release: `OpenThrottle.app` with `otd`, `ot`,
 `ot-mcp` and the login-item plist, given the Icon Composer icon `applications/app/assets/AppIcon.icon`
 in place of the square `.icns` `dx` makes (macOS 26 and later put a square icon on a grey plate), signed (with `APPLE_SIGNING_IDENTITY`, else an Apple Development identity from the keychain, else
@@ -74,11 +74,11 @@ only a team id lets an update start `otd` on its first try, see docs/release.md)
 <triple>` builds another architecture there (a macOS `--target` is refused, since the daemon is built for
 this one).
 
-`cargo xtask package-dioxus-mobile` builds the iPhone and iPad app into `target/package/dioxus-ios/`:
+`cargo xtask package-dioxus-mobile` builds the iPhone and iPad app into `target.noindex/package/dioxus-ios/`:
 named, given the app icon and a launch screen, then signed into an IPA when `IOS_SIGNING_IDENTITY` and
 `IOS_PROVISIONING_PROFILE` are set (the profile must be for `ai.openthrottle.apex.dioxus`), ad hoc
 otherwise; `--upload` sends the IPA to TestFlight. `--simulator` builds for the iOS simulator into
-`target/package/dioxus-ios-sim/` (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` once).
+`target.noindex/package/dioxus-ios-sim/` (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` once).
 
 Packaged builds show real data, not the demo: the xtask bakes the source in at build time
 (`OT_APP_SOURCE`, `OT_APP_SOCKET`, read with `option_env!` in `src/main.rs`) because an app opened from
