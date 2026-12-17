@@ -220,7 +220,9 @@ On macOS, Spotlight indexes the primary checkout's `target/` (loop worktrees liv
 `~/.openthrottle/` and are not indexed). Measured on 2026-12-17 (OT plan 01a284ef, macOS 27.2.1), a
 `cargo build --workspace` after touching `ot-domain` took 1 min 26 s, and `mds`/`mdworker` used a
 median of 18 % (average 51 %, peak 148 %) of one core during it, against 0.6 % at idle. Exclude the
-folder by hand, once per clone: System Settings › Spotlight › Search Privacy, add `target/`. An empty
+folder by hand, once per clone: System Settings › Spotlight › Search Privacy, add `target/`. With it
+excluded, a 30 s rebuild of `ot-domain` and its dependents ran at a median of 7 % (average 13 %),
+and the two minutes after it at an average of 1 % (16 % before). An empty
 `target/.metadata_never_index` does not work on this macOS version (a new file under it was still
 indexed within seconds). A folder whose name ends in `.noindex` is skipped, but that would mean
 moving cargo's target dir.
