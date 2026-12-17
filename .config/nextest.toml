@@ -4,6 +4,11 @@
 # Setup scripts (`[scripts.setup.*]` below) are still experimental in nextest 0.9.152.
 experimental = ["setup-scripts"]
 
+[store]
+# Nextest's default store is the literal `target/nextest`, not under cargo's target dir, so it would
+# recreate a `target/` that Spotlight indexes. Keep it beside cargo's output (.cargo/config.toml).
+dir = "target.noindex/nextest"
+
 [test-groups]
 # Tests that spawn `otd`, `ot` or `ot-mcp`, or wait on a stub CLI, against a fixed deadline. At
 # load averages of 20 to 42 they timed out when many ran at once (OT plan 01a239ed), so at most

@@ -38,7 +38,7 @@ pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Wrap the built `ot-app` in `target/dev-app/OpenThrottle Dev.app`, signed ad hoc, and return
+/// Wrap the built `ot-app` in `target.noindex/dev-app/OpenThrottle Dev.app`, signed ad hoc, and return
 /// the bundle. `verify-app` runs a scenario from it when the scenario needs a bundle id.
 pub(crate) fn bundle(root: &Path) -> anyhow::Result<PathBuf> {
     let target = target_dir(root)?;

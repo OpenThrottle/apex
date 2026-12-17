@@ -39,7 +39,7 @@ The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN
 
 `ot` (the CLI) also handles agent hooks (`ot hook <event>`), phone pairing (`ot phone-access on`,
 `ot pair`) and the v1 import (`ot import v1`). `ot-mcp` is the MCP server over stdio: build it with
-`cargo build --release -p ot-mcp` and register `target/release/ot-mcp` with your agent, as
+`cargo build --release -p ot-mcp` and register `target.noindex/release/ot-mcp` with your agent, as
 [applications/mcp/README.md](applications/mcp/README.md) describes.
 
 Coming from another tool? Two imports run only when you run them, never on their own:
@@ -64,7 +64,7 @@ the WebKitGTK packages listed in [applications/AGENTS.md](applications/AGENTS.md
 OT_SOURCE=daemon cargo run -p ot-app               # a dev build against the local daemon
 cargo xtask package-dioxus                         # macOS: OpenThrottle.app (+ otd, ot, ot-mcp) and a DMG
 cargo xtask package-dioxus-mobile --simulator      # iPhone/iPad simulator, reads this Mac's daemon
-xcrun simctl install booted target/package/dioxus-ios-sim/OpenThrottle.app
+xcrun simctl install booted target.noindex/package/dioxus-ios-sim/OpenThrottle.app
 cargo xtask package-dioxus-mobile                  # iPhone/iPad device; pairs with the Mac at first launch
 ```
 
@@ -75,12 +75,12 @@ Packaged builds use the real daemon, not demo data. A phone pairs by pasting the
 `swiftc`, no Xcode project; needs Xcode's command-line tools.
 
 ```bash
-cargo xtask apple-app                          # macOS → target/apple/macos/OpenThrottle Beta.app
-OT_SOURCE=daemon "target/apple/macos/OpenThrottle Beta.app/Contents/MacOS/OpenThrottle"
+cargo xtask apple-app                          # macOS → target.noindex/apple/macos/OpenThrottle Beta.app
+OT_SOURCE=daemon "target.noindex/apple/macos/OpenThrottle Beta.app/Contents/MacOS/OpenThrottle"
 
 rustup target add aarch64-apple-ios-sim        # once
-cargo xtask apple-app --platform ios-sim       # → target/apple/iossim/OpenThrottle Beta.app
-xcrun simctl install booted "target/apple/iossim/OpenThrottle Beta.app"
+cargo xtask apple-app --platform ios-sim       # → target.noindex/apple/iossim/OpenThrottle Beta.app
+xcrun simctl install booted "target.noindex/apple/iossim/OpenThrottle Beta.app"
 xcrun simctl launch booted ai.openthrottle.apex.swiftui
 ```
 
@@ -89,12 +89,12 @@ Add `--release` for an optimised build.
 ## Building releases
 
 ```bash
-cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target/release/
-cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (+ daemon) and DMG in target/package/dioxus-macos/
-cargo xtask package-dioxus-mobile              # iPhone/iPad app in target/package/dioxus-ios/
-cargo xtask package-dioxus-mobile --simulator  # the same for the iOS simulator, in target/package/dioxus-ios-sim/
+cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target.noindex/release/
+cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (+ daemon) and DMG in target.noindex/package/dioxus-macos/
+cargo xtask package-dioxus-mobile              # iPhone/iPad app in target.noindex/package/dioxus-ios/
+cargo xtask package-dioxus-mobile --simulator  # the same for the iOS simulator, in target.noindex/package/dioxus-ios-sim/
 cargo xtask package-macos --version 0.1.0      # OpenThrottle Beta.app (SwiftUI, window only) + DMG
-cargo xtask package-ios                        # OpenThrottle Beta for iOS in target/package/ios/
+cargo xtask package-ios                        # OpenThrottle Beta for iOS in target.noindex/package/ios/
 ```
 
 Packaging signs ad hoc unless signing credentials are set, which is fine locally but not
@@ -113,7 +113,7 @@ IOS_SIGNING_IDENTITY="Apple Development: Your Name (XXXXXXXXXX)" \
     cargo xtask package-dioxus-mobile
 
 xcrun devicectl list devices
-xcrun devicectl device install app --device <device-id> target/package/dioxus-ios/OpenThrottle.app
+xcrun devicectl device install app --device <device-id> target.noindex/package/dioxus-ios/OpenThrottle.app
 ```
 
 The simulator build reads this Mac's daemon directly. To see the pairing flow there, launch the app

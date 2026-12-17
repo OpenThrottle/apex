@@ -36,7 +36,7 @@ validation and teardown steps are apex's.
    asks for, and of [§ Finishing](#finishing) only step 1 and a settle without `headSha` /
    `prNumber`.
 3. **Check free disk space**: `bash scripts/check-disk-space.sh` from this skill's folder. A
-   worktree's `target/` grows to 13–26 GB, and a run that fills the disk dies mid-task with its work
+   worktree's `target.noindex/` grows to 13–26 GB, and a run that fills the disk dies mid-task with its work
    uncommitted. On exit 1, stop before any task starts: post the script's lines with
    `append_plan_output`, `register_plan_run`, at once `settle_plan_run(planRunId, 'FAILED')`, and
    end with the same numbers. The plan keeps its status. Never lower the threshold

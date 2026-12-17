@@ -176,14 +176,15 @@ fn parse_worktrees(porcelain: &str) -> Vec<PathBuf> {
 }
 
 /// Where cargo builds for `worktree` (`CARGO_TARGET_DIR` and config included). A checkout cargo
-/// cannot read, such as a branch with a broken manifest, still has the default `target/`.
+/// cannot read, such as a branch with a broken manifest, gets `.cargo/config.toml`'s
+/// `target.noindex/`.
 fn target_dir(worktree: &Path) -> PathBuf {
     MetadataCommand::new()
         .current_dir(worktree)
         .no_deps()
         .exec()
         .map(|metadata| metadata.target_directory.into_std_path_buf())
-        .unwrap_or_else(|_| worktree.join("target"))
+        .unwrap_or_else(|_| worktree.join("target.noindex"))
 }
 
 /// Every `(name, version)` in a worktree's `Cargo.lock`. Without one, versions are not checked.

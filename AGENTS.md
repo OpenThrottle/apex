@@ -123,10 +123,10 @@ cargo xtask codegen [--check]            # UniFFI Swift bindings into native/gen
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
-cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target/
+cargo xtask sweep [--dry-run] [--min-age M] [--all-worktrees]  # delete dead build units from target.noindex/
 cargo xtask install-hooks                # once per clone: commit-msg lint, attribution guard, post-merge/post-checkout skill sync
 cargo xtask local-signing                # once per Mac: sign local app builds so macOS keeps privacy grants
-cargo xtask dev-app                      # macOS: the dev ot-app as target/dev-app/OpenThrottle Dev.app, own bundle id, for computer use
+cargo xtask dev-app                      # macOS: the dev ot-app as target.noindex/dev-app/OpenThrottle Dev.app, own bundle id, for computer use
 cargo xtask verify-app --check-access    # macOS: is Screen Recording allowed for this process? (exit 0 off macOS)
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
@@ -134,11 +134,11 @@ bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for age
 For a narrow check of one crate, select it with `-E 'package(<crate>)'` and keep `--workspace`, as
 above, never `-p <crate>`: `-p` resolves dependency features for that crate alone, so after a full
 build `cargo nextest run -p ot-loop` still compiled 14 crates (10 s) where the `--workspace` form
-compiled none (1 s, measured 2026-12-09), and each such selection keeps another copy in `target/`.
+compiled none (1 s, measured 2026-12-09), and each such selection keeps another copy in `target.noindex/`.
 
 `cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
 `--check`, tokens `--check`, check-spacing, check-tests, sqlx-prepare `--check`, the skill layout check, cargo-deny,
-and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target/` (see below); a
+and on macOS swift-smoke. Once all of them pass, it sweeps this worktree's `target.noindex/` (see below); a
 failed sweep prints `sweep failed: …` and the gate still passes. With `--base <rev>` it is scoped to
 what changed since the merge-base with `<rev>`: fmt, clippy and nextest over the affected crates and
 their dependents (the output names how many), the skill layout check every time (it takes seconds and
@@ -153,7 +153,7 @@ reach. Change anything in `crates/ffi`
 and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
-Cargo never deletes old build units, so `target/` only grows. `cargo xtask sweep` removes the
+Cargo never deletes old build units, so `target.noindex/` only grows. `cargo xtask sweep` removes the
 `build/<pkg>/<hash>/` units (also in `test-bins/`, `sqlx-prepare/` and `swift-smoke/`) that cargo
 could never reuse: a source in its depfile is newer than the build or gone, its registry version left
 `Cargo.lock`, or a dependency is dead or gone. Live units stay however old they are. An
@@ -164,7 +164,7 @@ skips a target dir that a running cargo holds the lock on. It runs at the end of
 `cargo xtask ci`, on that worktree only.
 
 A new worktree needs neither once-per-clone command: the `setup` list in
-`.openthrottle/worktree.json` runs the skill sync and seeds `target/` (see Speed), and the git hooks
+`.openthrottle/worktree.json` runs the skill sync and seeds `target.noindex/` (see Speed), and the git hooks
 already apply, since `core.hooksPath` is shared by every worktree of a clone. otd (once the list is
 approved in the app) and the `ot-worktree` skill run it when they create a worktree and again when
 they reuse or heal one, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
@@ -194,15 +194,15 @@ Keep crates small: the compile loop is the agent loop. Linux links with mold (`.
 install it). Prefer `cargo check` while iterating.
 
 Every `cargo nextest run` (so every gate) writes each test's duration to
-`target/nextest/default/junit.xml`, replacing the last run's (`.config/nextest.toml`; local only).
+`target.noindex/nextest/default/junit.xml`, replacing the last run's (`.config/nextest.toml`; local only).
 After a slow gate, list the slowest tests with:
 
 ```bash
-sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target/nextest/default/junit.xml | sort -rn | head -20
+sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target.noindex/nextest/default/junit.xml | sort -rn | head -20
 ```
 
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
-workspace. On macOS the worktree setup list seeds a new worktree's `target/` with a copy-on-write
+workspace. On macOS the worktree setup list seeds a new worktree's `target.noindex/` with a copy-on-write
 clone of the primary checkout's (`.openthrottle/scripts/seed-target.sh`; `OT_SEED_TARGET=0` turns it
 off, and anything missing just means a build from scratch). Cargo reuses the third-party units and
 rebuilds the workspace crates. Measured on a 10-core Mac (OT plan 01a25cdf), a one-crate
@@ -216,16 +216,18 @@ to a fresh worktree (66-70 % cache hits, the same wall time with and without): i
 incremental workspace crates, where the time goes. Never put a wrapper in the repo's
 `.cargo/config.toml`: a machine without sccache must still build.
 
-On macOS, Spotlight indexes the primary checkout's `target/` (loop worktrees live under the hidden
-`~/.openthrottle/` and are not indexed). Measured on 2026-12-17 (OT plan 01a284ef, macOS 27.2.1), a
-`cargo build --workspace` after touching `ot-domain` took 1 min 26 s, and `mds`/`mdworker` used a
-median of 18 % (average 51 %, peak 148 %) of one core during it, against 0.6 % at idle. Exclude the
-folder by hand, once per clone: System Settings › Spotlight › Search Privacy, add `target/`. With it
-excluded, a 30 s rebuild of `ot-domain` and its dependents ran at a median of 7 % (average 13 %),
-and the two minutes after it at an average of 1 % (16 % before). An empty
-`target/.metadata_never_index` does not work on this macOS version (a new file under it was still
-indexed within seconds). A folder whose name ends in `.noindex` is skipped, but that would mean
-moving cargo's target dir.
+Cargo builds into `target.noindex/`, not `target/` (`build.target-dir` in `.cargo/config.toml`), on
+every OS. macOS Spotlight skips a folder whose name ends in `.noindex`, so no clone needs a manual
+Search Privacy entry. An empty `target/.metadata_never_index` does not keep Spotlight out on macOS
+27.2.1 (a new file under it was indexed within seconds). Measured on 2026-12-17 (OT plan 01a284ef),
+a `cargo build --workspace` after touching `ot-domain` took 1 min 26 s while Spotlight indexed
+`target/`, and `mds`/`mdworker` used a median of 18 % (average 51 %, peak 148 %) of one core during
+it, against 0.6 % at idle. With the target dir out of the index, a 30 s rebuild of `ot-domain` and
+its dependents ran at a median of 7 % (average 13 %), and the two minutes after it at an average of
+1 % (16 % before). In code, read the target dir from `cargo metadata` (`target_directory`) as xtask
+does, since `CARGO_TARGET_DIR` still overrides it. The only fixed paths are in
+`native/Package.swift`, `.github/workflows/release.yml` and `seed-target.sh`. A clone from before
+the move can delete its old `target/` (OT plan 01a28534).
 
 ## Rust conventions
 
