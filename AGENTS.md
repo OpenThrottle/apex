@@ -29,6 +29,9 @@ A decision grilled for a plan goes in that plan's description, under `## Decisio
 or overrides an ADR, it names the ADR by number (for example "extends ADR-06's scope"). A decision
 recorded in a plan wins over the ADR it names.
 
+A plan's context (specs, designs, threads, kept `show_visual` visuals; owned by a project or one
+plan) is described in [docs/context.md](docs/context.md).
+
 ## Links behind a login
 
 A link that needs a sign-in (a claude.ai artifact, a dashboard, a ticket) comes back from a plain
