@@ -40,6 +40,10 @@
 //!   └──── COMPLETED (summary = the agent's final answer)
 //! ```
 //!
+//! Every check runs the lists the attempt started with (`Inner::start_commands`): a task that edits
+//! `.openthrottle/ot-loop.json` never runs its edit. The pull request reports the change, and a
+//! changed final list also adds a `BLOCKED` review task and blocks the plan, keeping the PR a draft.
+//!
 //! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
@@ -60,8 +64,8 @@ use ot_agents::{
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     ArtifactKind, BranchNaming, CheckoutId, CheckoutKind, ContextSource, DriverCapabilities,
-    LoopListKind, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan,
-    PlanPatch, PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
+    NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch,
+    PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
     TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
     WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
     unhideable_skills_warning,
@@ -81,7 +85,8 @@ use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sit
 use crate::caveat_report;
 use crate::caveats;
 use crate::commands::{
-    FILE_APPROVAL_PLACE, ResolveError, ResolvedCommands, ResolvedVerify, resolve_loop_commands,
+    FILE_APPROVAL_PLACE, ListChange, ResolveError, ResolvedCommands, ResolvedVerify, list_changes,
+    resolve_loop_commands, resolve_loop_file,
 };
 use crate::config::{CommandList, RunConfig, configured_driver};
 use crate::context::{
@@ -112,7 +117,7 @@ use crate::{PLAN_RUN, PlanRunPayload, RunOverrides, STUB_DRIVER, StubPlanRunner}
 use ot_git::browser_config::CONFIG_PATH as BROWSER_CONFIG_PATH;
 use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
 use ot_git::custom_worktree::{self, ListDecision, ListKind};
-use ot_git::loop_config::CONFIG_PATH;
+use ot_git::loop_config::{self, CONFIG_PATH, LoopFile};
 use ot_git::{Git, GitError, HookCheck, check_commit_msg, resolves, slug};
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
@@ -136,6 +141,10 @@ enum FinishRefresh {
 }
 
 const FINAL_FAILED_TITLE: &str = "Final validation failed";
+/// The `BLOCKED` task added when a run's branch changes the final validation commands: the gate
+/// that passed it is the old one, so a person reviews the new one before the pull request is
+/// marked ready.
+const FINAL_CHANGED_TITLE: &str = "Review the changed final validation commands";
 /// The `BLOCKED` task added when the commit-msg hook refuses the squash message every time.
 const SQUASH_REFUSED_TITLE: &str = "Squash commit message refused";
 /// How many corrected messages the generator is asked for after a commit-msg hook refuses one.
@@ -617,6 +626,53 @@ fn reason_line(reason: &str) -> String {
 
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
+}
+
+/// The pull request's section on a branch that changes the loop's own lists (`changed` from
+/// [`Inner::changed_lists`]), or `None` when it changes none. `held` says the plan was blocked
+/// for the final list.
+fn list_change_notice(changed: &Result<Vec<ListChange>, String>, held: bool) -> Option<String> {
+    let mut text = String::from("## Loop commands changed\n\n");
+    match changed {
+        Ok(changes) if changes.is_empty() => return None,
+        Ok(changes) => {
+            text.push_str(&format!(
+                "This pull request changes the commands in `{CONFIG_PATH}`. This run did not use \
+                 the new ones: every check ran the commands approved when it started. After it \
+                 merges, update the primary checkout and approve the new commands on \
+                 {FILE_APPROVAL_PLACE}. Until then, new loop runs on this repository are \
+                 refused at start.\n"
+            ));
+            if held {
+                text.push_str(
+                    "\n**The final gate changed.** The gate that passed this pull request is the \
+                     old one, so the plan is blocked and this pull request stays a draft until a \
+                     person has reviewed the new `finalValidation` commands.\n",
+                );
+            }
+            for change in changes {
+                let block = |lines: &[String]| {
+                    if lines.is_empty() {
+                        "(none)".to_owned()
+                    } else {
+                        format!("```text\n{}\n```", lines.join("\n"))
+                    }
+                };
+                text.push_str(&format!(
+                    "\n### `{}`\n\nBefore:\n\n{}\n\nAfter:\n\n{}\n",
+                    change.key,
+                    block(&change.before),
+                    block(&change.after)
+                ));
+            }
+        }
+        Err(why) => text.push_str(&format!(
+            "This pull request leaves `{CONFIG_PATH}` unreadable ({why}). After it merges, every \
+             loop run on this repository fails at start, so the plan is blocked and this pull \
+             request stays a draft until a person has looked.\n"
+        )),
+    }
+    Some(text.trim_end().to_owned())
 }
 
 fn short(sha: &str) -> &str {
@@ -1278,10 +1334,9 @@ impl Inner {
         // so this waits for it; it comes before anything touches the plan's status, so a refusal
         // leaves the plan as it was.
         let repository = self.repository(&plan).await?.0.id;
-        let commands = Self::resolve_commands(&self.store, repository, &config, &ws.path).await?;
-        if let Some(reason) = commands.refusal() {
-            return Err(Stop::Fail(reason));
-        }
+        let commands = self
+            .start_commands(repository, &config, &ws, &out, cancel)
+            .await?;
         // Asked only for a repository with verify commands. A run that reached here without the
         // grant has no screenshot task (that refused it above), so it goes on, without offering
         // the commands.
@@ -1547,42 +1602,94 @@ impl Inner {
         }
     }
 
-    /// Re-read the lists after the agent has worked, since a task may have changed the file.
-    /// `Err(reason)` is a list that may not run (or a file that no longer parses); the caller
-    /// decides what that ends.
-    async fn current_commands(
+    /// The lists a run uses from its start to its end, resolved when an attempt starts. A task
+    /// that edits the file never changes them: the pull request reports the edit, and it takes
+    /// effect once merged and approved. The worktree's file decides when every list in it is
+    /// approved. Otherwise, the file at the run's base commit decides when that one is: the
+    /// worktree may already hold an earlier attempt's (or an earlier run's) edit. When neither is
+    /// approved, the run is refused with the worktree's reason, so a list nobody approved never
+    /// runs.
+    async fn start_commands(
         &self,
-        ctx: &Ctx<'_>,
-    ) -> Result<Result<ResolvedCommands, String>, Stop> {
-        let plan = RunConfig::from_plan(ctx.plan.run_config.as_ref())
-            .map_err(|err| Stop::Fail(err.to_string()))?;
-        match resolve_loop_commands(&self.store, ctx.repository, &plan, &ctx.ws.path).await {
-            Ok(commands) => Ok(Ok(commands)),
-            Err(ResolveError::File(why)) => Ok(Err(why)),
-            Err(ResolveError::Store(err)) => Err(Stop::Store(err)),
-        }
+        repository: RepositoryId,
+        config: &RunConfig,
+        ws: &Workspace,
+        out: &PlanOutput,
+        cancel: &CancellationToken,
+    ) -> Result<ResolvedCommands, Stop> {
+        let commands = Self::resolve_commands(&self.store, repository, config, &ws.path).await?;
+        let Some(reason) = commands.refusal() else {
+            return Ok(commands);
+        };
+        let Some(Ok(file)) = self.file_at(&ws.path, &ws.base_sha, cancel).await else {
+            return Err(Stop::Fail(reason));
+        };
+        let base = match resolve_loop_file(&self.store, repository, config, file).await {
+            Ok(base) if base.refusal().is_none() => base,
+            Ok(_) | Err(ResolveError::File(_)) => return Err(Stop::Fail(reason)),
+            Err(ResolveError::Store(err)) => return Err(Stop::Store(err)),
+        };
+        let at = short(&ws.base_sha);
+        out.line(
+            None,
+            &format!(
+                "[loop] this branch's {CONFIG_PATH} is not approved, so the run uses the \
+                 approved one at {at}; the pull request reports the difference"
+            ),
+        )
+        .await;
+        Ok(base)
     }
 
-    /// The per-task validation list as it reads now, or why it may not run. The reason carries
-    /// the new text when the file's list changed to something the user has not approved.
-    async fn current_list(
+    /// The loop file as `commit` holds it: `None` when git cannot read the commit, `Some(Err)`
+    /// for a file that does not parse, and an empty file when it has none.
+    async fn file_at(
+        &self,
+        worktree: &Path,
+        commit: &str,
+        cancel: &CancellationToken,
+    ) -> Option<Result<LoopFile, String>> {
+        let spec = format!("{commit}:{CONFIG_PATH}");
+        let tree = self
+            .git
+            .output(
+                worktree,
+                &["cat-file", "-e", &format!("{commit}^{{tree}}")],
+                cancel,
+            )
+            .await
+            .ok()?;
+        if !tree.success {
+            return None;
+        }
+        let shown = self
+            .git
+            .output(worktree, &["show", &spec], cancel)
+            .await
+            .ok()?;
+        if !shown.success {
+            // The commit reads, so the file is not in it.
+            return Some(Ok(LoopFile::default()));
+        }
+        Some(loop_config::parse(&shown.stdout))
+    }
+
+    /// What the branch changes in the loop file's lists, from the run's base to `head`. `Err`
+    /// is a file that no longer parses at `head`; nothing is reported when git cannot read a
+    /// side or the base's file does not parse (the pull request's diff still shows it).
+    async fn changed_lists(
         &self,
         ctx: &Ctx<'_>,
-        kind: LoopListKind,
-    ) -> Result<Result<CommandList, String>, Stop> {
-        let commands = match self.current_commands(ctx).await? {
-            Ok(commands) => commands,
-            Err(why) => return Ok(Err(why)),
-        };
-        let list = commands.list(kind);
-        if list.needs_approval() {
-            return Ok(Err(format!(
-                "the {kind} commands in {CONFIG_PATH} changed and are not approved, so they \
-                 did not run. Review and approve them on {FILE_APPROVAL_PLACE}. New text:\n{}",
-                list.commands.join("\n")
-            )));
+        ws: &Workspace,
+        head: &str,
+    ) -> Result<Vec<ListChange>, String> {
+        let before = self.file_at(&ws.path, &ws.base_sha, ctx.cancel).await;
+        let after = self.file_at(&ws.path, head, ctx.cancel).await;
+        match (before, after) {
+            (Some(Ok(before)), Some(Ok(after))) => Ok(list_changes(&before, &after)),
+            (Some(Ok(_)), Some(Err(why))) => Err(why),
+            _ => Ok(Vec::new()),
         }
-        Ok(Ok(list.command_list()))
     }
 
     /// A task boundary: stop for a lost lease, or settle `CANCELLED` for a cancel request (or a
@@ -3206,7 +3313,7 @@ impl Inner {
                     reason: blocked.reason,
                 }));
             }
-            let skip = last_task && self.skips_validation(ctx).await?;
+            let skip = last_task && Self::skips_validation(ctx);
             let mut checked = Vec::new();
             let reason = if skip {
                 if !validation_skipped {
@@ -3221,10 +3328,9 @@ impl Inner {
                 }
                 None
             } else {
-                let validation = match self.current_list(ctx, LoopListKind::Validation).await? {
-                    Ok(list) => list,
-                    Err(reason) => return self.block(ctx, task, session.id, &reason).await,
-                };
+                // The list the run started with, even when this task edited the file: the edit
+                // runs only once merged and approved (see `Self::start_commands`).
+                let validation = ctx.config.validation.clone();
                 checked.clone_from(&validation.commands);
                 match self.validate(ctx, &validation, task.id, &start).await? {
                     ListEnd::Passed => None,
@@ -3596,18 +3702,11 @@ impl Inner {
         }
     }
 
-    /// Whether the last task's per-task validation is skipped now: the file opted in
+    /// Whether the last task's per-task validation is skipped: the file opted in
     /// (`validation.skipBeforeFinal`, with the validation list itself from the file) and a
-    /// non-empty, approved final list will run. Read again from the worktree, like the lists.
-    async fn skips_validation(&self, ctx: &Ctx<'_>) -> Result<bool, Stop> {
-        Ok(match self.current_commands(ctx).await? {
-            Ok(commands) => {
-                commands.skip_validation_before_final
-                    && !commands.final_validation.commands.is_empty()
-                    && !commands.final_validation.needs_approval()
-            }
-            Err(_) => false,
-        })
+    /// non-empty final list will run. Both as the run started (they were approved then).
+    fn skips_validation(ctx: &Ctx<'_>) -> bool {
+        ctx.config.skip_validation_before_final && !ctx.config.final_validation.commands.is_empty()
     }
 
     /// The model a task runs on: what the driver is asked for, what the session records, and the
@@ -4618,64 +4717,75 @@ impl Inner {
         // A red final check does not undo the squash: the work is on the branch, a BLOCKED task
         // says what failed, and the pull request opens as a draft for a person to look at.
         let mut final_failure = None;
-        // The tasks may have changed the file since the run started: read it again.
-        match self.current_list(ctx, LoopListKind::Final).await? {
-            Err(reason) => {
-                ctx.gate.final_error(&reason);
-                final_failure = Some(reason);
-            }
-            Ok(list) if !list.commands.is_empty() => {
-                ctx.out
-                    .line(None, "[loop] final gate: validating the squashed head")
-                    .await;
-                match self.run_list(ctx, &list, Stage::Final, None, None).await? {
-                    ListEnd::Passed => {}
-                    ListEnd::Failed(failure) => {
-                        let (end, fixed_head) = self
-                            .fix_after_final(ctx, ws, &list, failure, &message)
-                            .await?;
-                        if let Some(fixed_head) = fixed_head {
-                            head = fixed_head;
-                        }
-                        match end {
-                            ListEnd::Passed => {}
-                            ListEnd::Failed(failure) => final_failure = Some(failure),
-                            ListEnd::Cancelled => {
-                                self.cancel_run(ctx).await?;
-                                return Ok(());
-                            }
-                        }
+        // The list the run started with: a task's edit to it is reported below, never run here.
+        let list = ctx.config.final_validation.clone();
+        if !list.commands.is_empty() {
+            ctx.out
+                .line(None, "[loop] final gate: validating the squashed head")
+                .await;
+            match self.run_list(ctx, &list, Stage::Final, None, None).await? {
+                ListEnd::Passed => {}
+                ListEnd::Failed(failure) => {
+                    let (end, fixed_head) = self
+                        .fix_after_final(ctx, ws, &list, failure, &message)
+                        .await?;
+                    if let Some(fixed_head) = fixed_head {
+                        head = fixed_head;
                     }
-                    ListEnd::Cancelled => {
-                        self.cancel_run(ctx).await?;
-                        return Ok(());
-                    }
-                }
-                ctx.gate.final_end(final_failure.is_none());
-                if final_failure.is_none() {
-                    // The pass is keyed to the head's tree: a restack that keeps the tree keeps
-                    // the pass. Not being able to read the tree only means no pass is carried.
-                    match tree_of(&self.git, &ws.path, &head, ctx.cancel).await {
-                        Ok(tree) => {
-                            self.store.set_run_validated_tree(ctx.run.id, &tree).await?;
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "could not read the validated head's tree");
+                    match end {
+                        ListEnd::Passed => {}
+                        ListEnd::Failed(failure) => final_failure = Some(failure),
+                        ListEnd::Cancelled => {
+                            self.cancel_run(ctx).await?;
+                            return Ok(());
                         }
                     }
                 }
+                ListEnd::Cancelled => {
+                    self.cancel_run(ctx).await?;
+                    return Ok(());
+                }
             }
-            Ok(_) => {}
+            ctx.gate.final_end(final_failure.is_none());
+            if final_failure.is_none() {
+                // The pass is keyed to the head's tree: a restack that keeps the tree keeps
+                // the pass. Not being able to read the tree only means no pass is carried.
+                match tree_of(&self.git, &ws.path, &head, ctx.cancel).await {
+                    Ok(tree) => {
+                        self.store.set_run_validated_tree(ctx.run.id, &tree).await?;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the validated head's tree");
+                    }
+                }
+            }
         }
         let red_gate = match &final_failure {
             Some(failure) => Some(self.block_on_final(ctx, failure).await?),
             None => None,
+        };
+        // A branch that changes the loop's own lists says so in its pull request. A changed final
+        // list (or a file that no longer parses) also holds the plan: the gate that passed this
+        // branch is the old one.
+        let changed = self.changed_lists(ctx, ws, &head).await;
+        let holds = changed
+            .as_ref()
+            .map_or(true, |changes| changes.iter().any(ListChange::is_final));
+        let red_gate = if holds {
+            let held = self.block_on_final_change(ctx).await?;
+            Some(red_gate.map_or_else(|| held.clone(), |red| format!("{red}; {held}")))
+        } else {
+            red_gate
         };
         let tasks = self.body_tasks(ctx, &commits).await?;
         self.write_caveats(ctx, &tasks).await;
         let (title, body) = self
             .pull_request_text(ctx, ws, &commits, &tasks, &message, &head)
             .await?;
+        let body = match list_change_notice(&changed, holds) {
+            Some(notice) => format!("{notice}\n\n{body}"),
+            None => body,
+        };
         let body = match reported {
             Some(block) => format!("{}\n\n{body}", block.notice(&ws.path)),
             None => body,
@@ -5335,6 +5445,46 @@ impl Inner {
         Ok(format!("final validation failed: {}", reason_line(failure)))
     }
 
+    /// Hold the plan for a person to review a branch's new final validation commands: a
+    /// `BLOCKED` task says so and the plan goes `BLOCKED`, so its pull request stays a draft
+    /// until the task is closed. Returns the run's reason.
+    async fn block_on_final_change(&self, ctx: &Ctx<'_>) -> Result<String, Stop> {
+        let mut task = NewTask::new(ctx.plan.id, FINAL_CHANGED_TITLE);
+        task.description = Some(format!(
+            "This run's branch changes `finalValidation` in {CONFIG_PATH}, but the final gate that \
+             passed it ran the commands approved when the run started. Read the new commands in \
+             the pull request body and keep the pull request a draft until you are happy with \
+             them. After it merges, approve them on {FILE_APPROVAL_PLACE}, then complete this \
+             task."
+        ));
+        let created = self
+            .store
+            .create_tasks(vec![TaskDraft {
+                task,
+                status: Some(WorkStatus::Blocked),
+                summary: Some(
+                    "BLOCKED: waiting for a person to review the new final validation commands."
+                        .to_owned(),
+                ),
+            }])
+            .await?;
+        let id = created.first().map(|task| task.id);
+        ctx.out
+            .line(
+                id,
+                &format!("[loop] {FINAL_CHANGED_TITLE}; the plan is blocked"),
+            )
+            .await;
+        self.store
+            .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+            .await?;
+        Ok(
+            "the final validation commands changed: review them before the pull request is \
+            marked ready"
+                .to_owned(),
+        )
+    }
+
     /// Mark the plan `COMPLETED` when nothing in it is left open; otherwise leave it.
     async fn complete_plan(&self, ctx: &Ctx<'_>) -> Result<(), StoreError> {
         match self
@@ -5678,14 +5828,11 @@ impl Inner {
         // Validate before committing: a validation command may format in place, and what it
         // changes must land in the candidate's commit. A failed candidate still commits below, so
         // its diff survives under its race ref.
-        result.validation = match self
-            .current_list(&cctx, LoopListKind::Validation)
-            .await
-            .map_err(stop)?
-        {
-            Err(reason) => Validation::Failed(reason),
-            Ok(list) if list.commands.is_empty() => Validation::NoCommands,
-            Ok(list) => match self
+        // The list the run started with, as for a plain task.
+        let list = cctx.config.validation.clone();
+        result.validation = match list {
+            list if list.commands.is_empty() => Validation::NoCommands,
+            list => match self
                 .validate(&cctx, &list, task.id, start)
                 .await
                 .map_err(stop)?

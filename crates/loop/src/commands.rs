@@ -289,6 +289,19 @@ pub async fn resolve_loop_commands(
     worktree: &Path,
 ) -> Result<ResolvedCommands, ResolveError> {
     let file = loop_config::read_file(worktree).map_err(ResolveError::File)?;
+    resolve_loop_file(store, repository, plan, file).await
+}
+
+/// [`resolve_loop_commands`] for a file already read, such as the one at the run's base commit.
+///
+/// # Errors
+/// As [`resolve_loop_commands`], less the file read.
+pub(crate) async fn resolve_loop_file(
+    store: &Store,
+    repository: RepositoryId,
+    plan: &RunConfig,
+    file: LoopFile,
+) -> Result<ResolvedCommands, ResolveError> {
     let setting = store.loop_commands_setting(repository).await?;
     let mut resolved = Vec::with_capacity(3);
     for kind in LoopListKind::ALL {
@@ -369,6 +382,66 @@ pub async fn resolve_loop_commands(
         final_validation,
         verify,
     })
+}
+
+/// One block of the file whose commands differ between two versions of it: its key in the file
+/// and its text before and after, one entry per line (empty when the block is absent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ListChange {
+    pub(crate) key: &'static str,
+    pub(crate) before: Vec<String>,
+    pub(crate) after: Vec<String>,
+}
+
+impl ListChange {
+    /// Whether this is the `finalValidation` block.
+    #[must_use]
+    pub(crate) fn is_final(&self) -> bool {
+        self.key == file_key(LoopListKind::Final)
+    }
+}
+
+/// The blocks whose approval-keyed text differs from `before` to `after`, in file order: the
+/// three lists' commands, then `verify` (its commands and `about`). Timeouts and
+/// `skipBeforeFinal` need no approval, so they are not compared.
+#[must_use]
+pub(crate) fn list_changes(before: &LoopFile, after: &LoopFile) -> Vec<ListChange> {
+    let commands = |file: &LoopFile, kind| {
+        file_list(file, kind).map_or_else(Vec::new, |list: &FileList| list.commands.clone())
+    };
+    let verify = |file: &LoopFile| {
+        file.verify.as_ref().map_or_else(Vec::new, |block| {
+            let mut lines = block.commands.clone();
+            if !block.about.is_empty() {
+                lines.push(format!("about: {}", block.about));
+            }
+            lines
+        })
+    };
+    let mut changes: Vec<ListChange> = LoopListKind::ALL
+        .into_iter()
+        .map(|kind| ListChange {
+            key: file_key(kind),
+            before: commands(before, kind),
+            after: commands(after, kind),
+        })
+        .collect();
+    changes.push(ListChange {
+        key: "verify",
+        before: verify(before),
+        after: verify(after),
+    });
+    changes.retain(|change| change.before != change.after);
+    changes
+}
+
+/// A list's key in the file.
+const fn file_key(kind: LoopListKind) -> &'static str {
+    match kind {
+        LoopListKind::Setup => "setup",
+        LoopListKind::Validation => "validation",
+        LoopListKind::Final => "finalValidation",
+    }
 }
 
 #[cfg(test)]
@@ -662,6 +735,48 @@ mod tests {
             .map(|err| err.to_string())
             .unwrap_or_default();
         assert!(err.contains("setup.commands"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn list_changes_names_each_changed_block_with_its_text_before_and_after() -> anyhow::Result<()>
+    {
+        let before = loop_config::parse(
+            r#"{ "validation": { "commands": ["cargo fmt --all --check"] },
+                 "finalValidation": { "commands": ["cargo xtask ci"], "timeoutMinutes": 45 },
+                 "verify": { "commands": ["cargo xtask verify-app"] } }"#,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let after = loop_config::parse(
+            r#"{ "setup": { "commands": ["true"] },
+                 "validation": { "commands": ["cargo fmt --all"], "skipBeforeFinal": true },
+                 "finalValidation": { "commands": ["cargo xtask ci"], "timeoutMinutes": 90 },
+                 "verify": { "commands": ["cargo xtask verify-app"], "about": "Shots." } }"#,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let changes = list_changes(&before, &after);
+        let keys: Vec<&str> = changes.iter().map(|change| change.key).collect();
+        // A new timeout or skipBeforeFinal needs no approval, so finalValidation is unchanged.
+        assert_eq!(keys, ["setup", "validation", "verify"]);
+        assert!(changes[0].before.is_empty());
+        assert_eq!(changes[1].before, ["cargo fmt --all --check"]);
+        assert_eq!(changes[1].after, ["cargo fmt --all"]);
+        assert_eq!(
+            changes[2].after,
+            ["cargo xtask verify-app", "about: Shots."]
+        );
+        assert!(!changes.iter().any(ListChange::is_final));
+        assert!(list_changes(&after, &after).is_empty());
+
+        let final_only = loop_config::parse(
+            r#"{ "validation": { "commands": ["cargo fmt --all --check"] },
+                 "finalValidation": { "commands": ["true"] },
+                 "verify": { "commands": ["cargo xtask verify-app"] } }"#,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let changes = list_changes(&before, &final_only);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].is_final());
         Ok(())
     }
 }
