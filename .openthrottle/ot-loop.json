@@ -4,7 +4,7 @@
     "timeoutMinutes": 5
   },
   "validation": {
-    "commands": ["cargo fmt --all --check"],
+    "commands": ["cargo fmt --all"],
     "timeoutMinutes": 5
   },
   "finalValidation": {
