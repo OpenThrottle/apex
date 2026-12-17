@@ -237,7 +237,7 @@ pub(crate) fn chat_id(arg: &str) -> anyhow::Result<ChatId> {
 }
 
 /// The prompt as given, or stdin for `-`.
-fn prompt(arg: String) -> anyhow::Result<String> {
+pub(crate) fn prompt(arg: String) -> anyhow::Result<String> {
     let text = if arg == "-" {
         let mut text = String::new();
         std::io::stdin()
