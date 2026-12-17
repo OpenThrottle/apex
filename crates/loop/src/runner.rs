@@ -5485,7 +5485,7 @@ impl Inner {
         self.after_turn(ctx, task, left).await
     }
 
-    /// One candidate: its worktree, setup, turn, commit and validation. Never fails the race: what
+    /// One candidate: its worktree, setup, turn, validation and commit. Never fails the race: what
     /// went wrong is the candidate's [`Finish`].
     #[allow(clippy::too_many_arguments)]
     async fn race_candidate(
@@ -5675,6 +5675,26 @@ impl Inner {
             result.finish = Finish::OverBudget;
             return Ok(());
         }
+        // Validate before committing: a validation command may format in place, and what it
+        // changes must land in the candidate's commit. A failed candidate still commits below, so
+        // its diff survives under its race ref.
+        result.validation = match self
+            .current_list(&cctx, LoopListKind::Validation)
+            .await
+            .map_err(stop)?
+        {
+            Err(reason) => Validation::Failed(reason),
+            Ok(list) if list.commands.is_empty() => Validation::NoCommands,
+            Ok(list) => match self
+                .validate(&cctx, &list, task.id, start)
+                .await
+                .map_err(stop)?
+            {
+                ListEnd::Passed => Validation::Passed,
+                ListEnd::Failed(reason) => Validation::Failed(reason),
+                ListEnd::Cancelled => Validation::Failed("cancelled".to_owned()),
+            },
+        };
         let paths = cctx.ws.dirty_paths(git, cancel).await;
         let message = task_message(&ctx.plan, task, &ctx.conventions, &paths);
         match self
@@ -5706,23 +5726,6 @@ impl Inner {
             .await
             .map_err(|err| err.to_string())?;
         result.diff = DiffSize::from_numstat(&numstat);
-        result.validation = match self
-            .current_list(&cctx, LoopListKind::Validation)
-            .await
-            .map_err(stop)?
-        {
-            Err(reason) => Validation::Failed(reason),
-            Ok(list) if list.commands.is_empty() => Validation::NoCommands,
-            Ok(list) => match self
-                .validate(&cctx, &list, task.id, start)
-                .await
-                .map_err(stop)?
-            {
-                ListEnd::Passed => Validation::Passed,
-                ListEnd::Failed(reason) => Validation::Failed(reason),
-                ListEnd::Cancelled => Validation::Failed("cancelled".to_owned()),
-            },
-        };
         Ok(())
     }
 

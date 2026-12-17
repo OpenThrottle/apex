@@ -497,16 +497,18 @@ async fn the_scripted_driver_answers_a_review_with_a_commit() -> anyhow::Result<
     Ok(())
 }
 
-#[tokio::test]
-async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::Result<()> {
-    let mut rig = Rig::new(
-        json!({ "race": {
+/// A rig for a two-candidate race, with `extra` merged into the plan's `run` config.
+async fn race_rig(extra: serde_json::Value) -> anyhow::Result<Rig> {
+    let mut run = json!({
+        "race": {
             "candidates": [{ "driver": "claude" }, { "driver": "codex" }],
             "maxCostUsd": 5
-        }}),
-        CHANGE,
-    )
-    .await?;
+        }
+    });
+    if let (Some(run), Some(extra)) = (run.as_object_mut(), extra.as_object()) {
+        run.extend(extra.clone());
+    }
+    let mut rig = Rig::new(run, CHANGE).await?;
     rig.runner = PlanRunner::new(
         rig.fx.store.clone(),
         RunnerConfig {
@@ -521,6 +523,12 @@ async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::R
     .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
         UnattributedReason::Unsupported,
     )));
+    Ok(rig)
+}
+
+#[tokio::test]
+async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::Result<()> {
+    let rig = race_rig(json!({})).await?;
     let live = rig.start().await?;
     assert_eq!(rig.end(live).await?, RunStatus::Completed);
     let task = rig.task().await?;
@@ -543,5 +551,29 @@ async fn a_raced_task_commits_the_winner_and_cleans_up_the_losers() -> anyhow::R
         branches.trim().is_empty(),
         "race branches are gone: {branches}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_raced_candidates_commit_carries_what_its_validation_changed() -> anyhow::Result<()> {
+    let rig = race_rig(json!({ "validationCommands": ["echo formatted > formatted.txt"] })).await?;
+    let live = rig.start().await?;
+    assert_eq!(rig.end(live).await?, RunStatus::Completed);
+    let task = rig.task().await?;
+    let commits = rig.fx.store.task_commits(task.id).await?;
+    assert_eq!(commits.len(), 1);
+    let repo = rig.fx.root.join("repo");
+    let files = git_out(
+        &repo,
+        &["show", "--name-only", "--format=", &commits[0].sha],
+    )?;
+    assert!(files.contains("formatted.txt"), "{files}");
+    let output = rig.fx.store.list_output(rig.plan, 0, None, 5_000).await?;
+    let text: String = output
+        .iter()
+        .map(|c| c.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("validation passed"), "{text}");
     Ok(())
 }

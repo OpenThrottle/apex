@@ -365,7 +365,7 @@ mod tests {
         );
         assert_eq!(
             list(file.validation),
-            Some((strings(&["cargo fmt --all --check"]), Some(5)))
+            Some((strings(&["cargo fmt --all"]), Some(5)))
         );
         assert_eq!(
             list(file.final_validation),
