@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Args as ClapArgs;
-use ot_client::OtApiClient;
+use ot_client::{OtApiClient, PLAN_PAGE_MAX};
 use serde::Serialize;
 
 use crate::cli_tools::{
@@ -473,9 +473,29 @@ async fn live_counts(socket: &Path) -> Option<(u64, u64)> {
     let ask = async {
         let client = connect(socket).await.ok()?;
         let mut runs = 0_u64;
-        for plan in client.plan_list().await.ok()? {
-            let plan_runs = client.run_list(plan.id).await.ok()?;
-            runs += plan_runs.iter().filter(|r| !r.status.is_settled()).count() as u64;
+        let mut after = None;
+        loop {
+            let page = client
+                .plan_page(
+                    after,
+                    Some(PLAN_PAGE_MAX),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .ok()?;
+            for item in page.page.items {
+                let plan_runs = client.run_list(item.plan.id).await.ok()?;
+                runs += plan_runs.iter().filter(|r| !r.status.is_settled()).count() as u64;
+            }
+            match page.page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
         }
         let schedules = client.scheduling_list().await.ok()?;
         let jobs = schedules.iter().filter(|s| s.schedule.enabled).count() as u64;

@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use ot_client::domain::{
-    NewPlan, NewPlanTag, Patch, Plan, PlanDraft, PlanId, PlanPatch, ProjectId, WorkStatus,
-    check_tag,
+    NewPlan, NewPlanTag, Patch, Plan, PlanDraft, PlanId, PlanPatch, PlanSort, ProjectId,
+    WorkStatus, check_tag,
 };
-use ot_client::{Client, OtApiClient};
+use ot_client::{Client, OtApiClient, PLAN_PAGE_MAX};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -507,6 +507,15 @@ struct ListPlans {
 const LIST_DEFAULT: usize = 50;
 const LIST_MAX: usize = 500;
 
+/// What `list_plans_by_status` sorts by.
+#[derive(Clone, Copy)]
+enum SortKey {
+    Created,
+    Updated,
+    Title,
+    Status,
+}
+
 async fn list_plans(shared: Arc<Shared>, args: ListPlans) -> ToolResult {
     let wanted: Vec<String> = [args.statuses, args.statuses_enum]
         .into_iter()
@@ -527,46 +536,25 @@ async fn list_plans(shared: Arc<Shared>, args: ListPlans) -> ToolResult {
     let assignees: Option<Vec<String>> = args
         .assignees
         .map(|list| list.into_iter().flatten().collect());
-    let needle = non_blank(args.title_substring).map(|text| text.to_lowercase());
+    let needle = non_blank(args.title_substring);
     let project: Option<ProjectId> = opt_id("projectId", non_blank(args.project_id).as_deref())?;
 
-    let mut plans = shared.client().await?.plan_list().await?;
-    plans.retain(|plan| {
-        filter.as_ref().is_none_or(|set| set.contains(&plan.status))
-            && project.is_none_or(|project| plan.project_id == Some(project))
-            && assignees.as_ref().is_none_or(|set| {
-                plan.assignee
-                    .as_ref()
-                    .is_some_and(|assignee| set.contains(assignee))
-            })
-            && needle
-                .as_ref()
-                .is_none_or(|needle| plan.title.to_lowercase().contains(needle))
-    });
     let descending = !args
         .sort_order
         .as_deref()
         .is_some_and(|order| order.eq_ignore_ascii_case("asc"));
-    match args
-        .sort_by
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        None | Some("createdat" | "created_at") => plans.sort_by_key(|plan| plan.created_at),
-        Some("updatedat" | "updated_at") => plans.sort_by_key(|plan| plan.updated_at),
-        Some("title") => plans.sort_by_key(|plan| plan.title.to_lowercase()),
-        Some("status") => plans.sort_by_key(|plan| plan.status.as_str()),
+    let sort_by = args.sort_by.as_deref().map(str::to_ascii_lowercase);
+    let key = match sort_by.as_deref() {
+        None | Some("createdat" | "created_at") => SortKey::Created,
+        Some("updatedat" | "updated_at") => SortKey::Updated,
+        Some("title") => SortKey::Title,
+        Some("status") => SortKey::Status,
         Some(other) => {
             return Err(ToolError::new(format!(
                 "unknown sortBy {other:?}; use createdAt, updatedAt, title or status"
             )));
         }
-    }
-    if descending {
-        plans.reverse();
-    }
-    let total = plans.len();
+    };
     let offset = usize::try_from(args.offset.unwrap_or(0).max(0)).unwrap_or(0);
     let limit = args
         .limit
@@ -574,6 +562,67 @@ async fn list_plans(shared: Arc<Shared>, args: ListPlans) -> ToolResult {
             usize::try_from(n.max(1)).unwrap_or(LIST_DEFAULT)
         })
         .min(LIST_MAX);
+    // The orders `plan.page` sorts in itself; any other is sorted here after the whole walk.
+    let daemon_sort = match (key, descending) {
+        (SortKey::Created, true) => Some(PlanSort::Created),
+        (SortKey::Updated, true) => Some(PlanSort::Updated),
+        (SortKey::Title, false) => Some(PlanSort::Title),
+        _ => None,
+    };
+    let fast = daemon_sort.filter(|_| assignees.is_none());
+
+    let client = shared.client().await?;
+    let wanted_rows = offset.saturating_add(limit);
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut after = None;
+    let counts = loop {
+        let page = client
+            .plan_page(
+                after,
+                Some(PLAN_PAGE_MAX),
+                filter.clone(),
+                project,
+                needle.clone(),
+                Some(daemon_sort.unwrap_or_default()),
+                None,
+                None,
+            )
+            .await?;
+        plans.extend(page.page.items.into_iter().map(|item| item.plan));
+        match page.page.next {
+            Some(next) if fast.is_none() || plans.len() < wanted_rows => after = Some(next),
+            _ => break page.counts,
+        }
+    };
+
+    let total = if fast.is_some() {
+        let total: u32 = counts
+            .iter()
+            .filter(|(status, _)| filter.as_ref().is_none_or(|set| set.contains(status)))
+            .map(|(_, count)| count)
+            .sum();
+        usize::try_from(total).unwrap_or(usize::MAX)
+    } else {
+        if let Some(set) = &assignees {
+            plans.retain(|plan| {
+                plan.assignee
+                    .as_ref()
+                    .is_some_and(|assignee| set.contains(assignee))
+            });
+        }
+        if daemon_sort.is_none() {
+            match key {
+                SortKey::Created => plans.sort_by_key(|plan| plan.created_at),
+                SortKey::Updated => plans.sort_by_key(|plan| plan.updated_at),
+                SortKey::Title => plans.sort_by_key(|plan| plan.title.to_lowercase()),
+                SortKey::Status => plans.sort_by_key(|plan| plan.status.as_str()),
+            }
+            if descending {
+                plans.reverse();
+            }
+        }
+        plans.len()
+    };
     let page: Vec<Plan> = plans.into_iter().skip(offset).take(limit).collect();
     let text = if page.is_empty() {
         format!("No plans found (totalCount: {total}).")

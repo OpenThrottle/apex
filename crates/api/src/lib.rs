@@ -199,6 +199,20 @@ pub use usage::{
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
 
+/// How many tasks `task.listByCategory` returns when the caller names no limit, and the most it
+/// ever returns.
+pub const TASK_BY_CATEGORY_DEFAULT: u32 = 50;
+pub const TASK_BY_CATEGORY_MAX: u32 = 200;
+
+/// `task.listByCategory`'s `limit`: [`TASK_BY_CATEGORY_DEFAULT`] when absent, else clamped to
+/// `1..=`[`TASK_BY_CATEGORY_MAX`].
+#[must_use]
+pub fn task_by_category_limit(limit: Option<u32>) -> u32 {
+    limit.map_or(TASK_BY_CATEGORY_DEFAULT, |limit| {
+        limit.clamp(1, TASK_BY_CATEGORY_MAX)
+    })
+}
+
 /// The result every method returns over the wire.
 pub type RpcResult<T> = Result<T, ErrorObjectOwned>;
 
@@ -793,13 +807,9 @@ pub trait OtApi {
     #[method(name = "plan.tags", param_kind = map)]
     async fn plan_tags(&self, id: PlanId) -> RpcResult<Vec<PlanTag>>;
 
-    /// Every plan, newest first.
-    #[method(name = "plan.list")]
-    async fn plan_list(&self) -> RpcResult<Vec<Plan>>;
-
     /// One page of plans, each with its tasks' `(id, status)` in run order, its newest run and its
     /// task titles, plus how many plans match in each status. Sorted by `sort` (default newest
-    /// created first, as `plan.list`; `updated` is newest update first, `title` A to Z). Pass a
+    /// created first; `updated` is newest update first, `title` A to Z). Pass a
     /// page's `next` as `after` for the page after it, with the same filters and sort: a plan
     /// created meanwhile sorts before the first page of a created sort, so that walk neither
     /// repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is clamped to
@@ -908,6 +918,19 @@ pub trait OtApi {
     /// A plan's tasks in run order: `sort_order`, then creation.
     #[method(name = "task.listByPlan", param_kind = map)]
     async fn task_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Task>>;
+
+    /// Every plan's tasks whose category is `category`, ignoring case and the surrounding
+    /// whitespace of `category`; `plan_id` keeps only that plan's, `status` only those in it.
+    /// Newest plan first (as `plan.page`), each plan's tasks in run order. `limit` defaults to
+    /// [`TASK_BY_CATEGORY_DEFAULT`] and is clamped to `1..=`[`TASK_BY_CATEGORY_MAX`].
+    #[method(name = "task.listByCategory", param_kind = map)]
+    async fn task_list_by_category(
+        &self,
+        category: String,
+        plan_id: Option<PlanId>,
+        status: Option<WorkStatus>,
+        limit: Option<u32>,
+    ) -> RpcResult<Vec<Task>>;
 
     /// The task a plan loop works on next: the lowest-`sortOrder` `IN_PROGRESS` task, else the
     /// lowest-`sortOrder` `PENDING` or `QUEUED` one (ties by creation, then id), with the count of

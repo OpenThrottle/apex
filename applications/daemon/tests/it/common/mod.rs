@@ -258,6 +258,31 @@ pub async fn plan_with_tasks(client: &Client, tasks: usize) -> anyhow::Result<(P
     Ok((plan, created))
 }
 
+/// Every plan's id, newest created first, walked through `plan.page`.
+pub async fn plan_ids(client: &Client) -> anyhow::Result<Vec<PlanId>> {
+    let mut ids = Vec::new();
+    let mut after = None;
+    loop {
+        let page = client
+            .plan_page(
+                after,
+                Some(ot_client::PLAN_PAGE_MAX),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        ids.extend(page.page.items.iter().map(|item| item.plan.id));
+        match page.page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(ids),
+        }
+    }
+}
+
 pub fn new_task(plan_id: PlanId, title: &str) -> NewTask {
     NewTask::new(plan_id, title)
 }
