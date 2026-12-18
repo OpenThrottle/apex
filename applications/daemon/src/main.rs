@@ -314,15 +314,18 @@ fn init_logging(dir: &Path, keep: usize) -> Option<tracing_appender::non_blockin
     }
 }
 
-/// Resolves on SIGTERM (what `launchd` and `ot daemon stop` fallbacks send) or Ctrl-C.
-async fn termination() -> anyhow::Result<&'static str> {
+/// Install the SIGTERM and SIGINT handlers now, and return a future that resolves when one
+/// arrives (SIGTERM is what `launchd` and `ot daemon stop` fallbacks send). Installing is separate
+/// from waiting so it can finish before the ready line: a signal sent after that line is then
+/// handled, never the default action.
+fn termination() -> anyhow::Result<impl std::future::Future<Output = &'static str>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
-    Ok(tokio::select! {
-        _ = term.recv() => "SIGTERM",
-        result = tokio::signal::ctrl_c() => {
-            result.context("waiting for Ctrl-C")?;
-            "SIGINT"
+    let mut int = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
         }
     })
 }
@@ -522,6 +525,8 @@ async fn run(
         ),
     };
     let terminals = service.clone();
+    // Before the listeners and the ready line, so a signal sent once ready is always handled.
+    let termination = termination()?;
     let serving = ot_service::serve(
         service,
         Listeners {
@@ -562,7 +567,7 @@ async fn run(
         "otd ready"
     );
     tokio::select! {
-        signal = termination() => tracing::info!(signal = signal?, "shutting down"),
+        signal = termination => tracing::info!(signal, "shutting down"),
         () = shutdown_requested.notified() => {
             // Let the `system.shutdown` reply reach its caller before the listeners close.
             tokio::time::sleep(Duration::from_millis(150)).await;
