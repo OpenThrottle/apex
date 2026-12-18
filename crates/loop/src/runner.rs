@@ -3892,7 +3892,12 @@ impl Inner {
     }
 
     /// The variables only this run's processes get, on top of the allowlist.
-    async fn run_env(&self, ctx: &Ctx<'_>, task_id: Option<TaskId>) -> Vec<(OsString, OsString)> {
+    async fn run_env(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: Option<TaskId>,
+        in_gate: bool,
+    ) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             (RUN_ID_ENV.into(), ctx.run.id.to_string().into()),
             ("OT_PLAN_ID".into(), ctx.plan.id.to_string().into()),
@@ -3908,35 +3913,29 @@ impl Inner {
         if let Some(hooks) = &self.config.hooks {
             env.push((SOCKET_ENV.into(), hooks.socket.clone().into_os_string()));
         }
-        env.extend(self.core_share_env(ctx).await);
+        env.extend(self.core_share_env(ctx, in_gate).await);
         env
     }
 
-    /// `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` while other loops run too: each running loop
-    /// gets its share of the cores, counted now (a loop that started alone is capped once a second
-    /// one runs, and gets the machine back when it ends). Alone, or when the count cannot be read,
-    /// neither is set; a value the child would get anyway stays. A change of share is said once
-    /// in the plan output.
-    async fn core_share_env(&self, ctx: &Ctx<'_>) -> Vec<(OsString, OsString)> {
-        let running = match self.store.running_job_runs().await {
-            Ok(running) => running,
-            Err(err) => {
-                tracing::warn!(%err, "could not count the running loops; no core share this time");
-                return Vec::new();
-            }
-        };
+    /// `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` while other loops are in a gate too: each
+    /// loop in a validation or final command gets its share of the cores, counted now (a gate that
+    /// started alone is capped once a second one runs, and gets the machine back when it ends).
+    /// Loops in an agent turn are not counted, so they never cap a lone gate. Alone, each gets
+    /// no variable; a value the child would get anyway stays. A change of share is said once in
+    /// the plan output.
+    async fn core_share_env(&self, ctx: &Ctx<'_>, in_gate: bool) -> Vec<(OsString, OsString)> {
+        let running = share::competing(in_gate);
         let share = share::core_share(self.config.cores, running);
         let announced = share.unwrap_or(0);
         if ctx.announced_share.swap(announced, Ordering::Relaxed) != announced {
             let line = match share {
                 Some(share) => format!(
-                    "[loop] {running} loops running: build jobs and test threads limited to \
+                    "[loop] {running} gates running: build jobs and test threads limited to \
                      {share} of {} cores",
                     self.config.cores
                 ),
-                None => {
-                    "[loop] running alone: build jobs and test threads are not limited".to_owned()
-                }
+                None => "[loop] no other gate running: build jobs and test threads are not limited"
+                    .to_owned(),
             };
             ctx.out.line(None, &line).await;
         }
@@ -4089,7 +4088,8 @@ impl Inner {
                 });
             }
         };
-        spec.env.extend(self.run_env(ctx, Some(task_id)).await);
+        spec.env
+            .extend(self.run_env(ctx, Some(task_id), false).await);
         spec.env.extend(ctx.mcp.env_extras());
         if ctx.verify.is_some() {
             let folder = screenshots::task_folder(&ctx.ws.path, task_id);
@@ -4224,13 +4224,16 @@ impl Inner {
         start: Option<&str>,
     ) -> Result<ListEnd, Stop> {
         let (label, what) = stage.names();
+        // Counted as a running gate for the core split while a validation or final list runs.
+        let in_gate = matches!(stage, Stage::Validation | Stage::Final);
+        let _gate = in_gate.then(share::GateGuard::enter);
         if stage == Stage::Final {
             ctx.gate.final_begin(&list.commands);
         }
         for (index, command) in list.commands.iter().enumerate() {
             let command = substitute(command, start);
             ctx.out.line(task_id, &format!("[{label}] {command}")).await;
-            let mut extra = self.run_env(ctx, task_id).await;
+            let mut extra = self.run_env(ctx, task_id, in_gate).await;
             if stage == Stage::WorktreeSetup {
                 extra.extend([
                     ("OT_REPO_PATH".into(), ctx.ws.primary.clone().into()),

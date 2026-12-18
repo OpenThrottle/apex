@@ -895,7 +895,7 @@ fn env_value(env: &str, name: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn running_loops_share_the_cores_between_their_commands_and_agents() -> anyhow::Result<()> {
+async fn gates_share_the_cores_and_agent_turns_do_not_count() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     // Each agent records its environment, then holds until its own `go` file appears.
     let claude = scratch.fake_claude(
@@ -906,9 +906,12 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
     let otd = scratch.daemon(&claude).await?;
     let client = otd.unix().await?;
     let repository = register(&client, &scratch.repo).await?;
+    // The validation records its environment, then holds until its own `vgo` file appears.
+    let fake = scratch.fake.display();
     let validation = format!(
-        "env > '{}/validate.'\"$OT_PLAN_ID\"",
-        scratch.fake.display()
+        "env > '{fake}/validate.tmp.'\"$OT_PLAN_ID\" && mv '{fake}/validate.tmp.'\"$OT_PLAN_ID\" \
+         '{fake}/validate.'\"$OT_PLAN_ID\"; \
+         while [ ! -f '{fake}/vgo.'\"$OT_PLAN_ID\" ]; do sleep 0.05; done"
     );
     let run_config = json!({"run": {"validationCommands": [validation]}});
     let (first, _) = loop_plan(&client, &repository, &["Make x"], Some(run_config.clone())).await?;
@@ -916,75 +919,68 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
     let agent = |plan: &Plan| scratch.fake.join(format!("agent.{}", plan.id));
     let read =
         |file: PathBuf| std::fs::read_to_string(&file).with_context(|| file.display().to_string());
+    let capped = |text: &str, want: Option<&str>| {
+        for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
+            assert_eq!(env_value(text, name).as_deref(), want, "{name}:\n{text}");
+        }
+    };
 
-    // The first loop's agent starts alone: no cap.
+    // The first loop's agent starts with no gate running: no cap.
     let one = start(&client, &first).await?;
     wait_for_file(
         &scratch.fake.join(format!("agent.{}.ready", first.id)),
         "the first agent",
     )
     .await?;
-    let alone = read(agent(&first))?;
-    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
-        assert_eq!(env_value(&alone, name), None, "{name} alone:\n{alone}");
-    }
+    capped(&read(agent(&first))?, None);
 
-    // The second starts while the first still holds: it gets half of the 10 cores.
+    // It validates alone, holding in its gate: the whole machine, though it is not alone.
+    std::fs::write(scratch.fake.join(format!("go.{}", first.id)), "")?;
+    wait_for_file(
+        &scratch.fake.join(format!("validate.{}", first.id)),
+        "the first validation",
+    )
+    .await?;
+    capped(
+        &read(scratch.fake.join(format!("validate.{}", first.id)))?,
+        None,
+    );
+
+    // The second's agent starts while the first is in its gate: it counts as one more builder.
     let two = start(&client, &second).await?;
     wait_for_file(
         &scratch.fake.join(format!("agent.{}.ready", second.id)),
         "the second agent",
     )
     .await?;
-    let shared = read(agent(&second))?;
-    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
-        assert_eq!(
-            env_value(&shared, name).as_deref(),
-            Some("5"),
-            "{name}:\n{shared}"
-        );
-    }
+    capped(&read(agent(&second))?, Some("5"));
 
-    // The first finishes its agent and validates while the second is still holding: its command
-    // now gets a share too, though it started alone.
-    std::fs::write(scratch.fake.join(format!("go.{}", first.id)), "")?;
+    // Its own gate, beside the first's, gets half of the 10 cores.
+    std::fs::write(scratch.fake.join(format!("go.{}", second.id)), "")?;
+    wait_for_file(
+        &scratch.fake.join(format!("validate.{}", second.id)),
+        "the second validation",
+    )
+    .await?;
+    capped(
+        &read(scratch.fake.join(format!("validate.{}", second.id)))?,
+        Some("5"),
+    );
+
+    for plan in [&first, &second] {
+        std::fs::write(scratch.fake.join(format!("vgo.{}", plan.id)), "")?;
+    }
     let one = wait_until_settled(&client, one.id).await?;
     assert_eq!(one.status, RunStatus::Completed, "{one:?}");
-    let validated = read(scratch.fake.join(format!("validate.{}", first.id)))?;
-    for name in ["CARGO_BUILD_JOBS", "NEXTEST_TEST_THREADS"] {
-        assert_eq!(
-            env_value(&validated, name).as_deref(),
-            Some("5"),
-            "{name}:\n{validated}"
-        );
-    }
-    assert!(
-        has_line(
-            &output(&client, &first).await?,
-            None,
-            "[loop] 2 loops running: build jobs and test threads limited to 5 of 10 cores"
-        ),
-        "{:?}",
-        output(&client, &first).await?
-    );
-
-    std::fs::write(scratch.fake.join(format!("go.{}", second.id)), "")?;
     let two = wait_until_settled(&client, two.id).await?;
     assert_eq!(two.status, RunStatus::Completed, "{two:?}");
-    // The second one's validation ran with the first one gone: the whole machine again.
-    let alone_again = read(scratch.fake.join(format!("validate.{}", second.id)))?;
-    assert_eq!(
-        env_value(&alone_again, "CARGO_BUILD_JOBS"),
-        None,
-        "{alone_again}"
-    );
     let chunks = output(&client, &second).await?;
     assert!(
-        has_line(&chunks, None, "limited to 5 of 10 cores"),
-        "{chunks:?}"
-    );
-    assert!(
-        has_line(&chunks, None, "[loop] running alone"),
+        has_line(
+            &chunks,
+            None,
+            "[loop] 2 gates running: build jobs and test threads limited to 5 of 10 cores"
+        ),
         "{chunks:?}"
     );
     Ok(())

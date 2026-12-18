@@ -201,6 +201,14 @@ After a slow gate, list the slowest tests with:
 sed -nE 's/.*<testcase name="([^"]*)" classname="([^"]*)".* time="([^"]*)".*/\3 \2 \1/p' target.noindex/nextest/default/junit.xml | sort -rn | head -20
 ```
 
+Loop runs split the cores by gates, not by loops: only a loop inside a validation or final command
+counts (`crates/loop/src/share.rs`), each getting `cores / gates` through `CARGO_BUILD_JOBS` and
+`NEXTEST_TEST_THREADS`, and a lone gate is never capped, however many other loops are in agent
+turns. Set either variable yourself to override it for a command. It does not cover work started
+outside a loop run (interactive sessions, chats, schedules, a hand-run `cargo`). Measured on 2026-12-17
+(OT plan 01a284ec): gates that overlap finish no sooner in total than the same gates run back to
+back, so no lock was added; a lock would give the last gate no earlier finish.
+
 A fresh worktree is the slow case: its first build compiles some 520 third-party crates before the
 workspace. On macOS the worktree setup list seeds a new worktree's `target.noindex/` with a copy-on-write
 clone of the primary checkout's (`.openthrottle/scripts/seed-target.sh`; `OT_SEED_TARGET=0` turns it
