@@ -36,8 +36,9 @@
 //! focused terminal keeps those Ctrl keys for its shell, as it keeps Ctrl+K.
 //!
 //! A number key (no modifier) presses the button of the newest permission or question card that
-//! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, an option is its
-//! number), and stays out of text fields and the terminal.
+//! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, 4 allows on
+//! every run of the schedule that started the turn, an option is its number), and stays out of text fields and the
+//! terminal. A choice that cannot be made now (a full schedule list) carries no key.
 //!
 //! The text fields here are plain (`input`, `textarea`): Cmd+B and Cmd+I are not bold or italic
 //! in any of them.
@@ -120,7 +121,7 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   // A number key presses the button of the card waiting on an answer that carries it
-  // (`data-key`: the permission card's Allow once, Always allow and Deny, a question's numbered options), unless
+  // (`data-key`: the permission card's Allow once, Always allow, Deny and Allow on every run, a question's numbered options), unless
   // a field or the terminal has the keyboard. The newest card with that key wins.
   if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
     if (!event.repeat

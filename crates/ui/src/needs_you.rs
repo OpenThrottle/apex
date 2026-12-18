@@ -9,11 +9,12 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     Intent, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
-    NeedsYouRequestView, NeedsYouView, StepDirection,
+    NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, StepDirection,
 };
 
 use crate::common::{Icon, send};
 use crate::open_in_tab::tab_attr;
+use crate::request_card::Ticked;
 
 const ICON_UP: &str = "M6 15l6-6 6 6";
 const ICON_DOWN: &str = "M6 9l6 6 6-6";
@@ -184,7 +185,8 @@ fn QuestionOption(request_id: String, option: NeedsYouOptionView, enabled: bool)
 
 #[component]
 fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
-    let (allow_id, always_id, deny_id) = (
+    let (allow_id, always_id, deny_id, schedule_id) = (
+        view.request_id.clone(),
         view.request_id.clone(),
         view.request_id.clone(),
         view.request_id.clone(),
@@ -234,6 +236,53 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                     "{view.deny_label}"
                     kbd { class: "key-hint", "{view.deny_key}" }
                 }
+            }
+            if let Some(schedule) = &view.schedule {
+                ScheduleButton {
+                    request_id: schedule_id,
+                    schedule: schedule.clone(),
+                    can_answer: view.can_answer,
+                }
+            }
+        }
+    }
+}
+
+/// "Allow on every run of <schedule>" (plan 01a2804e): one button with the entry it adds, no
+/// picker. A full list shows it disabled with why; a command no entry can be made of shows only
+/// the quiet reason.
+#[component]
+fn ScheduleButton(request_id: String, schedule: NeedsYouScheduleView, can_answer: bool) -> Element {
+    if let Some(reason) = &schedule.refused_reason {
+        return rsx! {
+            div { class: "caption perm-schedule-refused", role: "note", "{reason}" }
+        };
+    }
+    let enabled = can_answer && schedule.can_choose;
+    let tip = schedule
+        .disabled_reason
+        .clone()
+        .unwrap_or_else(|| format!("Add {} to the schedule's allowed commands", schedule.entry));
+    rsx! {
+        div { class: "ny-schedule",
+            button {
+                class: "btn ny-schedule-btn",
+                disabled: !enabled,
+                "data-key": if enabled { schedule.key.clone() } else { String::new() },
+                "data-tip": "{tip}",
+                onclick: move |_| send(Intent::NeedsYouAllowOnSchedule { request_id: request_id.clone() }),
+                span { class: "ny-schedule-label", "{schedule.label}" }
+                if !schedule.entry.is_empty() {
+                    code { class: "scope-pattern", "{schedule.entry}" }
+                }
+                if !schedule.key.is_empty() {
+                    kbd { class: "key-hint", "{schedule.key}" }
+                }
+            }
+            if let Some(reason) = &schedule.disabled_reason {
+                span { class: "caption", "{reason}" }
+            } else if let Some(widened) = &schedule.widened {
+                span { class: "caption", Ticked { text: widened.clone() } }
             }
         }
     }

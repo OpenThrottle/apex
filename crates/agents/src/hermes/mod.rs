@@ -58,8 +58,9 @@ use self::events::{Event, Line, RunResult, parse_line, tool_output};
 use crate::claude::events::shape_error;
 use crate::goose::value_text;
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The driver's id.
@@ -435,6 +436,11 @@ impl HermesDriver {
 }
 
 impl AgentDriver for HermesDriver {
+    /// No native allow-list is rendered yet (plan 01a2804e: PR2 or the ACP driver adds it).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         ID
     }

@@ -147,6 +147,9 @@ pub enum ScheduleGuard {
     /// An agent-made schedule that the user has not approved cannot be enabled or run.
     #[error("the schedule is waiting for your approval in the app")]
     ApprovalPending,
+    /// The schedule's `allowedCommands` already holds as many entries as it may (plan 01a2804e).
+    #[error("this schedule already allows {max} commands; remove one in the schedule editor")]
+    AllowedCommandsFull { max: usize },
 }
 
 impl From<ScheduleGuard> for StoreError {

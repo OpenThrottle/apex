@@ -501,6 +501,15 @@ pub trait AgentDriver: Send + Sync {
         DriverTraits::default()
     }
 
+    /// How this driver's CLI takes `entry`, one of a schedule's allowed commands in OT's format
+    /// (literal words, optionally followed by ` *`), in its own native allow-list. Used only when
+    /// the driver cannot ask the app ([`DriverCapabilities::permission_prompts`] false); read it
+    /// through [`crate::express_allowed_command`], which also refuses a widened form that is no
+    /// longer a safe allowed command. Unsupported by default.
+    fn native_allowed_command(&self, _entry: &str) -> crate::AllowedCommandForm {
+        crate::AllowedCommandForm::Unsupported
+    }
+
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 

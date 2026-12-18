@@ -11,16 +11,18 @@ use std::time::Duration;
 use ot_client::domain::CheckoutId;
 use ot_client::domain::{
     ApprovalState, ChatAccess, ChatId, ChatTurnId, CronFields, Destination, IntervalUnit,
-    MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis,
-    Weekday, Workspace, describe, describe_in_zone,
+    MisfirePolicy, NewSchedule, RuleKind, RuleSpec, Schedule, ScheduleCreatedVia, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec,
+    UnixMillis, Weekday, Workspace, describe, describe_in_zone,
 };
 use ot_client::{
-    Change, Cursor, FieldError, KeptWorktree, Page, PrunedBranch, RemovedScheduledWorktree,
-    SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState,
-    WorktreeRemoval, schedule_runs_limit,
+    AllowedCommandGrant, Change, Cursor, FieldError, KeptWorktree, Page, PrunedBranch,
+    RemovedScheduledWorktree, SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleGrantOffer,
+    ScheduleGrantScope, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState, WorktreeRemoval,
+    schedule_runs_limit,
 };
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::MemoryDaemon;
@@ -31,6 +33,72 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 86_400_000;
 
 /// What the demo daemon holds of schedules.
+/// The most allowed commands a schedule holds, as the daemon's `MAX_ALLOWED_COMMANDS`.
+const DEMO_MAX_ALLOWED: usize = 20;
+
+/// The allowed-command entry a scope forms, as `ot_schedule::entry_for_rule` does for the cases
+/// the demo shows: none for a scope that is no shell command, the reason for one the format
+/// refuses (a compound command).
+pub(super) fn demo_entry(rule: &RuleSpec) -> Option<Result<String, String>> {
+    let entry = match rule.kind {
+        RuleKind::ExactCommand => rule.value.clone(),
+        RuleKind::Prefix | RuleKind::Command => format!("{} *", rule.value),
+        _ => return None,
+    };
+    let refused = ["&&", "||", ";", "|", "&", "$(", "`", ">", "<"]
+        .iter()
+        .any(|op| entry.contains(op));
+    Some(if refused {
+        Err("a shell operator joins several commands; allow each one on its own".to_owned())
+    } else {
+        Ok(entry)
+    })
+}
+
+/// What "Allow on every run" offers on a request of `tool` with `input`, on `schedule`.
+pub(super) fn demo_offer(schedule: &Schedule, tool: &str, input: &Value) -> ScheduleGrantOffer {
+    let mut refused = None;
+    let mut scopes = Vec::new();
+    for rule in RuleSpec::scopes_for_request(tool, input, None) {
+        match demo_entry(&rule) {
+            None => {}
+            Some(Ok(entry)) => scopes.push(ScheduleGrantScope {
+                rule,
+                entry,
+                effective: None,
+            }),
+            Some(Err(reason)) => {
+                refused.get_or_insert(reason);
+            }
+        }
+    }
+    ScheduleGrantOffer {
+        schedule_id: schedule.id,
+        schedule_name: schedule.draft.name.clone(),
+        driver_name: "Claude Code".to_owned(),
+        refused: scopes.is_empty().then(|| {
+            refused.unwrap_or_else(|| {
+                "no safe entry can be formed for this command; allow it once".to_owned()
+            })
+        }),
+        scopes,
+        full: schedule.draft.allowed_commands.len() >= DEMO_MAX_ALLOWED,
+        max: DEMO_MAX_ALLOWED as u32,
+    }
+}
+
+/// The demo Codex's wider form of `entry`: its first two words and ` *`, when the entry says more.
+fn demo_widened(driver: &str, entry: &str) -> Option<String> {
+    if driver != "codex" {
+        return None;
+    }
+    let words: Vec<&str> = entry.split(' ').filter(|w| *w != "*").collect();
+    match words.as_slice() {
+        [first, second, _, ..] => Some(format!("{first} {second} *")),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ScheduleState {
     schedules: Vec<Schedule>,
@@ -42,6 +110,40 @@ pub(super) struct ScheduleState {
 }
 
 impl ScheduleState {
+    /// The live schedule whose run started `turn` (plan 01a2804e): none for the user's own
+    /// follow-up, or a turn no schedule started.
+    pub(super) fn schedule_of_turn(&self, turn: ChatTurnId) -> Option<&Schedule> {
+        let run = self.runs.iter().find(|r| r.turn_id == Some(turn))?;
+        self.schedules
+            .iter()
+            .find(|s| s.id == run.schedule_id && s.deleted_at.is_none())
+    }
+
+    /// `scheduling.addAllowedCommand`, as the daemon does it: a listed entry adds nothing, a full
+    /// list is refused.
+    pub(super) fn add_allowed_command(&mut self, id: ScheduleId, entry: &str) -> Fallible<()> {
+        let schedule = self
+            .schedules
+            .iter_mut()
+            .find(|s| s.id == id && s.deleted_at.is_none())
+            .ok_or_else(not_found)?;
+        let list = &mut schedule.draft.allowed_commands;
+        if list.iter().any(|e| e == entry) {
+            return Ok(());
+        }
+        if list.len() >= DEMO_MAX_ALLOWED {
+            return Err(ClientFailure::new(
+                FailureKind::Conflict,
+                format!(
+                    "This schedule already allows {DEMO_MAX_ALLOWED} commands. Remove one in the schedule editor."
+                ),
+            ));
+        }
+        list.push(entry.to_owned());
+        schedule.updated_at = UnixMillis::now();
+        Ok(())
+    }
+
     fn item(&self, id: ScheduleId) -> Option<ScheduleListItem> {
         let schedule = self.schedules.iter().find(|s| s.id == id)?;
         let last_run = self
@@ -384,6 +486,16 @@ impl MemoryDaemon {
                 None,
             ),
         ];
+        // "Dependency check" runs on the demo's Codex with two allowed commands, one of which
+        // Codex widens, so the editor's notes have data (plan 01a2804e).
+        if let Some((check, ..)) = schedules.get_mut(1) {
+            check.driver = "codex".to_owned();
+            check.model = Some("gpt-6-luna".to_owned());
+            check.allowed_commands = vec![
+                "cargo audit".to_owned(),
+                "cargo outdated --workspace *".to_owned(),
+            ];
+        }
         let scheduled_chats: Vec<(ChatId, ChatTurnId)> = state
             .chat
             .chats()
@@ -487,6 +599,45 @@ impl MemoryDaemon {
                 ));
             }
         }
+        // The demo thread waiting on a shell prompt is a run of "Release notes", started with Run
+        // now and still going, so its card offers "Allow on every run of Release notes" (plan
+        // 01a2804e).
+        let waiting = state
+            .chat
+            .chats()
+            .iter()
+            .find(|c| c.title.starts_with("Run the sqlx migrations"))
+            .and_then(|chat| {
+                let turn = state.chat.turns().iter().find(|t| t.chat_id == chat.id)?;
+                Some((chat.id, turn.id, turn.created_at))
+            });
+        if let (Some((chat_id, turn_id, at)), Some(schedule)) =
+            (waiting, state.schedule.schedules.get(2))
+        {
+            runs.push(ScheduleRun {
+                id: ScheduleRunId::from(super::id(6_150)),
+                schedule_id: schedule.id,
+                trigger: ScheduleRunTrigger::RunNow,
+                status: ScheduleRunStatus::Running,
+                chat_id: Some(chat_id),
+                turn_id: Some(turn_id),
+                checkout_id: None,
+                checkout_path: None,
+                scheduled_for: at,
+                outcome: None,
+                usage_limit_window: None,
+                usage_limit_resets_at: None,
+                created_at: at,
+                started_at: Some(at),
+                finished_at: None,
+                resume_of: None,
+                held_reason: None,
+                permission_denials: 0,
+                cost_usd: None,
+            });
+            let release = schedule.id;
+            state.chat.mark_scheduled(&[chat_id], release);
+        }
         // Four worktrees of the first schedule: two clean, one with changes, one with unpushed
         // commits.
         let first_schedule = state.schedule.schedules[0].id;
@@ -535,13 +686,14 @@ impl MemoryDaemon {
             .schedule
             .runs
             .iter()
+            .filter(|r| r.schedule_id == first)
             .filter_map(|r| r.chat_id)
             .collect();
         state.chat.mark_scheduled(&marked, first);
     }
 
     /// Tell the list's followers about `id`, and the entity stream.
-    fn schedule_changed(state: &mut super::State, id: ScheduleId) {
+    pub(super) fn schedule_changed(state: &mut super::State, id: ScheduleId) {
         if let Some(item) = state.schedule.item(id) {
             state.schedule.next_event += 1;
             let change = ScheduleListChanged {
@@ -1041,6 +1193,44 @@ impl MemoryDaemon {
             .map(|r| Cursor::new(r.created_at, r.id));
         runs.truncate(limit);
         Ok(Page { items: runs, next })
+    }
+
+    /// `scheduling.allowedCommandForms`, as the demo's drivers answer it: Claude takes every
+    /// entry as it is, and Codex stands in for an agent whose own allow-list matches only the
+    /// first two words, so the editor's widened note has data (plan 01a2804e).
+    pub(super) fn allowed_command_forms_now(
+        &self,
+        driver: &str,
+        commands: Vec<String>,
+    ) -> Vec<AllowedCommandGrant> {
+        let caps = self
+            .chat_capabilities_now()
+            .into_iter()
+            .find(|caps| caps.id == driver);
+        commands
+            .into_iter()
+            .map(|command| {
+                let (effective, refused) = match &caps {
+                    Some(caps) if caps.allowed_commands => (demo_widened(driver, &command), None),
+                    Some(caps) => (
+                        None,
+                        Some(format!(
+                            "{} cannot allow this command on every run",
+                            caps.name
+                        )),
+                    ),
+                    None => (
+                        None,
+                        Some(format!("the schedule's driver {driver:?} is unknown")),
+                    ),
+                };
+                AllowedCommandGrant {
+                    command,
+                    effective,
+                    refused,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn schedule_preview_now(

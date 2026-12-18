@@ -11,6 +11,21 @@
 //! | auto-accept edits | `--allow-tool=write`, `--disallow-temp-dir` |
 //! | full access | `--allow-all` (tools, paths and URLs) |
 //!
+//! ## Allowed commands
+//!
+//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e): a
+//! `--allow-tool=shell(…)` rule lets the agent run any program. Measured on 1.0.123, Copilot names
+//! a command by its program, plus the first subcommand for git, gh, npm, npx, pnpm, yarn, cargo,
+//! go, pip, mvn, gradle, dotnet, swift, bundle, poetry, composer and conda (`git tag`, `touch`), and
+//! a rule allows every command with that name, whatever comes after it. So `gh pr create *` could
+//! only widen to `shell(gh pr)`. Every part of a compound command is checked, and so is a `$(…)`
+//! inside one. But the name ignores a leading variable assignment: under `shell(git tag)`,
+//! `GIT_EDITOR="touch pwned" git tag -a v6` ran without asking and ran `touch`, as would
+//! `GIT_SSH_COMMAND`, `RUSTC_WRAPPER`, `NODE_OPTIONS` and the like for other tools. No form in OT's
+//! format describes that, and no `--deny-tool` rule can stop it, since a deny rule matches the same
+//! name. It also ignores options before the subcommand (`git -c user.name=x tag v9` is `git tag`),
+//! though `git -c core.pager=…` was refused.
+//!
 //! OT names the session (`--session-id=<uuid>`) and resumes it with `--resume=<id>`; there is no
 //! headless fork. Every run also passes `--no-ask-user` (nobody can answer), `--disable-builtin-mcps`
 //! (the built-in GitHub MCP server acts with the user's GitHub credential) and `--sync-session=off`
@@ -66,9 +81,9 @@ use serde_json::{Map, Value, json};
 use self::events::{Event, Line, RunResult, ToolComplete, last_run_usage, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AccountSource, AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv,
-    Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
-    UsageLimit,
+    AccountSource, AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder,
+    DriverTraits, HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds,
+    SystemPrompt, UsageLimit,
 };
 
 /// The `copilot` on PATH, or `$OT_COPILOT_BIN`.
@@ -283,6 +298,13 @@ fn reference_len(tail: &str) -> Option<usize> {
 }
 
 impl AgentDriver for CopilotDriver {
+    /// Every entry is refused: a `--allow-tool=shell(…)` rule also allows the command behind any
+    /// variable assignment, which can run any program (see the module docs). The ACP driver may
+    /// replace this (plan 01a2804e).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         "copilot"
     }
@@ -305,6 +327,7 @@ impl AgentDriver for CopilotDriver {
             fork: false,
             permission_prompts: false,
             native_compact: false,
+            // Live-tested on 1.0.123 and refused (plan 01a2804e): see the module docs.
             allowed_commands: false,
             hide_skills: false,
             no_tools: true,
@@ -694,6 +717,19 @@ mod tests {
         assert!(!keys.contains(&"GH_TOKEN"));
         assert!(!keys.contains(&"GITHUB_TOKEN"));
         assert!(keys.contains(&"COPILOT_GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn allowed_commands_are_refused_since_a_shell_rule_allows_any_variable_prefix() {
+        let driver = CopilotDriver::default();
+        assert!(!driver.capabilities().allowed_commands);
+        for entry in ["gh pr create *", "git tag *", "touch *"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
     }
 
     fn mcp_set() -> McpResolution {

@@ -1775,3 +1775,207 @@ async fn a_scheduled_run_never_adds_a_turn_to_an_archived_chat() -> anyhow::Resu
     assert_eq!(store.list_chat_turns(first.chat.id).await?.len(), turns);
     Ok(())
 }
+
+#[tokio::test]
+async fn saved_allowed_commands_are_rewritten_into_ots_format_on_open() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("otd.db");
+    let store = Store::open(&path).await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let untouched = make(&store, draft(&world)).await?;
+    // Saved before OT's format, when `:*` and a `*` inside a word were accepted.
+    sqlx::query("UPDATE schedules SET allowed_commands = ?2 WHERE id = ?1")
+        .bind(schedule.id.to_string())
+        .bind(r#"["git diff:*","git diff *","pnpm run social:x-post:*","git status","git log * --oneline"]"#)
+        .execute(store.pool())
+        .await?;
+    sqlx::query("UPDATE schedules SET allowed_commands = ?2 WHERE id = ?1")
+        .bind(untouched.id.to_string())
+        .bind(r#"["git status","ls *"]"#)
+        .execute(store.pool())
+        .await?;
+    store.pool().close().await;
+
+    let store = Store::open(&path).await?;
+    let rewritten = store
+        .get_schedule(schedule.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the schedule is gone"))?;
+    // Rewritten in order, deduplicated, and the one that cannot be rewritten dropped.
+    assert_eq!(
+        rewritten.draft.allowed_commands,
+        ["git diff *", "pnpm run social:x-post *", "git status"]
+    );
+    // A user's own data change: the approval, switch and edit time are as they were.
+    assert_eq!(rewritten.approval_state, schedule.approval_state);
+    assert_eq!(rewritten.enabled, schedule.enabled);
+    assert_eq!(rewritten.updated_at, schedule.updated_at);
+    let kept = store
+        .get_schedule(untouched.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the schedule is gone"))?;
+    assert_eq!(kept.draft.allowed_commands, ["git status", "ls *"]);
+    Ok(())
+}
+
+/// Ask, in turn `turn`, before running `command` in the shell, and read the request back.
+async fn ask_shell(
+    store: &Store,
+    turn: ot_api::domain::ChatTurnId,
+    id: &str,
+    command: &str,
+) -> anyhow::Result<ot_api::domain::PermissionRequest> {
+    store
+        .record_permission_request(
+            turn,
+            id,
+            "Bash",
+            &serde_json::json!({ "command": command }),
+            None,
+            None,
+        )
+        .await?;
+    store
+        .get_permission_request(turn, id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("{id} was not recorded"))
+}
+
+#[tokio::test]
+async fn a_scheduled_turn_is_allowed_what_its_schedule_allows_unasked() -> anyhow::Result<()> {
+    use ot_api::domain::{ChatAgentEvent, PermissionAnswer, PermissionResolvedBy};
+
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            allowed_commands: vec![
+                "git status".to_owned(),
+                "pnpm run social:x-post *".to_owned(),
+            ],
+            ..draft(&world)
+        },
+    )
+    .await?;
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
+        .await?;
+    let turn = fired.turn.id;
+    store.start_chat_turn(turn).await?;
+
+    // A match is answered at once: nothing waits, and the transcript says the schedule allowed it.
+    for (id, command) in [
+        ("a", "pnpm run social:x-post --dry-run"),
+        ("b", "pnpm run social:x-post"),
+        ("c", "git status && pnpm run social:x-post"),
+    ] {
+        let request = ask_shell(&store, turn, id, command).await?;
+        assert_eq!(request.answer, Some(PermissionAnswer::Allow), "{command}");
+        assert_eq!(request.decided_by, Some(PermissionResolvedBy::Schedule));
+    }
+    assert_eq!(store.pending_permission_request(turn).await?, None);
+    let events = store.chat_events_after(fired.chat.id, 0, 200).await?;
+    let by_schedule = events
+        .iter()
+        .filter(|e| e.kind == "permissionResolved")
+        .map(|e| serde_json::from_value::<ChatAgentEvent>(e.payload.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(by_schedule.len(), 3);
+    assert!(by_schedule.iter().all(|event| matches!(
+        event,
+        ChatAgentEvent::PermissionResolved {
+            decision: PermissionAnswer::Allow,
+            by: PermissionResolvedBy::Schedule,
+            ..
+        }
+    )));
+
+    // A non-match, a compound command with one part outside the list, a call outside the
+    // thread's folders and one out of the sandbox each wait for the user, as a card.
+    for (id, command) in [
+        ("d", "pnpm run social:x-delete"),
+        ("e", "git status && rm -rf x"),
+        ("f", "git status $(rm -rf x)"),
+    ] {
+        let request = ask_shell(&store, turn, id, command).await?;
+        assert!(request.answer.is_none(), "{command}");
+    }
+    store
+        .record_permission_request(
+            turn,
+            "g",
+            "Bash",
+            &serde_json::json!({ "command": "git status" }),
+            None,
+            Some("/etc"),
+        )
+        .await?;
+    store
+        .record_permission_request(
+            turn,
+            "h",
+            "Bash",
+            &serde_json::json!({ "command": "git status", "dangerouslyDisableSandbox": true }),
+            None,
+            None,
+        )
+        .await?;
+    for id in ["g", "h"] {
+        let request = store.get_permission_request(turn, id).await?;
+        assert!(request.is_some_and(|r| r.answer.is_none()), "{id}");
+    }
+    let pending = store.pending_permission_request(turn).await?;
+    assert_eq!(pending.map(|r| r.request_id).as_deref(), Some("d"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_follow_up_turn_is_never_allowed_by_the_schedule() -> anyhow::Result<()> {
+    use ot_api::domain::NewChatTurn;
+
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            destination: Destination::Chat,
+            allowed_commands: vec!["git status".to_owned()],
+            ..draft(&world)
+        },
+    )
+    .await?;
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
+        .await?;
+    store.start_chat_turn(fired.turn.id).await?;
+    // The schedule's own turn is allowed it.
+    let scheduled = ask_shell(&store, fired.turn.id, "r0", "git status").await?;
+    assert_eq!(
+        scheduled.decided_by,
+        Some(ot_api::domain::PermissionResolvedBy::Schedule)
+    );
+    store
+        .finish_chat_turn(fired.turn.id, TurnStatus::Completed, None, None)
+        .await?;
+
+    // The user's own turn in the schedule's thread asks, whatever the schedule allows.
+    let follow_up = store
+        .append_turn(NewChatTurn {
+            chat_id: fired.chat.id,
+            prompt: "and now?".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?;
+    store.start_chat_turn(follow_up.id).await?;
+    let request = ask_shell(&store, follow_up.id, "r1", "git status").await?;
+    assert!(request.answer.is_none());
+    Ok(())
+}

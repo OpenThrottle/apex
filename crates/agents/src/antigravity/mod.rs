@@ -22,6 +22,15 @@
 //! | auto-accept edits | `--mode accept-edits` |
 //! | full access | `--dangerously-skip-permissions` |
 //!
+//! A run's allowed commands ([`RunRequest::allowed_commands`], plan 01a2804e) are `command(…)`
+//! allow rules ([`AntigravityDriver::allow_rules`]): in supervised inside the pinned settings, in
+//! auto-accept edits as a `--settings` of their own. Measured on 1.6.0, a rule matches a command
+//! that starts with its words, the bare command included, by whole words (`command(ls)` refused
+//! `lsof -v`), and each part of a `&&`, `;`, `|`, `&` or line-break chain is checked on its own (`echo
+//! hello && whoami` was refused under `command(echo hello)`). A substitution (`$(…)`, backticks) or
+//! a file redirection (`> out.txt`) was refused too. So `x *` is exact and an entry without the
+//! trailing ` *` widens to it ([`AgentDriver::native_allowed_command`]).
+//!
 //! agy's own `--mode auto` is not offered: it runs shell commands in a terminal sandbox and asks
 //! (a model reviews) before leaving it, which no access mode here means. See [`events`] for the
 //! stream model.
@@ -53,8 +62,9 @@ use self::events::{
 };
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The `agy` on PATH, or `$OT_AGY_BIN`.
@@ -114,10 +124,25 @@ impl AntigravityDriver {
         }
         match request.permission {
             PermissionMode::Default => {
-                args.extend(["--settings".to_owned(), DEFAULT_MODE_SETTINGS.to_owned()]);
+                let settings = if request.allowed_commands.is_empty() {
+                    DEFAULT_MODE_SETTINGS.to_owned()
+                } else {
+                    json!({
+                        "agentMode": "",
+                        "permissions": {"allow": Self::allow_rules(&request.allowed_commands)},
+                    })
+                    .to_string()
+                };
+                args.extend(["--settings".to_owned(), settings]);
             }
             PermissionMode::AcceptEdits => {
                 args.extend(["--mode".to_owned(), "accept-edits".to_owned()]);
+                if !request.allowed_commands.is_empty() {
+                    let settings = json!({
+                        "permissions": {"allow": Self::allow_rules(&request.allowed_commands)},
+                    });
+                    args.extend(["--settings".to_owned(), settings.to_string()]);
+                }
             }
             PermissionMode::Bypass => args.push("--dangerously-skip-permissions".to_owned()),
         }
@@ -132,9 +157,39 @@ impl AntigravityDriver {
         }
         args
     }
+
+    /// One `command(<words>)` allow rule per allowed command (OT's format, plan 01a2804e), the
+    /// trailing ` *` dropped: agy matches a rule's words as a prefix of the command anyway.
+    ///
+    /// These replace the host's own allow list for the run, as a later settings layer does, which
+    /// is narrower than the host's list, never wider. Deny rules, which only narrow, stay the
+    /// host's.
+    #[must_use]
+    pub fn allow_rules(allowed: &[String]) -> Vec<String> {
+        allowed
+            .iter()
+            .map(|entry| format!("command({})", entry.strip_suffix(" *").unwrap_or(entry)))
+            .collect()
+    }
 }
 
 impl AgentDriver for AntigravityDriver {
+    /// agy matches a `command(…)` rule as a prefix ([`AntigravityDriver::allow_rules`]), so `x *`
+    /// is exact and `x` widens to `x *`. An entry agy would read as something other than literal
+    /// words is refused: one starting `regex:` (a regular-expression rule) or holding a
+    /// parenthesis, which would end or nest the rule's `command(…)`.
+    fn native_allowed_command(&self, entry: &str) -> AllowedCommandForm {
+        if entry.starts_with("regex:") || entry.contains(['(', ')']) {
+            AllowedCommandForm::Unsupported
+        } else if entry.ends_with(" *") {
+            AllowedCommandForm::Exact
+        } else {
+            AllowedCommandForm::Widened {
+                effective: format!("{entry} *"),
+            }
+        }
+    }
+
     fn id(&self) -> &'static str {
         "antigravity"
     }
@@ -160,7 +215,8 @@ impl AgentDriver for AntigravityDriver {
             fork: false,
             permission_prompts: false,
             native_compact: false,
-            allowed_commands: false,
+            // Live-tested on agy 1.6.0 (plan 01a2804e): see the module docs.
+            allowed_commands: true,
             hide_skills: false,
             no_tools: false,
             mcp: false,
@@ -740,6 +796,57 @@ mod tests {
             ..conflict
         };
         assert!(driver().command(&same).is_ok());
+    }
+
+    #[test]
+    fn allowed_commands_are_command_rules_in_supervised_and_accept_edits() -> anyhow::Result<()> {
+        let allowed = vec!["git log *".to_owned(), "echo \"hi\"".to_owned()];
+        let with = |permission| RunRequest {
+            permission,
+            allowed_commands: allowed.clone(),
+            ..request()
+        };
+        let rules = json!(["command(git log)", "command(echo \"hi\")"]);
+        let supervised = argv(&with(PermissionMode::Default));
+        assert_eq!(supervised[6], "--settings");
+        let settings: Value = serde_json::from_str(&supervised[7])?;
+        assert_eq!(
+            settings,
+            json!({"agentMode": "", "permissions": {"allow": rules}})
+        );
+        let accept = argv(&with(PermissionMode::AcceptEdits));
+        assert_eq!(accept[6..9], ["--mode", "accept-edits", "--settings"]);
+        let settings: Value = serde_json::from_str(&accept[9])?;
+        assert_eq!(settings, json!({"permissions": {"allow": rules}}));
+        // Full access allows every command already.
+        assert_eq!(
+            argv(&with(PermissionMode::Bypass))[6..],
+            ["--dangerously-skip-permissions"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_without_a_trailing_star_widens_and_a_rule_like_one_is_refused() {
+        let driver = driver();
+        assert!(driver.capabilities().allowed_commands);
+        assert_eq!(
+            crate::express_allowed_command(&driver, "git log *"),
+            AllowedCommandForm::Exact
+        );
+        assert_eq!(
+            crate::express_allowed_command(&driver, "git status"),
+            AllowedCommandForm::Widened {
+                effective: "git status *".to_owned()
+            }
+        );
+        for entry in ["regex:git *", "echo a)", "echo (a"] {
+            assert_eq!(
+                driver.native_allowed_command(entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
     }
 
     #[test]

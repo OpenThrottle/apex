@@ -187,7 +187,9 @@ fn program_name(first: &str) -> &str {
     if trimmed.is_empty() { base } else { trimmed }
 }
 
-/// Whether `commands` are safe to hand a driver as shell-command allow rules: at most
+/// Whether `commands` are in OT's format and safe to hand a driver as shell-command allow rules:
+/// literal words with one space between them, optionally ending in a last word `*` (matched as
+/// [`crate::command_matches`] says); at most
 /// [`MAX_ALLOWED_COMMANDS`], each non-empty, trimmed, one line of at most
 /// [`MAX_ALLOWED_COMMAND_CHARS`] characters, with no control characters or commas (a CLI may split
 /// a list at them), balanced parentheses (one that closes early would end the `Bash(...)` rule),
@@ -252,8 +254,24 @@ fn check_allowed_command(command: &str) -> Result<(), &'static str> {
     if depth != 0 {
         return Err("its parentheses are unbalanced");
     }
-    let mut words = command.split_whitespace();
-    let first = words.next().unwrap_or_default().trim_end_matches(":*");
+    // OT's format (plan 01a2804e): literal words with one space between them, optionally
+    // followed by a last word `*` that matches any arguments, or none. No other wildcard.
+    if command.ends_with(":*") {
+        return Err("`:*` is not accepted; end with a space and `*` instead, such as `git diff *`");
+    }
+    if command.contains("  ") {
+        return Err("it has more than one space between two words");
+    }
+    let all: Vec<&str> = command.split(' ').collect();
+    let literal_words = match all.split_last() {
+        Some((&"*", rest)) if !rest.is_empty() => rest,
+        _ => &all[..],
+    };
+    if literal_words.len() > 1 && literal_words[1..].iter().any(|word| word.contains('*')) {
+        return Err("`*` may only be the last word, after a space, such as `git log *`");
+    }
+    let mut words = command.split(' ');
+    let first = words.next().unwrap_or_default();
     if first.is_empty() || first.contains(['*', '?', '[']) {
         return Err("it must start with the command's own name, not a wildcard");
     }
@@ -268,7 +286,7 @@ fn check_allowed_command(command: &str) -> Result<(), &'static str> {
     // macOS file systems ignore case, so `SH` runs `sh`.
     let program = program_name(first).to_ascii_lowercase();
     let program = program.as_str();
-    let second = words.next().unwrap_or_default().trim_end_matches(":*");
+    let second = words.next().unwrap_or_default();
     let literal =
         !second.is_empty() && !second.starts_with('-') && !second.contains(['*', '?', '[']);
     if program == "." || LAUNCHERS.contains(&program) {
@@ -576,7 +594,10 @@ mod tests {
             ok(&[
                 "pnpm run social:x-post *",
                 "git status",
-                "git diff:*",
+                "git diff *",
+                "git diff",
+                "ls *",
+                "pnpm run social:x-post --dry-run=?",
                 "echo (a)",
                 "node scripts/post.js *",
                 "python3.12 tools/report.py --since *",
@@ -672,6 +693,13 @@ mod tests {
             "pnpm a,Bash(rm *)",
             "*",
             ":*",
+            "git diff:*",
+            "pnpm run social:x-post:*",
+            "git  log *",
+            "git log * --oneline",
+            "git log*",
+            "ls *.rs",
+            "pnpm run social:x-post **",
             "* run",
             "bash -c *",
             "sudo rm *",

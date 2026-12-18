@@ -92,6 +92,7 @@ domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, 
 app-core ← mcp                     (check_visual renders in the apps' sandbox document, plan 01a2344c)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
           schedule ← chat           (the `schedule/` worktree branch prefix, plan 9be2c046)
+          schedule ← agents         (a driver's native form of an allowed command is checked too, plan 01a2804e)
 ```
 
 A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08, kept by ADR-22).
@@ -179,7 +180,10 @@ which `ot-mcp` offers by default, and the user approves it in the app):
 - **Name** `Nightly full gate`; **driver** Claude Code; **workspace** a new worktree per run of the
   apex repository, based on `origin/main`; keep 1 worktree.
 - **When** every day at 03:00, the Mac's time zone; misfire: run once when missed. **Timeout** 90 min.
-- **Allowed commands** `cargo xtask ci`.
+- **Allowed commands** `cargo xtask ci`. An entry is literal words, optionally followed by ` *` for
+  any arguments (`git log *`). Picking "Allow on every run of <schedule>" on a run's permission card,
+  or in Needs-you, adds one to this list without touching its approval or timing; remove it in the
+  schedule editor (plan 01a2804e).
 - **Prompt:** "Run `cargo xtask ci` from the worktree root, in the background, and wait for it to
   finish. If it passes, reply with one line: the commit and the time it took. If it fails, create
   an OpenThrottle plan in this repository titled `Nightly full gate red on <short sha>` whose

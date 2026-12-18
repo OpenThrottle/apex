@@ -284,9 +284,10 @@ pub use conversation::{
     ActivityStepView, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView,
     CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView, OpenLinkView, PermissionCardView,
     PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, RuleScopeView, StatusStripView, StripState,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
-    app_ask_card, permission_card,
+    QuestionView, QueueHeaderView, QueuedTurnView, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
+    ScheduleGrantedView, ScheduleScopeView, StatusStripView, StripState, ToolCallView,
+    ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
+    permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -360,7 +361,8 @@ pub use model_picker::{
 };
 pub use needs_you::{
     NEXT_KEY as NEEDS_YOU_NEXT_KEY, NeedsYouOptionView, NeedsYouPermissionView,
-    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouView,
+    NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView, NeedsYouScheduleView,
+    NeedsYouView,
 };
 pub use new_thread::{
     ISSUES_MAX as NEW_THREAD_ISSUES_MAX, NewThreadIssueView, NewThreadIssuesView, NewThreadView,
@@ -462,10 +464,10 @@ pub use schedule_detail::{
     ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
 };
 pub use schedule_editor::{
-    IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, ScheduleAccessChoiceView,
-    ScheduleAdditionalRepositoryView, ScheduleDestinationChoiceView, ScheduleEditorScreen,
-    ScheduleEditorView, ScheduleExample, ScheduleKind, ScheduleKindChoiceView,
-    ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
+    AllowedCommandNoteView, IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView,
+    ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView, ScheduleDestinationChoiceView,
+    ScheduleEditorScreen, ScheduleEditorView, ScheduleExample, ScheduleKind,
+    ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
 };
 pub use scheduled::{
     HISTORY_CELLS, LastRunView, ScheduleDeleteConfirmView, ScheduleExampleView, ScheduleGroupView,

@@ -2,7 +2,8 @@
 
 use ot_domain::{
     AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatId, ChatRule, ChatSubject,
-    ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, PlanId, RepositoryId, TokenUsage, UnixMillis,
+    ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, PlanId, RepositoryId, RuleSpec, ScheduleId,
+    TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +88,42 @@ pub struct NewWorktree {
     /// of another in the set is covered by its parent and dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_repositories: Vec<ot_domain::WorktreeRepository>,
+}
+
+/// What "Allow on every run of <schedule>" offers on one pending permission request
+/// (`chat.permission.scheduleOffer`, plan 01a2804e): the schedule that started the turn and the
+/// scopes its driver can add to its `allowedCommands`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleGrantOffer {
+    pub schedule_id: ScheduleId,
+    pub schedule_name: String,
+    /// The schedule's agent as the app names it (`Claude Code`), for a widened scope's note.
+    pub driver_name: String,
+    /// The scopes that can be added, narrowest first, each one of the request's
+    /// `RuleSpec::scopes_for_request`. Empty when none can, and `refused` says why.
+    pub scopes: Vec<ScheduleGrantScope>,
+    /// Why no scope can be added (a compound command, a refused entry, a driver that cannot
+    /// express it); none while `scopes` has one.
+    pub refused: Option<String>,
+    /// The schedule already allows `max` commands: nothing more can be added until one is removed.
+    pub full: bool,
+    /// The most allowed commands a schedule holds.
+    pub max: u32,
+}
+
+/// One scope a [`ScheduleGrantOffer`] can add.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleGrantScope {
+    /// The scope as `chat.permission.respond` takes it in `rule`.
+    pub rule: RuleSpec,
+    /// The entry it adds, in OT's format: `git diff` or `git diff *`.
+    pub entry: String,
+    /// What the schedule's driver actually allows for it, when wider than `entry` (its CLI's own
+    /// allow-list cannot say less): `npm run *` for `npm run build *`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<String>,
 }
 
 /// A turn and the events it produced, oldest first.

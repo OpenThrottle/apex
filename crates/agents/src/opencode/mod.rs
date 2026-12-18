@@ -18,6 +18,10 @@
 //! | auto-accept edits | `edit` allowed, `bash` and `automation_*` denied, `automations` off | |
 //! | full access | `edit`, `bash` and `automation_*` allowed | `--auto` |
 //!
+//! A run's allowed commands ([`RunRequest::allowed_commands`], plan 01a2804e) turn the denied
+//! `bash` into a pattern map: everything denied, each entry allowed, redirections denied again
+//! ([`OpencodeDriver::bash_rules`]).
+//!
 //! Automations are denied because one outlives the run: it fires later under OpenCode's
 //! background service and the user's own permissions ([`OpencodeDriver::permission_rules`]).
 //!
@@ -56,8 +60,9 @@ use serde_json::{Map, Value, json};
 use self::events::{ErrorEvent, Event, Line, StepFinish, ToolPart, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, Install, Open, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The `opencode` on PATH, or `$OT_OPENCODE_BIN`.
@@ -224,7 +229,10 @@ impl OpencodeDriver {
         add_dirs: &[PathBuf],
         mcp: Option<&McpResolution>,
     ) -> String {
-        format!("{{{}}}", Self::permission_rules(permission, add_dirs, mcp))
+        format!(
+            "{{{}}}",
+            Self::permission_rules(permission, add_dirs, mcp, &[])
+        )
     }
 
     /// The members of the inline config that say what `request` may do:
@@ -236,14 +244,45 @@ impl OpencodeDriver {
         if request.no_tools {
             return "\"permission\":{\"*\":\"deny\"},\"automations\":false".to_owned();
         }
-        Self::permission_rules(request.permission, &request.add_dirs, request.mcp.as_ref())
+        Self::permission_rules(
+            request.permission,
+            &request.add_dirs,
+            request.mcp.as_ref(),
+            &request.allowed_commands,
+        )
+    }
+
+    /// The `bash` rule when the access mode denies the shell: `"deny"`, or with `allowed` entries
+    /// (OT's format, plan 01a2804e) a pattern map, in order since the last match wins: `*` denied,
+    /// each entry allowed, then any command holding `>` or `<` denied again.
+    ///
+    /// OpenCode matches a pattern against each part of a compound command, `*` as any text and a
+    /// trailing ` *` also as the bare command, so an entry means what OT's matcher reads, with two
+    /// differences measured on 2.4.1: `?` is a wildcard too (such an entry is refused,
+    /// [`AgentDriver::native_allowed_command`]), and a redirection is part of the matched text, so
+    /// `echo hello *` alone would allow `echo hello > file`. The last two rules take every
+    /// redirection out, `2>&1` included, which OT's matcher would allow: narrower, never wider.
+    #[must_use]
+    pub fn bash_rules(allowed: &[String]) -> String {
+        if allowed.is_empty() {
+            return "\"deny\"".to_owned();
+        }
+        let mut rules = vec![format!("{}:\"deny\"", quoted("*"))];
+        rules.extend(
+            allowed
+                .iter()
+                .map(|entry| format!("{}:\"allow\"", quoted(entry))),
+        );
+        rules.extend(["*>*", "*<*"].map(|pattern| format!("{}:\"deny\"", quoted(pattern))));
+        format!("{{{}}}", rules.join(","))
     }
 
     /// The access mode's members of the inline config, without the braces around them, so
     /// another driver of the same CLI can put its own members beside them ([`crate::local`]):
     /// `"permission":{…}`, in supervised and accept-edits `"automations":false`, and with `mcp`
     /// its servers as `"mcp":{…}` ([`Self::mcp_servers`]) and their tools' rules
-    /// ([`Self::mcp_rules`]) last in `permission`.
+    /// ([`Self::mcp_rules`]) last in `permission`. `allowed_commands` are the shell commands a mode
+    /// that denies the shell still allows ([`Self::bash_rules`]); full access allows them all.
     /// Written by hand: rule order matters (the last match wins), and a JSON map would sort the
     /// keys.
     ///
@@ -259,6 +298,7 @@ impl OpencodeDriver {
         permission: PermissionMode,
         add_dirs: &[PathBuf],
         mcp: Option<&McpResolution>,
+        allowed_commands: &[String],
     ) -> String {
         let (edit, bash, automation) = match permission {
             PermissionMode::Default => ("deny", "deny", "deny"),
@@ -277,8 +317,13 @@ impl OpencodeDriver {
             .flat_map(Self::mcp_rules)
             .map(|(pattern, action)| format!(",{}:\"{action}\"", quoted(&pattern)))
             .collect();
+        let bash = if bash == "deny" {
+            Self::bash_rules(allowed_commands)
+        } else {
+            format!("\"{bash}\"")
+        };
         let mut rules = format!(
-            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}{tools}}}",
+            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":{bash},\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}{tools}}}",
             dirs.join(",")
         );
         if automation == "deny" {
@@ -405,6 +450,16 @@ impl OpencodeDriver {
 }
 
 impl AgentDriver for OpencodeDriver {
+    /// The entry itself, as a `bash` pattern ([`OpencodeDriver::bash_rules`]), except one holding
+    /// `?`: OpenCode reads it as any one character, and a pattern cannot escape it.
+    fn native_allowed_command(&self, entry: &str) -> AllowedCommandForm {
+        if entry.contains('?') {
+            AllowedCommandForm::Unsupported
+        } else {
+            AllowedCommandForm::Exact
+        }
+    }
+
     fn id(&self) -> &'static str {
         "opencode"
     }
@@ -419,7 +474,12 @@ impl AgentDriver for OpencodeDriver {
                 context_window: None,
             })
             .collect();
-        Self::capabilities_as(self.id(), "OpenCode", models)
+        // Allowed commands are this driver's alone: `local` runs the same CLI, but no live test
+        // has covered it (plan 01a2804e).
+        DriverCapabilities {
+            allowed_commands: true,
+            ..Self::capabilities_as(self.id(), "OpenCode", models)
+        }
     }
 
     fn binary(&self) -> Option<Binary> {
@@ -503,9 +563,10 @@ fn unknown_or_malformed<T: Tagged>(unknown_kind: &str, raw: &Value) -> AgentEven
     }
 }
 
-/// Whether a failed call was refused by a permission rule.
+/// Whether a failed call was refused by a permission rule. OpenCode 2.4.1 refuses a shell command a `bash` pattern denies with "Permission denied: shell".
 fn is_denial(text: &str) -> bool {
     text.contains("prevents you from using this specific tool call")
+        || text.starts_with("Permission denied: ")
 }
 
 /// Whether `text` says the provider's plan or credits are spent. OpenCode passes each provider's
@@ -741,6 +802,73 @@ mod tests {
             OpencodeDriver::args(&request(PermissionMode::Bypass)).contains(&"--auto".to_owned())
         );
         Ok(())
+    }
+
+    #[test]
+    fn allowed_commands_are_allowed_after_the_catch_all_deny_and_before_redirections()
+    -> anyhow::Result<()> {
+        let allowed = vec!["git log *".to_owned(), "echo \"hi\"".to_owned()];
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let request = RunRequest {
+                allowed_commands: allowed.clone(),
+                ..request(mode)
+            };
+            let spec = OpencodeDriver::default()
+                .command(&request)
+                .map_err(anyhow::Error::msg)?;
+            let config = spec
+                .env
+                .iter()
+                .find(|(key, _)| key == CONFIG_ENV)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let json: Value = serde_json::from_str(&config)?;
+            assert!(json["permission"]["bash"].is_object(), "{config}");
+            // The last match wins, so the order is the contract (a JSON map would sort it).
+            assert!(
+                config.contains(
+                    r#""bash":{"*":"deny","git log *":"allow","echo \"hi\"":"allow","*>*":"deny","*<*":"deny"}"#
+                ),
+                "{config}"
+            );
+            assert_eq!(json["permission"]["automation_*"], "deny", "{config}");
+        }
+        let full = RunRequest {
+            allowed_commands: allowed,
+            ..request(PermissionMode::Bypass)
+        };
+        let rules: Value =
+            serde_json::from_str(&format!("{{{}}}", OpencodeDriver::request_rules(&full)))?;
+        assert_eq!(rules["permission"]["bash"], "allow");
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_is_exact_unless_it_holds_a_glob_wildcard() {
+        let driver = OpencodeDriver::default();
+        assert!(driver.capabilities().allowed_commands);
+        for entry in ["git status", "git log *", "echo [ab]"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Exact,
+                "{entry}"
+            );
+        }
+        assert_eq!(
+            crate::express_allowed_command(&driver, "ls a?c"),
+            AllowedCommandForm::Unsupported
+        );
+        assert!(
+            !crate::local::LocalDriver::default()
+                .capabilities()
+                .allowed_commands
+        );
+    }
+
+    #[test]
+    fn a_shell_pattern_refusal_is_a_denial() {
+        assert!(is_denial("Permission denied: shell"));
+        assert!(!is_denial("command not found"));
     }
 
     #[test]

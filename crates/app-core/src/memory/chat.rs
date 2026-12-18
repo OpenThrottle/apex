@@ -820,7 +820,9 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         fork: false,
         permission_prompts: false,
         native_compact: false,
-        allowed_commands: false,
+        // The demo's Codex widens an allowed command (`allowed_command_forms_now`), so the
+        // schedule editor's note has data; the real one cannot take them yet.
+        allowed_commands: id == "codex",
         hide_skills: false,
         no_tools: false,
         // Like the real drivers: Codex takes MCP servers, the others not yet.
@@ -863,7 +865,7 @@ fn capabilities() -> DriverCapabilities {
         fork: true,
         permission_prompts: false,
         native_compact: true,
-        allowed_commands: false,
+        allowed_commands: true,
         hide_skills: false,
         no_tools: false,
         mcp: true,
@@ -2739,14 +2741,19 @@ impl MemoryDaemon {
     }
 
     /// `chat.permission.respond`: the demo agent never waits on the answer, but "always allow"
-    /// makes the rule its pending prompt would, so the thread's list shows it.
+    /// makes the rule its pending prompt would, so the thread's list shows it, and "allow on every
+    /// run" also adds the entry to the schedule that started `turn_id` (plan 01a2804e).
     pub(super) fn chat_permission_respond_now(
         &self,
         chat_id: ChatId,
+        turn_id: ChatTurnId,
         choice: PermissionChoice,
         rule: Option<RuleSpec>,
     ) -> Fallible<()> {
-        if choice != PermissionChoice::AlwaysAllow {
+        if !matches!(
+            choice,
+            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnSchedule
+        ) {
             return Ok(());
         }
         let mut state = self.state();
@@ -2763,12 +2770,49 @@ impl MemoryDaemon {
                 }
                 None => RuleSpec::for_request(&tool, &input, None),
             };
+            if choice == PermissionChoice::AllowOnSchedule {
+                let invalid = |message: &str| ClientFailure::new(FailureKind::Invalid, message);
+                let schedule_id = state
+                    .schedule
+                    .schedule_of_turn(turn_id)
+                    .map(|s| s.id)
+                    .ok_or_else(|| {
+                        invalid("only a turn the schedule started can allow a command on every run")
+                    })?;
+                let entry = match spec.as_ref().and_then(super::scheduling::demo_entry) {
+                    Some(Ok(entry)) => entry,
+                    Some(Err(reason)) => return Err(invalid(&reason)),
+                    None => {
+                        return Err(invalid("only a shell command can be allowed on every run"));
+                    }
+                };
+                state.schedule.add_allowed_command(schedule_id, &entry)?;
+                Self::schedule_changed(&mut state, schedule_id);
+            }
             if let Some(spec) = spec {
                 state.chat.add_spec(chat_id, spec);
             }
             state.chat.publish_chat(chat_id);
         }
         Ok(())
+    }
+
+    /// `chat.permission.scheduleOffer`: the demo chat's pending shell prompt, on a turn a schedule
+    /// started.
+    pub(super) fn schedule_offer_now(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+    ) -> Option<ot_client::ScheduleGrantOffer> {
+        let state = self.state();
+        let Some(DemoAsk::Approval { tool, input }) = state.chat.asks.get(&chat_id) else {
+            return None;
+        };
+        if tool != "Bash" {
+            return None;
+        }
+        let schedule = state.schedule.schedule_of_turn(turn_id)?;
+        Some(super::scheduling::demo_offer(schedule, tool, input))
     }
 
     /// `chat.rules.revoke`.
@@ -3224,9 +3268,78 @@ mod tests {
         // The demo's waiting prompt makes the rule its card shows.
         let asking = find("Run the sqlx migrations")?;
         daemon
-            .chat_permission_respond_now(asking, PermissionChoice::AlwaysAllow, None)
+            .chat_permission_respond_now(
+                asking,
+                ChatTurnId::new_v7(),
+                PermissionChoice::AlwaysAllow,
+                None,
+            )
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let rules: Vec<String> = session(asking)?
+            .allowed
+            .iter()
+            .map(|r| r.subject())
+            .collect();
+        assert_eq!(rules, ["cargo xtask"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_scheduled_demo_prompt_offers_and_takes_allow_on_every_run() -> anyhow::Result<()> {
+        let daemon = MemoryDaemon::new(Demo::default());
+        let (asking, turn) = {
+            let state = daemon.state();
+            let chat = state
+                .chat
+                .chats()
+                .iter()
+                .find(|c| c.title.starts_with("Run the sqlx migrations"))
+                .ok_or_else(|| anyhow::anyhow!("no waiting chat"))?;
+            let turn = state
+                .chat
+                .turns()
+                .iter()
+                .find(|t| t.chat_id == chat.id)
+                .ok_or_else(|| anyhow::anyhow!("no turn"))?;
+            anyhow::ensure!(chat.schedule_id.is_some(), "a schedule made it");
+            (chat.id, turn.id)
+        };
+        let offer = daemon
+            .schedule_offer_now(asking, turn)
+            .ok_or_else(|| anyhow::anyhow!("no offer"))?;
+        assert_eq!(offer.schedule_name, "Release notes");
+        let entries: Vec<&str> = offer.scopes.iter().map(|s| s.entry.as_str()).collect();
+        assert_eq!(
+            entries,
+            [
+                "cargo xtask sqlx-prepare",
+                "cargo xtask sqlx-prepare *",
+                "cargo xtask *"
+            ]
+        );
+        // Another turn of the thread (the user's own) is offered nothing.
+        assert!(
+            daemon
+                .schedule_offer_now(asking, ChatTurnId::new_v7())
+                .is_none()
+        );
+
+        let family = offer.scopes[2].rule.clone();
+        daemon
+            .chat_permission_respond_now(
+                asking,
+                turn,
+                PermissionChoice::AllowOnSchedule,
+                Some(family),
+            )
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let item = daemon
+            .schedule_get_now(offer.schedule_id)
+            .ok_or_else(|| anyhow::anyhow!("schedule"))?;
+        assert_eq!(item.schedule.draft.allowed_commands, ["cargo xtask *"]);
+        let rules: Vec<String> = daemon
+            .chat_session_now(asking)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .allowed
             .iter()
             .map(|r| r.subject())

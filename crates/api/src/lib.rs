@@ -105,8 +105,9 @@ pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
     CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    TurnSettings, chat_page_limit, chat_turns_limit,
+    ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
@@ -172,8 +173,9 @@ pub use scheduled_worktrees::{
     summarize_scheduled_worktrees,
 };
 pub use scheduling::{
-    SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
+    AllowedCommandGrant, SCHEDULE_RECENT_RUNS, SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    schedule_runs_limit,
 };
 pub use settings::{
     ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, RepositoryOverrides,
@@ -2335,7 +2337,7 @@ pub trait OtApi {
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>>;
 
     /// Answer a tool-permission prompt of a running turn (the `permissionRequested` event it
-    /// paused on): `decision` is `allow`, `alwaysAllow` or `deny`, and `message` is what a deny tells the agent.
+    /// paused on): `decision` is `allow`, `alwaysAllow`, `allowOnSchedule` or `deny`, and `message` is what a deny tells the agent.
     /// `alwaysAllow` allows this request and stores the rule formed from it for the chat
     /// (`ot_domain::RuleSpec`: the command family, exact command, path or input as the card
     /// showed it, never wider); it is `INVALID_PARAMS` when no safe rule can be formed, and
@@ -2344,6 +2346,15 @@ pub trait OtApi {
     /// otherwise, nothing answered), and is what is stored; without it the default
     /// (`RuleSpec::for_request`) is. It is ignored for `allow` and `deny`. Later requests the
     /// rule covers are answered by the daemon (`permissionResolved` with `by: rule`).
+    /// `allowOnSchedule` (plan 01a2804e) does what `alwaysAllow` does, with the same `rule`, and
+    /// first adds the entry formed from that scope (`ot_schedule::entry_for_rule`) to the
+    /// `allowedCommands` of the schedule that started the turn, as `scheduling.addAllowedCommand`
+    /// would (an entry already listed adds nothing). It is refused, with nothing answered, so the
+    /// card stays open: `INVALID_PARAMS` in a chat no schedule made, on a turn the schedule did not
+    /// start (the user's own follow-up), or for a scope that is no shell command;
+    /// `ALLOWED_COMMANDS_FULL` when the list is full; an `allowedCommands` field error when the
+    /// entry or the schedule's driver is refused (a compound command); not found when the
+    /// schedule was deleted.
     /// Answered once: a second answer is refused (`PERMISSION_ALREADY_ANSWERED`), as is one for a
     /// turn that is no longer running (`PERMISSION_TURN_SETTLED`); an unknown `requestId`, or a
     /// `turnId` that is not the chat's, is not found. The answer reaches subscribers as a
@@ -2358,6 +2369,20 @@ pub trait OtApi {
         message: Option<String>,
         rule: Option<RuleSpec>,
     ) -> RpcResult<()>;
+
+    /// What "Allow on every run of <schedule>" offers on a pending permission request (plan
+    /// 01a2804e): null unless the request is a shell command of a turn a schedule started (not
+    /// the user's own follow-up) whose schedule is not deleted. Otherwise the schedule, the
+    /// request's scopes its driver can add (`ot_schedule::entry_for_rule`, with the driver's
+    /// wider form when it widens one), why none can when none can, and whether the list is full.
+    /// The card shows it as is; `chat.permission.respond` with `allowOnSchedule` checks it again.
+    #[method(name = "chat.permission.scheduleOffer", param_kind = map)]
+    async fn chat_permission_schedule_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Option<ScheduleGrantOffer>>;
 
     /// The chat's "always allow in this thread" rules, oldest first. They also arrive as
     /// `ChatSession.allowed`. A rule is made by answering a permission prompt with
@@ -3536,6 +3561,20 @@ pub trait OtApi {
         schedule: ScheduleDraft,
     ) -> RpcResult<ScheduleListItem>;
 
+    /// Add one command, in OT's format (`git diff` or `git diff *`), to a schedule's
+    /// `allowedCommands`: "Allow on every run of <schedule>" on a scheduled run's permission card
+    /// (plan 01a2804e). Only the list changes: the schedule's timing, `enabled` and
+    /// `approvalState` stay as they are, since this is the person's own write. A command already
+    /// on the list changes nothing. A full list is a [`Conflict::AllowedCommandsFull`]; a command
+    /// the format refuses, or one the schedule's driver cannot express, is an [`ApiError::Field`]
+    /// on `allowedCommands`; a deleted schedule is not found. Refused to an agent.
+    #[method(name = "scheduling.addAllowedCommand", param_kind = map)]
+    async fn scheduling_add_allowed_command(
+        &self,
+        id: ScheduleId,
+        command: String,
+    ) -> RpcResult<ScheduleListItem>;
+
     /// Copy a schedule as a new, disabled one named `<name> (copy)`.
     #[method(name = "scheduling.duplicate", param_kind = map)]
     async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
@@ -3588,6 +3627,17 @@ pub trait OtApi {
         spec: ScheduleSpec,
         timezone: String,
     ) -> RpcResult<SchedulePreview>;
+
+    /// What each of `commands`, entries in OT's format, grants on the driver named `driver`, in
+    /// the same order (plan 01a2804e): the schedule editor shows a widened form beside its entry
+    /// and refuses one the driver cannot take. An unknown driver refuses every entry. It does not
+    /// check the format itself; a save does.
+    #[method(name = "scheduling.allowedCommandForms", param_kind = map)]
+    async fn scheduling_allowed_command_forms(
+        &self,
+        driver: String,
+        commands: Vec<String>,
+    ) -> RpcResult<Vec<AllowedCommandGrant>>;
 
     /// The per-run worktrees scheduled runs made, newest run first, each with its schedule, run,
     /// and whether it is dirty or has unpushed commits. `scheduleId` narrows to one schedule. It

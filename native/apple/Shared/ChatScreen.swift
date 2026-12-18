@@ -594,7 +594,7 @@ private struct ItemView: View, Equatable {
             PermissionResolvedRow(
                 tool: decided.action, summary: decided.summary, outcome: decided.outcome, message: nil
             )
-        case let .permissionResolved(id, tool, summary, outcome, message, line, open):
+        case let .permissionResolved(id, tool, summary, outcome, message, line, open, _):
             ResolvedCardRow(id: id, icon: outcome.mark.icon, line: line, open: open, send: send) {
                 Text("\(outcome.mark.verb) \(tool)").otFont(.caption, weight: .semibold)
                 CodeBlock(title: nil, text: summary, tone: nil)

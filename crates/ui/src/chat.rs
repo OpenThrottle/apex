@@ -12,8 +12,8 @@ use ot_app_core::{
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
     AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
-    PermissionOutcome, QuestionOutcome, SessionDividerView, SidePane, StatusStripView, StripState,
-    ThreadPane, Tone, TurnItemView, TurnView,
+    PermissionOutcome, QuestionOutcome, ScheduleGrantedView, SessionDividerView, SidePane,
+    StatusStripView, StripState, ThreadPane, Tone, TurnItemView, TurnView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -50,6 +50,7 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
     match outcome {
         PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
         PermissionOutcome::AllowedByRule => ("Allowed by rule", ICON_CHECK),
+        PermissionOutcome::AllowedBySchedule => ("Allowed by the schedule", ICON_CHECK),
         PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
         PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
         PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
@@ -880,10 +881,11 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
             message,
             line,
             open,
+            schedule,
         } => {
             let (verb, icon) = outcome_mark(outcome);
             rsx! {
-                ResolvedCard { key: "{id}", id, icon, line, open,
+                ResolvedCard { key: "{id}", id, icon, line, open, schedule,
                     div { class: "resolved-reply",
                         div { class: "question-text", "{verb} {tool}" }
                         pre { class: "code", "{summary}" }
@@ -905,17 +907,34 @@ fn ResolvedCard(
     icon: &'static str,
     line: String,
     open: bool,
+    /// Allowed on every run of a schedule: a link beside the line opens its editor, where the
+    /// entry is removed (plan 01a2804e, Q18).
+    #[props(default)]
+    schedule: Option<ScheduleGrantedView>,
     children: Element,
 ) -> Element {
     rsx! {
         div { class: "resolved",
-            button {
-                r#type: "button",
-                class: "perm-done resolved-toggle",
-                aria_expanded: "{open}",
-                onclick: move |_| send(Intent::ToggleResolvedCard { card_id: id.clone() }),
-                Icon { d: icon }
-                span { class: "perm-done-text", "{line}" }
+            div { class: "resolved-head",
+                button {
+                    r#type: "button",
+                    class: "perm-done resolved-toggle",
+                    aria_expanded: "{open}",
+                    onclick: move |_| send(Intent::ToggleResolvedCard { card_id: id.clone() }),
+                    Icon { d: icon }
+                    span { class: "perm-done-text", "{line}" }
+                }
+                if let Some(granted) = schedule {
+                    button {
+                        r#type: "button",
+                        class: "link caption resolved-link",
+                        "data-tip": "Remove allowed commands in the schedule editor",
+                        onclick: move |_| send(Intent::OpenScheduleEditor {
+                            schedule_id: Some(granted.schedule_id.clone()),
+                        }),
+                        "{granted.link_label}"
+                    }
+                }
             }
             if open {
                 div { class: "resolved-body", {children} }

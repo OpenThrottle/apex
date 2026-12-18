@@ -34,7 +34,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
   `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN` / `OT_PI_BIN` / `OT_GOOSE_BIN` / `OT_CLINE_BIN` / `OT_HERMES_BIN`. A driver maps the three access modes to its CLI's
   own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
-  subscription usage limit as `Outcome::UsageLimited`. `account` probes which login a run would bill
+  subscription usage limit as `Outcome::UsageLimited`. `express_allowed_command` (also `Drivers::express_allowed_command`) says what a schedule's
+  allowed command grants on a driver (plan 01a2804e): `Exact` when it can ask the app, otherwise its
+  `native_allowed_command`, a `Widened` form refused (`Unsupported`) unless it passes `check_allowed_commands`; Claude and OpenCode are `Exact` today (OpenCode renders entries as `bash` patterns in its inline config, refuses one holding `?` and denies redirections); Antigravity renders `command(<words>)` allow rules, which match as a word prefix, so `x *` is `Exact` and `x` is `Widened` to `x *`. Copilot stays `Unsupported`: its `shell(…)` rules also allow the command behind any `VAR=…` prefix (`GIT_EDITOR=…`), which can run any program. Grok stays `Unsupported` too: a headless run's `--allow` rules only auto-approve, so an unlisted command runs anyway in every permission mode. Cursor stays `Unsupported` as well: its `Shell(…)` rules in `.cursor/cli.json` ignore a `VAR=…` prefix, like Copilot's, and never match a redirection, so `> file` writes anywhere. Codex stays `Unsupported`: its execpolicy `prefix_rule` allow rules work under the driver's read-only sandbox, but they load only from a config layer's `rules/` folder (the user's `~/.codex`, a trusted project, or a whole other `CODEX_HOME`), so no run can be given its own; `codex app-server`'s `item/commandExecution/requestApproval` is the route for PR3. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
   Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode, Pi, Goose, Cline and Hermes bill per provider and are unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
@@ -169,6 +171,13 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
   zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
   branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.
+  It owns OT's allowed-command format (plan 01a2804e): literal words, optionally a last word `*` that also
+  matches the bare command (`git log *`), checked by `check_allowed_commands`; `command_matches` (`command.rs`)
+  matches a command against a list at word boundaries, each part of a compound command on its own, never a
+  substitution or file redirection; `entry_for_rule` turns a thread rule's scope into an entry. `store`
+  rewrites old `x:*` entries to `x *` on open, and answers a scheduled turn's matching permission request
+  itself (`record_permission_request`, resolver `schedule`) from the commands saved on the turn, never on
+  the user's own follow-up.
 
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
@@ -312,7 +321,8 @@ from its header, and from the toolbar button labelled `badge_label`) on a wide w
 It shows one thread at a time, longest wait first, with `position` ("1 of 2") and previous and next
 (`Intent::NeedsYouStep`; `N`, `next_key`, is `ChatShortcut` in SwiftUI and a page key in Dioxus, outside text fields). Its
 `request` is `Loading`, a `Question` (one single-choice question with numbered options: `NeedsYouPick { request_id, index }`),
-a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`) or `OpenToAnswer` (several questions, several
+a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`; on a turn a schedule started, its `schedule` button
+"Allow on every run of <schedule>" sends `NeedsYouAllowOnSchedule`, key `4`, from `chat.permission.scheduleOffer`, plan 01a2804e) or `OpenToAnswer` (several questions, several
 choices or a delegated thread's ask: only Open thread). `reply` is the free text: a question's answer in the user's own
 words, and for a permission request a deny whose text is the message the agent is told (`NeedsYouReply`). `before` is the
 "Read 9 files, edited 3 files, ran 1 command" line. Open thread is `Intent::OpenChat { chat_id }`. Answers send the very

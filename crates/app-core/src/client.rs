@@ -33,23 +33,24 @@ use ot_client::domain::{
 };
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind, SkillCallPath};
 use ot_client::{
-    AgentSessionChange, AttachmentData, Base64Bytes, ChainDetail, ChainSettingsPatch, ChangesBase,
-    ChatAppCall, ChatAppResolution, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, ContextImage, ContextItemSummary, Cursor, DirectoryListing,
-    EntityChanged, FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
-    OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
-    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
-    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
-    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry,
-    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
-    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
+    AgentSessionChange, AllowedCommandGrant, AttachmentData, Base64Bytes, ChainDetail,
+    ChainSettingsPatch, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges, ChatSent,
+    ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, ContextImage, ContextItemSummary,
+    Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
+    LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
+    ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
+    PathUpdate, Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext,
+    PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, RepositoryOverrides, ResolvedItem,
+    RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SettingEntry, ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus,
+    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
+    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -1577,6 +1578,14 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
     ) -> impl Future<Output = Fallible<Option<ChatTurn>>> + Send;
+    /// What "Allow on every run of <schedule>" offers on a pending permission request
+    /// (`chat.permission.scheduleOffer`, plan 01a2804e); none when the turn is not the schedule's.
+    fn chat_permission_schedule_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> impl Future<Output = Fallible<Option<ot_client::ScheduleGrantOffer>>> + Send;
     /// Answer a pending permission prompt (`chat.permission.respond`).
     fn chat_permission_respond(
         &self,
@@ -1698,6 +1707,13 @@ pub trait AppClient: Send + Sync + 'static {
         spec: ScheduleSpec,
         timezone: String,
     ) -> impl Future<Output = Fallible<SchedulePreview>> + Send;
+    /// What each allowed command grants on `driver` (`scheduling.allowedCommandForms`, plan
+    /// 01a2804e), for the schedule editor.
+    fn scheduling_allowed_command_forms(
+        &self,
+        driver: String,
+        commands: Vec<String>,
+    ) -> impl Future<Output = Fallible<Vec<AllowedCommandGrant>>> + Send;
     /// Follow the schedules list (`scheduling.subscribeList`).
     fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
 
@@ -4176,6 +4192,17 @@ impl AppClient for ot_client::Client {
         .map_err(failure)
     }
 
+    async fn chat_permission_schedule_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> Fallible<Option<ot_client::ScheduleGrantOffer>> {
+        OtApiClient::chat_permission_schedule_offer(self, chat_id, turn_id, request_id)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {
         OtApiClient::chat_rules_revoke(self, chat_id, rule_id)
             .await
@@ -4360,6 +4387,16 @@ impl AppClient for ot_client::Client {
         timezone: String,
     ) -> Fallible<SchedulePreview> {
         OtApiClient::scheduling_preview(self, spec, timezone)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_allowed_command_forms(
+        &self,
+        driver: String,
+        commands: Vec<String>,
+    ) -> Fallible<Vec<AllowedCommandGrant>> {
+        OtApiClient::scheduling_allowed_command_forms(self, driver, commands)
             .await
             .map_err(failure)
     }
