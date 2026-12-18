@@ -916,6 +916,69 @@ async fn every_tool() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(array_at(&blocked, "/plans")?.len(), 1);
+    // The fast path's totalCount comes from plan.page's counts; sorting by status walks every
+    // page and counts what it kept. Both name every pending plan, whatever the limit.
+    let pending_one = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "statuses": ["PENDING"], "limit": 1 }),
+        )
+        .await?;
+    assert_eq!(array_at(&pending_one, "/plans")?.len(), 1);
+    assert_eq!(
+        pending_one["totalCount"],
+        json!(array_at(&pending, "/plans")?.len())
+    );
+    assert!(
+        pending_one["totalCount"].as_u64() >= Some(2),
+        "{pending_one}"
+    );
+    let by_status = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "statuses": ["PENDING"], "sortBy": "status", "limit": 1 }),
+        )
+        .await?;
+    assert_eq!(by_status["totalCount"], pending_one["totalCount"]);
+    let titles = |value: &Value| -> anyhow::Result<Vec<String>> {
+        array_at(value, "/plans")?
+            .iter()
+            .map(|p| Ok(str_at(p, "/title")?.to_owned()))
+            .collect()
+    };
+    let asc = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "titleSubstring": "BATCH", "sortBy": "title", "sortOrder": "asc" }),
+        )
+        .await?;
+    assert_eq!(titles(&asc)?, ["Batch one", "Batch two"]);
+    assert_eq!(asc["totalCount"], json!(2));
+    let desc = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "titleSubstring": "batch", "sortBy": "title" }),
+        )
+        .await?;
+    assert_eq!(
+        titles(&desc)?,
+        ["Batch two", "Batch one"],
+        "desc by default"
+    );
+    assert_eq!(desc["totalCount"], json!(2));
+    s.ok(
+        "update_plan",
+        json!({ "id": str_at(&batch, "/plans/1/id")?, "assignee": "octocat" }),
+    )
+    .await?;
+    let assigned = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "statuses": ["all"], "assignees": ["octocat", null] }),
+        )
+        .await?;
+    assert_eq!(titles(&assigned)?, ["Batch two"]);
+    assert_eq!(assigned["totalCount"], json!(1));
     let bad_status = s
         .err("list_plans_by_status", json!({ "statuses": ["SCHEDULED"] }))
         .await?;
@@ -1045,6 +1108,42 @@ async fn every_tool() -> anyhow::Result<()> {
         )
         .await?;
     assert!(unknown.contains("not found"), "{unknown}");
+
+    // A category matches across plans, newest plan first; planId and limit narrow it.
+    let other = s
+        .ok(
+            "create_task",
+            json!({ "planId": empty_id, "title": "Elsewhere", "category": "Infra" }),
+        )
+        .await?;
+    let other_id = str_at(&other, "/task/id")?.to_owned();
+    let across = s
+        .ok("list_tasks_by_category", json!({ "category": " INFRA " }))
+        .await?;
+    let ids: Vec<&str> = array_at(&across, "/tasks")?
+        .iter()
+        .filter_map(|task| task["id"].as_str())
+        .collect();
+    assert_eq!(ids, [other_id.as_str(), t4.as_str(), t1.as_str()]);
+    let in_plan = s
+        .ok(
+            "list_tasks_by_category",
+            json!({ "category": "infra", "planId": empty_id }),
+        )
+        .await?;
+    assert_eq!(array_at(&in_plan, "/tasks")?.len(), 1);
+    let capped = s
+        .ok(
+            "list_tasks_by_category",
+            json!({ "category": "infra", "limit": 1 }),
+        )
+        .await?;
+    assert_eq!(array_at(&capped, "/tasks")?.len(), 1);
+    let nothing = s
+        .ok("list_tasks_by_category", json!({ "category": "nope" }))
+        .await?;
+    assert!(array_at(&nothing, "/tasks")?.is_empty(), "{nothing}");
+    s.ok("delete_task", json!({ "id": other_id })).await?;
 
     // COMPLETED is refused while a task is unresolved.
     let refused = s

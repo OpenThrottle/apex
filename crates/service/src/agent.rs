@@ -16,11 +16,11 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "agentClient.issuer",
     "plan.get",
     "plan.tags",
-    "plan.list",
     "plan.page",
     "plan.issueLinks",
     "task.get",
     "task.listByPlan",
+    "task.listByCategory",
     "task.next",
     // A task's commits and the comments on them are read only; writing one is the user's.
     "task.changes",

@@ -1600,10 +1600,6 @@ impl OtApiServer for Service {
         self.store.plan_tags(id).await.map_err(store_error)
     }
 
-    async fn plan_list(&self) -> RpcResult<Vec<Plan>> {
-        self.store.list_plans().await.map_err(store_error)
-    }
-
     async fn plan_page(
         &self,
         after: Option<Cursor>,
@@ -1745,6 +1741,24 @@ impl OtApiServer for Service {
 
     async fn task_list_by_plan(&self, plan_id: PlanId) -> RpcResult<Vec<Task>> {
         self.store.list_tasks(plan_id).await.map_err(store_error)
+    }
+
+    async fn task_list_by_category(
+        &self,
+        category: String,
+        plan_id: Option<PlanId>,
+        status: Option<WorkStatus>,
+        limit: Option<u32>,
+    ) -> RpcResult<Vec<Task>> {
+        self.store
+            .list_tasks_by_category(
+                &category,
+                plan_id,
+                status,
+                ot_api::task_by_category_limit(limit),
+            )
+            .await
+            .map_err(store_error)
     }
 
     async fn task_next(&self, plan_id: PlanId) -> RpcResult<NextTask> {

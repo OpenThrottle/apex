@@ -1,7 +1,7 @@
 //! Plans and tasks, complete: the v1 fields, delete, reorder and the COMPLETED guard, through a
 //! real `otd`.
 
-use crate::common::{Daemon, Timing, is_code, plan_with_tasks};
+use crate::common::{Daemon, Timing, is_code, plan_ids, plan_with_tasks};
 use ot_client::domain::{
     NewPlan, NewPlanTag, NewRepository, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft,
     TaskId, TaskPatch, WorkStatus,
@@ -194,7 +194,7 @@ async fn delete_removes_a_plan_with_its_tasks_and_a_task_alone() -> anyhow::Resu
         None,
         "tasks go with the plan"
     );
-    assert!(client.plan_list().await?.iter().all(|p| p.id != plan.id));
+    assert!(!plan_ids(&client).await?.contains(&plan.id));
     let again = client.plan_delete(plan.id).await;
     assert!(is_code(&again, codes::NOT_FOUND), "{again:?}");
     Ok(())
@@ -376,7 +376,7 @@ async fn batch_creates_are_all_or_nothing() -> anyhow::Result<()> {
         .plan_create_many(vec![plan_draft("c"), plan_draft(" "), plan_draft("d")])
         .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
-    assert_eq!(client.plan_list().await?.len(), 2);
+    assert_eq!(plan_ids(&client).await?.len(), 2);
 
     let plan = plans[0].clone();
     let tasks = client
@@ -452,7 +452,7 @@ async fn plan_tags_travel_the_wire_with_create_and_create_many() -> anyhow::Resu
     assert!(client.plan_tags(PlanId::new_v7()).await?.is_empty());
 
     // An invalid tag is INVALID on the wire, and nothing is created.
-    let before = client.plan_list().await?.len();
+    let before = plan_ids(&client).await?.len();
     let refused = client.plan_create(tagged("bad", &["Not A Slug"])).await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     let refused = client
@@ -470,7 +470,7 @@ async fn plan_tags_travel_the_wire_with_create_and_create_many() -> anyhow::Resu
         ])
         .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
-    assert_eq!(client.plan_list().await?.len(), before);
+    assert_eq!(plan_ids(&client).await?.len(), before);
     Ok(())
 }
 
@@ -483,13 +483,14 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
 
     let mut drafts: Vec<_> = (0..5).map(|i| plan_draft(&format!("p{i}"))).collect();
     drafts[0].status = Some(WorkStatus::Blocked);
-    client.plan_create_many(drafts).await?;
-    let first = client.plan_list().await?[0].clone();
+    let mut created = client.plan_create_many(drafts).await?;
+    created.sort_by_key(|p| std::cmp::Reverse((p.created_at, p.id)));
+    let listed: Vec<_> = created.iter().map(|p| p.id).collect();
+    let first = created[0].clone();
     let task = client
         .task_create(NewTask::new(first.id, "only task"))
         .await?;
 
-    let listed: Vec<_> = client.plan_list().await?.iter().map(|p| p.id).collect();
     let mut walked = Vec::new();
     let mut after = None;
     loop {
@@ -540,5 +541,104 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
         .plan_page(Some(bad), None, None, None, None, None, None, None)
         .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn tasks_list_by_category_across_plans() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let plan = |title: &str| NewPlan {
+        title: title.to_owned(),
+        author: "visormatt".to_owned(),
+        category: "spike".to_owned(),
+        ..NewPlan::default()
+    };
+    let draft =
+        |plan_id: PlanId, title: &str, category: &str, status: Option<WorkStatus>| TaskDraft {
+            task: NewTask {
+                category: Some(category.to_owned()),
+                ..NewTask::new(plan_id, title)
+            },
+            status,
+            summary: None,
+        };
+    let older = client.plan_create(plan("older")).await?;
+    let newer = client.plan_create(plan("newer")).await?;
+    client
+        .task_create_many(vec![
+            draft(older.id, "o1", "infra", None),
+            draft(older.id, "o2", "docs", None),
+            draft(older.id, "o3", "INFRA", Some(WorkStatus::Completed)),
+        ])
+        .await?;
+    client
+        .task_create_many(vec![
+            draft(newer.id, "n1", "Infra", Some(WorkStatus::Completed)),
+            draft(newer.id, "n2", "infra", None),
+        ])
+        .await?;
+    let titles = |tasks: Vec<ot_client::domain::Task>| -> Vec<String> {
+        tasks.into_iter().map(|task| task.title).collect()
+    };
+
+    // Any case, a padded argument; the newer plan first, each plan's in run order.
+    let all = client
+        .task_list_by_category(" iNfRa ".to_owned(), None, None, None)
+        .await?;
+    assert_eq!(titles(all), ["n1", "n2", "o1", "o3"]);
+
+    let in_older = client
+        .task_list_by_category("infra".to_owned(), Some(older.id), None, None)
+        .await?;
+    assert_eq!(titles(in_older), ["o1", "o3"]);
+    let completed = client
+        .task_list_by_category("infra".to_owned(), None, Some(WorkStatus::Completed), None)
+        .await?;
+    assert_eq!(titles(completed), ["n1", "o3"]);
+    let both = client
+        .task_list_by_category(
+            "infra".to_owned(),
+            Some(newer.id),
+            Some(WorkStatus::Pending),
+            None,
+        )
+        .await?;
+    assert_eq!(titles(both), ["n2"]);
+    let none = client
+        .task_list_by_category("nope".to_owned(), None, None, None)
+        .await?;
+    assert!(none.is_empty());
+
+    // The limit: 0 is raised to 1, two is two, and anything over the maximum is the maximum.
+    let one = client
+        .task_list_by_category("infra".to_owned(), None, None, Some(0))
+        .await?;
+    assert_eq!(titles(one), ["n1"]);
+    let two = client
+        .task_list_by_category("infra".to_owned(), None, None, Some(2))
+        .await?;
+    assert_eq!(titles(two), ["n1", "n2"]);
+    let bulk = client.plan_create(plan("bulk")).await?;
+    let max = ot_client::TASK_BY_CATEGORY_MAX as usize;
+    client
+        .task_create_many(
+            (0..=max)
+                .map(|n| draft(bulk.id, &format!("b{n}"), "bulk", None))
+                .collect(),
+        )
+        .await?;
+    let defaulted = client
+        .task_list_by_category("bulk".to_owned(), None, None, None)
+        .await?;
+    assert_eq!(
+        defaulted.len(),
+        ot_client::TASK_BY_CATEGORY_DEFAULT as usize
+    );
+    let clamped = client
+        .task_list_by_category("bulk".to_owned(), None, None, Some(u32::MAX))
+        .await?;
+    assert_eq!(clamped.len(), max);
     Ok(())
 }

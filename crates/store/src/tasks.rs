@@ -370,6 +370,48 @@ impl Store {
         list_tasks_in(&mut conn, &plan_id.to_string()).await
     }
 
+    /// Tasks whose category is `category`, ignoring ASCII case and the argument's surrounding
+    /// whitespace, optionally only those of `plan_id` or in `status`: newest plan first, each
+    /// plan's in run order, at most `limit`.
+    pub async fn list_tasks_by_category(
+        &self,
+        category: &str,
+        plan_id: Option<PlanId>,
+        status: Option<WorkStatus>,
+        limit: u32,
+    ) -> Result<Vec<Task>, StoreError> {
+        let category = category.trim();
+        let plan_id = plan_id.map(|id| id.to_string());
+        let status = status.map(WorkStatus::as_str);
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query_as!(
+            TaskRow,
+            r#"SELECT t.id AS "id!", t.plan_id AS "plan_id!", t.title AS "title!", t.description,
+                      t.category, t.status AS "status!", t.summary, t.sort_order AS "sort_order!",
+                      t.created_at AS "created_at!", t.updated_at AS "updated_at!", t.completed_at,
+                      t.assignee, t.requirements AS "requirements!", t.wave, t.parent_task_id,
+                      t.skill_slug, r.id AS "review_id?", r.state AS "review_state?", t.caveats
+               FROM tasks t
+               JOIN plans p ON p.id = t.plan_id
+               LEFT JOIN task_reviews r ON r.task_id = t.id
+                    AND r.state IN ('AWAITING', 'CHANGES_REQUESTED')
+               WHERE t.category = ?1 COLLATE NOCASE
+                 AND (?2 IS NULL OR t.plan_id = ?2)
+                 AND (?3 IS NULL OR t.status = ?3)
+               ORDER BY p.created_at DESC, p.id DESC, t.sort_order ASC, t.created_at ASC, t.id
+               LIMIT ?4"#,
+            category,
+            plan_id,
+            status,
+            limit,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(Task::try_from)
+        .collect()
+    }
+
     /// The task a plan loop works on next, and the plan's count of open tasks (`PENDING`,
     /// `QUEUED`, `IN_PROGRESS`), both read on one connection in one transaction. An `IN_PROGRESS`
     /// task comes first, then the lowest `sort_order`, ties by creation and id (the order of

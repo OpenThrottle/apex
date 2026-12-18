@@ -49,7 +49,14 @@ async fn the_whole_flow_pairs_lists_and_authenticates() -> anyhow::Result<()> {
     // The token works on any new connection, subscriptions included.
     let phone = otd.tcp_as(&paired.token).await?;
     assert_eq!(phone.ping().await?, "pong");
-    assert!(phone.plan_list().await?.is_empty());
+    assert!(
+        phone
+            .plan_page(None, None, None, None, None, None, None, None)
+            .await?
+            .page
+            .items
+            .is_empty()
+    );
     let mut changes = phone.task_subscribe_status(None, None).await?;
     let _ = tokio::time::timeout(Duration::from_millis(50), changes.next()).await;
 
@@ -270,7 +277,10 @@ async fn tcp_without_a_valid_token_reaches_nothing() -> anyhow::Result<()> {
     // The pairing path can complete a pairing and nothing else.
     let pairing = ot_client::connect_pairing(&addr, &otd.fingerprint).await?;
     for result in [
-        pairing.plan_list().await.map(drop),
+        pairing
+            .plan_page(None, None, None, None, None, None, None, None)
+            .await
+            .map(drop),
         pairing.system_info().await.map(drop),
         pairing.device_list().await.map(drop),
         pairing.pairing_begin().await.map(drop),

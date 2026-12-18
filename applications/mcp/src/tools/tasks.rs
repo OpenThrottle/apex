@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ot_client::domain::{NewTask, Patch, PlanId, Task, TaskDraft, TaskId, TaskPatch, WorkStatus};
-use ot_client::{Client, OtApiClient};
+use ot_client::{Client, OtApiClient, TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
@@ -381,34 +381,20 @@ struct ListByCategory {
 }
 
 async fn list_tasks_by_category(shared: Arc<Shared>, args: ListByCategory) -> ToolResult {
-    let client = shared.client().await?;
     let wanted = non_blank(args.status).map(|s| status(&s)).transpose()?;
-    let limit = args
-        .limit
-        .map_or(50, |n| usize::try_from(n.clamp(1, 200)).unwrap_or(50));
-    let plans = match args.plan_id {
-        Some(plan_id) => vec![id::<PlanId>("planId", &plan_id)?],
-        None => client
-            .plan_list()
-            .await?
-            .into_iter()
-            .map(|plan| plan.id)
-            .collect(),
-    };
-    let mut tasks: Vec<Task> = Vec::new();
-    for plan_id in plans {
-        if tasks.len() >= limit {
-            break;
-        }
-        let in_plan = client.task_list_by_plan(plan_id).await?;
-        tasks.extend(in_plan.into_iter().filter(|task| {
-            task.category
-                .as_deref()
-                .is_some_and(|category| category.eq_ignore_ascii_case(args.category.trim()))
-                && wanted.is_none_or(|wanted| task.status == wanted)
-        }));
-    }
-    tasks.truncate(limit);
+    let plan_id = args
+        .plan_id
+        .map(|plan_id| id::<PlanId>("planId", &plan_id))
+        .transpose()?;
+    let limit = args.limit.map(|n| {
+        u32::try_from(n.clamp(1, i64::from(TASK_BY_CATEGORY_MAX)))
+            .unwrap_or(TASK_BY_CATEGORY_DEFAULT)
+    });
+    let tasks = shared
+        .client()
+        .await?
+        .task_list_by_category(args.category.clone(), plan_id, wanted, limit)
+        .await?;
     task_list(&tasks, &format!("No tasks in category {}.", args.category))
 }
 

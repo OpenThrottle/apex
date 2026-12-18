@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::common::{Daemon, Timing, new_task, plan_with_tasks};
+use crate::common::{Daemon, Timing, new_task, plan_ids, plan_with_tasks};
 use ot_client::domain::{Patch, PlanId, PlanPatch, RunStatus, TaskPatch, WorkStatus};
 use ot_client::{ClientError, OtApiClient, codes};
 
@@ -28,7 +28,7 @@ async fn both_transports_see_the_same_data() -> anyhow::Result<()> {
         .await?;
     assert_eq!(updated.status, WorkStatus::Blocked);
     assert_eq!(unix.task_get(task.id).await?, Some(updated));
-    assert!(tcp.plan_list().await?.iter().any(|p| p.id == plan.id));
+    assert!(plan_ids(&tcp).await?.contains(&plan.id));
     Ok(())
 }
 
