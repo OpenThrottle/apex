@@ -1,8 +1,41 @@
-//! A share of the machine's cores for each running loop, so two loops building at once do not
-//! starve each other (measured: two cold validations at once took 12 to 13.5 minutes uncapped and
-//! 8.5 minutes each with half the cores apiece; one alone capped at half was 22 % slower).
+//! A share of the machine's cores for each loop running a gate, so two loops building at once do
+//! not starve each other (measured: two cold validations at once took 12 to 13.5 minutes uncapped
+//! and 8.5 minutes each with half the cores apiece; one alone capped at half was 22 % slower).
+//! Only loops inside a validation or final command count: a loop in an agent turn uses almost no
+//! local CPU, so it must not halve the cores of the loop that is in its gate (plan 01a284ec).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use std::ffi::OsString;
+
+/// The gates (validation and final command lists) running now, in this process.
+static GATES: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts one loop as in a gate while it lives.
+pub(crate) struct GateGuard(());
+
+impl GateGuard {
+    pub(crate) fn enter() -> Self {
+        GATES.fetch_add(1, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        GATES.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// How many gates compete for the cores. A caller in a gate is already counted; an agent turn
+/// may build too, so it counts as one more.
+pub(crate) fn competing(in_gate: bool) -> usize {
+    competing_with(GATES.load(Ordering::Relaxed), in_gate)
+}
+
+fn competing_with(gates: usize, in_gate: bool) -> usize {
+    gates + usize::from(!in_gate)
+}
 
 /// How many build jobs cargo runs.
 pub(crate) const BUILD_JOBS: &str = "CARGO_BUILD_JOBS";
@@ -39,6 +72,25 @@ mod tests {
     fn a_loop_alone_is_not_capped() {
         assert_eq!(core_share(10, 1), None);
         assert_eq!(core_share(10, 0), None);
+    }
+
+    #[test]
+    fn an_agent_turn_does_not_cap_a_lone_gate() {
+        // Two loops in agent turns, one in its gate: the gate's count is 1, so no cap.
+        assert_eq!(competing_with(1, true), 1);
+        assert_eq!(core_share(10, competing_with(1, true)), None);
+        // An agent turn beside two gates counts as a third builder.
+        assert_eq!(competing_with(2, false), 3);
+    }
+
+    #[test]
+    fn gate_guards_count_and_release() {
+        let before = competing(true);
+        let a = GateGuard::enter();
+        let b = GateGuard::enter();
+        assert_eq!(competing(true), before + 2);
+        drop((a, b));
+        assert_eq!(competing(true), before);
     }
 
     #[test]
