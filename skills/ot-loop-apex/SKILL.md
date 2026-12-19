@@ -147,6 +147,10 @@ per-task validation on the plan's last task when an approved final list runs rig
 validation list from the plan's run config or the repository setting never skips. The headless runner
 (`crates/loop`) honours it; here, skip it only if the user asked you to.
 
+apex's committed per-task list is `cargo fmt --all` then
+`cargo xtask validate-task --base {taskStartSha}` (30 min each): it builds, lints and tests the
+crates the task touched, uncommitted and untracked files included, so it can run before the commit.
+
 **A list with no commands** (`source: none`) runs nothing: nothing is invented in its place. If the
 per-task list is empty, say once in the plan output that tasks are not validated.
 

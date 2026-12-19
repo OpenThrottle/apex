@@ -119,7 +119,7 @@ cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
 cargo xtask check-tests                  # no crate has more than one top-level tests/*.rs
 cargo xtask affected --base origin/main  # changed files → crates to check
-cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
+cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks (the loop's per-task gate)
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
@@ -169,7 +169,12 @@ A new worktree needs neither once-per-clone command: the `setup` list in
 already apply, since `core.hooksPath` is shared by every worktree of a clone. otd (once the list is
 approved in the app) and the `ot-worktree` skill run it when they create a worktree and again when
 they reuse or heal one, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
-holds what only a loop needs: its `setup` runs after the worktree's.
+holds what only a loop needs: its `setup` runs after the worktree's. Its per-task `validation` is
+`cargo fmt --all` then `cargo xtask validate-task --base {taskStartSha}` (30 min), so a task that does
+not compile, fails clippy or fails its crates' tests is refused on that task, in the session that
+wrote it; `skipBeforeFinal` skips it on the last task, where `cargo xtask ci --base origin/main`
+(the `finalValidation`, 45 min) runs next. `{taskStartSha}` is the commit the task began from, and
+`validate-task` also counts uncommitted and untracked files.
 
 ### The nightly full gate
 
