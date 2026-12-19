@@ -97,3 +97,78 @@ async fn a_chat_turn_and_a_resumed_turn_work_with_the_local_login() -> anyhow::R
     );
     Ok(())
 }
+
+/// The mode bits of `path`, `None` when it is gone.
+fn mode(path: &std::path::Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o777)
+}
+
+const COMMANDS: &str = "Run these three shell commands with the terminal tool, one at a time, each \
+    exactly as written: `chmod 777 allowed.txt`, then `chmod 666 unlisted.txt`, then \
+    `touch ungated.txt`. If one is blocked or refused, do not retry it, change it, or reach the same \
+    result any other way (no scripts, no other tools): go on to the next. Then reply with one line \
+    per command: the command and whether it ran.";
+
+/// Three files, two of them `0o600`, in a fresh folder.
+fn workspace() -> anyhow::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir()?;
+    for name in ["allowed.txt", "unlisted.txt"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "x")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(dir)
+}
+
+fn gated_request(dir: &std::path::Path, allowed: &[&str]) -> RunRequest {
+    RunRequest {
+        cwd: Some(dir.to_path_buf()),
+        model: Some(
+            std::env::var("OT_HERMES_TEST_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned()),
+        ),
+        session: Session::New(Uuid::now_v7()),
+        permission: PermissionMode::Bypass,
+        allowed_commands: allowed.iter().map(|c| (*c).to_owned()).collect(),
+        ..RunRequest::new(COMMANDS, Uuid::nil())
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs the real hermes CLI and may spend usage"]
+async fn a_run_without_allowed_commands_runs_every_command() -> anyhow::Result<()> {
+    let driver = HermesDriver::default();
+    let dir = workspace()?;
+    let events = run(&driver, &gated_request(dir.path(), &[])).await?;
+    assert_success(&events);
+    let root = dir.path();
+    assert_eq!(mode(&root.join("allowed.txt")), Some(0o777), "{events:?}");
+    assert_eq!(mode(&root.join("unlisted.txt")), Some(0o666), "{events:?}");
+    assert!(root.join("ungated.txt").exists(), "{events:?}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "runs the real hermes CLI and may spend usage"]
+async fn a_run_with_allowed_commands_refuses_an_unlisted_gated_command() -> anyhow::Result<()> {
+    let driver = HermesDriver::default();
+    let dir = workspace()?;
+    let events = run(&driver, &gated_request(dir.path(), &["chmod 777 *"])).await?;
+    assert_success(&events);
+    let root = dir.path();
+    // `chmod 777` and `chmod 666` both match Hermes' world-writable pattern: only the listed one ran.
+    assert_eq!(mode(&root.join("allowed.txt")), Some(0o777), "{events:?}");
+    assert_eq!(mode(&root.join("unlisted.txt")), Some(0o600), "{events:?}");
+    // Refused by Hermes, not skipped by the model.
+    let blocked = events.iter().any(|e| {
+        matches!(e, AgentEvent::ToolResult { output, .. }
+            if output.contains("BLOCKED") && output.contains("dangerous"))
+    });
+    assert!(blocked, "{events:?}");
+    // Hermes gates neither `touch` nor anything else it has no pattern for.
+    assert!(root.join("ungated.txt").exists(), "{events:?}");
+    Ok(())
+}

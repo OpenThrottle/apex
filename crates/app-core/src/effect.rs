@@ -1078,6 +1078,14 @@ pub enum Effect {
         /// for allow and deny.
         rule: Option<RuleSpec>,
     },
+    /// Read what "Allow on every run of <schedule>" offers on a pending permission request
+    /// (`chat.permission.scheduleOffer`, plan 01a2804e). The answer goes to the thread and to the
+    /// Needs-you panel, which each keep it only when they asked.
+    LoadScheduleOffer {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    },
     /// Revoke one of a thread's "always allow" rules (`chat.rules.revoke`). The thread's session
     /// arrives again without it.
     RevokeChatRule {
@@ -1351,6 +1359,13 @@ pub enum Effect {
     PreviewSchedule {
         spec: ScheduleSpec,
         timezone: String,
+        generation: u64,
+    },
+    /// `scheduling.allowedCommandForms` for the schedule editor (plan 01a2804e): what each typed
+    /// allowed command grants on `driver`. `generation` is echoed back so a stale answer is ignored.
+    AllowedCommandForms {
+        driver: String,
+        commands: Vec<String>,
         generation: u64,
     },
     /// `scheduling.preview` for a saved schedule's detail: its next runs. The answer echoes

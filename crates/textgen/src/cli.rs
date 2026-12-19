@@ -134,7 +134,7 @@ impl CliGenerator {
         std::fs::create_dir_all(&self.scratch)
             .map_err(|err| GenError::Failed(format!("creating a scratch directory: {err}")))?;
         let (events, mut received) = mpsc::unbounded_channel();
-        ot_agents::process::run(driver.as_ref(), spec, events, None)
+        ot_agents::process::run_request(driver.as_ref(), &request, spec, events, None)
             .await
             .map_err(|err| GenError::Failed(err.to_string()))?;
         let mut texts = Vec::new();

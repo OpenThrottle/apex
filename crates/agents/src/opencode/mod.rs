@@ -1,5 +1,5 @@
-//! The OpenCode driver (`opencode run --standalone --format json`), for OpenCode 2 or later
-//! ([`MIN_MAJOR`]).
+//! The OpenCode driver (`opencode run --standalone --format json`; `opencode acp` for a run that
+//! asks the app), for OpenCode 2 or later ([`MIN_MAJOR`]).
 //!
 //! OpenCode bills each provider by its own key or login, configured in OpenCode itself: OT passes
 //! no provider key (an operator adds one through the passthrough), so there is no account to
@@ -17,6 +17,25 @@
 //! | supervised | `edit`, `bash` and `automation_*` denied, `automations` off | |
 //! | auto-accept edits | `edit` allowed, `bash` and `automation_*` denied, `automations` off | |
 //! | full access | `edit`, `bash` and `automation_*` allowed | `--auto` |
+//!
+//! A headless run's allowed commands ([`RunRequest::allowed_commands`], plan 01a2804e) turn the
+//! denied `bash` into a pattern map: everything denied, each entry allowed, redirections denied
+//! again ([`OpencodeDriver::bash_rules`]).
+//!
+//! ## Over ACP
+//!
+//! A run that asks the app ([`acp::asks_the_app`]: supervised or auto-accept edits, with
+//! [`RunRequest::permission_prompts`]), unless it forks, runs `opencode acp` and goes over ACP
+//! ([`crate::acp`]). Its inline config is the headless one with each denied `edit` and `bash`
+//! set to `ask` instead ([`OpencodeDriver::acp_rules`]), and the model in it, since `opencode acp`
+//! takes no `-m`. Each shell command (and, supervised, each edit) then reaches the app as a
+//! permission request, and the app answers one its schedule or thread allows, so the schedule's
+//! allowed commands are not rendered as `bash` patterns there. Measured on 2.4.1 (plan 01a2804e):
+//! `session/request_permission` came for `touch` and OpenCode waited 5 s for the answer, an
+//! allow ran it and a reject did not; `opencode acp` starts its own private server (`serve
+//! --stdio`, which inherits the inline config, as `--standalone` does) that exits with it, even
+//! on SIGKILL; a `run` session loads over ACP and an ACP session resumes with `-s`, so a thread
+//! may move between the two. ACP has no fork, so a fork stays headless.
 //!
 //! Automations are denied because one outlives the run: it fires later under OpenCode's
 //! background service and the user's own permissions ([`OpencodeDriver::permission_rules`]).
@@ -54,10 +73,12 @@ use ot_api::domain::{
 use serde_json::{Map, Value, json};
 
 use self::events::{ErrorEvent, Event, Line, StepFinish, ToolPart, parse_line};
+use crate::acp::{self, AcpDecoder, AcpRun};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, Install, Open, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    Install, Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session, SessionIds,
+    SystemPrompt, UsageLimit,
 };
 
 /// The `opencode` on PATH, or `$OT_OPENCODE_BIN`.
@@ -224,7 +245,10 @@ impl OpencodeDriver {
         add_dirs: &[PathBuf],
         mcp: Option<&McpResolution>,
     ) -> String {
-        format!("{{{}}}", Self::permission_rules(permission, add_dirs, mcp))
+        format!(
+            "{{{}}}",
+            Self::permission_rules(permission, add_dirs, mcp, &[])
+        )
     }
 
     /// The members of the inline config that say what `request` may do:
@@ -236,14 +260,81 @@ impl OpencodeDriver {
         if request.no_tools {
             return "\"permission\":{\"*\":\"deny\"},\"automations\":false".to_owned();
         }
-        Self::permission_rules(request.permission, &request.add_dirs, request.mcp.as_ref())
+        Self::permission_rules(
+            request.permission,
+            &request.add_dirs,
+            request.mcp.as_ref(),
+            &request.allowed_commands,
+        )
+    }
+
+    /// [`Self::request_rules`] for a run over ACP: each tool the access mode denies (`edit`,
+    /// `bash`) is `ask` instead, so OpenCode sends the app a permission request for it, and the
+    /// allowed commands are not rendered, since the app answers a request they allow. The model
+    /// goes in the config too (`opencode acp` has no `-m`).
+    #[must_use]
+    pub fn acp_rules(request: &RunRequest) -> String {
+        let mut rules = if request.no_tools {
+            Self::request_rules(request)
+        } else {
+            Self::rules(
+                request.permission,
+                &request.add_dirs,
+                request.mcp.as_ref(),
+                &[],
+                "ask",
+            )
+        };
+        if let Some(model) = &request.model {
+            rules.push_str(&format!(",\"model\":{}", quoted(model)));
+        }
+        rules
+    }
+
+    /// Whether `request` runs over ACP: it asks the app ([`acp::asks_the_app`]) and does not
+    /// fork, which ACP cannot.
+    #[must_use]
+    pub fn over_acp(request: &RunRequest) -> bool {
+        acp::asks_the_app(request) && !matches!(request.session, Session::Fork { .. })
+    }
+
+    /// The `bash` rule when the access mode denies the shell: `"deny"`, or with `allowed` entries
+    /// (OT's format, plan 01a2804e) a pattern map, in order since the last match wins: `*` denied,
+    /// each entry allowed, then any command holding `>` or `<` denied again.
+    ///
+    /// OpenCode matches a pattern against each part of a compound command, `*` as any text and a
+    /// trailing ` *` also as the bare command, so an entry means what OT's matcher reads, with two
+    /// differences measured on 2.4.1: `?` is a wildcard too (such an entry is refused,
+    /// [`AgentDriver::native_allowed_command`]), and a redirection is part of the matched text, so
+    /// `echo hello *` alone would allow `echo hello > file`. The last two rules take every
+    /// redirection out, `2>&1` included, which OT's matcher would allow: narrower, never wider.
+    /// An entry holding `?` is left out: the app can take one now that OpenCode asks it over ACP,
+    /// but a headless run (a fork) would read the `?` as a wildcard.
+    #[must_use]
+    pub fn bash_rules(allowed: &[String]) -> String {
+        let allowed: Vec<&String> = allowed
+            .iter()
+            .filter(|entry| !entry.contains('?'))
+            .collect();
+        if allowed.is_empty() {
+            return "\"deny\"".to_owned();
+        }
+        let mut rules = vec![format!("{}:\"deny\"", quoted("*"))];
+        rules.extend(
+            allowed
+                .iter()
+                .map(|entry| format!("{}:\"allow\"", quoted(entry))),
+        );
+        rules.extend(["*>*", "*<*"].map(|pattern| format!("{}:\"deny\"", quoted(pattern))));
+        format!("{{{}}}", rules.join(","))
     }
 
     /// The access mode's members of the inline config, without the braces around them, so
     /// another driver of the same CLI can put its own members beside them ([`crate::local`]):
     /// `"permission":{…}`, in supervised and accept-edits `"automations":false`, and with `mcp`
     /// its servers as `"mcp":{…}` ([`Self::mcp_servers`]) and their tools' rules
-    /// ([`Self::mcp_rules`]) last in `permission`.
+    /// ([`Self::mcp_rules`]) last in `permission`. `allowed_commands` are the shell commands a mode
+    /// that denies the shell still allows ([`Self::bash_rules`]); full access allows them all.
     /// Written by hand: rule order matters (the last match wins), and a JSON map would sort the
     /// keys.
     ///
@@ -259,10 +350,24 @@ impl OpencodeDriver {
         permission: PermissionMode,
         add_dirs: &[PathBuf],
         mcp: Option<&McpResolution>,
+        allowed_commands: &[String],
+    ) -> String {
+        Self::rules(permission, add_dirs, mcp, allowed_commands, "deny")
+    }
+
+    /// [`Self::permission_rules`], with `refused` the action of each tool the access mode does
+    /// not allow (`edit`, `bash`): `deny` headless, `ask` over ACP ([`Self::acp_rules`]). The
+    /// automation tools are always denied outside full access.
+    fn rules(
+        permission: PermissionMode,
+        add_dirs: &[PathBuf],
+        mcp: Option<&McpResolution>,
+        allowed_commands: &[String],
+        refused: &str,
     ) -> String {
         let (edit, bash, automation) = match permission {
-            PermissionMode::Default => ("deny", "deny", "deny"),
-            PermissionMode::AcceptEdits => ("allow", "deny", "deny"),
+            PermissionMode::Default => (refused, refused, "deny"),
+            PermissionMode::AcceptEdits => ("allow", refused, "deny"),
             PermissionMode::Bypass => ("allow", "allow", "allow"),
         };
         let mut dirs = vec![format!("{}:\"deny\"", quoted("*"))];
@@ -277,8 +382,13 @@ impl OpencodeDriver {
             .flat_map(Self::mcp_rules)
             .map(|(pattern, action)| format!(",{}:\"{action}\"", quoted(&pattern)))
             .collect();
+        let bash = if bash == "deny" {
+            Self::bash_rules(allowed_commands)
+        } else {
+            format!("\"{bash}\"")
+        };
         let mut rules = format!(
-            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}{tools}}}",
+            "\"permission\":{{\"edit\":\"{edit}\",\"bash\":{bash},\"automation_*\":\"{automation}\",\"external_directory\":{{{}}}{tools}}}",
             dirs.join(",")
         );
         if automation == "deny" {
@@ -400,11 +510,23 @@ impl OpencodeDriver {
             system_prompt: SystemPrompt::PromptPrefix,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 }
 
 impl AgentDriver for OpencodeDriver {
+    /// The entry itself, as a `bash` pattern ([`OpencodeDriver::bash_rules`]), except one holding
+    /// `?`: OpenCode reads it as any one character, and a pattern cannot escape it. Used only by a
+    /// run that cannot ask the app; one that can (`permission_prompts`) has every entry `Exact`.
+    fn native_allowed_command(&self, entry: &str) -> AllowedCommandForm {
+        if entry.contains('?') {
+            AllowedCommandForm::Unsupported
+        } else {
+            AllowedCommandForm::Exact
+        }
+    }
+
     fn id(&self) -> &'static str {
         "opencode"
     }
@@ -419,7 +541,15 @@ impl AgentDriver for OpencodeDriver {
                 context_window: None,
             })
             .collect();
-        Self::capabilities_as(self.id(), "OpenCode", models)
+        // Allowed commands and permission prompts are this driver's alone: `local` runs the same
+        // CLI, but no live test has covered it (plan 01a2804e). Prompts go over ACP (PR3),
+        // live-tested on 2.4.1: see the module docs. The app enforces the allowed commands of a
+        // run that asks it, and a headless one gets them as `bash` patterns.
+        DriverCapabilities {
+            permission_prompts: true,
+            allowed_commands: true,
+            ..Self::capabilities_as(self.id(), "OpenCode", models)
+        }
     }
 
     fn binary(&self) -> Option<Binary> {
@@ -445,6 +575,18 @@ impl AgentDriver for OpencodeDriver {
                 "opencode has no effort setting ({effort:?}): its --variant is model-specific"
             ));
         }
+        if Self::over_acp(request) {
+            AcpRun::from_request(request)?;
+            return Ok(CommandSpec {
+                program: self.program.clone(),
+                args: vec!["acp".into()],
+                cwd: request.cwd.clone(),
+                env: Self::env(
+                    format!("{{{}}}", Self::acp_rules(request)),
+                    request.cwd.as_deref(),
+                ),
+            });
+        }
         Ok(CommandSpec {
             program: self.program.clone(),
             args: Self::args(request)
@@ -457,6 +599,39 @@ impl AgentDriver for OpencodeDriver {
                 request.cwd.as_deref(),
             ),
         })
+    }
+
+    /// A run that asks the app goes over ACP, unless it forks ([`OpencodeDriver::over_acp`]).
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        Self::over_acp(request)
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if Self::over_acp(request) {
+            acp::prelude()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn permission_response(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Option<String> {
+        acp::permission_response(request_id, decision)
+    }
+
+    /// The model and the access mode are in the inline config ([`OpencodeDriver::acp_rules`]),
+    /// so the ACP session sets neither. The prompt is the adapted one, with the extra
+    /// directories named in its prefix.
+    fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
+        if Self::over_acp(request)
+            && let Ok(run) = AcpRun::from_request(&Self::adapt(request))
+        {
+            return Box::new(AcpDecoder::new(run));
+        }
+        self.decoder_for(spec)
     }
 
     // Provider keys come only from the operator's passthrough: OT names none of its own.
@@ -503,9 +678,10 @@ fn unknown_or_malformed<T: Tagged>(unknown_kind: &str, raw: &Value) -> AgentEven
     }
 }
 
-/// Whether a failed call was refused by a permission rule.
+/// Whether a failed call was refused by a permission rule. OpenCode 2.4.1 refuses a shell command a `bash` pattern denies with "Permission denied: shell".
 fn is_denial(text: &str) -> bool {
     text.contains("prevents you from using this specific tool call")
+        || text.starts_with("Permission denied: ")
 }
 
 /// Whether `text` says the provider's plan or credits are spent. OpenCode passes each provider's
@@ -741,6 +917,153 @@ mod tests {
             OpencodeDriver::args(&request(PermissionMode::Bypass)).contains(&"--auto".to_owned())
         );
         Ok(())
+    }
+
+    #[test]
+    fn allowed_commands_are_allowed_after_the_catch_all_deny_and_before_redirections()
+    -> anyhow::Result<()> {
+        let allowed = vec!["git log *".to_owned(), "echo \"hi\"".to_owned()];
+        for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let request = RunRequest {
+                allowed_commands: allowed.clone(),
+                ..request(mode)
+            };
+            let spec = OpencodeDriver::default()
+                .command(&request)
+                .map_err(anyhow::Error::msg)?;
+            let config = spec
+                .env
+                .iter()
+                .find(|(key, _)| key == CONFIG_ENV)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let json: Value = serde_json::from_str(&config)?;
+            assert!(json["permission"]["bash"].is_object(), "{config}");
+            // The last match wins, so the order is the contract (a JSON map would sort it).
+            assert!(
+                config.contains(
+                    r#""bash":{"*":"deny","git log *":"allow","echo \"hi\"":"allow","*>*":"deny","*<*":"deny"}"#
+                ),
+                "{config}"
+            );
+            assert_eq!(json["permission"]["automation_*"], "deny", "{config}");
+        }
+        let full = RunRequest {
+            allowed_commands: allowed,
+            ..request(PermissionMode::Bypass)
+        };
+        let rules: Value =
+            serde_json::from_str(&format!("{{{}}}", OpencodeDriver::request_rules(&full)))?;
+        assert_eq!(rules["permission"]["bash"], "allow");
+        Ok(())
+    }
+
+    #[test]
+    fn every_entry_is_exact_since_the_app_enforces_it_and_a_headless_run_drops_a_wildcard() {
+        let driver = OpencodeDriver::default();
+        let caps = driver.capabilities();
+        assert!(caps.allowed_commands && caps.permission_prompts);
+        for entry in ["git status", "git log *", "echo [ab]", "ls a?c"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Exact,
+                "{entry}"
+            );
+        }
+        // Natively, `?` is OpenCode's wildcard: a headless run (a fork) leaves such an entry out.
+        assert_eq!(
+            driver.native_allowed_command("ls a?c"),
+            AllowedCommandForm::Unsupported
+        );
+        assert_eq!(
+            OpencodeDriver::bash_rules(&["ls a?c".to_owned(), "ls".to_owned()]),
+            r#"{"*":"deny","ls":"allow","*>*":"deny","*<*":"deny"}"#
+        );
+        assert_eq!(
+            OpencodeDriver::bash_rules(&["ls a?c".to_owned()]),
+            r#""deny""#
+        );
+        let local = crate::local::LocalDriver::default().capabilities();
+        assert!(!local.permission_prompts);
+        assert!(
+            !crate::local::LocalDriver::default()
+                .capabilities()
+                .allowed_commands
+        );
+    }
+
+    #[test]
+    fn a_run_that_asks_the_app_goes_over_acp_with_ask_rules_and_the_rest_stay_headless()
+    -> anyhow::Result<()> {
+        let driver = OpencodeDriver::default();
+        let with = |permission, session| RunRequest {
+            permission,
+            permission_prompts: true,
+            session,
+            model: Some("opencode/big-pickle".to_owned()),
+            allowed_commands: vec!["git log *".to_owned()],
+            ..request(permission)
+        };
+        let config = |spec: &CommandSpec| -> anyhow::Result<Value> {
+            let text = spec
+                .env
+                .iter()
+                .find(|(key, _)| key == CONFIG_ENV)
+                .map(|(_, value)| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok(serde_json::from_str(&text)?)
+        };
+        let resume = || Session::Resume("ses_1".to_owned());
+        let supervised = with(PermissionMode::Default, resume());
+        assert!(driver.duplex_for(&supervised));
+        assert_eq!(driver.stdin_prelude(&supervised), acp::prelude());
+        let spec = driver.command(&supervised).map_err(anyhow::Error::msg)?;
+        assert_eq!(spec.args, [OsString::from("acp")]);
+        let json = config(&spec)?;
+        // The app enforces the allowed commands: OpenCode asks for every shell command.
+        assert_eq!(json["permission"]["bash"], "ask", "{json}");
+        assert_eq!(json["permission"]["edit"], "ask", "{json}");
+        assert_eq!(json["permission"]["automation_*"], "deny", "{json}");
+        assert_eq!(json["automations"], false, "{json}");
+        assert_eq!(json["permission"]["external_directory"]["*"], "deny");
+        assert_eq!(json["model"], "opencode/big-pickle");
+        assert!(
+            spec.env
+                .iter()
+                .any(|(key, value)| key == "PWD" && value == "/work")
+        );
+
+        let edits = with(PermissionMode::AcceptEdits, resume());
+        let json = config(&driver.command(&edits).map_err(anyhow::Error::msg)?)?;
+        assert_eq!(json["permission"]["edit"], "allow", "{json}");
+        assert_eq!(json["permission"]["bash"], "ask", "{json}");
+
+        // Full access, a fork (ACP has none) and a run that cannot ask stay headless.
+        let fork = Session::Fork {
+            from: "ses_1".to_owned(),
+            new: Uuid::nil(),
+        };
+        for headless in [
+            with(PermissionMode::Bypass, resume()),
+            with(PermissionMode::Default, fork),
+            RunRequest {
+                permission_prompts: false,
+                ..with(PermissionMode::Default, resume())
+            },
+        ] {
+            assert!(!driver.duplex_for(&headless));
+            assert!(driver.stdin_prelude(&headless).is_empty());
+            let spec = driver.command(&headless).map_err(anyhow::Error::msg)?;
+            assert_eq!(spec.args[0], "run");
+            assert_ne!(config(&spec)?["permission"]["bash"], "ask");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_shell_pattern_refusal_is_a_denial() {
+        assert!(is_denial("Permission denied: shell"));
+        assert!(!is_denial("command not found"));
     }
 
     #[test]

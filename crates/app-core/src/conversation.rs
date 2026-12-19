@@ -23,7 +23,8 @@ use ot_client::domain::{
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, TurnSettings,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget,
+    ScheduleGrantOffer, TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
@@ -37,8 +38,9 @@ pub use self::activity::{
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
 pub use self::request_card::{
     ALLOW_KEY, ALWAYS_ALLOW_KEY, AnswerRowView, CardDiffLine, DENY_KEY, PermissionCardView,
-    QuestionCardView, RuleScopeView, app_ask_card, option_key, permission_card, question_card,
-    waiting_label,
+    QuestionCardView, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView, ScheduleScopeView,
+    app_ask_card, option_key, permission_card, question_card, schedule_choice,
+    schedule_default_scope, waiting_label, widened_note, with_schedule,
 };
 pub use self::status_strip::{StatusStripView, StripState};
 use crate::attach_visual::{self, AttachVisualModel, AttachVisualView};
@@ -203,7 +205,9 @@ pub enum Event {
     StopTapped,
     /// Allow or deny a pending permission prompt on a running turn. A blank `message` is none, and
     /// is ignored for an allow. `scope` is the index of the "always allow" scope picked on the card
-    /// (`PermissionCardView::scopes`); none, or one out of range, is the default rule.
+    /// (`PermissionCardView::scopes`); none, or one out of range, is the default rule. For
+    /// `AllowOnSchedule` it indexes the schedule choice's own scopes (`ScheduleChoiceView::scopes`),
+    /// and none is its `default_scope`.
     PermissionAnswerTapped {
         turn_id: ChatTurnId,
         request_id: String,
@@ -221,6 +225,14 @@ pub enum Event {
         turn_id: ChatTurnId,
         request_id: String,
         message: Option<String>,
+    },
+    /// What "Allow on every run of <schedule>" offers on the request, read with
+    /// [`Effect::LoadScheduleOffer`] (plan 01a2804e); none when the turn is not the schedule's,
+    /// or the read failed.
+    ScheduleOfferLoaded {
+        turn_id: ChatTurnId,
+        request_id: String,
+        offer: Option<ScheduleGrantOffer>,
     },
     /// Answer a clarifying question on a running turn: `answers` maps each question to its
     /// answer, `None` declines it.
@@ -430,6 +442,9 @@ pub struct UsageView {
 }
 
 /// One part of a turn's reply, in the order it happened.
+// A view rebuilt every frame; its UniFFI record mirrors these fields one to one, so a box would
+// only add an indirection the bindings cannot express.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum TurnItemView {
     Text {
@@ -525,6 +540,10 @@ pub enum TurnItemView {
         line: String,
         /// The full card is showing: the user's choice, closed by default.
         open: bool,
+        /// It was allowed on every run of a schedule from this card (plan 01a2804e): the line
+        /// says so, and links to the schedule's editor, where the entry is removed. Known only to
+        /// the app that answered, while it shows the thread.
+        schedule: Option<ScheduleGrantedView>,
     },
     /// The agent is waiting for the user to answer `questions`: shown while the turn runs and the
     /// question is open, under every access mode. Answer it with the `AnswerQuestion` intent.
@@ -609,6 +628,18 @@ pub struct QuestionReply {
     pub answer: String,
 }
 
+/// A request allowed on every run of a schedule, on its answered line (plan 01a2804e, Q18).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleGrantedView {
+    /// Open the schedule's editor with `Intent::OpenScheduleEditor { schedule_id }`.
+    pub schedule_id: String,
+    pub schedule_name: String,
+    /// The entry added, in code type: `git log *`.
+    pub entry: String,
+    /// The link's words: "Edit schedule".
+    pub link_label: String,
+}
+
 /// How a question ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuestionOutcome {
@@ -627,6 +658,8 @@ pub enum PermissionOutcome {
     Allowed,
     /// An "always allow in this thread" rule allowed it; nobody was asked.
     AllowedByRule,
+    /// The allowed commands of the schedule that started the turn allowed it; nobody was asked.
+    AllowedBySchedule,
     Denied,
     /// The turn was stopped while the request was pending.
     Cancelled,
@@ -1481,6 +1514,11 @@ pub struct ConversationScreen {
     /// The project actions run from the composer's `/` menu while the thread was open, oldest
     /// first: lines in the transcript.
     action_runs: Vec<ActionRunNote>,
+    /// What "Allow on every run of <schedule>" offers on each pending shell request of a
+    /// scheduled chat, by turn and request: `None` while read, or when nothing is offered.
+    schedule_offers: HashMap<(ChatTurnId, String), Option<ScheduleGrantOffer>>,
+    /// The requests allowed on every run of a schedule from here, for their answered line.
+    schedule_grants: HashMap<(ChatTurnId, String), ScheduleGrantedView>,
 }
 
 /// A project action run from the composer, for the transcript.
@@ -1581,6 +1619,8 @@ impl ConversationScreen {
             open_steps: HashSet::new(),
             open_cards: HashSet::new(),
             action_runs: Vec::new(),
+            schedule_offers: HashMap::new(),
+            schedule_grants: HashMap::new(),
         }
     }
 
@@ -1897,6 +1937,7 @@ impl ConversationScreen {
         let mut effects = self.apply(event);
         effects.extend(self.resolve_apps());
         effects.extend(self.load_images());
+        effects.extend(self.load_schedule_offers());
         effects.extend(self.load_visuals());
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects
@@ -1951,6 +1992,62 @@ impl ConversationScreen {
             }
         }
         effects
+    }
+
+    /// Read what "Allow on every run of <schedule>" offers on each pending shell request of a
+    /// running turn, once each, in a chat a schedule made (plan 01a2804e). The daemon says whether
+    /// the turn is the schedule's own (Q7).
+    fn load_schedule_offers(&mut self) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+            return Vec::new();
+        };
+        if self
+            .chat
+            .as_ref()
+            .is_none_or(|chat| chat.schedule_id.is_none())
+        {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for state in self
+            .turns
+            .iter()
+            .filter(|t| t.turn.status == TurnStatus::Running)
+        {
+            for item in &state.items {
+                let Item::Permission {
+                    request_id,
+                    tool,
+                    resolution: None,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                if tool != "Bash" {
+                    continue;
+                }
+                if let std::collections::hash_map::Entry::Vacant(entry) = self
+                    .schedule_offers
+                    .entry((state.turn.id, request_id.clone()))
+                {
+                    entry.insert(None);
+                    effects.push(Effect::LoadScheduleOffer {
+                        chat_id,
+                        turn_id: state.turn.id,
+                        request_id: request_id.clone(),
+                    });
+                }
+            }
+        }
+        effects
+    }
+
+    /// The schedule offer read for `request_id` of `turn_id`, if any.
+    fn schedule_offer(&self, turn_id: ChatTurnId, request_id: &str) -> Option<&ScheduleGrantOffer> {
+        self.schedule_offers
+            .get(&(turn_id, request_id.to_owned()))
+            .and_then(Option::as_ref)
     }
 
     /// Ask for the kept HTML of the visuals whose result names some, once each (plan 01a2344c).
@@ -2455,8 +2552,24 @@ impl ConversationScreen {
                 let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
                     return Vec::new();
                 };
+                // "Allow on every run" adds one of the scopes its offer lists, and only while it
+                // can be chosen: without one there is nothing to send.
+                let granted = if choice == PermissionChoice::AllowOnSchedule {
+                    let Some((rule, granted)) = self
+                        .schedule_offer(turn_id, &request_id)
+                        .and_then(|offer| schedule_pick(offer, scope))
+                    else {
+                        return Vec::new();
+                    };
+                    Some((rule, granted))
+                } else {
+                    None
+                };
                 // The picked scope, formed from the request as the card offered it.
                 let rule = match (choice, scope) {
+                    (PermissionChoice::AllowOnSchedule, _) => {
+                        granted.as_ref().map(|(rule, _)| rule.clone())
+                    }
                     (PermissionChoice::AlwaysAllow, Some(index)) => self
                         .turns
                         .iter()
@@ -2475,11 +2588,17 @@ impl ConversationScreen {
                     return Vec::new();
                 };
                 *in_flight = true;
+                if let Some((_, granted)) = granted {
+                    self.schedule_grants
+                        .insert((turn_id, request_id.clone()), granted);
+                }
                 let message = match choice {
                     PermissionChoice::Deny => message
                         .map(|m| m.trim().to_owned())
                         .filter(|m| !m.is_empty()),
-                    PermissionChoice::Allow | PermissionChoice::AlwaysAllow => None,
+                    PermissionChoice::Allow
+                    | PermissionChoice::AlwaysAllow
+                    | PermissionChoice::AllowOnSchedule => None,
                 };
                 vec![Effect::RespondPermission {
                     chat_id,
@@ -2571,6 +2690,11 @@ impl ConversationScreen {
                         }
                     }
                 }
+                // Not granted after all; and the schedule may have changed under the offer (its
+                // list filled up, it was deleted), so it is read again.
+                let key = (turn_id, request_id);
+                self.schedule_grants.remove(&key);
+                self.schedule_offers.remove(&key);
                 // A conflict means the prompt was answered elsewhere or its turn ended: read the
                 // thread again so the resolved event or the settled status shows.
                 let mut effects = self.load();
@@ -2578,6 +2702,17 @@ impl ConversationScreen {
                     Effect::Toast(Toast::error("Could not send your answer", message))
                 }));
                 effects
+            }
+            Event::ScheduleOfferLoaded {
+                turn_id,
+                request_id,
+                offer,
+            } => {
+                let key = (turn_id, request_id);
+                if self.schedule_offers.contains_key(&key) {
+                    self.schedule_offers.insert(key, offer);
+                }
+                Vec::new()
             }
             Event::QueueEditTapped { turn_id, prompt } => {
                 let prompt = prompt.trim().to_owned();
@@ -3208,13 +3343,24 @@ impl ConversationScreen {
                                     })
                                 })
                                 .map(ot_client::domain::ChatRule::subject);
+                            let schedule = (outcome == PermissionOutcome::Allowed)
+                                .then(|| self.schedule_grants.get(&(turn.id, request_id.clone())))
+                                .flatten()
+                                .cloned();
                             TurnItemView::PermissionResolved {
-                                line: resolved_line(
-                                    outcome,
-                                    &summary,
-                                    message.as_deref(),
-                                    rule.as_deref(),
-                                ),
+                                line: match &schedule {
+                                    Some(granted) => format!(
+                                        "Allowed {} on every run of {}",
+                                        granted.entry, granted.schedule_name
+                                    ),
+                                    None => resolved_line(
+                                        outcome,
+                                        &summary,
+                                        message.as_deref(),
+                                        rule.as_deref(),
+                                    ),
+                                },
+                                schedule,
                                 open: self.open_cards.contains(&id),
                                 id,
                                 tool: tool.clone(),
@@ -3241,13 +3387,19 @@ impl ConversationScreen {
                             can_respond: self.online
                                 && turn.status == TurnStatus::Running
                                 && !*in_flight,
-                            card: permission_card(
-                                tool,
-                                input,
-                                description.as_deref(),
-                                blocked_path.as_deref(),
-                                state.times.get(event_id).map(|at| now - at),
-                            ),
+                            card: {
+                                let card = permission_card(
+                                    tool,
+                                    input,
+                                    description.as_deref(),
+                                    blocked_path.as_deref(),
+                                    state.times.get(event_id).map(|at| now - at),
+                                );
+                                match self.schedule_offer(turn.id, request_id) {
+                                    Some(offer) => with_schedule(card, offer),
+                                    None => card,
+                                }
+                            },
                         },
                     });
                 }
@@ -3781,6 +3933,7 @@ impl PermissionOutcome {
         match self {
             Self::Allowed => "Allowed",
             Self::AllowedByRule => "Allowed by rule",
+            Self::AllowedBySchedule => "Allowed by the schedule",
             Self::Denied => "Denied",
             Self::Cancelled => "Stopped",
             Self::Interrupted => "Interrupted",
@@ -3810,12 +3963,18 @@ fn question_outcome(answered: &Answered) -> QuestionOutcome {
     match (answered.by, &answered.answers) {
         (PermissionResolvedBy::Cancel, _) => QuestionOutcome::Cancelled,
         (PermissionResolvedBy::Interrupted, _) => QuestionOutcome::Interrupted,
-        (PermissionResolvedBy::User | PermissionResolvedBy::Rule, Some(_)) => {
-            QuestionOutcome::Answered
-        }
-        (PermissionResolvedBy::User | PermissionResolvedBy::Rule, None) => {
-            QuestionOutcome::Declined
-        }
+        (
+            PermissionResolvedBy::User
+            | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::Schedule,
+            Some(_),
+        ) => QuestionOutcome::Answered,
+        (
+            PermissionResolvedBy::User
+            | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::Schedule,
+            None,
+        ) => QuestionOutcome::Declined,
     }
 }
 
@@ -3870,14 +4029,48 @@ fn app_message(chat_id: ChatId, text: String) -> Effect {
     }
 }
 
+/// The rule "Allow on every run" sends for scope `scope` of `offer` (its default when none), and
+/// the answered line it leaves; none while the choice cannot be made.
+fn schedule_pick(
+    offer: &ScheduleGrantOffer,
+    scope: Option<usize>,
+) -> Option<(RuleSpec, ScheduleGrantedView)> {
+    if !schedule_choice(offer).can_choose {
+        return None;
+    }
+    let index = scope
+        .filter(|i| *i < offer.scopes.len())
+        .or_else(|| schedule_default_scope(offer))?;
+    let picked = offer.scopes.get(index)?;
+    let name = offer.schedule_name.trim();
+    Some((
+        picked.rule.clone(),
+        ScheduleGrantedView {
+            schedule_id: offer.schedule_id.to_string(),
+            schedule_name: if name.is_empty() {
+                "this schedule".to_owned()
+            } else {
+                name.to_owned()
+            },
+            entry: picked.entry.clone(),
+            link_label: "Edit schedule".to_owned(),
+        },
+    ))
+}
+
 fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
     match (resolution.by, &resolution.answer) {
         (PermissionResolvedBy::Cancel, _) => PermissionOutcome::Cancelled,
         (PermissionResolvedBy::Interrupted, _) => PermissionOutcome::Interrupted,
         (PermissionResolvedBy::Rule, PermissionAnswer::Allow) => PermissionOutcome::AllowedByRule,
+        (PermissionResolvedBy::Schedule, PermissionAnswer::Allow) => {
+            PermissionOutcome::AllowedBySchedule
+        }
         (PermissionResolvedBy::User, PermissionAnswer::Allow) => PermissionOutcome::Allowed,
         (
-            PermissionResolvedBy::User | PermissionResolvedBy::Rule,
+            PermissionResolvedBy::User
+            | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::Schedule,
             PermissionAnswer::Deny { .. },
         ) => PermissionOutcome::Denied,
     }
@@ -6640,6 +6833,387 @@ pub(crate) mod tests {
             }]
         );
         assert!(screen.update(tap).is_empty());
+    }
+
+    /// A chat a schedule made.
+    fn scheduled_chat(schedule: ot_client::domain::ScheduleId) -> Chat {
+        let mut chat = chat("c", 1, false);
+        chat.schedule_id = Some(schedule);
+        chat
+    }
+
+    /// `chat`'s thread, online, opened on `turns`, and the effects of the load.
+    fn scheduled(
+        chat: &Chat,
+        turns: Vec<(ChatTurn, Vec<ChatEvent>)>,
+        last: i64,
+    ) -> (ConversationScreen, Vec<Effect>) {
+        let known = ChatListItem {
+            detail: Default::default(),
+            chat: chat.clone(),
+            running: true,
+            attention: ot_client::domain::ChatAttention::NeedsApproval,
+        };
+        let mut screen = ConversationScreen::new(Some(chat.id), Some(&known));
+        screen.set_online(true);
+        let effects = open(&mut screen, page(turns, None, last));
+        (screen, effects)
+    }
+
+    /// The offer `chat.permission.scheduleOffer` makes for `git log --oneline` on Claude.
+    fn offer(schedule: ot_client::domain::ScheduleId) -> ScheduleGrantOffer {
+        let rule = |kind, value: &str| RuleSpec {
+            tool: "Bash".to_owned(),
+            kind,
+            value: value.to_owned(),
+        };
+        ScheduleGrantOffer {
+            schedule_id: schedule,
+            schedule_name: "Daily poster".to_owned(),
+            driver_name: "Claude Code".to_owned(),
+            scopes: vec![
+                ot_client::ScheduleGrantScope {
+                    rule: rule(
+                        ot_client::domain::RuleKind::ExactCommand,
+                        "git log --oneline",
+                    ),
+                    entry: "git log --oneline".to_owned(),
+                    effective: None,
+                },
+                ot_client::ScheduleGrantScope {
+                    rule: rule(ot_client::domain::RuleKind::Command, "git log"),
+                    entry: "git log *".to_owned(),
+                    effective: None,
+                },
+            ],
+            refused: None,
+            full: false,
+            max: 20,
+        }
+    }
+
+    fn prompt_card(screen: &ConversationScreen) -> PermissionCardView {
+        view(screen).turns[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TurnItemView::PermissionPrompt { card, .. } => Some(card.clone()),
+                _ => None,
+            })
+            .expect("a pending card")
+    }
+
+    fn schedule_offered(screen: &mut ConversationScreen, t: &ChatTurn, offer: ScheduleGrantOffer) {
+        screen.update(Event::ScheduleOfferLoaded {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            offer: Some(offer),
+        });
+    }
+
+    #[test]
+    fn a_scheduled_turn_s_card_offers_allow_on_every_run_as_key_four() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, effects) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        // The daemon is asked once what the request may add to the schedule.
+        let asked: Vec<&Effect> = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::LoadScheduleOffer { .. }))
+            .collect();
+        assert_eq!(
+            asked,
+            [&Effect::LoadScheduleOffer {
+                chat_id: chat.id,
+                turn_id: t.id,
+                request_id: "r1".to_owned(),
+            }]
+        );
+        assert!(
+            !screen
+                .update(Event::Refresh)
+                .iter()
+                .any(|e| matches!(e, Effect::LoadScheduleOffer { .. })),
+            "asked once"
+        );
+        // Until it answers, the card has no fourth answer.
+        assert_eq!(prompt_card(&screen).schedule, None);
+
+        schedule_offered(&mut screen, &t, offer(schedule));
+        let card = prompt_card(&screen);
+        let keys: Vec<&str> = card.answers.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["1", "2", "3", "4"]);
+        let row = &card.answers[3];
+        assert_eq!(
+            (row.choice, row.label.as_str(), row.detail.as_str()),
+            (
+                PermissionChoice::AllowOnSchedule,
+                "Allow on every run of Daily poster",
+                "On every run. Pick how much"
+            )
+        );
+        let choice = card.schedule.expect("the schedule choice");
+        assert_eq!(choice.schedule_id, schedule.to_string());
+        let scopes: Vec<(&str, &str, &str)> = choice
+            .scopes
+            .iter()
+            .map(|s| (s.label.as_str(), s.pattern.as_str(), s.entry.as_str()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("This exact command", "", "git log --oneline"),
+                ("Any", "git log *", "git log *"),
+            ]
+        );
+        // The default is the widest the agent takes: the family.
+        assert_eq!(choice.default_scope, 1);
+        assert!(choice.can_choose);
+        assert_eq!(
+            (choice.disabled_reason, choice.refused_reason),
+            (None, None)
+        );
+
+        // Its key adds the default scope; a pick adds the one picked.
+        let tap = |scope| Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+            message: None,
+            scope,
+        };
+        let effects = screen.update(tap(Some(0)));
+        let [
+            Effect::RespondPermission {
+                choice: PermissionChoice::AllowOnSchedule,
+                rule: Some(rule),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("an answer on the schedule: {effects:?}");
+        };
+        assert_eq!(rule.value, "git log --oneline");
+        assert!(screen.update(tap(None)).is_empty(), "answered once");
+    }
+
+    #[test]
+    fn the_key_adds_the_widest_scope_and_a_widened_one_says_what_it_allows() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, _) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        let mut widened = offer(schedule);
+        widened.driver_name = "Copilot".to_owned();
+        widened.scopes[1].effective = Some("git *".to_owned());
+        schedule_offered(&mut screen, &t, widened);
+        let choice = prompt_card(&screen).schedule.expect("choice");
+        assert_eq!(choice.scopes[0].widened, None);
+        assert_eq!(
+            choice.scopes[1].widened.as_deref(),
+            Some("On Copilot this allows every `git` command")
+        );
+        let effects = screen.update(Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+            message: None,
+            scope: None,
+        });
+        let [
+            Effect::RespondPermission {
+                rule: Some(rule), ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("an answer: {effects:?}");
+        };
+        assert_eq!(
+            (rule.kind, rule.value.as_str()),
+            (ot_client::domain::RuleKind::Command, "git log")
+        );
+    }
+
+    #[test]
+    fn a_refused_command_shows_the_reason_and_a_full_list_disables_the_choice() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, _) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        let tap = Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+            message: None,
+            scope: None,
+        };
+
+        let mut refused = offer(schedule);
+        refused.scopes.clear();
+        refused.refused = Some("a shell operator joins several commands".to_owned());
+        schedule_offered(&mut screen, &t, refused);
+        let card = prompt_card(&screen);
+        assert_eq!(card.answers.len(), 3, "no fourth row");
+        let choice = card.schedule.expect("choice");
+        assert_eq!(
+            choice.refused_reason.as_deref(),
+            Some("Can't allow this on every run: a shell operator joins several commands")
+        );
+        assert!(!choice.can_choose && choice.key.is_empty());
+        assert!(screen.update(tap.clone()).is_empty());
+
+        let mut full = offer(schedule);
+        full.full = true;
+        schedule_offered(&mut screen, &t, full);
+        let card = prompt_card(&screen);
+        assert_eq!(card.answers.len(), 3);
+        let choice = card.schedule.expect("choice");
+        assert_eq!(
+            choice.disabled_reason.as_deref(),
+            Some("This schedule already allows 20 commands; remove one in the schedule editor")
+        );
+        assert_eq!(choice.refused_reason, None);
+        assert!(!choice.can_choose && choice.key.is_empty());
+        assert!(screen.update(tap).is_empty());
+    }
+
+    #[test]
+    fn an_unscheduled_thread_and_a_non_shell_prompt_ask_for_no_offer() {
+        // A chat no schedule made.
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log"}));
+        let effects = open(&mut screen, page(vec![(t, vec![ask])], None, 1));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadScheduleOffer { .. }))
+        );
+
+        // A scheduled thread's edit prompt, and an answered shell prompt.
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let events = vec![
+            requested(1, &t, "r1", "Edit", json!({"file_path": "/w/a.rs"})),
+            requested(2, &t, "r2", "Bash", json!({"command": "git log"})),
+            resolved(3, &t, "r2", json!({"behavior": "allow"}), "user"),
+        ];
+        let (_, effects) = scheduled(&chat, vec![(t, events)], 3);
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadScheduleOffer { .. }))
+        );
+    }
+
+    #[test]
+    fn a_follow_up_the_daemon_offers_nothing_on_keeps_three_answers() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 2, TurnStatus::Running, "and post it");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, _) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        // The user's own turn: the daemon says there is nothing to offer (Q7).
+        screen.update(Event::ScheduleOfferLoaded {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            offer: None,
+        });
+        let card = prompt_card(&screen);
+        assert_eq!(card.schedule, None);
+        assert_eq!(card.answers.len(), 3);
+        assert!(
+            screen
+                .update(Event::PermissionAnswerTapped {
+                    turn_id: t.id,
+                    request_id: "r1".to_owned(),
+                    choice: PermissionChoice::AllowOnSchedule,
+                    message: None,
+                    scope: None,
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn allowed_on_every_run_reads_so_and_links_to_the_schedule_editor() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, _) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        started(&mut screen);
+        schedule_offered(&mut screen, &t, offer(schedule));
+        screen.update(Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+            message: None,
+            scope: None,
+        });
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: resolved(2, &t, "r1", json!({"behavior": "allow"}), "user"),
+            },
+        );
+        let v = view(&screen);
+        let TurnItemView::PermissionResolved {
+            line,
+            schedule: granted,
+            ..
+        } = &v.turns[0].items[0]
+        else {
+            panic!("a resolved request: {:?}", v.turns[0].items);
+        };
+        assert_eq!(line, "Allowed git log * on every run of Daily poster");
+        let granted = granted.as_ref().expect("the schedule link");
+        assert_eq!(
+            (
+                granted.schedule_id.as_str(),
+                granted.entry.as_str(),
+                granted.link_label.as_str()
+            ),
+            (schedule.to_string().as_str(), "git log *", "Edit schedule")
+        );
+    }
+
+    #[test]
+    fn a_refused_grant_reads_the_offer_again_and_keeps_the_card() {
+        let schedule = ot_client::domain::ScheduleId::new_v7();
+        let chat = scheduled_chat(schedule);
+        let t = turn(chat.id, 1, TurnStatus::Running, "post");
+        let ask = requested(1, &t, "r1", "Bash", json!({"command": "git log --oneline"}));
+        let (mut screen, _) = scheduled(&chat, vec![(t.clone(), vec![ask])], 1);
+        schedule_offered(&mut screen, &t, offer(schedule));
+        screen.update(Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+            message: None,
+            scope: None,
+        });
+        let effects = screen.update(Event::PermissionAnswerFailed {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            message: Some("This schedule already allows 20 commands.".to_owned()),
+        });
+        assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::LoadScheduleOffer { request_id, .. } if request_id == "r1")
+            ),
+            "{effects:?}"
+        );
+        assert!(
+            prompt_of(&view(&screen).turns[0].items[0]).3,
+            "answerable again"
+        );
     }
 
     #[test]

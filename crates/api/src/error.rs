@@ -74,6 +74,9 @@ pub mod codes {
     /// A root folder of the project already covers the folder: `data` is a
     /// [`Conflict::FolderCoveredByRoot`] naming the root.
     pub const FOLDER_COVERED_BY_ROOT: i32 = -32037;
+    /// The schedule already allows as many commands as it may, so another cannot be added: `data`
+    /// is a [`Conflict::AllowedCommandsFull`] (plan 01a2804e).
+    pub const ALLOWED_COMMANDS_FULL: i32 = -32038;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -212,6 +215,10 @@ pub enum Conflict {
     /// whose discovery already finds and links it: a second, external folder would only duplicate it.
     #[error("{path} is already covered by the project's root folder {root}")]
     FolderCoveredByRoot { path: String, root: String },
+    /// The schedule's `allowedCommands` already holds `max` entries, so "Allow on every run" is
+    /// refused until one is removed in the schedule editor (plan 01a2804e).
+    #[error("this schedule already allows {max} commands; remove one in the schedule editor")]
+    AllowedCommandsFull { max: u32 },
     /// A loop's rules refused the request.
     #[error("{0}")]
     Loop(LoopRefusal),
@@ -322,6 +329,7 @@ impl Conflict {
                 codes::PROJECT_CAP_REACHED
             }
             Self::FolderCoveredByRoot { .. } => codes::FOLDER_COVERED_BY_ROOT,
+            Self::AllowedCommandsFull { .. } => codes::ALLOWED_COMMANDS_FULL,
             Self::Loop(_) => codes::LOOP_REFUSED,
             Self::Chain(_) => codes::CHAIN_REFUSED,
             Self::ContextRefreshUnsupported { .. } => codes::CONTEXT_REFRESH_UNSUPPORTED,

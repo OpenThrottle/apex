@@ -49,7 +49,11 @@ async fn the_lazy_embedder_loads_on_use_and_drops_when_idle() -> anyhow::Result<
 
     let (a, b) = tokio::join!(lazy.query("lease reclaim"), lazy.query("lease reclaim"));
     assert_eq!(a?, b?, "two first callers, one model");
+    // Held while checked: on a busy machine the idle period can pass before the check runs, and
+    // the sweeper never drops a model a caller holds.
+    let held = lazy.get().await?;
     assert!(lazy.is_loaded());
+    drop(held);
     let vectors = lazy
         .documents(vec!["one".to_owned(), "two".to_owned()])
         .await?;
@@ -59,7 +63,9 @@ async fn the_lazy_embedder_loads_on_use_and_drops_when_idle() -> anyhow::Result<
     tokio::time::sleep(idle * 3).await;
     assert!(!lazy.is_loaded(), "dropped after idling");
     assert_eq!(lazy.query("again").await?.len(), ot_search::DIMS);
+    let held = lazy.get().await?;
     assert!(lazy.is_loaded(), "and loaded again on the next call");
+    drop(held);
     Ok(())
 }
 

@@ -19,6 +19,35 @@
 //! [`CodexDriver::mcp_servers`]. Codex merges it into the servers of the user's config.toml (0.172),
 //! so unlike Claude's `--strict-mcp-config` the user's own servers stay, and a run's server of the
 //! same name wins.
+//!
+//! ## Allowed commands
+//!
+//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e). Codex
+//! reads `prefix_rule(pattern=[…], decision="allow")` rules only from a `rules/*.rules` folder
+//! beside a config layer, and no layer can be given per run. Measured on 0.177.3:
+//!
+//! - The rules themselves would do. Under this driver's `--sandbox read-only` and
+//!   `approval_policy="never"`, a command matching an allow rule ran outside the sandbox, and every
+//!   other command stayed in it. `prefix_rule(pattern=["touch","ok"])` let `touch ok` and
+//!   `touch ok extra1` write in the workspace, while `touch okx` and `touch nope1` were refused.
+//!   A plain-word chain is split and each part checked: `echo hi && touch ok extra2` ran with both
+//!   parts allowed, and `&&`, `;` or `|` joined to an unlisted `touch` kept the whole command
+//!   sandboxed. `FOO=1 touch ok`, `touch ok > file` and `touch ok $(touch x)` are not split, so
+//!   they match no rule and stay sandboxed. That is narrower than OT's format, never wider. An
+//!   entry without a trailing ` *` would widen to `x *`, since a pattern is a prefix.
+//! - No per-run route reaches them. `-p <name>` takes only a plain name and layers
+//!   `$CODEX_HOME/<name>.config.toml`, a file in the user's own Codex home whose rules folder is the
+//!   user's `~/.codex/rules`. There is no flag, `-c` key or environment variable for a rules file
+//!   (`codex execpolicy check --rules` is a test tool only). A project's `.codex/rules` loads only
+//!   once the project is trusted, which `--trust` saves to the user's config. A temporary
+//!   `CODEX_HOME` does load its `rules/`, but it also holds the login (`auth.json`), the user's
+//!   `config.toml` and the sessions `exec resume` reads. A run there would need a copy of the
+//!   ChatGPT login, whose token refresh could sign the user's own Codex out, and it would lose the
+//!   user's config and the chat's earlier turns.
+//!
+//! The ACP or app-server route can take the list instead: `codex app-server` sends
+//! `item/commandExecution/requestApproval` for a command, which the app can answer from the
+//! schedule's list (plan 01a2804e, PR3).
 
 pub mod events;
 
@@ -37,8 +66,8 @@ use self::events::{
 };
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, UsageLimit,
 };
 
 /// The `codex` on PATH, or `$OT_CODEX_BIN`.
@@ -275,6 +304,13 @@ impl CodexDriver {
 }
 
 impl AgentDriver for CodexDriver {
+    /// None: execpolicy rules load only from a config layer's `rules/` folder, and none can be
+    /// given per run (see the module docs). The app-server driver, which asks the app, can take a
+    /// list (plan 01a2804e, PR3).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         "codex"
     }
@@ -690,6 +726,32 @@ mod tests {
         RunRequest {
             session: Session::Resume("thread-1".to_owned()),
             ..request()
+        }
+    }
+
+    #[test]
+    fn allowed_commands_are_refused_since_rules_cannot_be_given_per_run() {
+        let driver = CodexDriver::default();
+        assert!(!driver.capabilities().allowed_commands);
+        for entry in ["git status", "git log *", "touch ok"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
+        // Nothing reaches the command line either.
+        for permission in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let request = RunRequest {
+                permission,
+                allowed_commands: vec!["git log *".to_owned()],
+                ..request()
+            };
+            assert!(
+                !args(&request)
+                    .iter()
+                    .any(|a| a.contains("git log") || a.contains("rules"))
+            );
         }
     }
 

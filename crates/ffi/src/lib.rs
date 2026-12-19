@@ -48,15 +48,15 @@ use ot_app_core::{
     ActivityLiveView, ActivityState, ActivityStepView, ActivityView, AddAction, AddActionView,
     AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView, AgentClientRowView,
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
-    AgentSetupView, AgentTestView, AlreadyClonedView, AnswerRowView, AppAskView, AppDecidedView,
-    AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentKind, AttachmentState,
-    AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView,
-    BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView,
-    BrowserImportSiteView, BrowserImportSourceView, BrowserImportView, BrowserInput,
-    BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView, BrowserProfilePickerView,
-    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
-    BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView, ChainInput,
-    ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
+    AgentSetupView, AgentTestView, AllowedCommandNoteView, AlreadyClonedView, AnswerRowView,
+    AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage,
+    AttachmentKind, AttachmentState, AvatarImage, AvatarRef, AvatarState, BannerAction,
+    BreadcrumbView, BrowserAccessView, BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView,
+    BrowserCustomSearchView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
+    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView,
+    BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
+    BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView,
+    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
     ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
     ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
     ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
@@ -77,11 +77,11 @@ use ot_app_core::{
     LoopsView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelChipView, ModelDownloadState,
     ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView,
     NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
-    NeedsYouRequestView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
-    NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PageChipInput, PageChipKind,
-    PageChipView, PageContext, PageRect, PairView, PairingView, PanelNoticeView,
-    PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView, PhoneAccessView,
-    PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
+    NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, NewGroupView, NewProjectView,
+    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
+    PageChipInput, PageChipKind, PageChipView, PageContext, PageRect, PairView, PairingView,
+    PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
+    PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
     PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState,
     PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView,
     ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
@@ -105,28 +105,29 @@ use ot_app_core::{
     RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
     RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RuleScopeView,
     RunBannerView, RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView,
-    ScheduleAdditionalRepositoryView, ScheduleDeleteConfirmView, ScheduleDestinationChoiceView,
-    ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView,
-    ScheduleExample, ScheduleExampleView, ScheduleGroupView, ScheduleHistoryCellView,
-    ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView, ScheduleMentionedFileView,
-    ScheduleNoteView, SchedulePromptView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleWorkspaceChoiceView,
-    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
-    ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind,
-    ScheduledFilterView, ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView,
-    ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
-    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
-    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
-    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
-    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
-    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
-    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
-    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
-    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
-    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillLegendView,
-    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    ScheduleAdditionalRepositoryView, ScheduleChoiceView, ScheduleDeleteConfirmView,
+    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
+    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGrantedView,
+    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind,
+    ScheduleKindChoiceView, ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView,
+    ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
+    ScheduleScopeView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
+    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
+    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
+    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
+    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
+    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
+    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView, SetupCell, SetupCellView, SkillActivityView, SkillAgentBadgeView,
+    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
+    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
+    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
+    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
+    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
+    SkillGroupKind, SkillGroupView, SkillLegendView, SkillLibraryGroupBy,
+    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -662,6 +663,7 @@ pub enum PermissionChoice {
     Allow,
     AlwaysAllow,
     Deny,
+    AllowOnSchedule,
 }
 
 #[uniffi::remote(Enum)]
@@ -1790,6 +1792,9 @@ pub enum Intent {
     NeedsYouAlwaysAllow {
         request_id: String,
     },
+    NeedsYouAllowOnSchedule {
+        request_id: String,
+    },
     NeedsYouDeny {
         request_id: String,
     },
@@ -2705,6 +2710,13 @@ pub struct ScheduleAccessChoiceView {
 }
 
 #[uniffi::remote(Record)]
+pub struct AllowedCommandNoteView {
+    pub command: String,
+    pub note: String,
+    pub refused: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct PreviewFireView {
     pub at_ms: i64,
     pub relative_label: String,
@@ -2772,6 +2784,7 @@ pub struct ScheduleEditorView {
     pub allowed_commands_supported: bool,
     pub allowed_commands_description: String,
     pub allowed_commands_error: Option<String>,
+    pub allowed_command_notes: Vec<AllowedCommandNoteView>,
     pub enabled: bool,
     pub enabled_locked_reason: Option<String>,
     pub runs_on: String,
@@ -3118,9 +3131,21 @@ pub struct NeedsYouPermissionView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
+    pub schedule: Option<NeedsYouScheduleView>,
     pub in_flight: bool,
     pub can_answer: bool,
     pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct NeedsYouScheduleView {
+    pub label: String,
+    pub entry: String,
+    pub widened: Option<String>,
+    pub key: String,
+    pub can_choose: bool,
+    pub disabled_reason: Option<String>,
+    pub refused_reason: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -3358,6 +3383,7 @@ pub enum TurnItemView {
         message: Option<String>,
         line: String,
         open: bool,
+        schedule: Option<ScheduleGrantedView>,
     },
     QuestionPrompt {
         request_id: String,
@@ -3396,6 +3422,7 @@ pub enum TurnItemView {
 pub enum PermissionOutcome {
     Allowed,
     AllowedByRule,
+    AllowedBySchedule,
     Denied,
     Cancelled,
     Interrupted,
@@ -3449,6 +3476,36 @@ pub struct PermissionCardView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
+    pub schedule: Option<ScheduleChoiceView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleChoiceView {
+    pub schedule_id: String,
+    pub label: String,
+    pub detail: String,
+    pub key: String,
+    pub scopes: Vec<ScheduleScopeView>,
+    pub default_scope: u32,
+    pub can_choose: bool,
+    pub disabled_reason: Option<String>,
+    pub refused_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleScopeView {
+    pub label: String,
+    pub pattern: String,
+    pub entry: String,
+    pub widened: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleGrantedView {
+    pub schedule_id: String,
+    pub schedule_name: String,
+    pub entry: String,
+    pub link_label: String,
 }
 
 #[uniffi::remote(Record)]

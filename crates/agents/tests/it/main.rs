@@ -1,6 +1,9 @@
 //! Every integration test of this crate, as one binary: one module per area.
 
+mod acp;
+mod allowlist_probe;
 mod fixtures_clean;
+mod live_acp;
 mod live_antigravity;
 mod live_cline;
 mod live_codex;

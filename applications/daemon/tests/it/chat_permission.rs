@@ -211,7 +211,9 @@ async fn run(
     assert_eq!(
         resolved.payload["decision"]["behavior"],
         match choice {
-            PermissionChoice::Allow | PermissionChoice::AlwaysAllow => "allow",
+            PermissionChoice::Allow
+            | PermissionChoice::AlwaysAllow
+            | PermissionChoice::AllowOnSchedule => "allow",
             PermissionChoice::Deny => "deny",
         }
     );

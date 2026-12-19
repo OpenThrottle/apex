@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 use ot_markdown::{Document, parse, to_plain_text};
 
 fn fixtures() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    // The run-time value first: a test binary cloned from another worktree's target dir (the
+    // worktree seed) still carries that worktree's compile-time path.
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_owned());
+    let dir = Path::new(&manifest_dir).join("tests/fixtures");
     let entries = fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let mut paths: Vec<PathBuf> = entries
         .filter_map(Result::ok)

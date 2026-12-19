@@ -31,7 +31,10 @@ use ot_api::domain::{DriverCapabilities, ModelOption};
 use serde_json::Value;
 
 use crate::opencode::{BINARY, OpencodeDecoder, OpencodeDriver};
-use crate::{AgentDriver, Binary, CommandSpec, Decoder, DriverTraits, RunRequest, SecretValue};
+use crate::{
+    AgentDriver, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits, RunRequest,
+    SecretValue,
+};
 
 /// The driver's id, and the id of the provider it injects into OpenCode.
 pub const ID: &str = "local";
@@ -202,6 +205,11 @@ impl LocalDriver {
 }
 
 impl AgentDriver for LocalDriver {
+    /// No native allow-list is rendered yet (plan 01a2804e: PR2 or the ACP driver adds it).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         ID
     }
@@ -386,7 +394,7 @@ mod tests {
             skipped: Vec::new(),
         };
         let rules =
-            OpencodeDriver::permission_rules(PermissionMode::AcceptEdits, &dirs, Some(&mcp));
+            OpencodeDriver::permission_rules(PermissionMode::AcceptEdits, &dirs, Some(&mcp), &[]);
         let config = LocalDriver::config(&endpoint(None), "qwen3:8b", &rules);
         assert!(rules.contains(r#""browser_*":"allow""#), "{rules}");
         assert!(config.ends_with(&format!("{rules}}}")), "{config}");
@@ -411,7 +419,7 @@ mod tests {
         let config = LocalDriver::config(
             &odd,
             "hf.co/a\"b:Q4",
-            &OpencodeDriver::permission_rules(PermissionMode::Default, &[], None),
+            &OpencodeDriver::permission_rules(PermissionMode::Default, &[], None, &[]),
         );
         let json: Value = serde_json::from_str(&config)?;
         let local = &json["provider"]["local"];

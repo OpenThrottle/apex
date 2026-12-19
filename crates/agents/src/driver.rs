@@ -286,6 +286,11 @@ pub struct DriverTraits {
     /// Close stdin at once, so a CLI that waits on it (agy, for an OAuth code) fails instead of
     /// hanging. Every driver so far wants it; with `false` stdin is a pipe nobody writes to.
     pub close_stdin: bool,
+    /// The CLI is spoken to both ways for the whole run, as an ACP agent is ([`crate::acp`]):
+    /// stdin is always a pipe, [`AgentDriver::stdin_prelude`] is written first whether or not the
+    /// run prompts, and what the decoder hands back ([`Decoder::replies`]) is written as it comes.
+    /// Such a driver is run with [`crate::process::run_request`], which knows the request.
+    pub duplex: bool,
 }
 
 impl Default for DriverTraits {
@@ -295,6 +300,7 @@ impl Default for DriverTraits {
             system_prompt: SystemPrompt::default(),
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 }
@@ -501,6 +507,23 @@ pub trait AgentDriver: Send + Sync {
         DriverTraits::default()
     }
 
+    /// Whether the run of `request` is [`DriverTraits::duplex`]: a driver that runs only some
+    /// requests over ACP (those that ask the app, plan 01a2804e) and the rest in its CLI's
+    /// headless mode says which here. [`Self::traits`]' `duplex` by default. Read by
+    /// [`crate::process::run_request`].
+    fn duplex_for(&self, _request: &RunRequest) -> bool {
+        self.traits().duplex
+    }
+
+    /// How this driver's CLI takes `entry`, one of a schedule's allowed commands in OT's format
+    /// (literal words, optionally followed by ` *`), in its own native allow-list. Used only when
+    /// the driver cannot ask the app ([`DriverCapabilities::permission_prompts`] false); read it
+    /// through [`crate::express_allowed_command`], which also refuses a widened form that is no
+    /// longer a safe allowed command. Unsupported by default.
+    fn native_allowed_command(&self, _entry: &str) -> crate::AllowedCommandForm {
+        crate::AllowedCommandForm::Unsupported
+    }
+
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 
@@ -565,6 +588,13 @@ pub trait AgentDriver: Send + Sync {
     /// something the events need out of its output, such as the session's id (Goose).
     fn decoder_for(&self, _spec: &CommandSpec) -> Box<dyn Decoder> {
         self.decoder()
+    }
+
+    /// [`Self::decoder_for`] for the run of `request` that `spec` starts, for a driver whose
+    /// decoder needs the request itself: an ACP driver's ([`crate::acp`]) opens the session and
+    /// sends the prompt as the agent answers. [`Self::decoder_for`] by default.
+    fn run_decoder(&self, _request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
+        self.decoder_for(spec)
     }
 
     /// The outcome when the process ended without a terminal event (killed, crashed).
@@ -661,6 +691,14 @@ pub(crate) fn remove_session_folder(root: Option<&Path>, session_id: &str) -> st
 pub trait Decoder: Send {
     /// Events for one line. Non-JSON noise becomes [`AgentEvent::Other`].
     fn decode(&mut self, line: &str) -> Vec<AgentEvent>;
+
+    /// The lines (no newlines) to write to the CLI's stdin now, in order, because of what was
+    /// decoded so far: the next request of a protocol, or an answer the decoder gives on its own.
+    /// Read after every [`Self::decode`], and only for a [`DriverTraits::duplex`] run; empty by
+    /// default.
+    fn replies(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

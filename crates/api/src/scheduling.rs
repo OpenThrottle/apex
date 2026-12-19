@@ -43,6 +43,22 @@ pub struct SchedulePreview {
     pub description: String,
 }
 
+/// What one allowed command grants on an agent (`scheduling.allowedCommandForms`, plan
+/// 01a2804e): the entry itself, a wider form the agent's own allow-list can only say, or a refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedCommandGrant {
+    /// The entry as asked, in OT's format (`npm run build *`).
+    pub command: String,
+    /// What the agent actually allows when it cannot say the entry itself (`npm run *`); none
+    /// when it allows exactly the entry, or refuses it.
+    #[serde(default)]
+    pub effective: Option<String>,
+    /// Why the agent cannot take the entry at all; a save naming it is refused.
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
 /// What `scheduling.runNow` wrote: the run and the chat turn it wraps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

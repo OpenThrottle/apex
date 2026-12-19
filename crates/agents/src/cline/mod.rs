@@ -55,8 +55,9 @@ use uuid::Uuid;
 use self::events::{Content, Event, Line, RunResult, Step, parse_line, tool_output};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The driver's id.
@@ -282,6 +283,11 @@ impl ClineDriver {
 }
 
 impl AgentDriver for ClineDriver {
+    /// No native allow-list is rendered yet (plan 01a2804e: PR2 or the ACP driver adds it).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         ID
     }
@@ -359,6 +365,7 @@ impl AgentDriver for ClineDriver {
             cwd_as_add_dir: false,
             // Cline adds a piped stdin to the prompt, and waits for its end.
             close_stdin: true,
+            duplex: false,
         }
     }
 

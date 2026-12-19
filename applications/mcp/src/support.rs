@@ -119,6 +119,7 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::ProjectFolderCapReached { .. }
         | Conflict::ProjectRepositoryCapReached { .. }
         | Conflict::FolderCoveredByRoot { .. }
+        | Conflict::AllowedCommandsFull { .. }
         | Conflict::ContextRefreshUnsupported { .. }
         | Conflict::ContextRefreshFailed { .. }
         | Conflict::Loop(_)

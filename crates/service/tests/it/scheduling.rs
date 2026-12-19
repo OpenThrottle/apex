@@ -11,8 +11,8 @@ use jsonrpsee::core::server::Subscription;
 use jsonrpsee::{MethodsError, types::ErrorObjectOwned};
 use ot_api::domain::{CheckoutId, CheckoutKind, NewCheckout, NewRepository, RepositoryId};
 use ot_api::{
-    FieldError, OtApiServer as _, Page, ScheduleField, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, codes,
+    AllowedCommandGrant, FieldError, OtApiServer as _, Page, ScheduleField, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, codes,
 };
 use ot_service::{Config, Service};
 use serde::de::DeserializeOwned;
@@ -363,6 +363,95 @@ async fn a_wrong_field_is_refused_by_name() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn allowed_command_forms_say_what_each_entry_grants_on_the_driver() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let forms: Vec<AllowedCommandGrant> = rig
+        .call(
+            "scheduling.allowedCommandForms",
+            json!({"driver": "claude", "commands": ["git log *", "cargo xtask ci"]}),
+        )
+        .await?;
+    // Claude takes every entry as it is.
+    assert_eq!(
+        forms
+            .iter()
+            .map(|f| (
+                f.command.as_str(),
+                f.effective.is_none() && f.refused.is_none()
+            ))
+            .collect::<Vec<_>>(),
+        [("git log *", true), ("cargo xtask ci", true)]
+    );
+    // An agent that cannot allow commands per run, or an unknown one, refuses each.
+    for driver in ["codex", "nope"] {
+        let forms: Vec<AllowedCommandGrant> = rig
+            .call(
+                "scheduling.allowedCommandForms",
+                json!({"driver": driver, "commands": ["git log *"]}),
+            )
+            .await?;
+        assert!(
+            matches!(forms.as_slice(), [f] if f.refused.is_some() && f.effective.is_none()),
+            "{driver}: {forms:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The capability matrix PR2 and PR3 of plan 01a2804e left, as the schedule editor reads it: each
+/// entry's widened form (`Some`), or `None` when the agent takes it as it is, or `refused`.
+#[tokio::test]
+async fn allowed_command_forms_follow_each_agents_live_tested_allow_list() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let forms = |driver: &'static str, commands: &'static [&'static str]| {
+        let rig = &rig;
+        async move {
+            let forms: Vec<AllowedCommandGrant> = rig
+                .call(
+                    "scheduling.allowedCommandForms",
+                    json!({"driver": driver, "commands": commands}),
+                )
+                .await?;
+            anyhow::Ok(
+                forms
+                    .into_iter()
+                    .map(|f| match (f.effective, f.refused) {
+                        (_, Some(_)) => "refused".to_owned(),
+                        (Some(wider), None) => wider,
+                        (None, None) => "exact".to_owned(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    // Antigravity, Copilot and OpenCode ask the app over ACP (PR3), which enforces the list
+    // exactly: Antigravity's own `command(…)` rules, which widen a bare entry, are not used, and
+    // OpenCode's `?` wildcard no longer refuses an entry (a headless fork leaves it out).
+    for driver in ["antigravity", "copilot", "opencode"] {
+        assert_eq!(
+            forms(driver, &["git log *", "git status", "echo a?c"]).await?,
+            ["exact", "exact", "exact"],
+            "{driver}"
+        );
+    }
+    assert_eq!(forms("hermes", &["git log *"]).await?, ["exact"]);
+    assert_eq!(forms("pi", &["git log *", "ls"]).await?, ["exact", "exact"]);
+    // Failed their live tests: Cursor (a `VAR=…` prefix runs any program, and its ACP mode
+    // drops the extra folders and cannot resume a headless chat), Grok (`--allow` limits nothing
+    // headless, and its ACP mode runs the shell unasked), Codex (no per-run route to its rules),
+    // Goose (full access only; its ACP shell request is not a shell call the app can match) and
+    // Cline (its ACP mode cannot run a provider set up with `cline auth`).
+    for driver in ["cursor", "grok", "codex", "goose", "cline"] {
+        assert_eq!(
+            forms(driver, &["git log *"]).await?,
+            ["refused"],
+            "{driver}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn preview_lists_five_fires_and_refuses_a_bad_timing() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let preview: SchedulePreview = rig
@@ -533,5 +622,577 @@ async fn the_list_stream_carries_changes_and_runs() -> anyhow::Result<()> {
     let _: ScheduleListItem = rig.call("scheduling.delete", json!({"id": id})).await?;
     let change: ScheduleListChanged = next(&mut sub).await?;
     assert!(change.item.schedule.deleted_at.is_some());
+    Ok(())
+}
+
+/// `scheduling.addAllowedCommand` with `command` on schedule `id`.
+async fn add_allowed(
+    rig: &Rig,
+    id: ot_api::domain::ScheduleId,
+    command: &str,
+) -> anyhow::Result<ScheduleListItem> {
+    rig.call(
+        "scheduling.addAllowedCommand",
+        json!({"id": id, "command": command}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_allowed_command_is_appended_without_moving_the_schedule() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig
+        .create(json!({
+            "spec": {"kind": "interval", "every": 2, "unit": "hours"},
+            "allowedCommands": ["git status"],
+        }))
+        .await?;
+    let before = created.schedule;
+    // A re-anchor would move the anchor to a later millisecond.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notified = rig.service.schedule_changed();
+    let added = add_allowed(&rig, before.id, "pnpm run social:x-post *").await?;
+    tokio::time::timeout(Duration::from_secs(1), notified.notified()).await?;
+    let after = added.schedule;
+    assert_eq!(
+        after.draft.allowed_commands,
+        ["git status", "pnpm run social:x-post *"]
+    );
+    assert_eq!(after.anchor_at, before.anchor_at);
+    assert_eq!(after.next_fire_at, before.next_fire_at);
+    assert_eq!(after.enabled, before.enabled);
+    assert_eq!(after.approval_state, before.approval_state);
+    assert!(after.updated_at > before.updated_at);
+    // Everything else of the draft is as it was.
+    let mut expected = before.draft.clone();
+    expected
+        .allowed_commands
+        .clone_from(&after.draft.allowed_commands);
+    assert_eq!(after.draft, expected);
+
+    // An entry already on the list changes nothing, not even `updatedAt`.
+    let again = add_allowed(&rig, before.id, "git status").await?;
+    assert_eq!(again.schedule, after);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_list_is_a_typed_conflict() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let full: Vec<String> = (0..20).map(|n| format!("echo step{n}")).collect();
+    let created = rig.create(json!({"allowedCommands": full})).await?;
+    let id = created.schedule.id;
+    let err = rig
+        .refused(
+            "scheduling.addAllowedCommand",
+            json!({"id": id, "command": "git status"}),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::ALLOWED_COMMANDS_FULL);
+    assert_eq!(
+        ot_api::Conflict::from_error(&err),
+        Some(ot_api::Conflict::AllowedCommandsFull { max: 20 })
+    );
+    // One already on a full list is still a no-op, not a refusal.
+    let same = add_allowed(&rig, id, "echo step3").await?;
+    assert_eq!(same.schedule.draft.allowed_commands.len(), 20);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_entry_or_driver_is_a_field_error() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig.create(json!({})).await?;
+    let id = created.schedule.id;
+    for bad in [
+        "git status && rm -rf /",
+        "bash -c *",
+        "git diff:*",
+        "",
+        "ls * x",
+    ] {
+        let err = rig
+            .refused(
+                "scheduling.addAllowedCommand",
+                json!({"id": id, "command": bad}),
+            )
+            .await?;
+        let field = FieldError::from_error(&err).ok_or_else(|| anyhow::anyhow!("no field"))?;
+        assert_eq!(field.field, ScheduleField::AllowedCommands, "{bad:?}");
+    }
+
+    // A driver that cannot allow a command per run is refused too. The store takes a codex
+    // schedule with no allowed commands; adding one is what fails.
+    let mut draft = rig.draft();
+    draft["driver"] = json!("codex");
+    let new: ot_api::domain::NewSchedule = serde_json::from_value(draft)?;
+    let codex = rig
+        .service
+        .store()
+        .create_schedule(new, ot_api::domain::UnixMillis::now())
+        .await?;
+    let err = rig
+        .refused(
+            "scheduling.addAllowedCommand",
+            json!({"id": codex.id, "command": "git status"}),
+        )
+        .await?;
+    let field = FieldError::from_error(&err).ok_or_else(|| anyhow::anyhow!("no field"))?;
+    assert_eq!(field.field, ScheduleField::AllowedCommands);
+    let kept: Option<ScheduleListItem> =
+        rig.call("scheduling.get", json!({"id": codex.id})).await?;
+    assert_eq!(
+        kept.map(|item| item.schedule.draft.allowed_commands),
+        Some(Vec::new())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_schedule_takes_no_allowed_command() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig.create(json!({})).await?;
+    let id = created.schedule.id;
+    let _: ScheduleListItem = rig.call("scheduling.delete", json!({"id": id})).await?;
+    let err = rig
+        .refused(
+            "scheduling.addAllowedCommand",
+            json!({"id": id, "command": "git status"}),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn adding_an_allowed_command_keeps_an_agent_schedule_s_approval() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let mut draft = rig.draft();
+    draft["idempotencyKey"] = json!("poster");
+    let new: ot_api::domain::NewSchedule = serde_json::from_value(draft.clone())?;
+    let store = rig.service.store();
+    let pending = store
+        .create_schedule_as_agent(new, ot_api::domain::UnixMillis::now())
+        .await?;
+    assert_eq!(
+        pending.approval_state,
+        ot_api::domain::ApprovalState::Pending
+    );
+    let added = add_allowed(&rig, pending.id, "git status").await?;
+    assert_eq!(added.schedule.draft.allowed_commands, ["git status"]);
+    assert_eq!(
+        added.schedule.approval_state,
+        ot_api::domain::ApprovalState::Pending
+    );
+    assert!(!added.schedule.enabled);
+    assert_eq!(added.schedule.next_fire_at, None);
+
+    // Approved, it stays approved and enabled.
+    let approved: ScheduleListItem = rig
+        .call("scheduling.approve", json!({"id": pending.id}))
+        .await?;
+    assert!(approved.schedule.enabled);
+    let added = add_allowed(&rig, pending.id, "git log *").await?;
+    assert_eq!(
+        added.schedule.approval_state,
+        ot_api::domain::ApprovalState::Approved
+    );
+    assert!(added.schedule.enabled);
+    assert_eq!(added.schedule.anchor_at, approved.schedule.anchor_at);
+    assert_eq!(added.schedule.next_fire_at, approved.schedule.next_fire_at);
+    assert_eq!(
+        added.schedule.created_via,
+        ot_api::domain::ScheduleCreatedVia::Mcp
+    );
+    Ok(())
+}
+
+/// A run of schedule `id` fired now, with its turn started as the runner would: the chat and turn.
+async fn started_run(
+    rig: &Rig,
+    id: ot_api::domain::ScheduleId,
+) -> anyhow::Result<(ot_api::domain::ChatId, ot_api::domain::ChatTurnId)> {
+    let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+    rig.service.store().start_chat_turn(started.turn.id).await?;
+    Ok((started.chat.id, started.turn.id))
+}
+
+/// The turn asks to run `command` as request `request`: the stored request.
+async fn ask(
+    rig: &Rig,
+    turn: ot_api::domain::ChatTurnId,
+    request: &str,
+    command: &str,
+) -> anyhow::Result<ot_api::domain::PermissionRequest> {
+    Ok(rig
+        .service
+        .store()
+        .record_permission_request(
+            turn,
+            request,
+            "Bash",
+            &json!({"command": command}),
+            None,
+            None,
+        )
+        .await?)
+}
+
+/// `chat.permission.respond` with `allowOnSchedule` and the picked scope, if any.
+fn on_schedule(
+    chat: ot_api::domain::ChatId,
+    turn: ot_api::domain::ChatTurnId,
+    request: &str,
+    rule: Option<Value>,
+) -> Value {
+    json!({
+        "chatId": chat, "turnId": turn, "requestId": request,
+        "decision": "allowOnSchedule", "rule": rule,
+    })
+}
+
+async fn still_waiting(
+    rig: &Rig,
+    turn: ot_api::domain::ChatTurnId,
+    request: &str,
+) -> anyhow::Result<bool> {
+    let stored = rig
+        .service
+        .store()
+        .get_permission_request(turn, request)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("request gone"))?;
+    Ok(stored.answer.is_none())
+}
+
+async fn allowed_of(rig: &Rig, id: ot_api::domain::ScheduleId) -> anyhow::Result<Vec<String>> {
+    let item: Option<ScheduleListItem> = rig.call("scheduling.get", json!({"id": id})).await?;
+    Ok(item
+        .ok_or_else(|| anyhow::anyhow!("schedule"))?
+        .schedule
+        .draft
+        .allowed_commands)
+}
+
+#[tokio::test]
+async fn allow_on_schedule_adds_the_entry_answers_and_reaches_the_next_run() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig
+        .create(json!({"enabled": false, "allowedCommands": ["git status"]}))
+        .await?;
+    let id = created.schedule.id;
+    let (chat, turn) = started_run(&rig, id).await?;
+    ask(&rig, turn, "r1", "pnpm run social:x-post --today").await?;
+    let prefix = json!({"tool": "Bash", "kind": "prefix", "value": "pnpm run social:x-post"});
+    let () = rig
+        .call(
+            "chat.permission.respond",
+            on_schedule(chat, turn, "r1", Some(prefix)),
+        )
+        .await?;
+
+    // The request is allowed by the user, the thread keeps the rule, the schedule the entry.
+    let store = rig.service.store();
+    let answered = store
+        .get_permission_request(turn, "r1")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("request"))?;
+    assert_eq!(
+        answered.answer,
+        Some(ot_api::domain::PermissionAnswer::Allow)
+    );
+    assert_eq!(
+        answered.decided_by,
+        Some(ot_api::domain::PermissionResolvedBy::User)
+    );
+    let rules = store.list_chat_rules(chat).await?;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].spec.value, "pnpm run social:x-post");
+    assert_eq!(
+        allowed_of(&rig, id).await?,
+        ["git status", "pnpm run social:x-post *"]
+    );
+
+    // The schedule's next run carries the entry, and its request is answered from it.
+    let (_, next) = started_run(&rig, id).await?;
+    assert_eq!(
+        store.chat_turn_allowed_commands(next).await?,
+        ["git status", "pnpm run social:x-post *"]
+    );
+    let asked = ask(&rig, next, "r2", "pnpm run social:x-post --today").await?;
+    assert_eq!(
+        asked.decided_by,
+        Some(ot_api::domain::PermissionResolvedBy::Schedule)
+    );
+
+    // The thread rule covers a later request of this turn: nobody is asked.
+    let covered = ask(&rig, turn, "r3", "pnpm run social:x-post --tomorrow").await?;
+    assert_eq!(
+        covered.decided_by,
+        Some(ot_api::domain::PermissionResolvedBy::Rule)
+    );
+
+    // An entry the schedule already lists (added since this run fired) adds nothing and still
+    // allows the request.
+    add_allowed(&rig, id, "git log *").await?;
+    ask(&rig, turn, "r4", "git log -1").await?;
+    let family = json!({"tool": "Bash", "kind": "command", "value": "git log"});
+    let () = rig
+        .call(
+            "chat.permission.respond",
+            on_schedule(chat, turn, "r4", Some(family)),
+        )
+        .await?;
+    assert!(!still_waiting(&rig, turn, "r4").await?);
+    assert_eq!(
+        allowed_of(&rig, id).await?,
+        ["git status", "pnpm run social:x-post *", "git log *"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn allow_on_schedule_is_refused_on_the_user_s_own_follow_up() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig.create(json!({"enabled": false})).await?;
+    let id = created.schedule.id;
+    let started: ScheduleRunStarted = rig.call("scheduling.runNow", json!({"id": id})).await?;
+    let _: ot_api::domain::ScheduleRun = rig
+        .call("scheduling.cancelRun", json!({"runId": started.run.id}))
+        .await?;
+    // The user writes in the thread the schedule made: that turn is theirs, not the schedule's.
+    let store = rig.service.store();
+    let follow_up = store
+        .append_turn(ot_api::domain::NewChatTurn {
+            chat_id: started.chat.id,
+            prompt: "and post it".to_owned(),
+            model: None,
+            effort: None,
+            access: ot_api::domain::ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?;
+    store.start_chat_turn(follow_up.id).await?;
+    ask(&rig, follow_up.id, "r1", "git log").await?;
+    let err = rig
+        .refused(
+            "chat.permission.respond",
+            on_schedule(started.chat.id, follow_up.id, "r1", None),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::INVALID);
+    assert!(still_waiting(&rig, follow_up.id, "r1").await?);
+    assert!(allowed_of(&rig, id).await?.is_empty());
+    assert!(store.list_chat_rules(started.chat.id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn allow_on_schedule_is_refused_in_an_unscheduled_chat() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let store = rig.service.store();
+    let chat = store
+        .create_chat(ot_api::domain::NewChat {
+            id: None,
+            title: "t".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ot_api::domain::ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    let turn = store
+        .append_turn(ot_api::domain::NewChatTurn {
+            chat_id: chat.id,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ot_api::domain::ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?;
+    store.start_chat_turn(turn.id).await?;
+    ask(&rig, turn.id, "r1", "git log").await?;
+    let err = rig
+        .refused(
+            "chat.permission.respond",
+            on_schedule(chat.id, turn.id, "r1", None),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::INVALID);
+    assert!(still_waiting(&rig, turn.id, "r1").await?);
+    assert!(store.list_chat_rules(chat.id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn allow_on_schedule_refuses_a_compound_command_and_a_full_list() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let full: Vec<String> = (0..20).map(|n| format!("echo step{n}")).collect();
+    let created = rig
+        .create(json!({"enabled": false, "allowedCommands": full}))
+        .await?;
+    let id = created.schedule.id;
+    let (chat, turn) = started_run(&rig, id).await?;
+
+    // A compound command forms no entry the schedule could keep: nothing is answered.
+    ask(&rig, turn, "r1", "git status && rm -rf build").await?;
+    let err = rig
+        .refused(
+            "chat.permission.respond",
+            on_schedule(chat, turn, "r1", None),
+        )
+        .await?;
+    assert!(
+        [codes::INVALID, codes::INVALID_FIELD].contains(&err.code()),
+        "{err:?}"
+    );
+    assert!(still_waiting(&rig, turn, "r1").await?);
+
+    // A full list is the typed conflict, and the card stays open.
+    let () = rig
+        .call(
+            "chat.permission.respond",
+            json!({"chatId": chat, "turnId": turn, "requestId": "r1", "decision": "deny"}),
+        )
+        .await?;
+    ask(&rig, turn, "r2", "git log --oneline").await?;
+    let err = rig
+        .refused(
+            "chat.permission.respond",
+            on_schedule(chat, turn, "r2", None),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::ALLOWED_COMMANDS_FULL);
+    assert!(still_waiting(&rig, turn, "r2").await?);
+    assert_eq!(allowed_of(&rig, id).await?.len(), 20);
+    assert!(rig.service.store().list_chat_rules(chat).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn allow_on_schedule_of_a_deleted_schedule_is_not_found() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig.create(json!({"enabled": false})).await?;
+    let id = created.schedule.id;
+    let (chat, turn) = started_run(&rig, id).await?;
+    ask(&rig, turn, "r1", "git log").await?;
+    rig.service
+        .store()
+        .delete_schedule(id, ot_api::domain::UnixMillis::now())
+        .await?;
+    let err = rig
+        .refused(
+            "chat.permission.respond",
+            on_schedule(chat, turn, "r1", None),
+        )
+        .await?;
+    assert_eq!(err.code(), codes::NOT_FOUND);
+    assert!(still_waiting(&rig, turn, "r1").await?);
+    Ok(())
+}
+
+/// `chat.permission.scheduleOffer` for request `request` of `turn`.
+async fn offer(
+    rig: &Rig,
+    chat: ot_api::domain::ChatId,
+    turn: ot_api::domain::ChatTurnId,
+    request: &str,
+) -> anyhow::Result<Option<ot_api::ScheduleGrantOffer>> {
+    rig.call(
+        "chat.permission.scheduleOffer",
+        json!({"chatId": chat, "turnId": turn, "requestId": request}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_schedule_offer_lists_the_scopes_the_driver_takes_or_says_why_none()
+-> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let created = rig
+        .create(json!({"enabled": false, "name": "Daily poster"}))
+        .await?;
+    let id = created.schedule.id;
+    let (chat, turn) = started_run(&rig, id).await?;
+
+    ask(&rig, turn, "r1", "git log --oneline").await?;
+    let offered = offer(&rig, chat, turn, "r1")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no offer"))?;
+    assert_eq!(offered.schedule_id, id);
+    assert_eq!(offered.schedule_name, "Daily poster");
+    let entries: Vec<&str> = offered.scopes.iter().map(|s| s.entry.as_str()).collect();
+    assert_eq!(entries, ["git log --oneline", "git log *"]);
+    assert!(offered.scopes.iter().all(|s| s.effective.is_none()));
+    assert_eq!(
+        (offered.refused, offered.full, offered.max),
+        (None, false, 20)
+    );
+
+    // A compound command offers no scope, and says why.
+    ask(&rig, turn, "r2", "git status && git log").await?;
+    let compound = offer(&rig, chat, turn, "r2")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no offer"))?;
+    assert!(compound.scopes.is_empty());
+    assert!(compound.refused.is_some_and(|r| !r.is_empty()));
+
+    // Not a shell command: nothing to offer.
+    rig.service
+        .store()
+        .record_permission_request(
+            turn,
+            "r3",
+            "Edit",
+            &json!({"file_path": "/tmp/a"}),
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(offer(&rig, chat, turn, "r3").await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_schedule_offer_is_none_on_a_follow_up_and_marks_a_full_list() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let full: Vec<String> = (0..20).map(|n| format!("echo step{n}")).collect();
+    let created = rig
+        .create(json!({"enabled": false, "allowedCommands": full}))
+        .await?;
+    let id = created.schedule.id;
+    let (chat, turn) = started_run(&rig, id).await?;
+    ask(&rig, turn, "r1", "git log").await?;
+    let offered = offer(&rig, chat, turn, "r1")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no offer"))?;
+    assert!(offered.full);
+
+    let store = rig.service.store();
+    let follow_up = store
+        .append_turn(ot_api::domain::NewChatTurn {
+            chat_id: chat,
+            prompt: "and post it".to_owned(),
+            model: None,
+            effort: None,
+            access: ot_api::domain::ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?;
+    store.start_chat_turn(follow_up.id).await?;
+    ask(&rig, follow_up.id, "r2", "git log").await?;
+    assert_eq!(offer(&rig, chat, follow_up.id, "r2").await?, None);
     Ok(())
 }

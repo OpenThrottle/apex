@@ -290,6 +290,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::RunTargetNone { .. } => {
             "This plan has no repository to run in. Set one on the plan or its project.".to_owned()
         }
+        Conflict::AllowedCommandsFull { max } => format!(
+            "This schedule already allows {max} commands. Remove one in the schedule editor."
+        ),
         Conflict::PermissionAlreadyAnswered { .. } => {
             "That permission request was already answered.".to_owned()
         }

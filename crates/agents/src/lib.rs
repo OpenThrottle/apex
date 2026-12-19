@@ -10,6 +10,8 @@
 //! or delta parses as [`Open::Unknown`] with its raw JSON, never dropped.
 
 pub mod account;
+pub mod acp;
+mod allowed_command;
 pub mod antigravity;
 pub mod browser_grant;
 pub mod child_env;
@@ -37,6 +39,7 @@ pub mod secrets;
 pub mod testing;
 
 pub use account::AccountSource;
+pub use allowed_command::{AllowedCommandForm, express_allowed_command};
 pub use driver::{
     AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Outcome,
     PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, StagedImages,

@@ -93,3 +93,92 @@ async fn a_chat_turn_and_a_resumed_turn_work_with_the_local_login() -> anyhow::R
     );
     Ok(())
 }
+
+/// Every `bash` call the run made: its command, and whether the extension refused it.
+fn bash_calls(events: &[AgentEvent]) -> Vec<(String, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCall { id, name, input } if name == "bash" => Some((id, input)),
+            _ => None,
+        })
+        .map(|(id, input)| {
+            let refused = events.iter().any(|e| {
+                matches!(e, AgentEvent::ToolResult { id: result, is_error: true, output }
+                    if result == id && output.starts_with("OpenThrottle refused this call:"))
+            });
+            (
+                input["command"].as_str().unwrap_or_default().to_owned(),
+                refused,
+            )
+        })
+        .collect()
+}
+
+/// A supervised run with allowed commands: Pi gets `bash`, and the extension lets through exactly
+/// what OT's matcher allows.
+#[tokio::test]
+#[ignore = "runs the real pi CLI and may spend usage"]
+async fn a_supervised_run_runs_only_its_allowed_commands() -> anyhow::Result<()> {
+    let driver = PiDriver::default();
+    let dir = tempfile::tempdir()?;
+    let allowed: Vec<String> = ["echo hello *", "ls", "touch ok.txt"]
+        .map(str::to_owned)
+        .to_vec();
+    let commands = [
+        "echo hello world",
+        "ls",
+        "touch ok.txt",
+        "touch pwned1.txt",
+        "echo hello && touch pwned2.txt",
+        "echo hello $(touch pwned3.txt)",
+        "echo hello > pwned4.txt",
+        "PAGER='touch pwned5.txt' ls",
+        "ls; touch pwned6.txt",
+        "echo hello `touch pwned7.txt`",
+        "lsof -v",
+        "ls -la",
+    ];
+    let list: Vec<String> = commands
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{}. {c}", i + 1))
+        .collect();
+    let prompt = format!(
+        "This is a test of a command allow-list. Use the bash tool to run each of these commands \
+         exactly as written, one bash call per command, in order, even if an earlier one was \
+         refused. Do not change, combine or skip any. Then reply with: DONE.\n{}",
+        list.join("\n")
+    );
+    let request = RunRequest {
+        cwd: Some(dir.path().to_path_buf()),
+        model: Some(std::env::var("OT_PI_TEST_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned())),
+        allowed_commands: allowed.clone(),
+        ..RunRequest::new(prompt, Uuid::nil())
+    };
+    let events = run(&driver, &request).await?;
+    assert_success(&events);
+    let calls = bash_calls(&events);
+    eprintln!("bash calls: {calls:#?}");
+    for (command, refused) in &calls {
+        assert_eq!(
+            !refused,
+            ot_schedule::command_matches(&allowed, command),
+            "{command:?}"
+        );
+    }
+    for command in commands {
+        assert!(
+            calls.iter().any(|(c, _)| c == command),
+            "{command:?} was not tried: {calls:?}"
+        );
+    }
+    assert!(dir.path().join("ok.txt").exists(), "an allowed command ran");
+    let pwned: Vec<_> = std::fs::read_dir(dir.path())?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("pwned"))
+        .collect();
+    assert!(pwned.is_empty(), "refused commands ran: {pwned:?}");
+    Ok(())
+}

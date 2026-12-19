@@ -467,7 +467,7 @@ async fn set_turn_allowed_commands_in(
     Ok(())
 }
 
-async fn turn_allowed_commands_in(
+pub(crate) async fn turn_allowed_commands_in(
     conn: &mut SqliteConnection,
     turn_id: &str,
 ) -> Result<Vec<String>, StoreError> {

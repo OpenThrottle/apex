@@ -51,6 +51,49 @@ struct ScheduleRow {
     updated_at: i64,
 }
 
+/// Rewrite every saved `allowedCommands` list into OT's format (plan 01a2804e) with
+/// [`ot_schedule::migrate_allowed_commands`]: `git diff:*` becomes `git diff *`. An entry that cannot
+/// be rewritten is dropped and logged, never kept: a kept one would fail the schedule's next save on
+/// a field the user did not touch, and a driver could read it wider than OT's matcher does. Dropping
+/// only narrows what a run may do, so the schedule's approval and `updated_at` stay as they are.
+///
+/// It runs each time the database opens, after the SQL migrations. An entry already in the format is
+/// left as it is, so once the lists are rewritten it changes nothing.
+pub(crate) async fn migrate_allowed_commands(pool: &sqlx::SqlitePool) -> Result<(), StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", allowed_commands FROM schedules WHERE allowed_commands <> '[]'"#
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let Ok(saved) = serde_json::from_str::<Vec<String>>(&row.allowed_commands) else {
+            tracing::warn!(schedule = %row.id, "allowed commands are not a list of strings; left as they are");
+            continue;
+        };
+        let (kept, dropped) = ot_schedule::migrate_allowed_commands(&saved);
+        if kept == saved {
+            continue;
+        }
+        for entry in &dropped {
+            tracing::warn!(
+                schedule = %row.id,
+                entry = %entry,
+                "dropped an allowed command OT's format cannot express; add it again in the schedule editor"
+            );
+        }
+        tracing::info!(schedule = %row.id, ?saved, ?kept, "rewrote allowed commands into OT's format");
+        let json = serde_json::to_string(&kept).map_err(StoreError::corrupt)?;
+        sqlx::query!(
+            "UPDATE schedules SET allowed_commands = ?2 WHERE id = ?1",
+            row.id,
+            json
+        )
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 impl TryFrom<ScheduleRow> for Schedule {
     type Error = StoreError;
 
@@ -530,6 +573,56 @@ impl Store {
             draft.keep_worktrees,
             draft.keep_days,
             additional_repositories,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let schedule = live_schedule_in(&mut tx, &id).await?;
+        let change = record_change(&mut tx, Change::ScheduleChanged(schedule.id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([change]);
+        Ok(schedule)
+    }
+
+    /// Add one entry to a schedule's `allowedCommands` (plan 01a2804e): what "Allow on every run
+    /// of <schedule>" on a permission card writes. Unlike [`Store::update_schedule`] it touches
+    /// only the list and `updated_at`: the anchor, the next fire, `enabled` and `approvalState`
+    /// stay as they are, since the click is the user's own write.
+    ///
+    /// In one transaction it loads the live schedule (a deleted one is `NotFound`), returns it
+    /// unchanged when the entry is already on the list, refuses a full list
+    /// ([`ScheduleGuard::AllowedCommandsFull`]), checks the list with the entry added
+    /// (`check_allowed_commands`), and asks `driver_check` whether the schedule's driver can
+    /// express the entry, passing the driver id; its error is returned as it is.
+    pub async fn add_schedule_allowed_command(
+        &self,
+        id: ScheduleId,
+        entry: &str,
+        now: UnixMillis,
+        driver_check: impl FnOnce(&str) -> Result<(), StoreError>,
+    ) -> Result<Schedule, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let current = live_schedule_in(&mut tx, &id).await?;
+        let mut commands = current.draft.allowed_commands.clone();
+        if commands.iter().any(|existing| existing == entry) {
+            return Ok(current);
+        }
+        if commands.len() >= ot_schedule::MAX_ALLOWED_COMMANDS {
+            return Err(ScheduleGuard::AllowedCommandsFull {
+                max: ot_schedule::MAX_ALLOWED_COMMANDS,
+            }
+            .into());
+        }
+        commands.push(entry.to_owned());
+        ot_schedule::check_allowed_commands(&commands)?;
+        driver_check(&current.draft.driver)?;
+        let json = serde_json::to_string(&commands).map_err(StoreError::corrupt)?;
+        let now_millis = now.0;
+        sqlx::query!(
+            "UPDATE schedules SET allowed_commands = ?2, updated_at = ?3 WHERE id = ?1",
+            id,
+            json,
+            now_millis,
         )
         .execute(&mut *tx)
         .await?;

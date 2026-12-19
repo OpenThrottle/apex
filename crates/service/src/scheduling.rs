@@ -4,15 +4,18 @@
 use std::path::PathBuf;
 
 use jsonrpsee::types::ErrorObjectOwned;
+use ot_agents::AllowedCommandForm;
 use ot_api::domain::{
-    CheckoutKind, DriverCapabilities, Schedule, ScheduleDraft, UnixMillis, Workspace,
-    describe_in_zone,
+    CheckoutKind, DriverCapabilities, PermissionRequest, RuleSpec, Schedule, ScheduleDraft,
+    UnixMillis, Workspace, describe_in_zone,
 };
 use ot_api::{
-    ApiError, FieldError, RpcResult, SCHEDULE_RECENT_RUNS, ScheduleField, ScheduleListItem,
+    AllowedCommandGrant, ApiError, FieldError, RpcResult, SCHEDULE_RECENT_RUNS, ScheduleField,
+    ScheduleGrantOffer, ScheduleGrantScope, ScheduleListItem,
 };
 use ot_git::{Git, base_ref};
 use ot_schedule::ScheduleError;
+use ot_store::StoreError;
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
@@ -133,6 +136,15 @@ impl Service {
             )
             .into());
         }
+        // An entry the driver cannot express, even widened, is refused here too (plan 01a2804e,
+        // Q10), so a saved list never holds one the run would drop.
+        for entry in &draft.allowed_commands {
+            if let Err(reason) = self.driver_form(&draft.driver, entry) {
+                return Err(
+                    field(ScheduleField::AllowedCommands, format!("{entry}: {reason}")).into(),
+                );
+            }
+        }
 
         if let Workspace::NewWorktree { base_branch, .. } = &draft.workspace {
             self.check_base_branch(
@@ -143,6 +155,130 @@ impl Service {
             .await?;
         }
         Ok(())
+    }
+
+    /// Whether the driver named `driver` can take `entry` as an allowed command on every run
+    /// (plan 01a2804e): it must allow commands per run at all, and express this entry, exactly or
+    /// widened ([`ot_agents::express_allowed_command`]). Refused as a bad allowed command, so the
+    /// error lands on the editor's `allowedCommands` field.
+    pub(crate) fn check_driver_allows(&self, driver: &str, entry: &str) -> Result<(), StoreError> {
+        self.driver_form(driver, entry).map(drop).map_err(|reason| {
+            StoreError::from(ScheduleError::BadAllowedCommand {
+                command: entry.to_owned(),
+                reason,
+            })
+        })
+    }
+
+    /// What `command` grants on the driver named `driver`, for the schedule editor
+    /// (`scheduling.allowedCommandForms`, plan 01a2804e).
+    pub(crate) fn allowed_command_grant(
+        &self,
+        driver: &str,
+        command: String,
+    ) -> AllowedCommandGrant {
+        match self.driver_form(driver, &command) {
+            Ok(AllowedCommandForm::Widened { effective }) => AllowedCommandGrant {
+                command,
+                effective: Some(effective),
+                refused: None,
+            },
+            Ok(AllowedCommandForm::Exact | AllowedCommandForm::Unsupported) => {
+                AllowedCommandGrant {
+                    command,
+                    effective: None,
+                    refused: None,
+                }
+            }
+            Err(reason) => AllowedCommandGrant {
+                command,
+                effective: None,
+                refused: Some(reason),
+            },
+        }
+    }
+
+    /// What `entry` grants on the driver named `driver`, never `Unsupported`: the reason it
+    /// cannot take the entry instead.
+    fn driver_form(&self, driver: &str, entry: &str) -> Result<AllowedCommandForm, String> {
+        let caps = self
+            .drivers
+            .capabilities()
+            .into_iter()
+            .find(|caps| caps.id == driver)
+            .ok_or_else(|| format!("the schedule's driver {driver:?} is unknown"))?;
+        match self.drivers.express_allowed_command(driver, entry) {
+            Some(form) if caps.allowed_commands && form != AllowedCommandForm::Unsupported => {
+                Ok(form)
+            }
+            _ => Err(format!(
+                "{} cannot allow this command on every run",
+                caps.name
+            )),
+        }
+    }
+
+    /// What "Allow on every run of <schedule>" offers on `request`, a shell command of a turn
+    /// `schedule` started (`chat.permission.scheduleOffer`, plan 01a2804e): each of the request's
+    /// scopes that forms an entry the schedule's driver can take, narrowest first, or the first
+    /// reason none can.
+    pub(crate) fn schedule_grant_offer(
+        &self,
+        schedule: &Schedule,
+        request: &PermissionRequest,
+    ) -> ScheduleGrantOffer {
+        let mut scopes = Vec::new();
+        let mut refused = None;
+        let rules = RuleSpec::scopes_for_request(
+            &request.tool,
+            &request.input,
+            request.blocked_path.as_deref(),
+        );
+        for rule in rules {
+            let entry = match ot_schedule::entry_for_rule(&rule) {
+                None => continue,
+                Some(Ok(entry)) => entry,
+                Some(Err(err)) => {
+                    refused.get_or_insert_with(|| refusal(err));
+                    continue;
+                }
+            };
+            match self.driver_form(&schedule.draft.driver, &entry) {
+                Ok(form) => scopes.push(ScheduleGrantScope {
+                    rule,
+                    effective: match form {
+                        AllowedCommandForm::Widened { effective } => Some(effective),
+                        AllowedCommandForm::Exact | AllowedCommandForm::Unsupported => None,
+                    },
+                    entry,
+                }),
+                Err(reason) => {
+                    refused.get_or_insert(reason);
+                }
+            }
+        }
+        let max = ot_schedule::MAX_ALLOWED_COMMANDS;
+        let driver_name = self
+            .drivers
+            .capabilities()
+            .into_iter()
+            .find(|caps| caps.id == schedule.draft.driver)
+            .map_or_else(|| schedule.draft.driver.clone(), |caps| caps.name);
+        ScheduleGrantOffer {
+            schedule_id: schedule.id,
+            schedule_name: schedule.draft.name.clone(),
+            driver_name,
+            refused: if scopes.is_empty() {
+                Some(refused.unwrap_or_else(|| {
+                    "no safe entry can be formed for this command; allow it once".to_owned()
+                }))
+            } else {
+                None
+            },
+            scopes,
+            full: schedule.draft.allowed_commands.len() >= max,
+            max: u32::try_from(max).unwrap_or(u32::MAX),
+        }
     }
 
     async fn schedule_driver(&self, driver: &str) -> RpcResult<DriverCapabilities> {
@@ -222,5 +358,13 @@ impl Service {
             last_run,
             recent_runs,
         })
+    }
+}
+
+/// The reason of a refused allowed command, as a card shows it.
+fn refusal(err: ScheduleError) -> String {
+    match err {
+        ScheduleError::BadAllowedCommand { reason, .. } => reason,
+        other => other.to_string(),
     }
 }

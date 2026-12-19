@@ -29,17 +29,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ot_client::ChatTurnsPage;
 use ot_client::domain::{
     ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
     PermissionChoice, Question, QuestionAnswers, TurnStatus,
 };
+use ot_client::{ChatTurnsPage, ScheduleGrantOffer};
 use serde_json::Value;
 
 use crate::common::OFFLINE_REASON;
 use crate::conversation::{
-    PermissionCardView, QuestionCardView, option_key, permission_card, permission_summary,
-    question_card,
+    PermissionCardView, QuestionCardView, SCHEDULE_KEY, option_key, permission_card,
+    permission_summary, question_card, schedule_choice, schedule_default_scope,
 };
 use crate::effect::Effect;
 use crate::stepper::StepDirection;
@@ -63,7 +63,9 @@ pub enum Event {
     },
     /// The read failed.
     LoadFailed { chat_id: ChatId, token: u64 },
-    /// Allow once, always allow in this thread, or deny, the permission request `request_id`.
+    /// Allow once, always allow in this thread, allow on every run of the schedule (with the
+    /// default scope the schedule's agent can take, decision Q8), or deny, the permission request
+    /// `request_id`.
     Permission {
         request_id: String,
         choice: PermissionChoice,
@@ -74,6 +76,14 @@ pub enum Event {
     Reply { request_id: String, text: String },
     /// The daemon refused an answer (or it never arrived): offer the request again.
     AnswerFailed { chat_id: ChatId, request_id: String },
+    /// What "Allow on every run of <schedule>" offers on `request_id`, read with
+    /// [`Effect::LoadScheduleOffer`] (plan 01a2804e).
+    OfferLoaded {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        offer: Option<ScheduleGrantOffer>,
+    },
 }
 
 /// What a thread that needs the user asks, as read from its newest turn.
@@ -106,6 +116,8 @@ struct Pending {
     before: Option<String>,
     /// An answer was sent and the thread has not reported it yet.
     in_flight: bool,
+    /// What "Allow on every run of <schedule>" offers on it, once read (plan 01a2804e).
+    offer: Option<Box<ScheduleGrantOffer>>,
 }
 
 /// What the row said when the request was read: when it no longer says it, the read is old.
@@ -243,10 +255,49 @@ impl NeedsYou {
                 token,
                 page,
             } => {
+                let mut effects = Vec::new();
                 if let Some(entry) = self.entries.get_mut(&chat_id)
                     && matches!(entry.load, Load::Loading(t) if t == token)
                 {
-                    entry.load = Load::Ready(pending_of(&page));
+                    let pending = pending_of(&page);
+                    // In a thread a schedule made, a shell prompt may be allowed on every run: the
+                    // daemon says whether this turn is the schedule's own.
+                    let scheduled = candidates
+                        .iter()
+                        .any(|item| item.chat.id == chat_id && item.chat.schedule_id.is_some());
+                    if let (
+                        true,
+                        Some(turn_id),
+                        Request::Permission {
+                            request_id, tool, ..
+                        },
+                    ) = (scheduled && online, pending.turn_id, &pending.request)
+                        && tool == "Bash"
+                    {
+                        effects.push(Effect::LoadScheduleOffer {
+                            chat_id,
+                            turn_id,
+                            request_id: request_id.clone(),
+                        });
+                    }
+                    entry.load = Load::Ready(pending);
+                }
+                effects
+            }
+            Event::OfferLoaded {
+                chat_id,
+                turn_id,
+                request_id,
+                offer,
+            } => {
+                if let Some(Entry {
+                    load: Load::Ready(pending),
+                    ..
+                }) = self.entries.get_mut(&chat_id)
+                    && pending.turn_id == Some(turn_id)
+                    && request_id_of(&pending.request) == Some(request_id.as_str())
+                {
+                    pending.offer = offer.map(Box::new);
                 }
                 Vec::new()
             }
@@ -276,13 +327,30 @@ impl NeedsYou {
                     let Request::Permission { request_id, .. } = request else {
                         return None;
                     };
+                    // "Allow on every run" adds the default scope its offer lists, and only while
+                    // it can be chosen.
+                    let rule = if choice == PermissionChoice::AllowOnSchedule {
+                        let offer = pending.offer.as_deref()?;
+                        if !schedule_choice(offer).can_choose {
+                            return None;
+                        }
+                        Some(
+                            offer
+                                .scopes
+                                .get(schedule_default_scope(offer)?)?
+                                .rule
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
                     Some(Effect::RespondPermission {
                         chat_id,
                         turn_id: pending.turn_id?,
                         request_id: request_id.clone(),
                         choice,
                         message: None,
-                        rule: None,
+                        rule,
                     })
                 })
             }
@@ -541,6 +609,7 @@ fn request_view(
                 always_key: card.always_key,
                 deny_label: card.deny_label,
                 deny_key: card.deny_key,
+                schedule: pending.offer.as_deref().map(schedule_button),
                 in_flight: pending.in_flight,
                 can_answer: disabled.is_none(),
                 disabled_reason: disabled.clone(),
@@ -632,6 +701,7 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             asked_at_ms: None,
             before: None,
             in_flight: false,
+            offer: None,
         };
     };
     let open = match newest.turn.status {
@@ -704,6 +774,7 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             asked_at_ms: Some(at),
             before,
             in_flight: false,
+            offer: None,
         },
         None => Pending {
             turn_id: Some(newest.turn.id),
@@ -711,6 +782,7 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             asked_at_ms: None,
             before: tally.line(),
             in_flight: false,
+            offer: None,
         },
     }
 }
@@ -814,6 +886,8 @@ pub struct NeedsYouView {
 }
 
 /// What the thread is waiting on.
+// A view rebuilt every frame, mirrored one to one by its UniFFI record (see `TurnItemView`).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum NeedsYouRequestView {
     /// The thread's newest turn is being read.
@@ -882,9 +956,53 @@ pub struct NeedsYouPermissionView {
     pub always_key: String,
     pub deny_label: String,
     pub deny_key: String,
+    /// "Allow on every run of <schedule>" (plan 01a2804e): only on a turn a schedule started,
+    /// once read. Sends `NeedsYouAllowOnSchedule`, which adds the scope it names, with no picker.
+    pub schedule: Option<NeedsYouScheduleView>,
     pub in_flight: bool,
     pub can_answer: bool,
     pub disabled_reason: Option<String>,
+}
+
+/// The Needs-you button that allows a request on every run of its schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeedsYouScheduleView {
+    /// "Allow on every run of Daily poster".
+    pub label: String,
+    /// The entry it adds, in code type beside the label: `git log *`. Empty when none can be.
+    pub entry: String,
+    /// What the schedule's agent actually allows when it widens the entry: "On Copilot this
+    /// allows every `npm run` command".
+    pub widened: Option<String>,
+    /// [`SCHEDULE_KEY`]; empty while it cannot be pressed.
+    pub key: String,
+    /// It can be pressed (the panel's own `can_answer` still applies).
+    pub can_choose: bool,
+    /// Shown disabled with this: the list is full.
+    pub disabled_reason: Option<String>,
+    /// Drawn in place of the button: why no entry can be added (a compound command).
+    pub refused_reason: Option<String>,
+}
+
+/// The Needs-you button for `offer`: the choice's default scope, since the panel has no picker.
+fn schedule_button(offer: &ScheduleGrantOffer) -> NeedsYouScheduleView {
+    let choice = schedule_choice(offer);
+    let scope = choice
+        .scopes
+        .get(usize::try_from(choice.default_scope).unwrap_or_default());
+    NeedsYouScheduleView {
+        label: choice.label,
+        entry: scope.map(|s| s.entry.clone()).unwrap_or_default(),
+        widened: scope.and_then(|s| s.widened.clone()),
+        key: if choice.can_choose {
+            SCHEDULE_KEY.to_owned()
+        } else {
+            String::new()
+        },
+        can_choose: choice.can_choose,
+        disabled_reason: choice.disabled_reason,
+        refused_reason: choice.refused_reason,
+    }
 }
 
 /// The free-text reply under a request.

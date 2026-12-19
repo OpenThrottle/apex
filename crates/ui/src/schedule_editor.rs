@@ -12,6 +12,7 @@ use ot_app_core::{
 
 use crate::common::{Banner, Modal, Segmented, Switch, date_time, send};
 use crate::file_icon::FileIcon;
+use crate::request_card::Ticked;
 
 /// What a `<select>` offers: value, label, selected, can be picked.
 type Option4 = (String, String, bool, bool);
@@ -704,6 +705,20 @@ fn Agent(view: ScheduleEditorView) -> Element {
                     placeholder: "pnpm run social:x-post *",
                     initial_value: "{view.allowed_commands}",
                     oninput: move |e| send(Intent::SetScheduleAllowedCommands { text: e.value() }),
+                }
+                // What the agent really allows for an entry it widens, and why it refuses one
+                // (plan 01a2804e, Q10): beside the box, never hidden.
+                if !view.allowed_command_notes.is_empty() {
+                    ul { class: "se-grants", aria_label: "What the agent allows",
+                        for note in view.allowed_command_notes.iter() {
+                            li {
+                                key: "{note.command}",
+                                class: if note.refused { "se-grant caption refused" } else { "se-grant caption" },
+                                code { class: "se-grant-entry", "{note.command}" }
+                                span { Ticked { text: note.note.clone() } }
+                            }
+                        }
+                    }
                 }
             }
         }

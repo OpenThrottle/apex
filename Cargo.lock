@@ -4597,6 +4597,7 @@ dependencies = [
  "getrandom 0.3.4",
  "nix 0.31.4",
  "ot-api",
+ "ot-schedule",
  "regex",
  "security-framework",
  "serde",

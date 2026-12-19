@@ -79,8 +79,9 @@ use serde_json::{Map, Value, json};
 use self::events::{Block, Complete, Event, Line, Message, parse_line, tool_call, tool_result};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The driver's id.
@@ -509,6 +510,11 @@ impl GooseDriver {
 }
 
 impl AgentDriver for GooseDriver {
+    /// No native allow-list is rendered yet (plan 01a2804e: PR2 or the ACP driver adds it).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         ID
     }
@@ -600,6 +606,7 @@ impl AgentDriver for GooseDriver {
             system_prompt: SystemPrompt::Flag,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 

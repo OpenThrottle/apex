@@ -20,28 +20,29 @@ use ot_api::domain::{
     MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
     NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote,
     NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
-    Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
+    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, AgentWork, ApiError, AttachmentData, Base64Bytes, BrowserAgentOwner,
-    BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound, BrowserImportSites,
-    BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened, BrowserProfile,
-    BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT, ChainDetail,
-    ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution, ChatAppResource,
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles,
-    ChildStarted, Conflict, ContextImage, ContextItemSummary, Cursor, DaemonInfo, DelegateTarget,
-    DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
+    AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
+    BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
+    BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened,
+    BrowserProfile, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
+    ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
+    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    CheckoutFiles, ChildStarted, Conflict, ContextImage, ContextItemSummary, Cursor, DaemonInfo,
+    DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
     ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
     IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
@@ -52,16 +53,16 @@ use ot_api::{
     PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
     PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
     RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
-    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
-    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -251,6 +252,11 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             ScheduleGuard::FullAccess
             | ScheduleGuard::CapReached { .. }
             | ScheduleGuard::NotAgentOwned => ApiError::Forbidden(guard.to_string()),
+            ScheduleGuard::AllowedCommandsFull { max } => {
+                ApiError::Conflict(Conflict::AllowedCommandsFull {
+                    max: u32::try_from(max).unwrap_or(u32::MAX),
+                })
+            }
         },
     }
 }
@@ -890,6 +896,65 @@ impl Service {
             ));
         }
         Ok(turn)
+    }
+
+    /// "Allow on every run of <schedule>" (plan 01a2804e, Q4 to Q7): add the entry formed from
+    /// `spec`, the scope the daemon formed from the stored `request`, to the `allowedCommands` of
+    /// the schedule that started `turn`. Only a pending prompt of a running turn the schedule
+    /// started, in a chat a schedule made; an entry already listed adds nothing. An error answers
+    /// nothing, so the card stays open: an unscheduled chat or the user's own follow-up turn is
+    /// invalid, a scope that is no shell command is invalid, a refused entry or driver is a field
+    /// error on `allowedCommands`, a full list is `ALLOWED_COMMANDS_FULL`, and a deleted schedule
+    /// is not found.
+    async fn allow_on_schedule(
+        &self,
+        chat: &Chat,
+        turn: &ChatTurn,
+        request: &PermissionRequest,
+        spec: &RuleSpec,
+    ) -> RpcResult<()> {
+        if chat.schedule_id.is_none() {
+            return invalid("this thread was not started by a schedule; allow it in this thread");
+        }
+        // The turn records its origin as the schedule run that wraps it: the user's own follow-up
+        // in the thread has none (Q7).
+        let Some(run) = self
+            .store
+            .schedule_run_for_turn(turn.id)
+            .await
+            .map_err(store_error)?
+        else {
+            return invalid(
+                "only a turn the schedule started can allow a command on every run; \
+                 allow it in this thread",
+            );
+        };
+        // Refused here as the answer would be, so a settled prompt never widens the schedule.
+        if request.answer.is_some() {
+            return Err(store_error(
+                StoreRefusal::PermissionAlreadyAnswered {
+                    turn_id: turn.id,
+                    request_id: request.request_id.clone(),
+                }
+                .into(),
+            ));
+        }
+        if turn.status != TurnStatus::Running {
+            return Err(store_error(
+                StoreRefusal::PermissionTurnSettled { turn_id: turn.id }.into(),
+            ));
+        }
+        let entry = match ot_schedule::entry_for_rule(spec) {
+            Some(Ok(entry)) => entry,
+            Some(Err(err)) => return Err(store_error(err.into())),
+            None => {
+                return invalid(
+                    "only a shell command can be allowed on every run; allow it in this thread",
+                );
+            }
+        };
+        OtApiServer::scheduling_add_allowed_command(self, run.schedule_id, entry).await?;
+        Ok(())
     }
 }
 
@@ -4120,7 +4185,7 @@ impl OtApiServer for Service {
         message: Option<String>,
         rule: Option<RuleSpec>,
     ) -> RpcResult<()> {
-        self.require_chat(chat_id).await?;
+        let chat = self.require_chat(chat_id).await?;
         let turn = self
             .store
             .get_chat_turn(turn_id)
@@ -4130,7 +4195,11 @@ impl OtApiServer for Service {
             .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
         // "Always allow" forms its rule from the request the daemon stored, never from anything the
         // client sent, and only for a pending prompt: a refusal here answers nothing.
-        let rule = if decision == PermissionChoice::AlwaysAllow {
+        let saves_rule = matches!(
+            decision,
+            PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnSchedule
+        );
+        let rule = if saves_rule {
             let request = self
                 .store
                 .get_permission_request(turn.id, &request_id)
@@ -4160,6 +4229,10 @@ impl OtApiServer for Service {
                 )
                 .unwrap_or_else(|| scopes[0].clone()),
             };
+            if decision == PermissionChoice::AllowOnSchedule {
+                self.allow_on_schedule(&chat, &turn, &request, &spec)
+                    .await?;
+            }
             Some(spec)
         } else {
             None
@@ -4182,6 +4255,55 @@ impl OtApiServer for Service {
                 .map_err(store_error)?;
         }
         Ok(())
+    }
+
+    async fn chat_permission_schedule_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Option<ScheduleGrantOffer>> {
+        let chat = self.require_chat(chat_id).await?;
+        if chat.schedule_id.is_none() {
+            return Ok(None);
+        }
+        let Some(turn) = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+        else {
+            return Err(ApiError::NotFound("turn".to_owned()).into());
+        };
+        // Only a turn the schedule started: the user's own follow-up has no run row (Q7).
+        let Some(run) = self
+            .store
+            .schedule_run_for_turn(turn.id)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(None);
+        };
+        let request = self
+            .store
+            .get_permission_request(turn.id, &request_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
+        if request.is_question() || request.tool != "Bash" {
+            return Ok(None);
+        }
+        let Some(schedule) = self
+            .store
+            .get_schedule(run.schedule_id)
+            .await
+            .map_err(store_error)?
+            .filter(|schedule| schedule.deleted_at.is_none())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.schedule_grant_offer(&schedule, &request)))
     }
 
     async fn chat_rules_list(&self, chat_id: ChatId) -> RpcResult<Vec<ChatRule>> {
@@ -5467,6 +5589,31 @@ impl OtApiServer for Service {
         self.schedule_item(updated).await
     }
 
+    async fn scheduling_add_allowed_command(
+        &self,
+        id: ScheduleId,
+        command: String,
+    ) -> RpcResult<ScheduleListItem> {
+        // The grant is the person's answer on a permission card: an agent widening what its own
+        // schedule may run would skip the approval that guards it. Not in the agent's method set
+        // either; this is the second lock.
+        if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
+            return Err(ApiError::Forbidden(
+                "only a person may add an allowed command to a schedule".to_owned(),
+            )
+            .into());
+        }
+        let updated = self
+            .store
+            .add_schedule_allowed_command(id, &command, self.now(), |driver| {
+                self.check_driver_allows(driver, &command)
+            })
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(updated).await
+    }
+
     async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
         let copy = self
             .store
@@ -5649,6 +5796,17 @@ impl OtApiServer for Service {
         ot_chat::scheduled_worktrees::prune_branches(&self.store, &Git::new("git"))
             .await
             .map_err(store_error)
+    }
+
+    async fn scheduling_allowed_command_forms(
+        &self,
+        driver: String,
+        commands: Vec<String>,
+    ) -> RpcResult<Vec<AllowedCommandGrant>> {
+        Ok(commands
+            .into_iter()
+            .map(|command| self.allowed_command_grant(&driver, command))
+            .collect())
     }
 
     async fn scheduling_preview(

@@ -1,4 +1,5 @@
-//! The GitHub Copilot CLI driver (`copilot -p --output-format json`).
+//! The GitHub Copilot CLI driver (`copilot -p --output-format json`; `copilot --acp` for a run
+//! that asks the app).
 //!
 //! Copilot enforces the access modes itself: a `-p` run denies every tool request that no rule
 //! approves (`tool.execution_complete` with `error.code: "denied"`), apart from shell commands it
@@ -10,6 +11,34 @@
 //! | supervised | no allow rule, `--disallow-temp-dir` |
 //! | auto-accept edits | `--allow-tool=write`, `--disallow-temp-dir` |
 //! | full access | `--allow-all` (tools, paths and URLs) |
+//!
+//! ## Over ACP
+//!
+//! A run that asks the app ([`acp::asks_the_app`]: supervised or auto-accept edits, with
+//! [`RunRequest::permission_prompts`]) runs `copilot --acp` with the same access, MCP, folder and
+//! model flags ([`CopilotDriver::acp_args`]) and goes over ACP ([`crate::acp`]): each tool call no
+//! rule approves reaches the app as a permission request, and the app answers one its schedule
+//! or thread allows. A full-access run, and one that cannot ask, keep `-p`. Measured on 1.0.129
+//! (plan 01a2804e): `session/request_permission` came for `touch` and Copilot waited 5 s for the
+//! answer, an allow ran it and a reject did not; under `--allow-tool=write` a file was written
+//! unasked and the shell still asked; a `-p` session loads over ACP and an ACP session resumes
+//! with `--resume`, so a thread may move between the two. ACP assigns the session's id, so a
+//! new ACP session is not the `--session-id` OT would have named.
+//!
+//! ## Allowed commands
+//!
+//! A schedule's allowed commands are enforced by the app over ACP (above), not passed natively: a
+//! `--allow-tool=shell(…)` rule lets the agent run any program. Measured on 1.0.123, Copilot names
+//! a command by its program, plus the first subcommand for git, gh, npm, npx, pnpm, yarn, cargo,
+//! go, pip, mvn, gradle, dotnet, swift, bundle, poetry, composer and conda (`git tag`, `touch`), and
+//! a rule allows every command with that name, whatever comes after it. So `gh pr create *` could
+//! only widen to `shell(gh pr)`. Every part of a compound command is checked, and so is a `$(…)`
+//! inside one. But the name ignores a leading variable assignment: under `shell(git tag)`,
+//! `GIT_EDITOR="touch pwned" git tag -a v6` ran without asking and ran `touch`, as would
+//! `GIT_SSH_COMMAND`, `RUSTC_WRAPPER`, `NODE_OPTIONS` and the like for other tools. No form in OT's
+//! format describes that, and no `--deny-tool` rule can stop it, since a deny rule matches the same
+//! name. It also ignores options before the subcommand (`git -c user.name=x tag v9` is `git tag`),
+//! though `git -c core.pager=…` was refused.
 //!
 //! OT names the session (`--session-id=<uuid>`) and resumes it with `--resume=<id>`; there is no
 //! headless fork. Every run also passes `--no-ask-user` (nobody can answer), `--disable-builtin-mcps`
@@ -64,11 +93,12 @@ use ot_api::domain::{
 use serde_json::{Map, Value, json};
 
 use self::events::{Event, Line, RunResult, ToolComplete, last_run_usage, parse_line};
+use crate::acp::{self, AcpDecoder, AcpRun};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AccountSource, AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv,
-    Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
-    UsageLimit,
+    AccountSource, AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder,
+    DriverTraits, HostEnv, Install, Open, Outcome, PermissionDecision, PermissionMode, RunRequest,
+    Session, SessionIds, SystemPrompt, UsageLimit,
 };
 
 /// The `copilot` on PATH, or `$OT_COPILOT_BIN`.
@@ -124,14 +154,35 @@ impl CopilotDriver {
     ///
     /// For a fork: Copilot forks only interactively (`/fork`).
     pub fn args(request: &RunRequest) -> Result<Vec<String>, String> {
-        let mut args = vec![
-            format!("--prompt={}", request.prompt),
-            "--output-format".to_owned(),
-            "json".to_owned(),
+        Self::args_for(request, false)
+    }
+
+    /// [`Self::args`] for a run over ACP: `--acp` in place of the prompt and the output format,
+    /// and no session flag, since the session is opened or loaded over the protocol. The access,
+    /// MCP, folder and model flags are the same.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::args`].
+    pub fn acp_args(request: &RunRequest) -> Result<Vec<String>, String> {
+        Self::args_for(request, true)
+    }
+
+    fn args_for(request: &RunRequest, over_acp: bool) -> Result<Vec<String>, String> {
+        let mut args = if over_acp {
+            vec!["--acp".to_owned()]
+        } else {
+            vec![
+                format!("--prompt={}", request.prompt),
+                "--output-format".to_owned(),
+                "json".to_owned(),
+            ]
+        };
+        args.extend([
             "--no-ask-user".to_owned(),
             "--disable-builtin-mcps".to_owned(),
             "--sync-session=off".to_owned(),
-        ];
+        ]);
         match request.permission {
             PermissionMode::Default => args.push("--disallow-temp-dir".to_owned()),
             PermissionMode::AcceptEdits => {
@@ -155,11 +206,12 @@ impl CopilotDriver {
             args.push(format!("--add-dir={}", dir.to_string_lossy()));
         }
         match &request.session {
-            Session::New(id) => args.push(format!("--session-id={id}")),
-            Session::Resume(id) => args.push(format!("--resume={id}")),
             Session::Fork { .. } => {
                 return Err("copilot cannot fork a session non-interactively".to_owned());
             }
+            _ if over_acp => {}
+            Session::New(id) => args.push(format!("--session-id={id}")),
+            Session::Resume(id) => args.push(format!("--resume={id}")),
         }
         if let Some(model) = &request.model {
             args.push(format!("--model={model}"));
@@ -283,6 +335,13 @@ fn reference_len(tail: &str) -> Option<usize> {
 }
 
 impl AgentDriver for CopilotDriver {
+    /// Every entry is refused natively: a `--allow-tool=shell(…)` rule also allows the command
+    /// behind any variable assignment, which can run any program (see the module docs). Unused
+    /// now that Copilot asks the app (`permission_prompts`), which enforces the list itself.
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         "copilot"
     }
@@ -303,9 +362,12 @@ impl AgentDriver for CopilotDriver {
             max_targets: MAX_TARGETS,
             target_required: true,
             fork: false,
-            permission_prompts: false,
+            // Over ACP (plan 01a2804e, PR3), live-tested on 1.0.129: see the module docs.
+            permission_prompts: true,
             native_compact: false,
-            allowed_commands: false,
+            // Enforced by the app, which answers a request its schedule allows (over ACP). The
+            // native `shell(…)` rules stay unused: see the module docs.
+            allowed_commands: true,
             hide_skills: false,
             no_tools: true,
             mcp: true,
@@ -328,6 +390,7 @@ impl AgentDriver for CopilotDriver {
             system_prompt: SystemPrompt::PromptPrefix,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 
@@ -338,12 +401,15 @@ impl AgentDriver for CopilotDriver {
                 "copilot's auto model has no effort setting ({effort:?})"
             ));
         }
+        let args = if acp::asks_the_app(request) {
+            AcpRun::from_request(request)?;
+            Self::acp_args(request)?
+        } else {
+            Self::args(request)?
+        };
         Ok(CommandSpec {
             program: self.program.clone(),
-            args: Self::args(request)?
-                .into_iter()
-                .map(OsString::from)
-                .collect(),
+            args: args.into_iter().map(OsString::from).collect(),
             cwd: request.cwd.clone(),
             env: vec![
                 // A resume otherwise moves to the directory the session was recorded in.
@@ -367,6 +433,38 @@ impl AgentDriver for CopilotDriver {
         Box::new(CopilotDecoder::new(copilot_home(|name| {
             std::env::var_os(name)
         })))
+    }
+
+    /// A run that asks the app goes over ACP ([`acp::asks_the_app`]).
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        acp::asks_the_app(request)
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if acp::asks_the_app(request) {
+            acp::prelude()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn permission_response(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Option<String> {
+        acp::permission_response(request_id, decision)
+    }
+
+    /// The model is a flag ([`CopilotDriver::acp_args`]) and the access mode its rules, so the
+    /// ACP session sets neither.
+    fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
+        if acp::asks_the_app(request)
+            && let Ok(run) = AcpRun::from_request(request)
+        {
+            return Box::new(AcpDecoder::new(run));
+        }
+        self.decoder_for(spec)
     }
 }
 
@@ -694,6 +792,91 @@ mod tests {
         assert!(!keys.contains(&"GH_TOKEN"));
         assert!(!keys.contains(&"GITHUB_TOKEN"));
         assert!(keys.contains(&"COPILOT_GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn allowed_commands_are_enforced_by_the_app_never_as_shell_rules() {
+        let driver = CopilotDriver::default();
+        let caps = driver.capabilities();
+        assert!(caps.allowed_commands && caps.permission_prompts);
+        for entry in ["gh pr create *", "git tag *", "touch *"] {
+            assert_eq!(
+                driver.native_allowed_command(entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Exact,
+                "{entry}"
+            );
+        }
+        let with = RunRequest {
+            allowed_commands: vec!["git tag *".to_owned()],
+            permission_prompts: true,
+            cwd: Some(PathBuf::from("/work")),
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        let spec = driver.command(&with).expect("a command");
+        assert!(
+            !spec
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("shell(")),
+            "{:?}",
+            spec.args
+        );
+    }
+
+    #[test]
+    fn a_run_that_asks_the_app_goes_over_acp_and_full_access_stays_headless() {
+        let driver = CopilotDriver::default();
+        let with = |permission| RunRequest {
+            permission,
+            permission_prompts: true,
+            cwd: Some(PathBuf::from("/work")),
+            model: Some("gpt-5.5".to_owned()),
+            session: Session::Resume("s1".to_owned()),
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        let argv = |request: &RunRequest| -> Vec<String> {
+            driver
+                .command(request)
+                .expect("a command")
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let supervised = with(PermissionMode::Default);
+        assert!(driver.duplex_for(&supervised));
+        assert_eq!(driver.stdin_prelude(&supervised), acp::prelude());
+        assert_eq!(
+            argv(&supervised),
+            [
+                "--acp",
+                "--no-ask-user",
+                "--disable-builtin-mcps",
+                "--sync-session=off",
+                "--disallow-temp-dir",
+                "--model=gpt-5.5",
+            ]
+        );
+        let accept = argv(&with(PermissionMode::AcceptEdits));
+        assert!(
+            accept.contains(&"--allow-tool=write".to_owned()),
+            "{accept:?}"
+        );
+        let full = with(PermissionMode::Bypass);
+        assert!(!driver.duplex_for(&full));
+        assert!(driver.stdin_prelude(&full).is_empty());
+        assert!(argv(&full).contains(&"--resume=s1".to_owned()));
+        let unasked = RunRequest {
+            permission_prompts: false,
+            ..supervised
+        };
+        assert!(!driver.duplex_for(&unasked));
+        assert!(argv(&unasked)[0].starts_with("--prompt="));
     }
 
     fn mcp_set() -> McpResolution {

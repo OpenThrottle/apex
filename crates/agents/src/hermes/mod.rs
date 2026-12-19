@@ -39,8 +39,31 @@
 //!
 //! ## Access: full only
 //!
-//! Every run is `--yolo`: Hermes ends a headless run at the first call that needs an answer. A
-//! request for less than full access is refused.
+//! A run is `--yolo`: Hermes ends a headless run at the first call that needs an answer. A request
+//! for less than full access is refused.
+//!
+//! ## Allowed commands
+//!
+//! A run with a schedule's allowed commands is the exception (plan 01a2804e, Q13): it is not
+//! `--yolo` ([`GATED_ENV`]), and the thread's `config.yaml` lists them as `command_allowlist`
+//! ([`allowlist`]) with approvals set to ask a person ([`approvals`]). Hermes asks only for a
+//! command that matches one of its dangerous patterns (`git reset --hard`, `chmod 777`,
+//! `rm -r`, …), and in a headless run it refuses such a command unless the list allows it; every
+//! other command runs as under `--yolo`. So an entry is exact for the commands Hermes gates.
+//!
+//! Measured on Hermes 1.0.7 (2026-12-18), which matches an entry as the whole command or as an
+//! `fnmatch` glob, and never a command with a shell operator, a substitution or a redirection:
+//!
+//! - An entry `x *` is written as `x` and `x *`, since the glob needs the space.
+//! - The first letter is written as a one-letter class (`[g]it log *`). Hermes also reads an
+//!   entry as the key of a whole dangerous pattern, and some keys are plain words (`find`,
+//!   `kill`, `echo`): an entry `find` would allow every `find -delete`.
+//! - An entry holding a glob character or a character Hermes never lets an entry match is
+//!   refused for Hermes ([`allowlist_pattern`]).
+//! - The default approval mode, `smart`, has a model approve dangerous commands, so a run with
+//!   allowed commands asks a person instead, and in a headless run nobody can answer.
+//! - In such a run Hermes also refuses `execute_code`, its Python tool, which could otherwise run
+//!   what the list refuses. Its other tools (writing files, say) are as under `--yolo`.
 
 pub mod events;
 pub mod guard;
@@ -58,8 +81,9 @@ use self::events::{Event, Line, RunResult, parse_line, tool_output};
 use crate::claude::events::shape_error;
 use crate::goose::value_text;
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The driver's id.
@@ -99,6 +123,8 @@ const MODEL_FILE: &str = "openthrottle-model";
 
 /// The script of a turn.
 pub const SCRIPT: &str = include_str!("run.sh");
+/// Set to `1` for a run with allowed commands, which [`SCRIPT`] then starts without `--yolo`.
+pub const GATED_ENV: &str = "OT_HERMES_GATED";
 
 /// The sections of the user's `config.yaml` a thread has too: whom to ask, and how.
 const SECTIONS: &[&str] = &[
@@ -223,6 +249,62 @@ pub fn mcp_servers(mcp: &McpResolution) -> Value {
     Value::Object(servers)
 }
 
+/// The first characters an entry may start with: [`allowlist_pattern`] writes the first as a
+/// one-letter glob class, where `!`, `^` or `]` would mean something else.
+fn plain_start(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '_' | '~')
+}
+
+/// The `command_allowlist` patterns for `entry`, one of a schedule's allowed commands in OT's
+/// format: the words, with the first letter as a one-letter class so no pattern is also the key
+/// of a dangerous pattern, and for `x *` both `x` and `x *`. `None` for an entry Hermes would
+/// read otherwise: one holding a glob character (`*`, `?`, `[`, `]`) other than the final ` *`, a
+/// character Hermes never lets an allowlisted command hold (an operator, `$`, a parenthesis, a
+/// backtick, a redirection or a line break), or one starting with anything but a letter, a digit
+/// or one of `./_~`.
+#[must_use]
+pub fn allowlist_pattern(entry: &str) -> Option<Vec<String>> {
+    let (words, any) = match entry.strip_suffix(" *") {
+        Some(words) => (words, true),
+        None => (entry, false),
+    };
+    let mut chars = words.chars();
+    let first = chars.next().filter(|c| plain_start(*c))?;
+    let rest = chars.as_str();
+    if words.chars().any(|c| "*?[]\n\r;&|<>`$()".contains(c)) {
+        return None;
+    }
+    let bare = format!("[{first}]{rest}");
+    let mut patterns = vec![bare.clone()];
+    if any {
+        patterns.push(format!("{bare} *"));
+    }
+    Some(patterns)
+}
+
+/// The `command_allowlist` of a run allowed `entries`. An entry Hermes cannot take is left out,
+/// which only narrows the run; the schedule refuses one when it is saved.
+#[must_use]
+pub fn allowlist(entries: &[String]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|entry| allowlist_pattern(entry))
+        .flatten()
+        .collect()
+}
+
+/// The `approvals` of a run with allowed commands: a person answers, never a model (`smart`), and
+/// a headless run, where nobody can, refuses what the list does not allow.
+#[must_use]
+pub fn approvals() -> Value {
+    json!({
+        "mode": "manual",
+        "single_query_mode": "deny",
+        "cron_mode": "deny",
+        "unattended_mode": "deny",
+    })
+}
+
 /// The `config.yaml` of a thread's home for `request`: [`SECTIONS`] of the user's own `user`, and
 /// the run's. `skills` are the folders to load skills from.
 #[must_use]
@@ -246,6 +328,13 @@ pub fn config(user: &str, request: &RunRequest, skills: &[PathBuf]) -> String {
         ("skills", json!({"external_dirs": skills})),
         ("terminal", json!({"backend": "local"})),
     ];
+    if !request.allowed_commands.is_empty() {
+        own.push(("approvals", approvals()));
+        own.push((
+            "command_allowlist",
+            json!(allowlist(&request.allowed_commands)),
+        ));
+    }
     match &request.mcp {
         Some(mcp) => own.push(("mcp_servers", mcp_servers(mcp))),
         None => text.push_str(&sections(user, &["mcp_servers"])),
@@ -396,6 +485,11 @@ impl HermesDriver {
             // A gateway elsewhere, which Hermes would use instead.
             ("HERMES_TUI_GATEWAY_URL".into(), "".into()),
         ];
+        if !request.allowed_commands.is_empty() {
+            env.push((GATED_ENV.into(), "1".into()));
+            // Hermes' own switch for `--yolo`.
+            env.push(("HERMES_YOLO_MODE".into(), "".into()));
+        }
         let read = |name: &str| {
             let path = self.hermes_home.as_ref().map(|home| home.join(name));
             path.and_then(|path| std::fs::read_to_string(path).ok())
@@ -435,6 +529,15 @@ impl HermesDriver {
 }
 
 impl AgentDriver for HermesDriver {
+    /// Exact: Hermes asks only for the commands its dangerous patterns match, and a run with
+    /// allowed commands refuses those the list does not allow ([`allowlist_pattern`]).
+    fn native_allowed_command(&self, entry: &str) -> AllowedCommandForm {
+        match allowlist_pattern(entry) {
+            Some(_) => AllowedCommandForm::Exact,
+            None => AllowedCommandForm::Unsupported,
+        }
+    }
+
     fn id(&self) -> &'static str {
         ID
     }
@@ -458,7 +561,7 @@ impl AgentDriver for HermesDriver {
             fork: false,
             permission_prompts: false,
             native_compact: false,
-            allowed_commands: false,
+            allowed_commands: true,
             hide_skills: false,
             no_tools: false,
             mcp: true,
@@ -515,6 +618,7 @@ impl AgentDriver for HermesDriver {
             system_prompt: SystemPrompt::Flag,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 
