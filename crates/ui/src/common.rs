@@ -477,6 +477,12 @@ pub fn Disclosure(open: bool) -> Element {
     }
 }
 
+/// Read again: the header's refresh button, and the Issues and Usage screens' own.
+pub(crate) const ICON_REFRESH: &str = "M20 12a8 8 0 11-2.5-5.8M20 4v5h-5";
+
+/// Opens a menu below: a split button's more half.
+pub(crate) const ICON_CHEVRON_DOWN: &str = "M6 9l6 6 6-6";
+
 /// A stroked 24x24 icon from an SVG path.
 #[component]
 pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) -> Element {

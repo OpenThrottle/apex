@@ -6,7 +6,7 @@
 //! caps. Timing and placement constants live here, once.
 
 /// How long the pointer rests on a trigger before the first tip shows.
-pub const SHOW_DELAY_MS: u64 = 400;
+pub const SHOW_DELAY_MS: u64 = 700;
 /// After a tip was visible, another trigger entered within this long shows its tip at once.
 pub const WARM_MS: u64 = 500;
 /// The space between the trigger and the tip, in CSS pixels (before text scaling).

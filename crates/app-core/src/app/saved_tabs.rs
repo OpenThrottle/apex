@@ -178,6 +178,7 @@ fn save_steps(list: &[HistoryEntry]) -> Vec<SavedStep> {
         .map(|entry| SavedStep {
             stack: save_stack(&entry.stack),
             scroll: entry.scroll,
+            plan_tab: entry.plan_tab,
         })
         .collect()
 }
@@ -189,6 +190,7 @@ fn load_steps(saved: &[SavedStep]) -> Vec<HistoryEntry> {
         .map(|step| HistoryEntry {
             stack: load_stack(&step.stack),
             scroll: step.scroll,
+            plan_tab: step.plan_tab,
         })
         .collect()
 }

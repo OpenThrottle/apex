@@ -13,7 +13,7 @@ use ot_app_core::{
 
 use crate::badge::{Badge, BadgeSize};
 use crate::chat_list::ChoiceButton;
-use crate::common::{Icon, KeyHints, Modal, Pill, send, tone};
+use crate::common::{ICON_CHEVRON_DOWN, Icon, KeyHints, Modal, Pill, send, tone};
 use crate::issues::FilterBox;
 use crate::open_in_tab::tab_attr;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
@@ -181,7 +181,7 @@ fn SplitAdd(
                     aria_haspopup: "menu",
                     aria_expanded: "{open()}",
                     onclick: move |_| open.toggle(),
-                    span { aria_hidden: "true", "\u{25be}" }
+                    Icon { d: ICON_CHEVRON_DOWN, class: "split-more-icon" }
                 }
             }
             if split && open() {

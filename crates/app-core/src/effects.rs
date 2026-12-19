@@ -3222,6 +3222,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Reconnect
         | Effect::RetryPace { .. }
         | Effect::StartingDeadline { .. }
+        | Effect::SettleRefresh { .. }
         | Effect::Debounce { .. }
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }

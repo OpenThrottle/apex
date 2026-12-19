@@ -57,6 +57,7 @@ use crate::needs_you;
 use crate::notifications::NotifyPrefs;
 use crate::page_chips::PageChipInput;
 use crate::plan_context::{self, PlanContextInput};
+use crate::plan_layout::PlanTab;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::problem::ScreenProblem;
 use crate::project_context::{
@@ -1597,6 +1598,11 @@ pub enum Event {
     StartingDeadline {
         generation: u64,
     },
+    /// Every effect of the refresh `generation` (`Effect::SettleRefresh`) has finished: the
+    /// header's refresh button stops spinning, unless a newer refresh is under way.
+    RefreshSettled {
+        generation: u64,
+    },
     /// The host reports what it is doing about the daemon it manages.
     DaemonLifecycle(DaemonLifecycle),
     /// The host replaced the daemon it manages because it was running (process `pid`) but not
@@ -2148,6 +2154,8 @@ pub struct AppView {
     /// Where the page on show starts: a UI scrolls there each time `seq` changes.
     pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
+    /// An `Intent::Refresh` is still reading: the header's refresh button spins until it is done.
+    pub refreshing: bool,
     /// The screen on show failed its last refresh; `None` while all is well, loading included.
     /// Both apps draw it as one banner (see [`crate::ScreenProblem`]).
     pub problem: Option<ScreenProblem>,
@@ -2228,6 +2236,10 @@ pub struct App {
     other_windows: Vec<(u64, crate::window_tabs_file::SavedWindow)>,
     /// Where the UI was last told to scroll the page.
     page_scroll: PageScrollView,
+    /// The last `Intent::Refresh`, counted, and whether its effects are still running: the
+    /// header's refresh button spins meanwhile (see [`AppView::refreshing`]).
+    refresh_generation: u64,
+    refreshing: bool,
     plans: PlansScreen,
     /// The plans under Plans in the sidebar: running, blocked or out of contact.
     live_plans: LivePlans,
@@ -2521,6 +2533,8 @@ impl App {
             tabs_to_save: None,
             other_windows: Vec::new(),
             page_scroll: PageScrollView::default(),
+            refresh_generation: 0,
+            refreshing: false,
             plans,
             live_plans: LivePlans::default(),
             live_threads: LiveThreads::new(live_threads_clock),
@@ -2663,12 +2677,37 @@ impl App {
         self.feedback.sheet()
     }
 
+    /// The tab of the plan on top of the stack, once its detail is loaded; `None` on any other
+    /// screen.
+    fn shown_plan_tab(&self) -> Option<PlanTab> {
+        let Some(Route::Detail(id)) = self.tab.stack.last() else {
+            return None;
+        };
+        self.detail
+            .as_ref()
+            .filter(|detail| detail.plan_id() == *id)
+            .map(PlanDetailScreen::tab)
+    }
+
+    /// Go to a step of the history: its screens, then the plan tab it showed.
+    fn revisit(&mut self, entry: HistoryEntry) -> Vec<Effect> {
+        self.tab.stack = entry.stack;
+        let mut effects = self.enter();
+        if let Some(tab) = entry.plan_tab
+            && self.shown_plan_tab().is_some_and(|shown| shown != tab)
+        {
+            effects.extend(self.detail_intent(detail::Event::TabPicked(tab)));
+        }
+        effects
+    }
+
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         // Every stack change, wherever it comes from (an intent, a palette row, a started run, a
         // saved project, a delete), is one step in the history, except a history move itself.
         let before = self.tab.stack.clone();
         let scroll_before = self.tab.scroll_offset;
         let tab_before = self.tab.id;
+        let plan_tab_before = self.shown_plan_tab();
         let deleted = deleted_route(&event);
         self.tab.history.moved = false;
         self.tab.history.restored_scroll = None;
@@ -2691,8 +2730,16 @@ impl App {
         if switched {
             self.tab.history.moved = false;
             self.tab.history.restored_scroll = None;
-        } else if !self.tab.history.moved && self.tab.stack != before {
-            self.tab.history.record(before.clone(), scroll_before);
+        } else if !self.tab.history.moved
+            && (self.tab.stack != before
+                // Another tab of the plan on show is a step too, so Back returns to the last one.
+                || (plan_tab_before.is_some()
+                    && self.shown_plan_tab().is_some()
+                    && self.shown_plan_tab() != plan_tab_before))
+        {
+            self.tab
+                .history
+                .record(before.clone(), scroll_before, plan_tab_before);
         }
         if !switched && !fell_back && self.tab.stack != before {
             // Moved on from where the launch put it: no longer a restored place.
@@ -3230,6 +3277,12 @@ impl App {
                 },
             ),
             Event::StartingDeadline { generation } => self.link.deadline(generation),
+            Event::RefreshSettled { generation } => {
+                if generation == self.refresh_generation {
+                    self.refreshing = false;
+                }
+                Vec::new()
+            }
             Event::DaemonLifecycle(lifecycle) => self.link.host(lifecycle),
             Event::DaemonReplaced { pid } => {
                 self.link.replaced();
@@ -4833,95 +4886,36 @@ impl App {
                     Vec::new()
                 }
             }
-            Intent::HistoryBack => match self
-                .tab
-                .history
-                .back(&self.tab.stack, self.tab.scroll_offset)
-            {
-                Some(stack) => {
-                    self.tab.stack = stack;
-                    self.enter()
+            Intent::HistoryBack => {
+                let current = (self.tab.stack.clone(), self.shown_plan_tab());
+                match self
+                    .tab
+                    .history
+                    .back((&current.0, current.1), self.tab.scroll_offset)
+                {
+                    Some(entry) => self.revisit(entry),
+                    None => Vec::new(),
                 }
-                None => Vec::new(),
-            },
+            }
             Intent::WindowTab { input } => self.window_tab_intent(input),
             Intent::OpenInNewWindow { target } => self.open_in_new_window(target),
             Intent::SetPageScroll { offset } => {
                 self.tab.scroll_offset = offset;
                 Vec::new()
             }
-            Intent::HistoryForward => match self
-                .tab
-                .history
-                .forward(&self.tab.stack, self.tab.scroll_offset)
-            {
-                Some(stack) => {
-                    self.tab.stack = stack;
-                    self.enter()
+            Intent::HistoryForward => {
+                let current = (self.tab.stack.clone(), self.shown_plan_tab());
+                match self
+                    .tab
+                    .history
+                    .forward((&current.0, current.1), self.tab.scroll_offset)
+                {
+                    Some(entry) => self.revisit(entry),
+                    None => Vec::new(),
                 }
-                None => Vec::new(),
-            },
+            }
             Intent::RetryConnection => self.link.retry(),
-            Intent::Refresh => match self.tab.stack.last().cloned() {
-                Some(Route::Skill { .. }) => self.skills_intent(RepositorySkillsInput::Rescan),
-                Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
-                Some(Route::Detail(_) | Route::Task { .. }) => self
-                    .detail
-                    .as_mut()
-                    .map_or_else(Vec::new, |d| d.update(detail::Event::Refresh)),
-                Some(Route::Run { .. }) => self
-                    .run
-                    .as_mut()
-                    .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh)),
-                Some(Route::Projects | Route::Repositories | Route::ProjectEditor) => {
-                    self.load_catalog()
-                }
-                Some(Route::Project(_)) => {
-                    let mut effects = self.load_catalog();
-                    effects.extend(self.project_intent(projects::Event::Refresh));
-                    effects
-                }
-                Some(Route::Repository(_)) => {
-                    let mut effects = self.load_catalog();
-                    effects.extend(self.repository_intent(repositories::Event::Refresh));
-                    effects.extend(self.loop_validation_refresh());
-                    effects.extend(self.repository_browser_refresh());
-                    effects
-                }
-                Some(Route::Issues | Route::Issue { .. }) => self
-                    .issues
-                    .update(issues::Event::Input(IssuesInput::Refresh)),
-                Some(Route::Search) => self.search.update(search::Event::Refresh),
-                Some(Route::Skills | Route::SkillPage(_)) => {
-                    self.skill_library_event(skill_library::Event::Refresh)
-                }
-                Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
-                Some(Route::Loops | Route::LoopDetail(_)) => {
-                    let mut effects = self.loops.update(loops::Event::Refresh);
-                    effects.extend(self.plans.update(plans::Event::Refresh));
-                    effects
-                }
-                Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
-                Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
-                Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
-                Some(Route::Schedule(_)) => self
-                    .schedule
-                    .as_mut()
-                    .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Refresh)),
-                Some(Route::ScheduleEditor) => {
-                    let mut effects = self.load_catalog();
-                    if self.online() {
-                        effects.push(Effect::LoadScheduleSetup);
-                    }
-                    effects
-                }
-                Some(Route::Chat) => self
-                    .conversation
-                    .as_mut()
-                    .map_or_else(Vec::new, |c| c.update(conversation::Event::Refresh)),
-                // The page follows its tabs while it shows; nothing to read again.
-                Some(Route::Browser(_)) | None => Vec::new(),
-            },
+            Intent::Refresh => self.refresh(),
             Intent::SetUsageRange { range } => self.usage.update(usage::Event::SetRange(range)),
             Intent::SetUsageProvider { provider } => {
                 self.usage.update(usage::Event::SetProvider(provider))
@@ -6908,6 +6902,83 @@ impl App {
         (notice && view.offer).then_some(view)
     }
 
+    /// `Intent::Refresh`: read the screen on show again. The effects come after an
+    /// `Effect::SettleRefresh`, which the driver answers with `Event::RefreshSettled` once they
+    /// have all finished; until then the view says `refreshing`.
+    fn refresh(&mut self) -> Vec<Effect> {
+        self.refresh_generation += 1;
+        self.refreshing = true;
+        let mut effects = vec![Effect::SettleRefresh {
+            generation: self.refresh_generation,
+        }];
+        effects.extend(self.refresh_effects());
+        effects
+    }
+
+    /// What `Intent::Refresh` reads again, by the route on show.
+    fn refresh_effects(&mut self) -> Vec<Effect> {
+        match self.tab.stack.last().cloned() {
+            Some(Route::Skill { .. }) => self.skills_intent(RepositorySkillsInput::Rescan),
+            Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
+            Some(Route::Detail(_) | Route::Task { .. }) => self
+                .detail
+                .as_mut()
+                .map_or_else(Vec::new, |d| d.update(detail::Event::Refresh)),
+            Some(Route::Run { .. }) => self
+                .run
+                .as_mut()
+                .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh)),
+            Some(Route::Projects | Route::Repositories | Route::ProjectEditor) => {
+                self.load_catalog()
+            }
+            Some(Route::Project(_)) => {
+                let mut effects = self.load_catalog();
+                effects.extend(self.project_intent(projects::Event::Refresh));
+                effects
+            }
+            Some(Route::Repository(_)) => {
+                let mut effects = self.load_catalog();
+                effects.extend(self.repository_intent(repositories::Event::Refresh));
+                effects.extend(self.loop_validation_refresh());
+                effects.extend(self.repository_browser_refresh());
+                effects
+            }
+            Some(Route::Issues | Route::Issue { .. }) => self
+                .issues
+                .update(issues::Event::Input(IssuesInput::Refresh)),
+            Some(Route::Search) => self.search.update(search::Event::Refresh),
+            Some(Route::Skills | Route::SkillPage(_)) => {
+                self.skill_library_event(skill_library::Event::Refresh)
+            }
+            Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
+            Some(Route::Loops | Route::LoopDetail(_)) => {
+                let mut effects = self.loops.update(loops::Event::Refresh);
+                effects.extend(self.plans.update(plans::Event::Refresh));
+                effects
+            }
+            Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
+            Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
+            Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
+            Some(Route::Schedule(_)) => self
+                .schedule
+                .as_mut()
+                .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Refresh)),
+            Some(Route::ScheduleEditor) => {
+                let mut effects = self.load_catalog();
+                if self.online() {
+                    effects.push(Effect::LoadScheduleSetup);
+                }
+                effects
+            }
+            Some(Route::Chat) => self
+                .conversation
+                .as_mut()
+                .map_or_else(Vec::new, |c| c.update(conversation::Event::Refresh)),
+            // The page follows its tabs while it shows; nothing to read again.
+            Some(Route::Browser(_)) | None => Vec::new(),
+        }
+    }
+
     /// The app as a UI should draw it.
     #[must_use]
     pub fn view(&self) -> AppView {
@@ -6983,6 +7054,7 @@ impl App {
             can_go_forward: self.tab.history.can_go_forward(),
             page_scroll: self.page_scroll,
             connection,
+            refreshing: self.refreshing,
             problem,
             commander,
             sidebar_hidden: self.sidebar_hidden,
@@ -7406,21 +7478,39 @@ struct History {
     restored_scroll: Option<i32>,
 }
 
-/// One step of the history: the screens, and how far the top one was scrolled when it was left.
+/// One step of the history: the screens, how far the top one was scrolled when it was left, and
+/// the tab a plan on top showed, so each plan tab picked is a step of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HistoryEntry {
     stack: Vec<Route>,
     scroll: i32,
+    plan_tab: Option<PlanTab>,
 }
+
+/// Where a tab stands, as the history compares it: its screens and the tab of a plan on top.
+type Place<'a> = (&'a [Route], Option<PlanTab>);
 
 impl History {
     fn revisitable(stack: &[Route]) -> bool {
         !stack.is_empty() && stack.last() != Some(&Route::ProjectEditor)
     }
 
-    fn push(list: &mut Vec<HistoryEntry>, stack: Vec<Route>, scroll: i32) {
-        if Self::revisitable(&stack) && list.last().is_none_or(|last| last.stack != stack) {
-            list.push(HistoryEntry { stack, scroll });
+    fn push(
+        list: &mut Vec<HistoryEntry>,
+        stack: Vec<Route>,
+        scroll: i32,
+        plan_tab: Option<PlanTab>,
+    ) {
+        if Self::revisitable(&stack)
+            && list
+                .last()
+                .is_none_or(|last| last.stack != stack || last.plan_tab != plan_tab)
+        {
+            list.push(HistoryEntry {
+                stack,
+                scroll,
+                plan_tab,
+            });
             if list.len() > HISTORY_CAP {
                 list.remove(0);
             }
@@ -7434,36 +7524,36 @@ impl History {
         self.moved = true;
     }
 
-    /// The stack was `previous`, scrolled to `scroll`, before a navigation: remember it and
-    /// forget anything forward.
-    fn record(&mut self, previous: Vec<Route>, scroll: i32) {
-        Self::push(&mut self.back, previous, scroll);
+    /// The stack was `previous` (its plan on `plan_tab`), scrolled to `scroll`, before a
+    /// navigation: remember it and forget anything forward.
+    fn record(&mut self, previous: Vec<Route>, scroll: i32, plan_tab: Option<PlanTab>) {
+        Self::push(&mut self.back, previous, scroll, plan_tab);
         self.forward.clear();
     }
 
-    /// The stack to go back to from `current` (scrolled to `scroll`), which becomes the way
-    /// forward. Where that stack was scrolled is left in `restored_scroll`.
-    fn back(&mut self, current: &[Route], scroll: i32) -> Option<Vec<Route>> {
+    /// The step to go back to from `current` (scrolled to `scroll`), which becomes the way
+    /// forward. Where that step was scrolled is left in `restored_scroll`.
+    fn back(&mut self, current: Place<'_>, scroll: i32) -> Option<HistoryEntry> {
         let entry = Self::pop(&mut self.back, current)?;
-        Self::push(&mut self.forward, current.to_vec(), scroll);
+        Self::push(&mut self.forward, current.0.to_vec(), scroll, current.1);
         self.moved = true;
         self.restored_scroll = Some(entry.scroll);
-        Some(entry.stack)
+        Some(entry)
     }
 
-    /// The stack to go forward to from `current` (scrolled to `scroll`), which becomes the way
+    /// The step to go forward to from `current` (scrolled to `scroll`), which becomes the way
     /// back. The page it lands on starts at its top.
-    fn forward(&mut self, current: &[Route], scroll: i32) -> Option<Vec<Route>> {
+    fn forward(&mut self, current: Place<'_>, scroll: i32) -> Option<HistoryEntry> {
         let entry = Self::pop(&mut self.forward, current)?;
-        Self::push(&mut self.back, current.to_vec(), scroll);
+        Self::push(&mut self.back, current.0.to_vec(), scroll, current.1);
         self.moved = true;
-        Some(entry.stack)
+        Some(entry)
     }
 
-    /// The newest entry of `list` whose stack differs from `current`.
-    fn pop(list: &mut Vec<HistoryEntry>, current: &[Route]) -> Option<HistoryEntry> {
+    /// The newest entry of `list` that is somewhere other than `current`.
+    fn pop(list: &mut Vec<HistoryEntry>, current: Place<'_>) -> Option<HistoryEntry> {
         while let Some(entry) = list.pop() {
-            if entry.stack != current {
+            if (entry.stack.as_slice(), entry.plan_tab) != current {
                 return Some(entry);
             }
         }
@@ -7482,7 +7572,7 @@ impl History {
     fn forget(&mut self, route: &Route) {
         for list in [&mut self.back, &mut self.forward] {
             list.retain(|entry| !entry.stack.contains(route));
-            list.dedup_by(|a, b| a.stack == b.stack);
+            list.dedup_by(|a, b| a.stack == b.stack && a.plan_tab == b.plan_tab);
         }
     }
 }
@@ -9524,7 +9614,11 @@ mod tests {
         assert_eq!(app.view().title, "task 2");
         assert_eq!(
             intent(&mut app, Intent::Refresh),
-            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
+            [
+                Effect::SettleRefresh { generation: 1 },
+                Effect::LoadPlan { plan_id: p.id },
+                Effect::LoadAgents
+            ]
         );
         app.update(Event::Detail(detail::Event::Loaded {
             plan_id: p.id,
@@ -9762,6 +9856,33 @@ mod tests {
                 .banner
                 .is_some_and(|b| b.text.starts_with("Starting OpenThrottle…"))
         );
+    }
+
+    #[test]
+    fn a_refresh_spins_until_its_own_effects_settle() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        assert!(!app.view().refreshing);
+        let effects = app.update(Event::Intent(Intent::Refresh));
+        let Some(Effect::SettleRefresh { generation }) = effects.first() else {
+            panic!("the refresh is not tracked: {effects:?}");
+        };
+        let first = *generation;
+        assert!(app.view().refreshing);
+
+        // A second press before the first settles: the first one's end does not stop the spin.
+        let effects = app.update(Event::Intent(Intent::Refresh));
+        assert_eq!(
+            effects.first(),
+            Some(&Effect::SettleRefresh {
+                generation: first + 1
+            })
+        );
+        assert_eq!(app.update(Event::RefreshSettled { generation: first }), []);
+        assert!(app.view().refreshing);
+        app.update(Event::RefreshSettled {
+            generation: first + 1,
+        });
+        assert!(!app.view().refreshing);
     }
 
     #[test]
@@ -10730,7 +10851,11 @@ mod tests {
             other => panic!("not a plan: {other:?}"),
         };
         open_plan(&mut app, plan_id);
-        assert_eq!(tab(&app), crate::PlanTab::Tasks);
+        assert_eq!(
+            tab(&app),
+            crate::PlanTab::Brief,
+            "a plan opens on its brief"
+        );
         assert!(app.view().toolbar.is_some());
         intent(
             &mut app,
@@ -10745,6 +10870,37 @@ mod tests {
         );
         intent(&mut app, Intent::Back);
         assert_eq!(tab(&app), crate::PlanTab::Runs);
+    }
+
+    #[test]
+    fn each_plan_tab_is_a_step_back_and_forward_walk() {
+        use crate::PlanTab::{Brief, Runs, Tasks};
+        let mut app = app();
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let tab = |app: &App| match app.view().screen {
+            ScreenView::PlanDetail { view } => view.tab,
+            other => panic!("not a plan: {other:?}"),
+        };
+        open_plan(&mut app, plan_id);
+        intent(&mut app, Intent::SetPlanTab { tab: Tasks });
+        intent(&mut app, Intent::SetPlanTab { tab: Runs });
+        intent(&mut app, Intent::SetPlanTab { tab: Runs });
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(tab(&app), Tasks, "picking the tab on show again is no step");
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(tab(&app), Brief);
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(tab(&app), Tasks);
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(tab(&app), Runs);
+        assert!(!app.view().can_go_forward);
+
+        // Leaving the plan and coming back lands on the tab it was left on.
+        open_task(&mut app, plan_id, task_id);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(tab(&app), Runs);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(tab(&app), Tasks);
     }
 
     #[test]

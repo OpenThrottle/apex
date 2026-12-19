@@ -166,7 +166,9 @@ pub(crate) fn UnderlineTabs(
                     role: "tab",
                     aria_selected: "{tab.selected}",
                     aria_label: tab.accessible_label(),
+                    // Only a narrow column hides the label; then the tip names the tab.
                     "data-tip": if iconic { tab.accessible_label() } else { String::new() },
+                    "data-tip-unless": if iconic { ".utab-label" } else { "" },
                     tabindex: if tab.selected { "0" } else { "-1" },
                     onclick: move |_| onpick.call(index),
                     if let Some(d) = icons.get(index).copied() {

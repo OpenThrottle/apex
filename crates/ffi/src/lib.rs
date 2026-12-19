@@ -11122,6 +11122,7 @@ pub struct AppView {
     pub can_go_forward: bool,
     pub page_scroll: PageScrollView,
     pub connection: ConnectionView,
+    pub refreshing: bool,
     pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,
     pub sidebar_hidden: bool,

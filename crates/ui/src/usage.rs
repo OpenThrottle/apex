@@ -18,12 +18,10 @@ use ot_app_core::{
     UsageHoverStep, UsageProviderRowView, UsageScreenView,
 };
 
-use crate::common::{Empty, Icon, Wide, now_ms, relative_time, send};
+use crate::common::{Empty, ICON_REFRESH, Icon, Wide, now_ms, relative_time, send};
 use crate::inspector::DetailLayout;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
-
-const ICON_REFRESH: &str = "M20 12a8 8 0 11-2.5-5.8M20 4v5h-5";
 
 /// SVG path data for plain chart commands in the unit viewport.
 fn path_data(commands: &[PathCommand]) -> String {
