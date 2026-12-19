@@ -25,7 +25,9 @@ use ot_git::loop_config::{self, CONFIG_PATH, FileList, LoopFile};
 use ot_store::domain::{LoopCommandList, LoopListKind, RepositoryId};
 use ot_store::{Store, StoreError};
 
-use crate::config::{CommandList, DEFAULT_COMMAND_TIMEOUT, DEFAULT_FINAL_TIMEOUT, RunConfig};
+use crate::config::{
+    CommandList, CostCeiling, DEFAULT_COMMAND_TIMEOUT, DEFAULT_FINAL_TIMEOUT, RunConfig, TurnLimit,
+};
 
 /// Where a user approves a file's list, as the refusal names it.
 pub const FILE_APPROVAL_PLACE: &str = "the repository's page in the app (Loop validation)";
@@ -139,6 +141,12 @@ pub struct ResolvedCommands {
     pub skip_validation_before_final: bool,
     /// The file's `verify` block; `None` when it has none.
     pub verify: Option<ResolvedVerify>,
+    /// How long one agent turn may run: the file's `turnTimeoutMinutes`, else the default,
+    /// lowered by the plan's own.
+    pub turn_limit: TurnLimit,
+    /// What the run may spend: the file's `maxRunCostUsd`, lowered by the plan's; `None`, no
+    /// ceiling.
+    pub cost_ceiling: Option<CostCeiling>,
 }
 
 impl ResolvedCommands {
@@ -303,6 +311,9 @@ pub(crate) async fn resolve_loop_file(
     file: LoopFile,
 ) -> Result<ResolvedCommands, ResolveError> {
     let setting = store.loop_commands_setting(repository).await?;
+    let turn_limit = TurnLimit::resolve(file.turn_timeout_minutes, plan.plan_turn_timeout_minutes);
+    let cost_ceiling =
+        CostCeiling::resolve(file.max_run_cost_micros, plan.plan_max_run_cost_micros);
     let mut resolved = Vec::with_capacity(3);
     for kind in LoopListKind::ALL {
         let from_plan = plan_list(plan, kind);
@@ -381,6 +392,8 @@ pub(crate) async fn resolve_loop_file(
         validation,
         final_validation,
         verify,
+        turn_limit,
+        cost_ceiling,
     })
 }
 

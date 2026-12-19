@@ -32,6 +32,10 @@
 //!   │        │                                                         settle FAILED
 //!   │        │ usage limit ──▶ stash, back to PENDING, settle FAILED (the plan stays IN_PROGRESS)
 //!   │        │ cancel requested mid-turn ──▶ agent killed, stash, back to PENDING, settle CANCELLED
+//!   │        │ a turn (a fix turn too) outlives `turnTimeoutMinutes` ──▶ agent killed, BLOCKED
+//!   │        │      naming the limit, settle FAILED (the review gate's wait is outside the turn)
+//!   │        │ the run's known cost has reached `maxRunCostUsd` before a turn ──▶ the turn is not
+//!   │        │      started, BLOCKED naming the ceiling and the spend, settle FAILED
 //!   │        │ a run that settles CANCELLED or FAILED with the plan still IN_PROGRESS puts it back
 //!   │        │ to PENDING; one that stops before its first task leaves the plan's status as it was
 //!   │        │ committed, and the plan's `reviewEachTask` is on ──▶ the review gate: the task stays
@@ -171,6 +175,9 @@ pub struct RunnerConfig {
     /// How often a running agent turn checks whether a cancel was requested (and beats the
     /// run's heartbeat).
     pub cancel_poll: Duration,
+    /// How long one minute of `turnTimeoutMinutes` is: a minute, but tests shrink it so a turn
+    /// limit is reached in milliseconds.
+    pub turn_minute: Duration,
     /// Where the MCP servers' secrets come from (OT plan c95247a4).
     pub mcp: McpContext,
     /// Writes the branch name, the squash commit's message and the pull request (plan 01a23a7f);
@@ -196,6 +203,7 @@ impl RunnerConfig {
             hooks: None,
             stub_step: Duration::from_secs(1),
             cancel_poll: Duration::from_secs(1),
+            turn_minute: Duration::from_secs(60),
             mcp: McpContext::default(),
             textgen: TextGen::disabled(),
             cores: std::thread::available_parallelism().map_or(1, usize::from),
@@ -392,6 +400,12 @@ struct Turn {
     model: Option<String>,
     /// The run was asked to cancel while the agent worked; the agent was killed.
     cancelled: bool,
+    /// The turn outlived the run's [`crate::config::TurnLimit`]; the agent was killed and the
+    /// outcome is an error naming the limit.
+    timed_out: bool,
+    /// A run limit ended the turn (`timed_out`) or kept it from starting (the run's cost
+    /// ceiling): the reason its task is blocked.
+    limit: Option<String>,
     /// The turn's cost: the CLI's session total at the result acted on, when it reports one.
     cost_usd: Option<f64>,
     /// The CLI's turn count and token usage at that result, when it reports them.
@@ -1363,6 +1377,8 @@ impl Inner {
         config.validation = commands.validation.command_list();
         config.final_validation = commands.final_validation.command_list();
         config.skip_validation_before_final = commands.skip_validation_before_final;
+        config.turn_limit = commands.turn_limit;
+        config.cost_ceiling = commands.cost_ceiling;
         // The plan is marked `IN_PROGRESS` when the run starts its first task (`work_task`), so a
         // run that stops before that leaves the plan's status as it was. A resumed attempt of a
         // run that worked tasks before finds the plan already `IN_PROGRESS`.
@@ -1371,6 +1387,10 @@ impl Inner {
         }
         for line in commands.describe() {
             out.line(None, &line).await;
+        }
+        out.line(None, &config.turn_limit.describe()).await;
+        if let Some(ceiling) = config.cost_ceiling {
+            out.line(None, &ceiling.describe()).await;
         }
         if let Some(verify) = &verify {
             out.line(
@@ -3296,6 +3316,9 @@ impl Inner {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
             }
+            if let Some(reason) = turn.limit.clone() {
+                return self.block(ctx, task, session.id, &reason).await;
+            }
             if let Some(folder) = &shots_folder {
                 self.record_screenshots(ctx, task.id, folder, &mut shots)
                     .await?;
@@ -4082,6 +4105,28 @@ impl Inner {
         prompt: String,
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
+        // The run's cost ceiling (plan 01a28f12) is checked before the turn starts: a turn
+        // already running is never cut by cost.
+        if let Some(reason) = Self::past_cost_ceiling(ctx) {
+            ctx.out
+                .line(Some(task_id), &format!("[loop] {reason}"))
+                .await;
+            return Ok(Turn {
+                outcome: Outcome::Error {
+                    message: reason.clone(),
+                },
+                result: None,
+                session_id: None,
+                model: None,
+                cancelled: false,
+                timed_out: false,
+                limit: Some(reason),
+                cost_usd: None,
+                turns: None,
+                tokens: None,
+                record: None,
+            });
+        }
         let started_at = UnixMillis::now();
         let started = Instant::now();
         let turn = self.run_turn(ctx, task_id, session, prompt, ask).await;
@@ -4089,10 +4134,30 @@ impl Inner {
         ctx.timings.add_agent(took);
         let mut turn = turn?;
         ctx.timings.add_cost(turn.cost_usd);
+        if turn.cost_usd.is_none()
+            && !turn.cancelled
+            && !turn.timed_out
+            && ctx.timings.add_uncosted()
+            && let Some(ceiling) = ctx.config.cost_ceiling
+        {
+            // Unknown is never $0: say once that the ceiling cannot hold this run.
+            ctx.out
+                .line(None, &ceiling.cannot_apply(ctx.driver.id()))
+                .await;
+        }
         turn.record = self
             .record_turn(ctx, task_id, kind, &turn, ask, started_at, took)
             .await;
         Ok(turn)
+    }
+
+    /// Why no further turn may start: the run's known spend has reached its cost ceiling.
+    fn past_cost_ceiling(ctx: &Ctx<'_>) -> Option<String> {
+        let ceiling = ctx.config.cost_ceiling?;
+        let (spent, unknown) = ctx.timings.run_cost();
+        ceiling
+            .reached(spent)
+            .then(|| ceiling.reason(spent, unknown))
     }
 
     /// Write a returned turn's `task_turns` row (plan 01a28f12): the driver's totals as it
@@ -4132,7 +4197,7 @@ impl Inner {
                 .filter(|m| !m.trim().is_empty()),
             effort: ask.effort.map(str::to_owned),
             agent_session_id: turn.session_id.clone().filter(|id| !id.is_empty()),
-            outcome: task_usage::turn_outcome(&turn.outcome, turn.cancelled),
+            outcome: task_usage::turn_outcome(&turn.outcome, turn.cancelled, turn.timed_out),
             turns: turn.turns,
             tokens: turn.tokens,
             cost_usd: turn.cost_usd,
@@ -4252,6 +4317,8 @@ impl Inner {
                     session_id: None,
                     model: None,
                     cancelled: false,
+                    timed_out: false,
+                    limit: None,
                     cost_usd: None,
                     turns: None,
                     tokens: None,
@@ -4311,9 +4378,31 @@ impl Inner {
             ctx.out.lines(Some(task_id), lines.flush()).await;
             (finished, session_id, reported_model)
         };
+        // The turn's own clock (plan 01a28f12): only the agent's time counts, never a wait at
+        // the review gate, which runs outside every turn.
+        let limit = ctx.config.turn_limit;
         let (exit, (finished, session_id, model)) = tokio::select! {
             joined = async { tokio::join!(process, consume) } => joined,
             () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
+            () = tokio::time::sleep(limit.duration(self.config.turn_minute)) => {
+                // Leaving the select drops the process future, which kills the agent, as a
+                // cancel does.
+                let reason = limit.reason();
+                ctx.out.line(Some(task_id), &format!("[loop] {reason}")).await;
+                return Ok(Turn {
+                    outcome: Outcome::Error { message: reason.clone() },
+                    result: None,
+                    session_id: None,
+                    model: None,
+                    cancelled: false,
+                    timed_out: true,
+                    limit: Some(reason),
+                    cost_usd: None,
+                    turns: None,
+                    tokens: None,
+                    record: None,
+                });
+            }
             watched = self.watch_cancel(ctx) => {
                 // Leaving the select drops the process future, which kills the agent.
                 return if watched? {
@@ -4323,6 +4412,8 @@ impl Inner {
                         session_id: None,
                         model: None,
                         cancelled: true,
+                        timed_out: false,
+                        limit: None,
                         cost_usd: None,
                         turns: None,
                         tokens: None,
@@ -4367,6 +4458,8 @@ impl Inner {
             session_id,
             model,
             cancelled: false,
+            timed_out: false,
+            limit: None,
             cost_usd,
             turns,
             tokens: task_usage::tokens(usage),
@@ -5248,6 +5341,10 @@ impl Inner {
         let failure = if turn.cancelled {
             ws.abort_rebase(git, ctx.cancel).await?;
             return Err(Stop::Fail("cancelled".to_owned()));
+        } else if turn.timed_out {
+            Some("the agent's turn hit its time limit")
+        } else if turn.limit.is_some() {
+            Some("the run's cost ceiling kept the agent's turn from starting")
         } else if !matches!(turn.outcome, Outcome::Success) {
             Some("the agent's turn did not finish")
         } else if turn.result.as_deref().and_then(blocked_reply).is_some() {
@@ -5360,6 +5457,12 @@ impl Inner {
                 .await?;
             if turn.cancelled {
                 return Ok((ListEnd::Cancelled, head));
+            }
+            if let Some(reason) = turn.limit.clone() {
+                // The blocked task's summary leads with the limit, then the gate's output.
+                self.park(ctx, ws, "fix attempt").await?;
+                let blocked = format!("{reason}; the final gate is still red:\n{failure}");
+                return Ok((ListEnd::Failed(blocked), head));
             }
             if !matches!(turn.outcome, Outcome::Success) {
                 ctx.out
@@ -5968,7 +6071,7 @@ impl Inner {
             hidden_skills: Vec::new(),
             context: ctx.context.clone(),
             overrides: ctx.overrides.clone(),
-            timings: Timings::start(),
+            timings: Timings::for_candidate(&ctx.timings),
             last_worked: None,
             sessions: HashMap::new(),
             session_folders: SessionFolders::new(driver),

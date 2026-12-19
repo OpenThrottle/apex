@@ -915,7 +915,16 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
     );
     let run_config = json!({"run": {"validationCommands": [validation]}});
     let (first, _) = loop_plan(&client, &repository, &["Make x"], Some(run_config.clone())).await?;
-    let (second, _) = loop_plan(&client, &repository, &["Make x"], Some(run_config)).await?;
+    // Its own title: a branch is the title's slug and the plan id's first 8 digits, a time
+    // prefix, so two plans of one title made in the same minute would share a worktree.
+    let (second, _) = loop_plan_titled(
+        "Greet the moon",
+        &client,
+        &repository,
+        &["Make x"],
+        Some(run_config),
+    )
+    .await?;
     let agent = |plan: &Plan| scratch.fake.join(format!("agent.{}", plan.id));
     let read =
         |file: PathBuf| std::fs::read_to_string(&file).with_context(|| file.display().to_string());

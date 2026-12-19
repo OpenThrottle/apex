@@ -90,6 +90,8 @@ stored_enum!(
         Error => "error",
         UsageLimited => "usage_limited",
         Cancelled => "cancelled",
+        /// The turn outlived the run's `turnTimeoutMinutes` and the runner killed the agent.
+        TimedOut => "timed_out",
     }
 );
 

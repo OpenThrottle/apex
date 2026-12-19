@@ -57,6 +57,10 @@ struct Totals {
     /// What the agent's turns cost, when the driver reported it: the run's, and the task in hand's.
     cost: Option<f64>,
     task_cost: Option<f64>,
+    /// The run's agent turns that ran to an end and reported no cost: they make `cost` a floor.
+    uncosted: u32,
+    /// The "cost ceiling cannot apply" notice was written (once per run attempt).
+    cost_notice: bool,
 }
 
 /// One run attempt's clock and per-stage totals.
@@ -99,6 +103,42 @@ impl Timings {
             t.cost = Some(t.cost.unwrap_or(0.0) + cost);
             t.task_cost = Some(t.task_cost.unwrap_or(0.0) + cost);
         });
+    }
+
+    /// One agent turn ran to its end and reported no cost: the run's spend is now only known
+    /// as a floor. Returns whether this is the first such turn of a run that has no known cost
+    /// at all and no notice written yet, so the caller writes the "cannot apply" line once.
+    pub(crate) fn add_uncosted(&self) -> bool {
+        let mut first = false;
+        self.with(|t| {
+            t.uncosted = t.uncosted.saturating_add(1);
+            if t.cost.is_none() && !t.cost_notice {
+                t.cost_notice = true;
+                first = true;
+            }
+        });
+        first
+    }
+
+    /// What the run's turns are known to have cost (`$0` before any reported one) and how many
+    /// turns reported no cost.
+    pub(crate) fn run_cost(&self) -> (f64, u32) {
+        let t = self.get();
+        (t.cost.unwrap_or(0.0), t.uncosted)
+    }
+
+    /// A race candidate's clock, which starts knowing what the run has spent so far, so the
+    /// run's cost ceiling holds it too.
+    pub(crate) fn for_candidate(run: &Self) -> Self {
+        let spent = run.get();
+        let timings = Self::start();
+        timings.with(|t| {
+            t.cost = spent.cost;
+            t.uncosted = spent.uncosted;
+            // The run speaks of an unknown cost, not each candidate.
+            t.cost_notice = true;
+        });
+        timings
     }
 
     pub(crate) fn add_agent(&self, took: Duration) {
@@ -185,6 +225,24 @@ mod tests {
         timings.begin_task();
         assert_eq!(timings.task_summary(), "agent 0s, validation 0s");
         assert!(timings.summary_line().ends_with(", $0.40"));
+    }
+
+    #[test]
+    fn unknown_costs_are_counted_apart_and_noticed_once() {
+        let timings = Timings::start();
+        assert_eq!(timings.run_cost(), (0.0, 0));
+        assert!(timings.add_uncosted(), "the first unknown cost is noticed");
+        assert!(!timings.add_uncosted(), "and only once");
+        timings.add_cost(Some(1.5));
+        assert_eq!(timings.run_cost(), (1.5, 2));
+
+        // A run whose driver did report cost first gets no notice.
+        let reported = Timings::start();
+        reported.add_cost(Some(0.5));
+        assert!(!reported.add_uncosted());
+        let candidate = Timings::for_candidate(&reported);
+        assert_eq!(candidate.run_cost(), (0.5, 1));
+        assert!(!candidate.add_uncosted());
     }
 
     #[test]

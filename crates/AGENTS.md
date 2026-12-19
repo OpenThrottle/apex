@@ -56,7 +56,25 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   run's process group, with a Hermes home per thread, `~/.openthrottle/hermes/<id>`. Never start it another way.
   `process::run` gives the CLI its own process group; a run that is dropped (a cancel, a lost lease) is
   stopped with SIGTERM to the group and SIGKILL after `STOP_GRACE`, never SIGKILL alone.
-- `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
+- `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`. Two limits bound a run (plan 01a28f12),
+  both top-level keys of `.openthrottle/ot-loop.json` and read without an approval, like `timeoutMinutes`:
+  - `turnTimeoutMinutes` (1 to 1440, default 300) is the wall-clock limit on one agent turn: task turns, the
+    validation, commit and final-gate fix turns, a rebase-conflict fix and each race candidate. Each turn gets its
+    own clock, and waiting at the review gate is not part of a turn. A turn past it is stopped as a cancel is
+    (the process group), recorded as `timed_out` in `task_turns`, and its task is BLOCKED with no fix turn,
+    with a reason naming the limit and where it is set; the run stops as for any blocked task. There is no
+    turn-count cap and no idle timeout.
+  - `maxRunCostUsd` (a positive number of dollars, no default) is the run's cost ceiling, checked before each
+    turn starts on the cost its drivers reported: a turn already running is never cut. Once reached, the task
+    about to run is BLOCKED ("run cost ceiling $X reached …") and the run stops. A turn with no reported cost
+    adds nothing and is never counted as $0: a driver that never reports cost (codex, copilot, cursor, hermes,
+    acp, antigravity) gets one "cannot apply" line in the plan output, and a driver that sometimes does (grok)
+    is held to the known sum, shown as "at least $Y".
+
+  A plan's run config may set `run.turnTimeoutMinutes` and `run.maxRunCostUsd` too, but only to lower the
+  repository's (or, for cost, to set one where it has none): a plan is agent-writable. The run's first lines in
+  the plan output say which limits apply and where each was set (`TurnLimit::describe`,
+  `CostCeiling::describe` in `config.rs`).
 - `issues`: issue trackers (plan 01a2344c): one `IssueTracker` trait with an adapter per tracker, the
   forges' CLIs (gh, glab, az, tea) and Linear and Jira Cloud over HTTP, picked per repository by the
   `TrackerRegistry`. Logins live in the secret store, never SQLite. Used only by `service`.

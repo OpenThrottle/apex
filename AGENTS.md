@@ -174,7 +174,10 @@ holds what only a loop needs: its `setup` runs after the worktree's. Its per-tas
 not compile, fails clippy or fails its crates' tests is refused on that task, in the session that
 wrote it; `skipBeforeFinal` skips it on the last task, where `cargo xtask ci --base origin/main`
 (the `finalValidation`, 45 min) runs next. `{taskStartSha}` is the commit the task began from, and
-`validate-task` also counts uncommitted and untracked files.
+`validate-task` also counts uncommitted and untracked files. Two optional top-level keys bound a
+loop run: `turnTimeoutMinutes` (one agent turn's wall-clock limit, 1 to 1440, default 300) and
+`maxRunCostUsd` (the run's cost ceiling, none by default); a plan's run config may only lower either.
+What each does is in [crates/AGENTS.md](crates/AGENTS.md) (`loop`).
 
 ### The nightly full gate
 

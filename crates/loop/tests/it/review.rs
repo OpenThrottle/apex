@@ -13,7 +13,7 @@ use ot_loop::{
 };
 use ot_store::domain::{
     AgentAccount, NewTask, NewTaskReviewComment, PlanId, ReviewSide, RunId, RunStatus, Task,
-    TaskId, TaskReviewState, UnattributedReason, WorkStatus,
+    TaskId, TaskReviewState, TurnOutcome, UnattributedReason, WorkStatus,
 };
 
 use serde_json::json;
@@ -42,6 +42,15 @@ struct Rig {
 impl Rig {
     /// A plan of one task with `run` as its run config's `run` section.
     async fn new(run: serde_json::Value, during: &'static str) -> anyhow::Result<Self> {
+        Self::timed(run, during, Duration::from_secs(60)).await
+    }
+
+    /// [`Self::new`] with `minute` as the length of a minute of `turnTimeoutMinutes`.
+    async fn timed(
+        run: serde_json::Value,
+        during: &'static str,
+        minute: Duration,
+    ) -> anyhow::Result<Self> {
         let fx = Fixture::new().await?;
         let plan = fx.plan("chore", Some(json!({ "run": run }))).await?;
         let driver = Fake::with_mcp(during);
@@ -49,6 +58,7 @@ impl Rig {
             fx.store.clone(),
             RunnerConfig {
                 cancel_poll: Duration::from_millis(10),
+                turn_minute: minute,
                 ..RunnerConfig::new(fx.worktrees())
             },
             Drivers::default().with("claude", driver.clone()),
@@ -193,6 +203,93 @@ impl Rig {
         sqlx::query(statement).execute(self.fx.store.pool()).await?;
         Ok(())
     }
+}
+
+/// A turn that outlives its limit is killed, its task blocked with a reason naming the limit and
+/// where it is set, and the run stops as for any blocked task (plan 01a28f12).
+#[tokio::test]
+async fn a_turn_past_its_time_limit_is_stopped_and_its_task_blocked() -> anyhow::Result<()> {
+    // The plan lowers the 300-minute default to 1 minute, 300 ms long here; the agent never
+    // finishes on its own.
+    let rig = Rig::timed(
+        json!({ "turnTimeoutMinutes": 1 }),
+        "sleep 120",
+        Duration::from_millis(300),
+    )
+    .await?;
+    rig.fx
+        .store
+        .create_task(NewTask::new(rig.plan, "Never reached"))
+        .await?;
+    let live = rig.start().await?;
+    let started = std::time::Instant::now();
+    assert_eq!(rig.end(live).await?, RunStatus::Failed);
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the turn was not left to run: {:?}",
+        started.elapsed()
+    );
+    let reason = "the agent turn hit the 1-minute limit and was stopped \
+                  (run.turnTimeoutMinutes in the plan's run config)";
+    let tasks = rig.tasks().await?;
+    let [task, next] = tasks.as_slice() else {
+        anyhow::bail!("expected two tasks, got {tasks:?}");
+    };
+    assert_eq!(task.status, WorkStatus::Blocked);
+    let summary = task.summary.as_deref().unwrap_or_default();
+    assert!(summary.contains(reason), "{summary}");
+    assert_eq!(next.status, WorkStatus::Pending, "the run stopped there");
+    assert_eq!(rig.turns().await, 1, "no fix turn after a timed-out turn");
+
+    let turns = rig.fx.store.task_turns_of_task(task.id).await?;
+    let [turn] = turns.as_slice() else {
+        anyhow::bail!("expected one recorded turn, got {turns:?}");
+    };
+    assert_eq!(turn.outcome, TurnOutcome::TimedOut);
+    assert_eq!(turn.cost_usd, None, "unknown, never $0");
+
+    let output = rig.fx.store.list_output(rig.plan, 0, None, 5_000).await?;
+    let text: String = output
+        .iter()
+        .map(|c| c.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains(
+            "[loop] each agent turn may run up to 1 min \
+             (run.turnTimeoutMinutes in the plan's run config)"
+        ),
+        "{text}"
+    );
+    assert!(text.contains(&format!("[loop] {reason}")), "{text}");
+    Ok(())
+}
+
+/// A wait at the review gate is outside every turn, so it never counts toward the turn limit
+/// (plan 01a28f12, decision 4): a run held at the gate far past it still completes.
+#[tokio::test]
+async fn a_wait_at_the_review_gate_does_not_count_toward_the_turn_limit() -> anyhow::Result<()> {
+    let rig = Rig::timed(
+        json!({ "reviewEachTask": true, "turnTimeoutMinutes": 1 }),
+        CHANGE,
+        Duration::from_secs(2),
+    )
+    .await?;
+    let live = rig.start().await?;
+    let id = rig.at_gate(rig.task().await?.id).await?.id;
+    // Twice the limit at the gate.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(
+        rig.fx
+            .store
+            .get_task(id)
+            .await?
+            .is_some_and(|t| t.in_review())
+    );
+    rig.fx.store.approve_task_review(id).await?;
+    assert_eq!(rig.end(live).await?, RunStatus::Completed);
+    assert_eq!(rig.task().await?.status, WorkStatus::Completed);
+    Ok(())
 }
 
 #[tokio::test]
