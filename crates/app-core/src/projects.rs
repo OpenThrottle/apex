@@ -164,6 +164,8 @@ pub struct ProjectDetailView {
     pub toolbar_stepper: Option<ToolbarStepperView>,
     /// The footer's keys.
     pub key_hints: Vec<ProjectKeyHintView>,
+    /// The plans' multi-select mode and its Queue bar (set by the app, which holds the selection).
+    pub selection: crate::loops::PlanSelectionView,
     /// A project with no linked repository shows this in place of its plans (and no tabs).
     pub setup: Option<ProjectSetupView>,
     /// The tab strip, Plans, Threads and Context, each with its count (`ProjectDetailInput::SetTab`).
@@ -669,6 +671,7 @@ impl ProjectDetailScreen {
                 ProjectKeyHintView::new("N", "new plan"),
                 ProjectKeyHintView::new("Esc", "back"),
             ],
+            selection: crate::loops::PlanSelectionView::default(),
             setup,
             tab: if tabs.is_empty() {
                 ProjectTab::Plans
@@ -762,6 +765,7 @@ mod tests {
             tasks: Vec::new(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         }
     }

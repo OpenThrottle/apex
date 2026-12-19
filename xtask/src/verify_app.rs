@@ -80,6 +80,16 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,shot:threads-list",
     },
     Scenario {
+        name: "plans-queued",
+        about: "six plans started for three loop slots: Running, Queued (ring dots, dashed tracks, 'Next for a slot'), the select mode with its Queue bar, and a queued plan's header chip",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:3000,shot:plans-top,filtertype:waits,sleep:1200,shot:queued-group,planmenu:1,sleep:500,shot:row-menu",
+    },
+    Scenario {
         name: "threads-bulk",
         about: "the Threads list with three rows picked: the bulk bar in the tab strip's place",
         open_task: false,
@@ -734,7 +744,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     };
 
     // Each run starts from the seed: a scenario may approve the task.
-    let sandbox = verify_sandbox::start(&binaries, true)?;
+    let sandbox = verify_sandbox::start(&binaries, true, scenario.name == "plans-queued")?;
     let result = remote_pairing(&binaries, &sandbox, scenario).and_then(|pairing| {
         drive(
             root,

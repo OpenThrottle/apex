@@ -541,6 +541,7 @@ mod tests {
             tasks: tasks.iter().map(|s| (TaskId::new_v7(), *s)).collect(),
             task_titles: tasks.iter().map(|_| String::new()).collect(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: run.map(|status| PlanLatestRun {
                 status,
                 branch: None,

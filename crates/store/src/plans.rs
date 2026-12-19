@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanLatestRun, PlanListItem, PlanPatch, PlanSort,
-    PlanTag, ProjectId, RepositoryId, RunStatus, TaskId, UnixMillis, WorkStatus, check_tag,
+    ChainId, LoopId, LoopOrigin, NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanLatestRun,
+    PlanListItem, PlanPatch, PlanQueue, PlanQueueKind, PlanSort, PlanTag, ProjectId, RepositoryId,
+    RunStatus, TaskId, UnixMillis, WorkStatus, check_tag,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -285,7 +286,114 @@ pub(crate) async fn reopen_plan_in(
     Ok(Some(record_change(conn, change, UnixMillis(now)).await?))
 }
 
+/// The queue place of each of `ids` (a JSON array of plan ids) that waits to start: its loop
+/// `WAITING` for a slot, at its place in the claim order (user loops before agent ones, then
+/// oldest first); else its `QUEUED` chain entry, at its place among that chain's queued entries
+/// in chain order. A paused, running or finished loop is no place in a queue.
+async fn queue_places(
+    conn: &mut SqliteConnection,
+    ids: &str,
+) -> Result<HashMap<PlanId, PlanQueue>, StoreError> {
+    let mut places = HashMap::new();
+    // Every waiting loop, not only the page's: a position counts the loops ahead of it.
+    let mut waiting = Vec::new();
+    // A loop is `RUNNING` from the moment its attempt is queued, but waits for a slot until a
+    // worker claims the attempt (as `loop_items` reads it), so that counts as waiting too.
+    for row in sqlx::query!(
+        r#"WITH newest AS (
+               SELECT l.id AS loop_id,
+                      (SELECT r.status FROM plan_runs r WHERE r.loop_id = l.id
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS run_status,
+                      (SELECT r.created_at FROM plan_runs r WHERE r.loop_id = l.id
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS run_at
+               FROM loops l WHERE l.state IN ('WAITING', 'RUNNING')
+           )
+           SELECT l.id AS "id!", l.plan_id AS "plan_id!", l.origin AS "origin!",
+                  COALESCE(n.run_at, l.created_at) AS "queued_at!: i64"
+           FROM loops l JOIN newest n ON n.loop_id = l.id
+           WHERE l.state = 'WAITING' OR n.run_status = 'QUEUED'"#,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let origin: LoopOrigin = row.origin.parse().map_err(StoreError::corrupt)?;
+        waiting.push((origin.slot_rank(), row.queued_at, row.id, row.plan_id));
+    }
+    waiting.sort();
+    let wanted: std::collections::HashSet<String> =
+        serde_json::from_str(ids).map_err(StoreError::corrupt)?;
+    for (index, (_, _, id, plan_id)) in waiting.into_iter().enumerate() {
+        if !wanted.contains(&plan_id) {
+            continue;
+        }
+        places.insert(
+            plan_id.parse().map_err(StoreError::corrupt)?,
+            PlanQueue {
+                kind: PlanQueueKind::Slot,
+                loop_id: Some(id.parse::<LoopId>().map_err(StoreError::corrupt)?),
+                chain_id: None,
+                loop_name: None,
+                position: u32::try_from(index + 1).map_err(StoreError::corrupt)?,
+            },
+        );
+    }
+
+    let mut ahead: HashMap<String, u32> = HashMap::new();
+    for row in sqlx::query!(
+        r#"SELECT e.chain_id AS "chain_id!", e.plan_id AS "plan_id!", e.loop_id,
+                  c.name AS "name!"
+           FROM chain_entries e JOIN chains c ON c.id = e.chain_id
+           WHERE e.state = 'QUEUED' AND c.state <> 'STOPPED'
+           ORDER BY e.chain_id, e.position, e.created_at, e.plan_id"#,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let place = ahead.entry(row.chain_id.clone()).or_default();
+        *place += 1;
+        let position = *place;
+        if !wanted.contains(&row.plan_id) {
+            continue;
+        }
+        let plan_id: PlanId = row.plan_id.parse().map_err(StoreError::corrupt)?;
+        places.entry(plan_id).or_insert(PlanQueue {
+            kind: PlanQueueKind::Chain,
+            loop_id: row
+                .loop_id
+                .map(|id| id.parse::<LoopId>().map_err(StoreError::corrupt))
+                .transpose()?,
+            chain_id: Some(
+                row.chain_id
+                    .parse::<ChainId>()
+                    .map_err(StoreError::corrupt)?,
+            ),
+            loop_name: Some(row.name),
+            position,
+        });
+    }
+    Ok(places)
+}
+
 impl Store {
+    /// The queue place of each of `plan_ids` that waits to start (a loop waiting for a slot, or a
+    /// queued chain entry), as `plan.page` fills [`PlanListItem::queued`].
+    pub async fn plan_queue_places(
+        &self,
+        plan_ids: &[PlanId],
+    ) -> Result<HashMap<PlanId, PlanQueue>, StoreError> {
+        let ids = serde_json::to_string(
+            &plan_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<String>>(),
+        )
+        .map_err(StoreError::corrupt)?;
+        let mut tx = self.begin().await?;
+        let places = queue_places(&mut tx, &ids).await?;
+        tx.commit().await?;
+        Ok(places)
+    }
+
     pub async fn create_plan(&self, new: NewPlan) -> Result<Plan, StoreError> {
         let draft = PlanDraft {
             plan: new,
@@ -619,6 +727,8 @@ impl Store {
             );
         }
 
+        let mut queued = queue_places(&mut tx, &ids).await?;
+
         let counts = sqlx::query!(
             r#"SELECT status AS "status!", count(*) AS "n!: i64" FROM plans
                WHERE (?1 IS NULL OR project_id = ?1)
@@ -656,6 +766,7 @@ impl Store {
                         .collect(),
                     task_titles: rows.into_iter().map(|(_, _, title, _)| title).collect(),
                     latest_run: runs.remove(&plan.id),
+                    queued: queued.remove(&plan.id),
                     plan,
                 }
             })

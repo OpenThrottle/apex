@@ -45,6 +45,10 @@ pub(crate) struct Args {
     /// uses the user's own profile.
     #[arg(long)]
     browser: Option<PathBuf>,
+    /// Also line up six plans for three loop slots: three run (held in review), three wait
+    /// (the `plans-queued` scenario).
+    #[arg(long)]
+    queued: bool,
 }
 
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
@@ -193,6 +197,9 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             .visual_record(SCRIPTED_VISUAL.to_owned())
             .await
             .context("keeping the scripted visual")?;
+        if args.queued {
+            seed_queued(&client, project, REPOSITORY).await?;
+        }
         println!(
             "{}",
             json!({
@@ -204,6 +211,65 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         );
         anyhow::Ok(())
     })
+}
+
+/// Six plans, each with one task that waits in review once run, started in one call with three
+/// loop slots: the first three hold their slots, the other three wait in line.
+async fn seed_queued(
+    client: &impl OtApiClient,
+    project: ProjectId,
+    repository: &str,
+) -> anyhow::Result<()> {
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::LoopsMaxConcurrent,
+            json!(3),
+        )
+        .await
+        .context("setting three loop slots")?;
+    let titles = [
+        "Add the export command",
+        "Fix the sidebar flicker",
+        "Cache the plan list (waits)",
+        "Rename the usage tab (waits)",
+        "Document the loop slots (waits)",
+        "Trim the startup log (waits)",
+    ];
+    let mut ids = Vec::new();
+    for (at, title) in titles.iter().enumerate() {
+        let id: PlanId = format!("01a2b000-0000-7000-8000-0000000001{at:02}").parse()?;
+        if client.plan_get(id).await?.is_none() {
+            client
+                .plan_create(NewPlan {
+                    id: Some(id),
+                    title: (*title).to_owned(),
+                    description: Some("A plan lined up for a loop slot.".to_owned()),
+                    author: "verify".to_owned(),
+                    category: "feature".to_owned(),
+                    assignee: None,
+                    run_config: Some(json!({
+                        "run": { "driver": "scripted", "reviewEachTask": true },
+                    })),
+                    job_run_hooks: None,
+                    repository_id: Some(repository.to_owned()),
+                    project_id: Some(project),
+                    tags: Vec::new(),
+                })
+                .await
+                .context("creating a queued plan")?;
+            client
+                .task_create(NewTask::new(id, "Make the change"))
+                .await
+                .context("creating a queued plan's task")?;
+        }
+        ids.push(id);
+    }
+    client
+        .loop_start_many(ids)
+        .await
+        .context("starting the six loops")?;
+    Ok(())
 }
 
 /// The tabs artboards, as `show_visual` would draw them with the app's design tokens: what the plan

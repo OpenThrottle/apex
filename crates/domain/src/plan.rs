@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Patch, PlanId, ProjectId, RunStatus, TaskId, UnixMillis, WorkStatus};
+use crate::{ChainId, LoopId, Patch, PlanId, ProjectId, RunStatus, TaskId, UnixMillis, WorkStatus};
 
 /// A plan: a goal and the ordered tasks that reach it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +117,38 @@ pub struct PlanListItem {
     /// Those of `tasks` whose work waits for the reviewer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub in_review: Vec<TaskId>,
+    /// Where the plan waits to start: for a loop slot, or in a chain. None when it waits for
+    /// neither. Derived at read time from the loop's and the chain entry's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<PlanQueue>,
+}
+
+/// How a plan waits to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanQueueKind {
+    /// Its loop is `WAITING` for a slot.
+    Slot,
+    /// Its chain entry is `QUEUED`.
+    Chain,
+}
+
+/// A plan's place in a queue (see [`PlanListItem::queued`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanQueue {
+    pub kind: PlanQueueKind,
+    /// The waiting loop; for a chain entry, its loop when it has one.
+    #[serde(default)]
+    pub loop_id: Option<LoopId>,
+    /// The chain, for [`PlanQueueKind::Chain`].
+    #[serde(default)]
+    pub chain_id: Option<ChainId>,
+    /// The chain's name, for [`PlanQueueKind::Chain`].
+    #[serde(default)]
+    pub loop_name: Option<String>,
+    /// 1-based: in the slot line (the claim order), or among the chain's queued entries.
+    pub position: u32,
 }
 
 /// What a plan list row needs of the plan's newest run.
@@ -297,5 +329,18 @@ mod tests {
             assert_eq!(s.as_str().parse(), Ok(s));
         }
         assert!("nope".parse::<TagSource>().is_err());
+    }
+
+    #[test]
+    fn a_payload_without_queued_still_parses() {
+        let item = serde_json::json!({
+            "plan": {
+                "id": PlanId::new_v7(), "title": "t", "status": "PENDING", "author": "a",
+                "category": "feature", "createdAt": 1, "updatedAt": 1,
+            },
+            "tasks": [],
+        });
+        let item: PlanListItem = serde_json::from_value(item).expect("an older payload parses");
+        assert_eq!(item.queued, None);
     }
 }

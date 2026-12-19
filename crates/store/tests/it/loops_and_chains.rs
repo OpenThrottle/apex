@@ -1246,3 +1246,99 @@ async fn a_chain_entrys_run_carries_its_loop_from_the_moment_it_is_created() -> 
     assert_eq!(entry.entry.branch, run.branch);
     Ok(())
 }
+
+async fn queued_of(
+    store: &Store,
+    plan_id: PlanId,
+) -> anyhow::Result<Option<ot_api::domain::PlanQueue>> {
+    let page = store.page_plans(None, 100, None, None).await?;
+    page.items
+        .into_iter()
+        .find(|item| item.plan.id == plan_id)
+        .map(|item| item.queued)
+        .ok_or_else(|| anyhow::anyhow!("plan {plan_id} is not listed"))
+}
+
+#[tokio::test]
+async fn a_plan_with_no_loop_and_no_chain_is_not_queued() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let p = plan(&store).await?;
+    assert_eq!(queued_of(&store, p).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_loops_are_numbered_in_the_claim_order() -> anyhow::Result<()> {
+    use ot_api::domain::PlanQueueKind;
+    let (_dir, store) = store().await?;
+    let running = store.create_loop(user_loop(plan(&store).await?)).await?;
+    let run = run_of(&store, running.plan_id).await?;
+    store.begin_loop_attempt(running.id, run).await?;
+    // An agent's loop made first still waits behind the user's loops made after it.
+    let agent = store
+        .create_loop(child_loop(plan(&store).await?, running.id))
+        .await?;
+    let first = store.create_loop(user_loop(plan(&store).await?)).await?;
+    let second = store.create_loop(user_loop(plan(&store).await?)).await?;
+    for (looped, position) in [(&first, 1), (&second, 2), (&agent, 3)] {
+        let queue = queued_of(&store, looped.plan_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("a waiting loop is queued"))?;
+        assert_eq!(queue.kind, PlanQueueKind::Slot);
+        assert_eq!(queue.loop_id, Some(looped.id));
+        assert_eq!(queue.position, position);
+    }
+    // A running loop is no place in a queue; a paused one lets go of it, and the rest close up.
+    assert_eq!(queued_of(&store, running.plan_id).await?, None);
+    store.pause_loop(first.id).await?;
+    assert_eq!(queued_of(&store, first.plan_id).await?, None);
+    assert_eq!(
+        queued_of(&store, second.plan_id).await?.map(|q| q.position),
+        Some(1)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_chain_entries_are_numbered_in_chain_order_and_a_reorder_renumbers()
+-> anyhow::Result<()> {
+    use ot_api::domain::PlanQueueKind;
+    let (_dir, store) = store().await?;
+    let (a, b, c) = (
+        plan(&store).await?,
+        plan(&store).await?,
+        plan(&store).await?,
+    );
+    let chain = store
+        .create_chain(NewChain {
+            name: "line".to_owned(),
+            settings: ChainSettings {
+                stack: false,
+                ..ChainSettings::default()
+            },
+            plan_ids: vec![a, b, c],
+            ..NewChain::default()
+        })
+        .await?;
+    let id = chain.chain.id;
+    let positions = |order: [PlanId; 3]| {
+        let store = store.clone();
+        async move {
+            let mut out = Vec::new();
+            for plan_id in order {
+                let queue = queued_of(&store, plan_id).await?;
+                if let Some(queue) = &queue {
+                    assert_eq!(queue.kind, PlanQueueKind::Chain);
+                    assert_eq!(queue.chain_id, Some(id));
+                    assert_eq!(queue.loop_name.as_deref(), Some("line"));
+                }
+                out.push(queue.map(|q| q.position));
+            }
+            anyhow::Ok(out)
+        }
+    };
+    assert_eq!(positions([a, b, c]).await?, [Some(1), Some(2), Some(3)]);
+    store.chain_reorder(id, &[c, a, b]).await?;
+    assert_eq!(positions([c, a, b]).await?, [Some(1), Some(2), Some(3)]);
+    Ok(())
+}

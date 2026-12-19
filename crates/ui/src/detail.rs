@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, LoopsView, PlanContextRowView, PlanContextView, PlanDetailView, PlanProjectEditView,
-    PlanTab, RunConfigView, StartProblemView, Tone,
+    Intent, LoopsInput, LoopsView, PlanContextRowView, PlanContextView, PlanDetailView,
+    PlanProjectEditView, PlanTab, RunConfigView, StartProblemView, Tone,
 };
 
 use crate::badge::{Badge, BadgeSize};
@@ -141,6 +141,23 @@ fn PlanHeader(view: PlanDetailView) -> Element {
             div { class: "plan-meta",
                 if !view.pill_label.is_empty() {
                     Pill { label: view.pill_label.clone(), tone: view.pill_tone }
+                }
+                if let Some(chip) = &view.queue_chip {
+                    button {
+                        class: "pill t-active queue-chip",
+                        disabled: chip.stack_id.is_none(),
+                        "data-tip": "Open the loop",
+                        onclick: {
+                            let stack = chip.stack_id.clone();
+                            move |_| {
+                                if let Some(stack_id) = stack.clone() {
+                                    send(Intent::Loops { input: LoopsInput::SelectStack { stack_id } });
+                                }
+                            }
+                        },
+                        Dot { tone: Tone::Active, active: false, queued: true }
+                        "{chip.label}"
+                    }
                 }
                 for (at , item) in view.meta.iter().enumerate() {
                     span { key: "{at}", "{item}" }

@@ -383,12 +383,15 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .pill { display: inline-block; border-radius: 999px; padding: var(--ot-space-xxs) var(--ot-space-sm); background: var(--tone); color: var(--ot-color-on-accent); font-size: var(--ot-font-size-caption); font-weight: 600; white-space: nowrap; }
 .dot { width: var(--ot-layout-dot); height: var(--ot-layout-dot); border-radius: 50%; flex: none; background: var(--tone); }
 .dot.active { animation: pulse 1s ease-in-out infinite; }
+.dot.ring { background: transparent; box-shadow: inset 0 0 0 2px var(--tone); }
+.queue-chip { display: inline-flex; align-items: center; gap: var(--ot-space-xs); border: 0; cursor: pointer; }
 /* The header's connection state: the dot alone, its label beside it on hover. */
 .conn { display: inline-flex; align-items: center; gap: var(--ot-space-xs); padding: 0 var(--ot-space-xs); cursor: default; }
 .conn-label { display: none; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .conn:hover .conn-label { display: inline; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .progress { height: 4px; border-radius: 2px; background: var(--ot-color-border); overflow: hidden; }
+.progress.queued { background: transparent; border: 1px dashed var(--ot-color-border); }
 .progress-fill { height: 100%; background: var(--tone); transition: width 200ms ease; }
 .banner { border-radius: var(--ot-radius-sm); padding: var(--ot-space-sm) var(--ot-space-md); background: var(--tone); color: var(--ot-color-on-accent); }
 .caption { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); margin-top: var(--ot-space-xs); }
@@ -2440,6 +2443,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .plan-row-count, .plan-row-none { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .plan-row-action { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--ot-space-xs); margin-left: var(--ot-space-sm); }
 .plan-row-menu { position: relative; }
+.plan-row-check { margin: 0; justify-self: center; align-self: center; }
+.queue-bar { gap: var(--ot-space-sm); }
+.proj-plans-tools { display: flex; justify-content: flex-end; padding: var(--ot-space-sm) 0; }
 .plan-row-menu-list { right: 0; }
 /* A narrow list gives the progress and note column less room, so the title never collapses. */
 @container plans (max-width: 760px) {

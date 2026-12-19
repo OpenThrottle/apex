@@ -3,11 +3,11 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AddAction, AddRepositoryInput, AvatarState, Intent, ProjectDetailInput, ProjectDetailView,
-    ProjectEditorView, ProjectGroupView, ProjectOpenWorkView, ProjectPlanGroupView,
-    ProjectPlanRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
-    ProjectSetupView, ProjectTab, ProjectsInput, ProjectsTab, ProjectsView, StepDirection,
-    UnderlineTabView,
+    AddAction, AddRepositoryInput, AvatarState, Intent, LoopsInput, ProjectDetailInput,
+    ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectOpenWorkView,
+    ProjectPlanGroupView, ProjectPlanRowView, ProjectRowView, ProjectSetupStepKind,
+    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsInput, ProjectsTab, ProjectsView,
+    StepDirection, UnderlineTabView,
 };
 
 use crate::avatar;
@@ -20,6 +20,7 @@ use crate::common::{
 use crate::issues::FilterBox;
 use crate::open_in_tab::tab_attr;
 use crate::page::{ICON_BUILDING, ICON_CHEVRON, ListGroup, ListKeys, PageKey, PageKeys};
+use crate::plans::QueueBar;
 use crate::popover_list::UnderlineTabs;
 use crate::project_context::{ContextDialogs, ProjectContext};
 use crate::project_folders::ProjectFolders;
@@ -319,8 +320,28 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                     } else if view.plan_groups.is_empty() {
                         Empty { text: "No plans in this project yet" }
                     } else {
+                        div { class: "proj-plans-tools",
+                            button {
+                                r#type: "button",
+                                class: "btn toolbar-btn",
+                                aria_pressed: "{view.selection.selecting}",
+                                "data-tip": "Pick several plans to queue at once",
+                                onclick: {
+                                    let on = !view.selection.selecting;
+                                    move |_| send(Intent::Loops { input: LoopsInput::SelectPlans { on } })
+                                },
+                                if view.selection.selecting {
+                                    "Done"
+                                } else {
+                                    "Select"
+                                }
+                            }
+                        }
                         for group in view.plan_groups.iter() {
-                            PlanGroup { key: "{group.label}", group: group.clone() }
+                            PlanGroup { key: "{group.label}", group: group.clone(), selecting: view.selection.selecting }
+                        }
+                        if view.selection.selecting {
+                            QueueBar { selection: view.selection.clone() }
                         }
                     }
                 }
@@ -360,7 +381,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
 
 /// One group of plans: its header, and the rows (the Completed tail collapsed to a link).
 #[component]
-fn PlanGroup(group: ProjectPlanGroupView) -> Element {
+fn PlanGroup(group: ProjectPlanGroupView, selecting: bool) -> Element {
     rsx! {
         section { class: "proj-plans", aria_label: "{group.label}",
             div { class: "plans-group-head proj-plans-head {tone(group.tone)}",
@@ -368,7 +389,7 @@ fn PlanGroup(group: ProjectPlanGroupView) -> Element {
                 span { "{group.count}" }
             }
             for row in group.rows.iter() {
-                ProjectPlan { key: "{row.row.id}", row: row.clone() }
+                ProjectPlan { key: "{row.row.id}", row: row.clone(), selecting }
             }
             if group.can_toggle {
                 button {
@@ -389,7 +410,7 @@ fn PlanGroup(group: ProjectPlanGroupView) -> Element {
 
 /// One plan: its dot, title, progress, state note and when it last changed.
 #[component]
-fn ProjectPlan(row: ProjectPlanRowView) -> Element {
+fn ProjectPlan(row: ProjectPlanRowView, selecting: bool) -> Element {
     let id = row.row.id.clone();
     let plan = &row.row;
     let class = if plan.is_active {
@@ -398,28 +419,60 @@ fn ProjectPlan(row: ProjectPlanRowView) -> Element {
         "proj-plan"
     };
     rsx! {
-        button {
-            r#type: "button",
-            class: "{class}",
-            "data-tab": tab_attr(&Intent::OpenPlan { plan_id: id.clone() }),
-            onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
-            Dot { tone: plan.state.tone, active: plan.is_active }
-            span { class: "proj-plan-title", "{plan.title}" }
-            span { class: "proj-plan-bar",
-                if let Some(progress) = &row.progress {
-                    Progress { value: progress.fraction, tone: Some(progress.tone) }
+            button {
+                r#type: "button",
+                class: "{class}",
+                "data-tab": tab_attr(&Intent::OpenPlan { plan_id: id.clone() }),
+                onclick: {
+                    let title = plan.title.clone();
+                    move |_| {
+                        if selecting {
+                            send(Intent::Loops {
+                                input: LoopsInput::TogglePlanSelected {
+                                    plan_id: id.clone(),
+                                    title: title.clone(),
+                                },
+                            });
+                        } else {
+                            send(Intent::OpenPlan { plan_id: id.clone() });
+                        }
+                    }
+                },
+                if selecting {
+                    input {
+                        r#type: "checkbox",
+                        class: "plan-row-check",
+                        aria_label: "Queue {plan.title}",
+                        checked: plan.selected,
+                        disabled: !plan.can_start_loop && !plan.selected,
+                    }
+                } else {
+    Dot {
+                        tone: plan.state.tone,
+                        active: plan.is_active,
+                        queued: plan.state.kind == ot_app_core::PlanStateKind::Queued,
+                    }
                 }
-            }
-            span { class: "proj-plan-count",
-                if let Some(progress) = &row.progress {
-                    "{progress.done}/{progress.total}"
+                span { class: "proj-plan-title", "{plan.title}" }
+                span { class: "proj-plan-bar",
+                    if let Some(progress) = &row.progress {
+                        Progress {
+                            value: progress.fraction,
+                            tone: Some(progress.tone),
+                            queued: plan.state.kind == ot_app_core::PlanStateKind::Queued,
+                        }
+                    }
                 }
+                span { class: "proj-plan-count",
+                    if let Some(progress) = &row.progress {
+                        "{progress.done}/{progress.total}"
+                    }
+                }
+                span { class: "proj-plan-note {tone(plan.state.tone)}", "{plan.state.note}" }
+                span { class: "proj-plan-upd", "{relative_time(plan.updated_at_ms, now_ms())}" }
+                Icon { d: ICON_CHEVRON }
             }
-            span { class: "proj-plan-note {tone(plan.state.tone)}", "{plan.state.note}" }
-            span { class: "proj-plan-upd", "{relative_time(plan.updated_at_ms, now_ms())}" }
-            Icon { d: ICON_CHEVRON }
         }
-    }
 }
 
 /// A project with no repository (board 2b): the missing-folder notice and the three-step card.

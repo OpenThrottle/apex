@@ -40,9 +40,11 @@ use crate::run_config;
 use crate::toasts::Toast;
 
 mod filters;
+mod queue;
 mod stacks;
 
 pub use filters::{LoopsFilterView, LoopsScopeGroupView, StackFilterState, StackStatView};
+pub use queue::PlanSelectionView;
 pub(crate) use stacks::StackKey;
 pub use stacks::{
     StackAction, StackActionView, StackAddSlotView, StackCountsView, StackGroup, StackGroupView,
@@ -59,6 +61,17 @@ pub enum LoopsInput {
     StartLoop {
         plan_id: String,
     },
+    /// Turn the plans lists' multi-select mode on or off; off forgets what was ticked.
+    SelectPlans {
+        on: bool,
+    },
+    /// Tick or untick a plan (the title is for the summary's refusals).
+    TogglePlanSelected {
+        plan_id: String,
+        title: String,
+    },
+    /// Start a loop for every ticked plan, in the order ticked (`loop.startMany`).
+    QueueSelected,
     /// Start a paused (proposed), failed or stopped loop again.
     ResumeLoop {
         loop_id: String,
@@ -249,6 +262,8 @@ pub enum ChainWrite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoopsWrite {
     StartLoop(PlanId),
+    /// Start a loop for each plan, in this order, with the title each is named by in the summary.
+    QueueMany(Vec<(PlanId, String)>),
     ResumeLoop(LoopId),
     /// Start a stack's failed and stopped loops again.
     Restart(StackRestart),
@@ -282,6 +297,7 @@ impl LoopsWrite {
     const fn failure_title(&self) -> &'static str {
         match self {
             Self::StartLoop(_) => "Could not start the loop",
+            Self::QueueMany(_) => "Could not queue the plans",
             Self::ResumeLoop(_) => "Could not start the loop again",
             Self::Restart(_) => "Could not restart every loop",
             Self::StopLoop { .. } => "Could not stop the loop",
@@ -322,6 +338,11 @@ pub enum Event {
         generation: u64,
     },
     Input(LoopsInput),
+    /// `loop.startMany` answered: one summary of what started, waits and was refused.
+    Queued {
+        plans: Vec<(PlanId, String)>,
+        outcomes: Vec<ot_client::LoopStartOutcome>,
+    },
     /// A write answered: a chain write with the whole chain, any other with `None`.
     Written {
         write: LoopsWrite,
@@ -712,7 +733,7 @@ fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn ordinal(n: u32) -> String {
+pub(crate) fn ordinal(n: u32) -> String {
     let suffix = match (n % 10, n % 100) {
         (1, 11) | (2, 12) | (3, 13) => "th",
         (1, _) => "st",
@@ -919,6 +940,8 @@ pub struct LoopsModel {
     filter: filters::StackFilter,
     /// What the project and repository filter offers.
     scopes: filters::Scopes,
+    /// The plans lists' multi-select mode and what is ticked in it.
+    selection: queue::Selection,
 }
 
 impl LoopsModel {
@@ -1072,6 +1095,10 @@ impl LoopsModel {
                 }
                 Vec::new()
             }
+            Event::Queued { plans, outcomes } => queue::summary(&plans, &outcomes)
+                .map(Effect::Toast)
+                .into_iter()
+                .collect(),
             Event::Written { write, outcome } => self.written(&write, outcome),
             Event::Input(input) => self.input(input),
         }
@@ -1169,6 +1196,28 @@ impl LoopsModel {
                 }
                 _ => Vec::new(),
             },
+            LoopsInput::SelectPlans { on } => {
+                self.selection.clear();
+                self.selection.selecting = on;
+                Vec::new()
+            }
+            LoopsInput::TogglePlanSelected { plan_id, title } => {
+                if let Some(plan) = id::<PlanId>(&plan_id)
+                    && self.selection.selecting
+                    && (self.selection.contains(plan) || self.plan_holder(plan).is_none())
+                {
+                    self.selection.toggle(plan, title);
+                }
+                Vec::new()
+            }
+            LoopsInput::QueueSelected => {
+                if !self.selection.selecting || self.selection.picked.is_empty() {
+                    return Vec::new();
+                }
+                let plans = std::mem::take(&mut self.selection.picked);
+                self.selection.clear();
+                self.write(LoopsWrite::QueueMany(plans))
+            }
             LoopsInput::ResumeLoop { loop_id } => match id::<LoopId>(&loop_id)
                 .and_then(|id| self.find_loop(id))
                 .and_then(|item| self.resume_action(item).filter(|a| a.enabled).map(|_| item))
@@ -1772,6 +1821,17 @@ impl LoopsModel {
         for group in &mut view.groups {
             group.rows.iter_mut().for_each(mark);
         }
+        view.selection = self.selection_view();
+    }
+
+    /// The same for a project page's plans.
+    pub(crate) fn decorate_project(&self, view: &mut crate::projects::ProjectDetailView) {
+        let mark = |row: &mut PlanRowView| self.mark(row);
+        view.plans.iter_mut().for_each(mark);
+        for group in &mut view.plan_groups {
+            group.rows.iter_mut().for_each(|r| mark(&mut r.row));
+        }
+        view.selection = self.selection_view();
     }
 
     fn mark(&self, row: &mut PlanRowView) {
@@ -1781,6 +1841,29 @@ impl LoopsModel {
             && self.overview.is_some()
             && !matches!(row.state.group, crate::plan_state::PlanGroup::Completed);
         row.loop_label = holder;
+        row.selected = row.id.parse().is_ok_and(|id| self.selection.contains(id));
+    }
+
+    /// The multi-select bar of a plans list.
+    fn selection_view(&self) -> PlanSelectionView {
+        self.selection.view(self.online && self.overview.is_some())
+    }
+
+    /// The tooltip for Start loop on a plan's detail when every slot is taken: it will queue.
+    pub(crate) fn full_slots_tip(&self) -> Option<String> {
+        let overview = self.overview.as_ref()?;
+        (overview.max_concurrent > 0 && overview.slots_in_use() >= overview.max_concurrent as usize)
+            .then(|| {
+                format!(
+                    "All {} loop {} busy; it starts when one frees up",
+                    overview.max_concurrent,
+                    if overview.max_concurrent == 1 {
+                        "slot is"
+                    } else {
+                        "slots are"
+                    }
+                )
+            })
     }
 
     fn loop_row(&self, item: &LoopItem) -> LoopRowView {

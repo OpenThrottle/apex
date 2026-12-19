@@ -1184,7 +1184,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
             button {
                 class: "btn primary toolbar-btn",
                 disabled: !action.enabled(),
-                "data-tip": action.disabled_reason.clone().unwrap_or_default(),
+                "data-tip": action.disabled_reason.clone().or_else(|| action.tooltip.clone()).unwrap_or_default(),
                 onclick: {
                     let intent = action.intent.clone();
                     move |_| send(intent.clone())

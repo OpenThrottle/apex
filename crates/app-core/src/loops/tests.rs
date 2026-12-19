@@ -915,6 +915,7 @@ fn plan_rows_say_what_holds_them() {
         tasks: Vec::new(),
         task_titles: Vec::new(),
         in_review: Vec::new(),
+        queued: None,
         latest_run: None,
     };
     let catalog = crate::catalog::Catalog::default();
@@ -1230,4 +1231,115 @@ async fn the_memory_daemon_follows_the_slot_cap() {
     assert_eq!(first.looped.state, LoopState::Running);
     let second = daemon.loop_start(plans[1]).await.expect("started");
     assert_eq!(second.looped.state, LoopState::Waiting, "no slot is free");
+}
+
+#[tokio::test]
+async fn the_memory_daemon_queues_many_in_order_skips_an_active_plan_and_reports_failures() {
+    use ot_client::LoopStartResult;
+    let daemon = MemoryDaemon::empty();
+    let mut plans = Vec::new();
+    for n in 0..6 {
+        let p = plan(&format!("Plan {n}"), WorkStatus::Pending, n);
+        plans.push(p.id);
+        daemon.insert_plan(p, Vec::new());
+    }
+    daemon.loop_start(plans[0]).await.expect("running");
+    let missing = PlanId::new_v7();
+    let mut order = vec![plans[0], plans[1], plans[2], missing];
+    order.extend(&plans[3..]);
+    order.push(plans[1]);
+    let outcomes = daemon.loop_start_many(order).await.expect("answered");
+    let named: Vec<PlanId> = outcomes.iter().map(|o| o.plan_id).collect();
+    assert_eq!(
+        named,
+        [
+            plans[0], plans[1], plans[2], missing, plans[3], plans[4], plans[5]
+        ],
+        "the order given, a repeat once"
+    );
+    assert!(matches!(outcomes[0].result, LoopStartResult::AlreadyQueued));
+    assert!(matches!(outcomes[3].result, LoopStartResult::Failed { .. }));
+    let states: Vec<LoopState> = outcomes
+        .iter()
+        .filter_map(|o| match &o.result {
+            LoopStartResult::Started { started, .. } => Some(started.looped.state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        states,
+        [
+            LoopState::Running,
+            LoopState::Running,
+            LoopState::Waiting,
+            LoopState::Waiting,
+            LoopState::Waiting
+        ],
+        "one slot was taken: two more start, three wait, in order"
+    );
+    // One summary names the skipped plan and the failure together.
+    let titles: Vec<(PlanId, String)> = plans
+        .iter()
+        .enumerate()
+        .map(|(n, id)| (*id, format!("Plan {n}")))
+        .collect();
+    let toast = super::queue::summary(&titles, &outcomes).expect("a summary");
+    let text = format!("{:?}", toast.into_spec());
+    assert!(text.contains("Queued 5 of 7 plans"), "{text}");
+    assert!(text.contains("Plan 0: it already has a loop"), "{text}");
+}
+
+#[test]
+fn queue_selected_sends_one_write_in_the_order_ticked_and_leaves_the_mode() {
+    let busy = looped("Busy", LoopState::Running, None);
+    let busy_plan = busy.looped.plan_id;
+    let mut m = model(overview(Vec::new(), vec![busy]));
+    let (a, b) = (PlanId::new_v7(), PlanId::new_v7());
+    let input = |i: LoopsInput| Event::Input(i);
+    let toggle = |plan: PlanId, title: &str| LoopsInput::TogglePlanSelected {
+        plan_id: plan.to_string(),
+        title: title.to_owned(),
+    };
+    assert!(
+        m.update(input(toggle(a, "A"))).is_empty(),
+        "ticks need the mode"
+    );
+    assert_eq!(m.selection_view().count, 0);
+    m.update(input(LoopsInput::SelectPlans { on: true }));
+    m.update(input(toggle(b, "B")));
+    m.update(input(toggle(busy_plan, "Busy")));
+    m.update(input(toggle(a, "A")));
+    let view = m.selection_view();
+    assert_eq!(
+        (view.count, view.queue_label.as_str()),
+        (2, "Queue 2 plans")
+    );
+    assert_eq!(
+        m.update(input(LoopsInput::QueueSelected)),
+        [Effect::WriteLoops {
+            write: LoopsWrite::QueueMany(vec![(b, "B".to_owned()), (a, "A".to_owned())])
+        }],
+        "a plan with a loop cannot be ticked; the rest keep the order ticked"
+    );
+    assert!(!m.selection_view().selecting, "the mode ends");
+    assert!(m.update(input(LoopsInput::QueueSelected)).is_empty());
+}
+
+#[test]
+fn full_slots_make_start_a_queue_with_a_tip() {
+    let mut open = overview(Vec::new(), vec![looped("One", LoopState::Running, None)]);
+    open.max_concurrent = 2;
+    assert_eq!(model(open).full_slots_tip(), None);
+    let mut full = overview(
+        Vec::new(),
+        vec![
+            looped("One", LoopState::Running, None),
+            looped("Two", LoopState::Running, None),
+        ],
+    );
+    full.max_concurrent = 2;
+    assert_eq!(
+        model(full).full_slots_tip().as_deref(),
+        Some("All 2 loop slots are busy; it starts when one frees up")
+    );
 }

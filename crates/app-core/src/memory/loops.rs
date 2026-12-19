@@ -1085,6 +1085,41 @@ impl MemoryDaemon {
         Ok(LoopStarted { looped, run })
     }
 
+    /// `loop.startMany`: each plan in order, a refusal never stopping the rest.
+    pub(super) fn loop_start_many_now(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<Vec<ot_client::LoopStartOutcome>> {
+        use ot_client::{LoopStartOutcome, LoopStartResult};
+        self.reach()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut outcomes = Vec::new();
+        for plan_id in plan_ids {
+            if !seen.insert(plan_id) {
+                continue;
+            }
+            let result = match self.loop_start_now(plan_id) {
+                Ok(started) => LoopStartResult::Started {
+                    started: Box::new(started),
+                    queued: None,
+                },
+                Err(failure) => match failure.conflict.as_deref() {
+                    Some(Conflict::Loop(LoopRefusal::PlanBusy { .. })) => {
+                        LoopStartResult::AlreadyQueued
+                    }
+                    Some(Conflict::Loop(refusal)) => LoopStartResult::Refused {
+                        refusal: refusal.clone(),
+                    },
+                    _ => LoopStartResult::Failed {
+                        message: failure.message,
+                    },
+                },
+            };
+            outcomes.push(LoopStartOutcome { plan_id, result });
+        }
+        Ok(outcomes)
+    }
+
     pub(super) fn loop_resume_now(&self, id: LoopId) -> Fallible<LoopStarted> {
         self.reach()?;
         let mut state = self.state();

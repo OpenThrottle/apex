@@ -200,6 +200,8 @@ pub struct PlanRowView {
     /// "Start loop" (and "Add to chain") would do something: nothing holds the plan, it has work
     /// left and the daemon is reachable.
     pub can_start_loop: bool,
+    /// Ticked in the multi-select mode (set by the app, which holds the selection).
+    pub selected: bool,
 }
 
 /// The rows of one group of the list, under its header.
@@ -210,18 +212,21 @@ pub struct PlanGroupView {
     pub rows: Vec<PlanRowView>,
 }
 
-/// Rows under their group headers, in the order Needs you, Running, Up next, Completed; a group
+/// Rows under their group headers, in the order Needs you, Running, Queued, Up next, Completed; a group
 /// with no rows is left out, and each group keeps the rows' order.
 #[must_use]
 pub fn group_rows(rows: &[PlanRowView]) -> Vec<PlanGroupView> {
     PlanGroup::ALL
         .into_iter()
         .filter_map(|group| {
-            let rows: Vec<PlanRowView> = rows
+            let mut rows: Vec<PlanRowView> = rows
                 .iter()
                 .filter(|r| r.state.group == group)
                 .cloned()
                 .collect();
+            if group == PlanGroup::Queued {
+                rows.sort_by_key(|r| r.state.queue_sort_key());
+            }
             (!rows.is_empty()).then(|| PlanGroupView {
                 group,
                 label: group.label().to_owned(),
@@ -323,6 +328,8 @@ pub struct PlansView {
     pub stale: bool,
     /// Why there is nothing to show, when there is nothing.
     pub empty_message: Option<String>,
+    /// The multi-select mode and its Queue bar (set by the app, which holds the selection).
+    pub selection: crate::loops::PlanSelectionView,
 }
 
 /// What the offline cache keeps of the list: its first page, the counts and the filter they are
@@ -406,6 +413,7 @@ pub(crate) fn plan_row(r: &PlanSnapshot, catalog: &Catalog) -> PlanRowView {
         meta,
         loop_label: None,
         can_start_loop: false,
+        selected: false,
     }
 }
 
@@ -808,6 +816,7 @@ impl PlansScreen {
             loading_more: self.loading_more,
             stale: !self.online,
             empty_message,
+            selection: crate::loops::PlanSelectionView::default(),
         }
     }
 }
@@ -863,6 +872,7 @@ mod tests {
             tasks: tasks.iter().map(|s| (TaskId::new_v7(), *s)).collect(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         }
     }

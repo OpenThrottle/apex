@@ -89,19 +89,30 @@ pub fn Pill(label: String, tone: Tone) -> Element {
     rsx! { span { class: "pill {self::tone(tone)}", "{label}" } }
 }
 
-/// A coloured dot, pulsing while `active`.
+/// A coloured dot, pulsing while `active`; an outlined ring while `queued` (committed, not started).
 #[component]
-pub fn Dot(tone: Tone, active: bool) -> Element {
-    let class = if active { "dot active" } else { "dot" };
+pub fn Dot(tone: Tone, active: bool, queued: Option<bool>) -> Element {
+    let class = if queued.unwrap_or(false) {
+        "dot ring"
+    } else if active {
+        "dot active"
+    } else {
+        "dot"
+    };
     rsx! { span { class: "{class} {self::tone(tone)}" } }
 }
 
-/// A progress bar for `0.0..=1.0`.
+/// A progress bar for `0.0..=1.0`; an empty dashed track while `queued`.
 #[component]
-pub fn Progress(value: f32, tone: Option<Tone>) -> Element {
+pub fn Progress(value: f32, tone: Option<Tone>, queued: Option<bool>) -> Element {
     let class = tone.map_or("t-active", self::tone);
+    let track = if queued.unwrap_or(false) {
+        "progress queued"
+    } else {
+        "progress"
+    };
     rsx! {
-        div { class: "progress",
+        div { class: "{track}",
             div { class: "progress-fill {class}", width: "{value.clamp(0.0, 1.0) * 100.0}%" }
         }
     }

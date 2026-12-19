@@ -82,23 +82,23 @@ use ot_app_core::{
     PageChipInput, PageChipKind, PageChipView, PageContext, PageRect, PairView, PairingView,
     PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
     PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
-    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanState,
-    PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView,
-    ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView,
-    ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView, ProjectEditorView,
-    ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView, ProjectOpenWorkView,
-    ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind, ProjectSetupStepView,
-    ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView, ProjectsInput,
-    ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView, ProjectsView,
-    PropertyRowView, PublishIncompleteView, PublishInput, PublishView, QuestionCardView,
-    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind, ReferenceView,
-    RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput,
-    RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView,
-    RepositoriesView, RepositoryAddToProjectView, RepositoryBrowserInput,
-    RepositoryBrowserListView, RepositoryBrowserSiteView, RepositoryBrowserView,
-    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanSelectionView,
+    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
+    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
+    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
+    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
+    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
+    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
+    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView,
+    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
+    ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
+    QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
+    QueueChipView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
+    RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
+    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
+    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
+    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
+    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
     RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
     RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
     RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
@@ -4635,12 +4635,14 @@ pub struct PlanRowView {
     pub action: Option<PlanRowActionView>,
     pub loop_label: Option<String>,
     pub can_start_loop: bool,
+    pub selected: bool,
 }
 
 #[uniffi::remote(Enum)]
 pub enum PlanRowActionKind {
     Resume,
     Open,
+    OpenLoop,
 }
 
 #[uniffi::remote(Record)]
@@ -4648,12 +4650,14 @@ pub struct PlanRowActionView {
     pub kind: PlanRowActionKind,
     pub label: String,
     pub disabled_reason: Option<String>,
+    pub stack_id: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
 pub enum PlanGroup {
     NeedsYou,
     Running,
+    Queued,
     UpNext,
     Completed,
 }
@@ -4665,6 +4669,7 @@ pub enum PlanStateKind {
     Stalled,
     Failed,
     InReview,
+    Queued,
     UpNext,
     Done,
     Closed,
@@ -4678,6 +4683,8 @@ pub struct PlanState {
     pub note: String,
     pub task_position: Option<u32>,
     pub task_title: Option<String>,
+    pub queue_stack: Option<String>,
+    pub queue_position: Option<u32>,
 }
 
 #[uniffi::remote(Record)]
@@ -4862,6 +4869,16 @@ pub struct PlansView {
     pub loading_more: bool,
     pub stale: bool,
     pub empty_message: Option<String>,
+    pub selection: PlanSelectionView,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanSelectionView {
+    pub selecting: bool,
+    pub count: u32,
+    pub queue_label: String,
+    pub can_queue: bool,
+    pub queue_blocked: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -4959,6 +4976,7 @@ pub struct PlanDetailView {
     pub tabs: Vec<UnderlineTabView>,
     pub pill_label: String,
     pub pill_tone: Tone,
+    pub queue_chip: Option<QueueChipView>,
     pub meta: Vec<String>,
     pub segments: Vec<SegmentView>,
     pub progress_label: String,
@@ -5006,6 +5024,12 @@ pub struct SegmentView {
 }
 
 #[uniffi::remote(Record)]
+pub struct QueueChipView {
+    pub label: String,
+    pub stack_id: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct StartProblemView {
     pub title: String,
     pub message: String,
@@ -5050,6 +5074,7 @@ pub struct ToolbarActionView {
     pub disabled_reason: Option<String>,
     pub stat: Option<ToolbarStatView>,
     pub count: Option<u32>,
+    pub tooltip: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -5865,6 +5890,7 @@ pub struct ProjectDetailView {
     pub stepper: Option<StepperView>,
     pub toolbar_stepper: Option<ToolbarStepperView>,
     pub key_hints: Vec<ProjectKeyHintView>,
+    pub selection: PlanSelectionView,
     pub setup: Option<ProjectSetupView>,
     pub tabs: Vec<UnderlineTabView>,
     pub tab: ProjectTab,
@@ -6266,6 +6292,14 @@ pub enum LoopsInput {
     StartLoop {
         plan_id: String,
     },
+    SelectPlans {
+        on: bool,
+    },
+    TogglePlanSelected {
+        plan_id: String,
+        title: String,
+    },
+    QueueSelected,
     ResumeLoop {
         loop_id: String,
     },

@@ -148,6 +148,16 @@ pub struct StartProblemView {
     pub action_label: String,
 }
 
+/// The chip in a queued plan's header: where it waits, opening the loop or chain that holds it
+/// (`Intent::Loops { SelectStack }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueChipView {
+    /// "Waiting for a slot · 3rd in line", "Queued · 3rd in <loop>".
+    pub label: String,
+    /// The stack it opens: `loop:<id>` or `chain:<id>`.
+    pub stack_id: Option<String>,
+}
+
 /// The plan's run configuration: which agent runs it, on which model and effort.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunConfigView {
@@ -368,6 +378,9 @@ pub struct PlanDetailView {
     /// The header pill: the plan's status, or "Lost contact" while its newest run is stale.
     pub pill_label: String,
     pub pill_tone: Tone,
+    /// Where the plan waits, while it is queued past the slots or in a chain; set by the app from
+    /// the plans list, which holds the queue place.
+    pub queue_chip: Option<QueueChipView>,
     /// Category, author, repository and branch, for the line under the title.
     pub meta: Vec<String>,
     /// One per task, in run order.
@@ -1458,6 +1471,7 @@ impl PlanDetailScreen {
             tabs,
             pill_label,
             pill_tone,
+            queue_chip: None,
             meta,
             segments,
             progress_label,

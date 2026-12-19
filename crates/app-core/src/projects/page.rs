@@ -86,7 +86,7 @@ impl ProjectPlanRowView {
             } else {
                 match row.state.group {
                     PlanGroup::NeedsYou => Tone::Warning,
-                    PlanGroup::Running => Tone::Active,
+                    PlanGroup::Running | PlanGroup::Queued => Tone::Active,
                     PlanGroup::UpNext | PlanGroup::Completed => Tone::Neutral,
                 }
             },
@@ -102,7 +102,7 @@ impl ProjectPlanRowView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectPlanGroupView {
     pub group: PlanGroup,
-    /// "Running", "Needs you", "Up next", "Completed".
+    /// "Running", "Needs you", "Queued", "Up next", "Completed".
     pub label: String,
     pub tone: Tone,
     /// How many plans the group holds, shown or not.
@@ -119,12 +119,17 @@ pub(crate) fn plan_groups(rows: &[PlanRowView], completed_open: bool) -> Vec<Pro
     [
         (PlanGroup::Running, Tone::Active),
         (PlanGroup::NeedsYou, Tone::Warning),
+        (PlanGroup::Queued, Tone::Active),
         (PlanGroup::UpNext, Tone::Neutral),
         (PlanGroup::Completed, Tone::Success),
     ]
     .into_iter()
     .filter_map(|(group, tone)| {
-        let members: Vec<&PlanRowView> = rows.iter().filter(|r| r.state.group == group).collect();
+        let mut members: Vec<&PlanRowView> =
+            rows.iter().filter(|r| r.state.group == group).collect();
+        if group == PlanGroup::Queued {
+            members.sort_by_key(|r| r.state.queue_sort_key());
+        }
         if members.is_empty() {
             return None;
         }

@@ -275,7 +275,24 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Loops(event));
         }
         Effect::WriteLoops { write } => {
-            let outcome = write_loops(client, &write).await;
+            let outcome = if let crate::loops::LoopsWrite::QueueMany(plans) = &write {
+                // One call, one summary: the toast comes from what it answered.
+                match client
+                    .loop_start_many(plans.iter().map(|(id, _)| *id).collect())
+                    .await
+                {
+                    Ok(outcomes) => {
+                        out.send(Event::Loops(crate::loops::Event::Queued {
+                            plans: plans.clone(),
+                            outcomes,
+                        }));
+                        Ok(None)
+                    }
+                    Err(failure) => Err(failure),
+                }
+            } else {
+                write_loops(client, &write).await
+            };
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
@@ -3312,6 +3329,8 @@ pub(crate) async fn write_loops<C: AppClient>(
             client.loop_start(*plan).await?;
             None
         }
+        // Answered by the effect, which needs what the call returned.
+        W::QueueMany(_) => None,
         W::ResumeLoop(id) => {
             client.loop_resume(*id).await?;
             None

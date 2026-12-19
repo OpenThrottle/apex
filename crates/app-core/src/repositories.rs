@@ -1217,6 +1217,7 @@ mod tests {
             tasks: Vec::new(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         }
     }
