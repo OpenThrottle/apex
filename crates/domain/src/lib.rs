@@ -53,6 +53,7 @@ mod skill_usage;
 mod status;
 mod task;
 mod task_review;
+mod task_usage;
 mod time;
 mod usage;
 mod visual;
@@ -241,6 +242,11 @@ pub use task::{
 pub use task_review::{
     MAX_TASK_REVIEW_COMMENT_BYTES, NewTaskReviewComment, OpenTaskReview, ReviewSide,
     TaskReviewComment, TaskReviewRound, TaskReviewState, comment_block, review_message,
+};
+pub use task_usage::{
+    AttemptEnding, GateCounts, GateShares, NewTaskAttempt, NewTaskTurn, TaskAttempt,
+    TaskAttemptFinish, TaskAttemptKind, TaskOutcomeGroup, TaskOutcomeRow, TaskOutcomeSummary,
+    TaskTurn, TaskTurnKind, TurnCheck, TurnOutcome, TurnTokens,
 };
 pub use time::UnixMillis;
 pub use usage::{

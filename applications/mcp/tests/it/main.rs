@@ -7,3 +7,4 @@ mod http;
 mod machine;
 mod scheduling;
 mod session;
+mod task_outcomes;

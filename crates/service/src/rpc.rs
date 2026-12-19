@@ -29,10 +29,10 @@ use ot_api::domain::{
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
     ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
     SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -3283,6 +3283,22 @@ impl OtApiServer for Service {
         }
         let after = after.map(|cursor| cursor.decode::<i64>()).transpose()?;
         Self::usage_skill_calls(self, skill, &window, after, skill_calls_limit(limit))
+            .await
+            .map_err(store_error)
+    }
+
+    async fn usage_task_outcomes(
+        &self,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        days: Option<u32>,
+        repository: Option<RepositoryId>,
+    ) -> RpcResult<TaskOutcomeSummary> {
+        let window = match crate::usage::skill_window(start, end, days, None) {
+            Ok(window) => window,
+            Err(reason) => return invalid(&reason),
+        };
+        self.usage_task_outcomes(&window, repository)
             .await
             .map_err(store_error)
     }

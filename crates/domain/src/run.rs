@@ -212,6 +212,38 @@ pub enum TaskCheckOutcome {
     Failed,
 }
 
+impl TaskCheckOutcome {
+    /// Every outcome, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::Passed,
+        Self::PassedAfterFix,
+        Self::Skipped,
+        Self::Failed,
+    ];
+
+    /// The stored form, the same as the wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::PassedAfterFix => "passed_after_fix",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl FromStr for TaskCheckOutcome {
+    type Err = StatusParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|outcome| outcome.as_str() == s)
+            .ok_or_else(|| StatusParseError::new(s.to_owned()))
+    }
+}
+
 /// The final gate, as its latest run on the squashed head ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

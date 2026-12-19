@@ -84,9 +84,9 @@ use ot_domain::{
     RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
     ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
     SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
-    TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeSettingsPatch,
+    TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
+    TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
 
@@ -2692,6 +2692,23 @@ pub trait OtApi {
         limit: Option<u32>,
         days: Option<u32>,
     ) -> RpcResult<Page<SkillCallEntry>>;
+
+    /// Finished loop tasks over a window (plan 01a28f12): overall, per model and per task category,
+    /// the task count, total and median cost, median agent turns, median wall time and how the
+    /// first pass's gate ended (passed first time, after a fix, failed, or unchecked), with shares.
+    /// A task is counted once, by its first pass in a run, when that pass ended in the window; its
+    /// totals cover every turn of it in that run. Cost, turns and tokens are what the agent driver
+    /// reported: a value it did not report is left out of sums and medians, never counted as 0,
+    /// and a task with any unreported turn is left out of that median. The window is as for
+    /// `usage.skills`; `repository` keeps the tasks of that repository's plans.
+    #[method(name = "usage.taskOutcomes", param_kind = map)]
+    async fn usage_task_outcomes(
+        &self,
+        start: Option<UnixMillis>,
+        end: Option<UnixMillis>,
+        days: Option<u32>,
+        repository: Option<RepositoryId>,
+    ) -> RpcResult<TaskOutcomeSummary>;
 
     /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
     /// if it is still running after a few seconds (it carries on; `usage.summary` shows it later).

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_attempts\n                 (session_id, run_id, plan_id, task_id, kind, round_id, driver, model, effort,\n                  category, started_at)\n             SELECT s.id, ?2, s.plan_id, s.task_id, ?3, ?4, ?5, ?6, ?7, ?8, s.started_at\n             FROM work_sessions s WHERE s.id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "59ceb11f40a1235817d0bcb36359603115b6308f2c8042d33f2e521a32e6a336"
+}

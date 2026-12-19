@@ -22,6 +22,7 @@ mod search;
 mod sessions;
 mod skill_usage;
 mod system;
+mod task_outcomes;
 mod tasks;
 mod terminals;
 mod threads;
@@ -57,6 +58,7 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         runs::tools(),
         sessions::tools(),
         skill_usage::tools(),
+        task_outcomes::tools(),
         output::tools(),
         messages::tools(),
         notes::tools(),

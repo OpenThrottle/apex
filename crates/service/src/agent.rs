@@ -57,6 +57,8 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "activity.last",
     // Skill usage (plan 01a25698): counts per skill (calls and sessions), names only.
     "usage.skills",
+    // Finished loop tasks' cost, turns and gate outcome (plan 01a28f12), aggregated only.
+    "usage.taskOutcomes",
     "chat.count",
     "chat.counts",
     "chat.get",

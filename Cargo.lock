@@ -4938,6 +4938,7 @@ dependencies = [
  "ot-app-core",
  "ot-browser",
  "ot-client",
+ "ot-store",
  "reqwest",
  "rmcp",
  "rustls",

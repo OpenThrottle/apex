@@ -63,12 +63,13 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    ArtifactKind, BranchNaming, CheckoutId, CheckoutKind, ContextSource, DriverCapabilities,
-    NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, OpenTaskReview, Patch, Plan, PlanPatch,
-    PlanRun, Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskCaveats,
-    TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, UnixMillis,
-    WorkStatus, WorktreeCommandKind, WorktreeSettings, parse_commit_footers,
-    unhideable_skills_warning,
+    ArtifactKind, AttemptEnding, BranchNaming, CheckoutId, CheckoutKind, ContextSource,
+    DriverCapabilities, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, NewTaskAttempt,
+    NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
+    RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind, TaskCaveats, TaskCheckOutcome,
+    TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, TaskTurnKind, TurnCheck,
+    TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings,
+    parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -110,6 +111,7 @@ use crate::routing;
 use crate::screenshots::{self, CopyError, SCREENSHOT_DIR_ENV};
 use crate::share;
 use crate::summary;
+use crate::task_usage::{self, AttemptSlot};
 use crate::timing::{self, Stage, Timings};
 use crate::unshipped::{UnshippedBranch, UnshippedError, newest_unshipped};
 use crate::worktree::{self, Committed, Workspace};
@@ -392,6 +394,11 @@ struct Turn {
     cancelled: bool,
     /// The turn's cost: the CLI's session total at the result acted on, when it reports one.
     cost_usd: Option<f64>,
+    /// The CLI's turn count and token usage at that result, when it reports them.
+    turns: Option<u32>,
+    tokens: Option<TurnTokens>,
+    /// The turn's `task_turns` row, once written.
+    record: Option<i64>,
 }
 
 /// The agent of the last task this attempt worked: a red final gate's fix turns go to it, and
@@ -452,6 +459,10 @@ struct Ctx<'a> {
     verify: Option<RunVerify>,
     /// The repository's commit style, detected once when the worktree was ready.
     conventions: Arc<CommitConventions>,
+    /// The task attempt in hand, for its `task_attempts` row (plan 01a28f12).
+    attempt: AttemptSlot,
+    /// A race candidate's context: its index and driver, for its turns' rows.
+    candidate: Option<(u32, String)>,
 }
 
 /// A run's approved verify commands, and whether its agents are offered them.
@@ -1433,6 +1444,8 @@ impl Inner {
             gate: GateLog::new(run_gate),
             verify,
             conventions,
+            attempt: AttemptSlot::default(),
+            candidate: None,
         };
         // Once per attempt of the run, before the first task it works: a resumed attempt or a
         // reused worktree may have lost its setup or hold a stale one, and a command that is
@@ -1755,6 +1768,7 @@ impl Inner {
         commands: Vec<String>,
     ) -> Result<(), StoreError> {
         ctx.gate.task(task.id, &task.title, outcome, commands);
+        ctx.attempt.set_check(outcome);
         self.save_gate(ctx).await
     }
 
@@ -3236,10 +3250,27 @@ impl Inner {
             .as_ref()
             .and_then(|_| ctx.sessions.get(&task.id).cloned())
             .map(Session::Resume);
+        let (attempt_kind, first_kind) = match round {
+            Some(_) => (TaskAttemptKind::Review, TaskTurnKind::Review),
+            None => (TaskAttemptKind::Task, TaskTurnKind::Task),
+        };
+        self.begin_attempt(
+            ctx,
+            task,
+            session.id,
+            attempt_kind,
+            round.as_ref().map(|r| r.id),
+            Ask {
+                model: ask.model.or(recorded.as_deref()),
+                ..ask
+            },
+        )
+        .await;
         let mut turn = self
             .turn(
                 ctx,
                 task.id,
+                first_kind,
                 session_for_review.unwrap_or_else(|| Session::New(Uuid::now_v7())),
                 prompt,
                 ask,
@@ -3338,6 +3369,12 @@ impl Inner {
                     ListEnd::Cancelled => return self.cancel_task(ctx, task, session.id).await,
                 }
             };
+            let check = match (&reason, skip) {
+                (_, true) => TurnCheck::Skipped,
+                (Some(_), false) => TurnCheck::Failed,
+                (None, false) => TurnCheck::Passed,
+            };
+            self.record_turn_check(&turn, check).await;
             if let Some(reason) = reason {
                 if validation_fix_used {
                     self.record_task_check(ctx, task, TaskCheckOutcome::Failed, checked)
@@ -3356,6 +3393,7 @@ impl Inner {
                     .turn(
                         ctx,
                         task.id,
+                        TaskTurnKind::ValidationFix,
                         session,
                         validation_fix_prompt(
                             &reason,
@@ -3420,6 +3458,7 @@ impl Inner {
                         .turn(
                             ctx,
                             task.id,
+                            TaskTurnKind::CommitFix,
                             session,
                             commit_fix_prompt(
                                 &output,
@@ -3461,6 +3500,12 @@ impl Inner {
             }
         }
 
+        let ending = if committed {
+            AttemptEnding::Committed
+        } else {
+            AttemptEnding::NoChanges
+        };
+        self.end_attempt(ctx, session.id, ending).await;
         self.store.end_session(session.id).await?;
         if let Some(id) = &agent_session {
             ctx.sessions.insert(task.id, id.clone());
@@ -3871,6 +3916,8 @@ impl Inner {
     ) -> Result<TaskEnd, Stop> {
         let name = format!("ot-loop {} cancelled", task.id);
         let stashed = ctx.ws.stash(&self.git, &name, ctx.cancel).await?;
+        self.end_attempt(ctx, session, AttemptEnding::Cancelled)
+            .await;
         self.store.end_session(session).await?;
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
@@ -3978,6 +4025,7 @@ impl Inner {
             String::new()
         };
         let summary = blocked_summary(reason, &ctx.ws.path, &note);
+        self.end_attempt(ctx, session, AttemptEnding::Blocked).await;
         self.store.end_session(session).await?;
         self.store
             .update_task(task.id, summary_patch(WorkStatus::Blocked, &summary))
@@ -4002,6 +4050,7 @@ impl Inner {
     ) -> Result<TaskEnd, Stop> {
         let name = format!("ot-loop {} paused", task.id);
         let stashed = ctx.ws.stash(&self.git, &name, ctx.cancel).await?;
+        self.end_attempt(ctx, session, AttemptEnding::Paused).await;
         self.store.end_session(session).await?;
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
@@ -4028,17 +4077,136 @@ impl Inner {
         &self,
         ctx: &Ctx<'_>,
         task_id: TaskId,
+        kind: TaskTurnKind,
         session: Session,
         prompt: String,
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
+        let started_at = UnixMillis::now();
         let started = Instant::now();
         let turn = self.run_turn(ctx, task_id, session, prompt, ask).await;
-        ctx.timings.add_agent(started.elapsed());
-        if let Ok(turn) = &turn {
-            ctx.timings.add_cost(turn.cost_usd);
+        let took = started.elapsed();
+        ctx.timings.add_agent(took);
+        let mut turn = turn?;
+        ctx.timings.add_cost(turn.cost_usd);
+        turn.record = self
+            .record_turn(ctx, task_id, kind, &turn, ask, started_at, took)
+            .await;
+        Ok(turn)
+    }
+
+    /// Write a returned turn's `task_turns` row (plan 01a28f12): the driver's totals as it
+    /// reported them, a value it did not report left NULL. A final-gate fix belongs to no
+    /// attempt; any other turn outside an attempt is not recorded. A failed write is logged.
+    #[allow(clippy::too_many_arguments)]
+    async fn record_turn(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: TaskId,
+        kind: TaskTurnKind,
+        turn: &Turn,
+        ask: Ask<'_>,
+        started_at: UnixMillis,
+        took: Duration,
+    ) -> Option<i64> {
+        let attempt_id = match kind {
+            TaskTurnKind::FinalFix => None,
+            _ => Some(ctx.attempt.id()?),
+        };
+        ctx.attempt.note_model(turn.model.as_deref());
+        let (candidate, driver) = match &ctx.candidate {
+            Some((index, driver)) => (Some(*index), driver.clone()),
+            None => (None, ctx.run.driver.clone()),
+        };
+        let new = NewTaskTurn {
+            run_id: ctx.run.id,
+            task_id,
+            attempt_id,
+            kind,
+            candidate: candidate.filter(|_| kind == TaskTurnKind::RaceCandidate),
+            driver,
+            model: ask
+                .model
+                .map(str::to_owned)
+                .or_else(|| turn.model.clone())
+                .filter(|m| !m.trim().is_empty()),
+            effort: ask.effort.map(str::to_owned),
+            agent_session_id: turn.session_id.clone().filter(|id| !id.is_empty()),
+            outcome: task_usage::turn_outcome(&turn.outcome, turn.cancelled),
+            turns: turn.turns,
+            tokens: turn.tokens,
+            cost_usd: turn.cost_usd,
+            started_at,
+            duration_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            check: None,
+        };
+        match self.store.record_task_turn(new).await {
+            Ok(row) => Some(row.id),
+            Err(err) => {
+                tracing::warn!(run_id = %ctx.run.id, %task_id, %err, "could not record a task turn");
+                None
+            }
         }
-        turn
+    }
+
+    /// What the validation after `turn` found, on its row. A failed write is logged.
+    async fn record_turn_check(&self, turn: &Turn, check: TurnCheck) {
+        let Some(id) = turn.record else { return };
+        if let Err(err) = self.store.set_task_turn_check(id, check).await {
+            tracing::warn!(%err, "could not record a task turn's check");
+        }
+    }
+
+    /// Open the `task_attempts` row of work session `session` and make it the attempt in hand.
+    /// A failed write is logged and the attempt's turns go unrecorded.
+    async fn begin_attempt(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        session: SessionId,
+        kind: TaskAttemptKind,
+        round_id: Option<TaskReviewId>,
+        ask: Ask<'_>,
+    ) {
+        let new = NewTaskAttempt {
+            session_id: session,
+            run_id: ctx.run.id,
+            kind,
+            round_id,
+            driver: ctx.run.driver.clone(),
+            model: ask.model.map(str::to_owned),
+            effort: ask.effort.map(str::to_owned),
+            category: task
+                .category
+                .clone()
+                .unwrap_or_else(|| ctx.plan.category.clone()),
+        };
+        match self.store.begin_task_attempt(new).await {
+            Ok(_) => ctx.attempt.begin(session),
+            Err(err) => {
+                tracing::warn!(run_id = %ctx.run.id, task_id = %task.id, %err, "could not record a task attempt");
+            }
+        }
+    }
+
+    /// Finish the attempt of work session `session`, if it is the one in hand, as `ending`, with
+    /// the task's agent and validation time. A failed write is logged.
+    async fn end_attempt(&self, ctx: &Ctx<'_>, session: SessionId, ending: AttemptEnding) {
+        let Some(log) = ctx.attempt.take(session) else {
+            return;
+        };
+        let (agent, validation) = ctx.timings.task_times();
+        let finish = TaskAttemptFinish {
+            ending,
+            check_outcome: log.check,
+            winner_candidate: log.winner,
+            model: log.model,
+            agent_ms: u64::try_from(agent.as_millis()).unwrap_or(u64::MAX),
+            validation_ms: u64::try_from(validation.as_millis()).unwrap_or(u64::MAX),
+        };
+        if let Err(err) = self.store.finish_task_attempt(session, finish).await {
+            tracing::warn!(run_id = %ctx.run.id, %err, "could not finish a task attempt");
+        }
     }
 
     async fn run_turn(
@@ -4085,6 +4253,9 @@ impl Inner {
                     model: None,
                     cancelled: false,
                     cost_usd: None,
+                    turns: None,
+                    tokens: None,
+                    record: None,
                 });
             }
         };
@@ -4131,8 +4302,9 @@ impl Inner {
                         result,
                         cost_usd,
                         turns,
+                        usage,
                         ..
-                    } => finished = Some((outcome, result, cost_usd, turns)),
+                    } => finished = Some((outcome, result, cost_usd, turns, usage)),
                     _ => {}
                 }
             }
@@ -4152,17 +4324,21 @@ impl Inner {
                         model: None,
                         cancelled: true,
                         cost_usd: None,
+                        turns: None,
+                        tokens: None,
+                        record: None,
                     })
                 } else {
                     Err(Stop::LeaseLost)
                 };
             }
         };
-        let (outcome, result, cost_usd, turns) = match (exit, finished) {
+        let (outcome, result, cost_usd, turns, usage) = match (exit, finished) {
             (Err(err), _) => (
                 Outcome::Error {
                     message: err.to_string(),
                 },
+                None,
                 None,
                 None,
                 None,
@@ -4172,6 +4348,7 @@ impl Inner {
                 Outcome::Error {
                     message: "the agent ended without a result".to_owned(),
                 },
+                None,
                 None,
                 None,
                 None,
@@ -4191,6 +4368,9 @@ impl Inner {
             model,
             cancelled: false,
             cost_usd,
+            turns,
+            tokens: task_usage::tokens(usage),
+            record: None,
         })
     }
 
@@ -5060,7 +5240,11 @@ impl Inner {
             effort: fixer.effort.as_deref(),
         };
         let prompt = rebase_conflict_prompt(&ctx.plan.title, base, base_sha, &files, output);
-        let turn = self.turn(ctx, task_id, session, prompt, ask).await?;
+        // A finish-stage fix by the gate's fixer, after every attempt ended: recorded as the
+        // final gate's fix turns are, so its cost is not lost.
+        let turn = self
+            .turn(ctx, task_id, TaskTurnKind::FinalFix, session, prompt, ask)
+            .await?;
         let failure = if turn.cancelled {
             ws.abort_rebase(git, ctx.cancel).await?;
             return Err(Stop::Fail("cancelled".to_owned()));
@@ -5171,7 +5355,9 @@ impl Inner {
                 effort: fixer.effort.as_deref(),
             };
             let prompt = final_fix_prompt(&ctx.plan.title, &done, &failure);
-            let turn = self.turn(ctx, task_id, session, prompt, ask).await?;
+            let turn = self
+                .turn(ctx, task_id, TaskTurnKind::FinalFix, session, prompt, ask)
+                .await?;
             if turn.cancelled {
                 return Ok((ListEnd::Cancelled, head));
             }
@@ -5188,7 +5374,7 @@ impl Inner {
             if !self.commit_fix(ctx, ws, &fixer.task, &start).await? {
                 return Ok((ListEnd::Failed(failure), head));
             }
-            fixer.session_id = turn.session_id.or(fixer.session_id);
+            fixer.session_id = turn.session_id.clone().or(fixer.session_id);
             let squashing = Instant::now();
             head = Some(ws.squash(&self.git, message, ctx.cancel).await?);
             ctx.timings.add_squash(squashing.elapsed());
@@ -5196,7 +5382,14 @@ impl Inner {
                 .line(None, "[loop] final gate: validating the fixed head")
                 .await;
             match self.run_list(ctx, list, Stage::Final, None, None).await? {
-                ListEnd::Failed(next) => failure = next,
+                ListEnd::Failed(next) => {
+                    self.record_turn_check(&turn, TurnCheck::Failed).await;
+                    failure = next;
+                }
+                ListEnd::Passed => {
+                    self.record_turn_check(&turn, TurnCheck::Passed).await;
+                    return Ok((ListEnd::Passed, head));
+                }
                 end => return Ok((end, head)),
             }
         }
@@ -5525,6 +5718,18 @@ impl Inner {
             .store
             .begin_task_session(ctx.plan.id, task.id, None)
             .await?;
+        self.begin_attempt(
+            ctx,
+            task,
+            session.id,
+            TaskAttemptKind::Race,
+            None,
+            Ask {
+                model: None,
+                effort: ctx.config.effort.as_deref(),
+            },
+        )
+        .await;
         let done: Vec<Task> = self
             .store
             .list_tasks(ctx.plan.id)
@@ -5591,6 +5796,15 @@ impl Inner {
             return self.block(ctx, task, session.id, &reason).await;
         };
         let won = &report.results[*winner];
+        if let Ok(index) = u32::try_from(*winner) {
+            ctx.attempt.set_winner(index);
+        }
+        ctx.attempt.note_model(won.candidate.model.as_deref());
+        match won.validation {
+            Validation::Passed => ctx.attempt.set_check(TaskCheckOutcome::Passed),
+            Validation::Failed(_) => ctx.attempt.set_check(TaskCheckOutcome::Failed),
+            Validation::NoCommands | Validation::NotRun => {}
+        }
         let sha = won.sha.clone().unwrap_or_default();
         git.run(&ctx.ws.path, &["merge", "--ff-only", &sha], cancel)
             .await?;
@@ -5602,6 +5816,8 @@ impl Inner {
             self.race_cleanup(ctx, task, race, index, result, index == *winner)
                 .await;
         }
+        self.end_attempt(ctx, session.id, AttemptEnding::Committed)
+            .await;
         self.store.end_session(session.id).await?;
         ctx.last_worked = Some(LastWorked {
             task: task.clone(),
@@ -5761,6 +5977,11 @@ impl Inner {
             // A race candidate gets no screenshot folder: only the winner's work lands.
             verify: None,
             conventions: Arc::clone(&ctx.conventions),
+            attempt: AttemptSlot::of(ctx.attempt.id()),
+            candidate: Some((
+                u32::try_from(index).unwrap_or(u32::MAX),
+                candidate.driver.clone(),
+            )),
         };
         if let Some(hooks) = &self.config.hooks
             && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin)
@@ -5802,6 +6023,7 @@ impl Inner {
             .turn(
                 &cctx,
                 task.id,
+                TaskTurnKind::RaceCandidate,
                 Session::New(Uuid::now_v7()),
                 prompt.to_owned(),
                 ask,
@@ -5847,6 +6069,11 @@ impl Inner {
                 ListEnd::Cancelled => Validation::Failed("cancelled".to_owned()),
             },
         };
+        match result.validation {
+            Validation::Passed => self.record_turn_check(&turn, TurnCheck::Passed).await,
+            Validation::Failed(_) => self.record_turn_check(&turn, TurnCheck::Failed).await,
+            Validation::NoCommands | Validation::NotRun => {}
+        }
         let paths = cctx.ws.dirty_paths(git, cancel).await;
         let message = task_message(&ctx.plan, task, &ctx.conventions, &paths);
         match self

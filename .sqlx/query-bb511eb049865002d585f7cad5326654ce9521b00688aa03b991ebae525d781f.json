@@ -1,0 +1,166 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH firsts AS (\n                   SELECT run_id, plan_id, task_id, driver, model, category, check_outcome, ended_at,\n                          ROW_NUMBER() OVER (\n                              PARTITION BY run_id, task_id ORDER BY started_at, session_id) AS n\n                   FROM task_attempts\n                   WHERE kind IN ('task', 'race')\n               ),\n               turns AS (\n                   SELECT run_id, task_id,\n                          COUNT(*) AS turn_rows,\n                          SUM(cost_usd) AS cost_usd,\n                          SUM(cost_usd IS NULL) AS unknown_cost,\n                          SUM(turns) AS turns,\n                          SUM(turns IS NULL) AS unknown_turns,\n                          SUM(input + output + cache_read + cache_write) AS tokens,\n                          SUM(input IS NULL) AS unknown_tokens,\n                          SUM(CASE WHEN kind = 'final_fix' THEN duration_ms ELSE 0 END) AS fix_ms\n                   FROM task_turns\n                   GROUP BY run_id, task_id\n               ),\n               spans AS (\n                   SELECT run_id, task_id, SUM(ended_at - started_at) AS ms\n                   FROM task_attempts\n                   WHERE ended_at IS NOT NULL\n                   GROUP BY run_id, task_id\n               )\n               SELECT f.run_id AS \"run_id!: String\",\n                      f.plan_id AS \"plan_id!: String\",\n                      f.task_id AS \"task_id!: String\",\n                      f.driver AS \"driver!: String\",\n                      f.model AS \"model?: String\",\n                      f.category AS \"category!: String\",\n                      f.check_outcome AS \"check_outcome?: String\",\n                      f.ended_at AS \"ended_at!: i64\",\n                      COALESCE(t.turn_rows, 0) AS \"turn_rows!: i64\",\n                      t.cost_usd AS \"cost_usd?: f64\",\n                      COALESCE(t.unknown_cost, 0) AS \"unknown_cost!: i64\",\n                      t.turns AS \"turns?: i64\",\n                      COALESCE(t.unknown_turns, 0) AS \"unknown_turns!: i64\",\n                      t.tokens AS \"tokens?: i64\",\n                      COALESCE(t.unknown_tokens, 0) AS \"unknown_tokens!: i64\",\n                      COALESCE(s.ms, 0) + COALESCE(t.fix_ms, 0) AS \"wall_ms!: i64\"\n               FROM firsts f\n               JOIN plans p ON p.id = f.plan_id\n               LEFT JOIN turns t ON t.run_id = f.run_id AND t.task_id = f.task_id\n               LEFT JOIN spans s ON s.run_id = f.run_id AND s.task_id = f.task_id\n               WHERE f.n = 1 AND f.ended_at IS NOT NULL AND f.ended_at >= ?1 AND f.ended_at < ?2\n                 AND (?3 IS NULL OR p.repository_id = ?3)\n               ORDER BY f.ended_at, f.run_id, f.task_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "run_id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "task_id!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "driver!: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "category!: String",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "check_outcome?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "check_outcome"
+          }
+        }
+      },
+      {
+        "name": "ended_at!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "turn_rows!: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "cost_usd?: f64",
+        "ordinal": 9,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "unknown_cost!: i64",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "turns?: i64",
+        "ordinal": 11,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "unknown_turns!: i64",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "tokens?: i64",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "unknown_tokens!: i64",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "wall_ms!: i64",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "bb511eb049865002d585f7cad5326654ce9521b00688aa03b991ebae525d781f"
+}
