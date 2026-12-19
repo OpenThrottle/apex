@@ -35,6 +35,7 @@ mod search;
 mod share;
 mod stub;
 mod summary;
+mod task_usage;
 mod timing;
 mod unshipped;
 mod worktree;

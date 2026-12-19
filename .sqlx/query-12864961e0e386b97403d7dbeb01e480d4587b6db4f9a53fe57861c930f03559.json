@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_attempts\n             SET ending = ?2, check_outcome = ?3, winner_candidate = ?4,\n                 model = coalesce(model, ?5), agent_ms = ?6, validation_ms = ?7, ended_at = ?8\n             WHERE session_id = ?1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "12864961e0e386b97403d7dbeb01e480d4587b6db4f9a53fe57861c930f03559"
+}

@@ -60,6 +60,7 @@ mod skill_usage;
 mod skills;
 mod task_reviews;
 mod task_time;
+mod task_usage;
 mod tasks;
 mod usage;
 mod visuals;

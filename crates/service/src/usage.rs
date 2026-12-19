@@ -1,11 +1,11 @@
 //! `usage.summary` and `usage.refresh` (plan ed3dae8b), and the skill usage methods
-//! (plans 01a25698 and 01a256a6).
+//! (plans 01a25698 and 01a256a6), and `usage.taskOutcomes` (plan 01a28f12).
 
 use std::time::Duration;
 
 use ot_api::domain::{
-    DAY_MILLIS, SkillCallEntry, SkillUsageDay, SkillUsageFilter, SkillUsageWindow, UnixMillis,
-    UsageAggregate, UsageGroup, UsageRange,
+    DAY_MILLIS, RepositoryId, SkillCallEntry, SkillUsageDay, SkillUsageFilter, SkillUsageWindow,
+    TaskOutcomeSummary, UnixMillis, UsageAggregate, UsageGroup, UsageRange,
 };
 use ot_api::{
     Cursor, Page, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, SkillUsageDetail,
@@ -128,6 +128,24 @@ impl Service {
             bucket_labels: local.labels,
             last_scanned_at: self.store.usage_last_scanned_at().await?,
         })
+    }
+
+    /// Finished loop tasks over `window`, overall, per model and per category (plan 01a28f12).
+    pub(crate) async fn usage_task_outcomes(
+        &self,
+        window: &SkillUsageWindow,
+        repository: Option<RepositoryId>,
+    ) -> Result<TaskOutcomeSummary, StoreError> {
+        let rows = self
+            .store
+            .task_outcomes(window.start, window.end, repository)
+            .await?;
+        Ok(TaskOutcomeSummary::from_rows(
+            window.start,
+            window.end,
+            repository,
+            &rows,
+        ))
     }
 
     /// The calls `filter` keeps, per skill over `window` (see [`skill_window`]).

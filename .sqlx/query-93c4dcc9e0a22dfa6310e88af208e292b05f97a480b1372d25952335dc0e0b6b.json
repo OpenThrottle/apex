@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_turns\n                 (run_id, task_id, attempt_id, kind, candidate, driver, model, effort,\n                  agent_session_id, outcome, turns, input, output, cache_read, cache_write,\n                  cost_usd, started_at, duration_ms, check_result)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,\n                     ?18, ?19)\n             RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 19
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "93c4dcc9e0a22dfa6310e88af208e292b05f97a480b1372d25952335dc0e0b6b"
+}

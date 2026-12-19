@@ -119,6 +119,12 @@ impl Timings {
         });
     }
 
+    /// The task in hand's agent and validation time so far.
+    pub(crate) fn task_times(&self) -> (Duration, Duration) {
+        let t = self.get();
+        (t.task_agent, t.task_validation)
+    }
+
     pub(crate) fn add_squash(&self, took: Duration) {
         self.with(|t| t.squash += took);
     }

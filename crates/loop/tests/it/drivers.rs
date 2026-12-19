@@ -396,7 +396,7 @@ impl Fixture {
     }
 
     /// Run the plan on `driver` to the end of its job.
-    async fn run(
+    pub(crate) async fn run(
         &self,
         plan: PlanId,
         driver_id: &str,

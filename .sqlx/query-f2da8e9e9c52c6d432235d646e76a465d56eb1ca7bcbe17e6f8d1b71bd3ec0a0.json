@@ -1,0 +1,218 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT session_id, run_id, plan_id, task_id, kind, round_id, driver, model, effort,\n                    category, check_outcome, winner_candidate, ending, started_at, ended_at,\n                    agent_ms, validation_ms\n             FROM task_attempts WHERE run_id = ?1\n             ORDER BY started_at, session_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "run_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "plan_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "task_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "round_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "round_id"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "category",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "check_outcome",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "check_outcome"
+          }
+        }
+      },
+      {
+        "name": "winner_candidate",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "winner_candidate"
+          }
+        }
+      },
+      {
+        "name": "ending",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "ending"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "agent_ms",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "agent_ms"
+          }
+        }
+      },
+      {
+        "name": "validation_ms",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_attempts",
+            "name": "validation_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "f2da8e9e9c52c6d432235d646e76a465d56eb1ca7bcbe17e6f8d1b71bd3ec0a0"
+}

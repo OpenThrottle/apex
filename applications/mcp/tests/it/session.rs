@@ -86,6 +86,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_remaining_tasks_for_plan",
     "get_skill_usage",
     "get_task",
+    "get_task_outcomes",
     "get_tasks_by_plan_id",
     "get_work_sessions",
     "health",
@@ -135,9 +136,9 @@ const EXPECTED_TOOLS: &[&str] = &[
 ];
 
 /// A running `otd`, killed when dropped.
-struct Daemon {
+pub(crate) struct Daemon {
     _child: Child,
-    socket: PathBuf,
+    pub(crate) socket: PathBuf,
 }
 
 /// The `otd` binary: built here because it belongs to another package, so cargo does not build it
@@ -145,7 +146,7 @@ struct Daemon {
 use crate::bins;
 
 impl Daemon {
-    async fn start(dir: &Path) -> anyhow::Result<Self> {
+    pub(crate) async fn start(dir: &Path) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
         let mut child = Command::new(bins::otd()?)
             // Never the real 7421: a test daemon serves no OAuth sign-in.
@@ -187,7 +188,10 @@ impl Daemon {
 }
 
 /// Spawn `ot-mcp` on `socket`, with `cwd` as the folder the agent works in.
-async fn connect(socket: &Path, cwd: &Path) -> anyhow::Result<RunningService<RoleClient, ()>> {
+pub(crate) async fn connect(
+    socket: &Path,
+    cwd: &Path,
+) -> anyhow::Result<RunningService<RoleClient, ()>> {
     connect_with(socket, cwd, ()).await
 }
 
@@ -239,9 +243,9 @@ fn text_of(result: &CallToolResult) -> String {
 }
 
 /// Calls tools and remembers which ones it called.
-struct Session {
-    peer: Peer<RoleClient>,
-    called: BTreeSet<String>,
+pub(crate) struct Session {
+    pub(crate) peer: Peer<RoleClient>,
+    pub(crate) called: BTreeSet<String>,
 }
 
 impl Session {
@@ -257,7 +261,7 @@ impl Session {
     }
 
     /// Call a tool that must succeed; its structured content.
-    async fn ok(&mut self, name: &str, args: Value) -> anyhow::Result<Value> {
+    pub(crate) async fn ok(&mut self, name: &str, args: Value) -> anyhow::Result<Value> {
         let result = self.raw(name, args).await?;
         ensure!(
             result.is_error != Some(true),
@@ -271,7 +275,7 @@ impl Session {
     }
 
     /// Call a tool that must fail; its message.
-    async fn err(&mut self, name: &str, args: Value) -> anyhow::Result<String> {
+    pub(crate) async fn err(&mut self, name: &str, args: Value) -> anyhow::Result<String> {
         let result = self.raw(name, args).await?;
         ensure!(
             result.is_error == Some(true),
@@ -2015,6 +2019,18 @@ async fn every_tool() -> anyhow::Result<()> {
         .err("get_skill_usage", json!({ "agent": "cursor" }))
         .await?;
     assert!(bad.contains("agent"), "{bad}");
+
+    // --- task outcomes (plan 01a28f12; seeded rows in `task_outcomes.rs`) ---------------------
+    let outcomes = s.ok("get_task_outcomes", json!({ "daysBack": 7 })).await?;
+    assert_eq!(
+        outcomes["taskOutcomes"]["totals"]["tasks"],
+        json!(0),
+        "{outcomes}"
+    );
+    let bad = s
+        .err("get_task_outcomes", json!({ "daysBack": 400 }))
+        .await?;
+    assert!(bad.contains("daysBack"), "{bad}");
 
     // --- settle ------------------------------------------------------------------------------
     let settled = s

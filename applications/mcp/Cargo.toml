@@ -75,6 +75,7 @@ objc2-web-kit = { workspace = true, features = [
 
 [dev-dependencies]
 futures-util.workspace = true
+ot-store.workspace = true
 tokio-tungstenite.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
