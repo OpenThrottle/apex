@@ -246,7 +246,7 @@ impl Toast {
     }
 
     /// The way out of a start refused for its repository's browser sites.
-    fn with_browser_sites_link(self, repository_id: RepositoryId) -> Self {
+    pub(crate) fn with_browser_sites_link(self, repository_id: RepositoryId) -> Self {
         self.with_link(
             "Review browser sites",
             ToastLink::BrowserSites(repository_id),

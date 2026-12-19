@@ -91,7 +91,7 @@ pub(crate) fn binaries(root: &Path, build: bool) -> anyhow::Result<Binaries> {
 
 /// Start the sandbox daemon and seed it. `fresh` clears what an earlier run left; otherwise the
 /// daemon opens that run's database and the seed finds its rows in place.
-pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox> {
+pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::Result<Sandbox> {
     let dir = PathBuf::from(SANDBOX);
     if fresh && dir.exists() {
         fs::remove_dir_all(&dir).context("clearing the last run's sandbox")?;
@@ -125,7 +125,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool) -> anyhow::Result<Sandbox>
         ],
         true,
     )?;
-    match seed(&binaries.ot, &socket, &repo, &dir.join("browser")) {
+    match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
         Ok(seeded) => Ok(Sandbox {
             dir,
             socket,
@@ -200,9 +200,21 @@ fn import_sources(home: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Seed a daemon through `ot verify-seed` and read the ids it prints.
-fn seed(ot: &Path, socket: &Path, repo: &Path, browser: &Path) -> anyhow::Result<Seeded> {
-    let output = Command::new(ot)
-        .args(["verify-seed", "--socket"])
+fn seed(
+    ot: &Path,
+    socket: &Path,
+    repo: &Path,
+    browser: &Path,
+    queued: bool,
+) -> anyhow::Result<Seeded> {
+    let mut command = Command::new(ot);
+    if queued {
+        command.arg("verify-seed").arg("--queued");
+    } else {
+        command.arg("verify-seed");
+    }
+    let output = command
+        .args(["--socket"])
         .arg(socket)
         .arg("--repo")
         .arg(repo)
@@ -280,7 +292,7 @@ fn fixture_repo(dir: &Path) -> anyhow::Result<PathBuf> {
 /// `cargo xtask verify-sandbox`: start the sandbox, print the ids, stop the daemon.
 pub(crate) fn run(root: &Path, no_build: bool, fresh: bool) -> anyhow::Result<()> {
     let binaries = binaries(root, !no_build)?;
-    let sandbox = start(&binaries, fresh)?;
+    let sandbox = start(&binaries, fresh, false)?;
     println!("sandbox      {}", sandbox.dir.display());
     println!("socket       {}", sandbox.socket.display());
     println!("project      {}", sandbox.seeded.project);

@@ -1383,6 +1383,11 @@ pub trait AppClient: Send + Sync + 'static {
     fn loop_overview(&self) -> impl Future<Output = Fallible<LoopsOverview>> + Send;
     /// Start a plan's loop as the user, with the plan's own settings (`loop.start`).
     fn loop_start(&self, plan_id: PlanId) -> impl Future<Output = Fallible<LoopStarted>> + Send;
+    /// Start a loop for each plan, in the order given, in one call (`loop.startMany`).
+    fn loop_start_many(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::LoopStartOutcome>>> + Send;
     /// Start a paused, failed or stopped loop again (`loop.resume`).
     fn loop_resume(&self, id: LoopId) -> impl Future<Output = Fallible<LoopStarted>> + Send;
     /// Stop a loop, and with `stop_children` every loop and chain it delegated (`loop.stop`).
@@ -3859,6 +3864,15 @@ impl AppClient for ot_client::Client {
 
     async fn loop_start(&self, plan_id: PlanId) -> Fallible<LoopStarted> {
         OtApiClient::loop_start(self, plan_id, None, None, None, None, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn loop_start_many(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<Vec<ot_client::LoopStartOutcome>> {
+        OtApiClient::loop_start_many(self, plan_ids)
             .await
             .map_err(failure)
     }

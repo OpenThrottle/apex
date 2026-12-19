@@ -171,7 +171,7 @@ pub use page_pick::{
 pub use patch::Patch;
 pub use plan::{
     NEEDS_REVIEW_TAG, NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch,
-    PlanSort, PlanTag, TagDimension, TagError, TagSource, check_tag,
+    PlanQueue, PlanQueueKind, PlanSort, PlanTag, TagDimension, TagError, TagSource, check_tag,
 };
 pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{

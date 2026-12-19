@@ -46,23 +46,24 @@ use ot_api::{
     ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
     IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
     LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
-    McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient,
-    NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    RecordedVisual, RepositoryActivity, RepositoryOverrides, RepositorySkills, ResolvedItem,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, RecordedVisual, RepositoryActivity,
+    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
+    SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
+    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2081,6 +2082,10 @@ impl OtApiServer for Service {
         };
         check_request(&request)?;
         self.start_plan_loop(plan_id, request).await
+    }
+
+    async fn loop_start_many(&self, plan_ids: Vec<PlanId>) -> RpcResult<Vec<LoopStartOutcome>> {
+        self.start_plan_loops(plan_ids).await
     }
 
     async fn loop_get(&self, id: LoopId) -> RpcResult<Option<Loop>> {

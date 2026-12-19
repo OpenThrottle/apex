@@ -98,8 +98,8 @@ pub use actions::{
 };
 pub use chain::{
     ChainDetail, ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, DelegatedItem,
-    DelegatedWork, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStarted,
-    LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
+    DelegatedWork, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStartOutcome,
+    LoopStartResult, LoopStarted, LoopsOverview, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX,
 };
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
@@ -1125,6 +1125,14 @@ pub trait OtApi {
         auto_start_children: Option<bool>,
         branch: Option<String>,
     ) -> RpcResult<LoopStarted>;
+
+    /// Start a loop for each of `plan_ids`, in that order, each with its plan's own saved run
+    /// settings, so the order the loops are created in (the order they take slots in) is the
+    /// order given. One reply for all: per plan, started (with its place in the slot line when it
+    /// waits), `alreadyQueued` for a plan that already has an active loop (named, never started
+    /// twice, and a plan named twice starts once), or refused. A refusal does not stop the rest.
+    #[method(name = "loop.startMany", param_kind = map)]
+    async fn loop_start_many(&self, plan_ids: Vec<PlanId>) -> RpcResult<Vec<LoopStartOutcome>>;
 
     #[method(name = "loop.get", param_kind = map)]
     async fn loop_get(&self, id: LoopId) -> RpcResult<Option<Loop>>;

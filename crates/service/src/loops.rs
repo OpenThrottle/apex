@@ -21,7 +21,7 @@ use ot_api::domain::{
 };
 use ot_api::{
     ApiError, ChainDetail, ChainPlan, Conflict, LoopChildren, LoopDelegated, LoopSettingsPatch,
-    LoopStarted,
+    LoopStartOutcome, LoopStartResult, LoopStarted,
 };
 use std::sync::Arc;
 
@@ -95,6 +95,48 @@ impl Service {
             .await
             .map_err(store_error)?;
         self.begin_attempt(created, request.branch, true).await
+    }
+
+    /// Start a loop for each of `plan_ids` in the order given (so loops are created, and take
+    /// slots, in that order), each with the plan's own saved settings. A plan with an active
+    /// loop or a chain entry holding it is reported `AlreadyQueued`, a plan named twice starts
+    /// once, and a refusal never stops the rest (plan 01a28ffd, decision 8).
+    pub(crate) async fn start_plan_loops(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> Result<Vec<LoopStartOutcome>, ErrorObjectOwned> {
+        let mut seen = std::collections::HashSet::new();
+        let mut outcomes = Vec::with_capacity(plan_ids.len());
+        for plan_id in plan_ids {
+            if !seen.insert(plan_id) {
+                continue;
+            }
+            let result = match self.start_plan_loop(plan_id, LoopRequest::default()).await {
+                Ok(started) => {
+                    let queued = self
+                        .store
+                        .plan_queue_places(&[plan_id])
+                        .await
+                        .map_err(store_error)?
+                        .remove(&plan_id);
+                    LoopStartResult::Started {
+                        started: Box::new(started),
+                        queued,
+                    }
+                }
+                Err(err) => match Conflict::from_error(&err) {
+                    Some(Conflict::Loop(LoopRefusal::PlanBusy { .. })) => {
+                        LoopStartResult::AlreadyQueued
+                    }
+                    Some(Conflict::Loop(refusal)) => LoopStartResult::Refused { refusal },
+                    _ => LoopStartResult::Failed {
+                        message: err.message().to_owned(),
+                    },
+                },
+            };
+            outcomes.push(LoopStartOutcome { plan_id, result });
+        }
+        Ok(outcomes)
     }
 
     /// Delegate a loop of `plan_id` from `parent_id` (decisions 8-11). The store checks the depth

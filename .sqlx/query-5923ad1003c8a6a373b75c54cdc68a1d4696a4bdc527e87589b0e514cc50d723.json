@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.chain_id AS \"chain_id!\", e.plan_id AS \"plan_id!\", e.loop_id,\n                  c.name AS \"name!\"\n           FROM chain_entries e JOIN chains c ON c.id = e.chain_id\n           WHERE e.state = 'QUEUED' AND c.state <> 'STOPPED'\n           ORDER BY e.chain_id, e.position, e.created_at, e.plan_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chain_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "chain_id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "loop_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chain_entries",
+            "name": "loop_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chains",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5923ad1003c8a6a373b75c54cdc68a1d4696a4bdc527e87589b0e514cc50d723"
+}

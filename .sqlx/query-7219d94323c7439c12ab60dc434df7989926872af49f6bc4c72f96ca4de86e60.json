@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH newest AS (\n               SELECT l.id AS loop_id,\n                      (SELECT r.status FROM plan_runs r WHERE r.loop_id = l.id\n                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS run_status,\n                      (SELECT r.created_at FROM plan_runs r WHERE r.loop_id = l.id\n                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS run_at\n               FROM loops l WHERE l.state IN ('WAITING', 'RUNNING')\n           )\n           SELECT l.id AS \"id!\", l.plan_id AS \"plan_id!\", l.origin AS \"origin!\",\n                  COALESCE(n.run_at, l.created_at) AS \"queued_at!: i64\"\n           FROM loops l JOIN newest n ON n.loop_id = l.id\n           WHERE l.state = 'WAITING' OR n.run_status = 'QUEUED'",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "origin!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "loops",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "queued_at!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7219d94323c7439c12ab60dc434df7989926872af49f6bc4c72f96ca4de86e60"
+}

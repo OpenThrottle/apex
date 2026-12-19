@@ -1,13 +1,15 @@
 //! What a plan is doing right now, derived from its status, its tasks and its newest run: the
 //! state note a list row shows ("Task 4 of 9 · title", "Stalled on task 3"), and the group the
-//! row sits under (Needs you, Running, Up next, Completed). Derived here, from data the daemon
+//! row sits under (Needs you, Running, Queued, Up next, Completed). Derived here, from data the daemon
 //! already sends: there is no "needs attention" status. Pure, so the plans list and the sidebar
 //! share it.
 
-use ot_client::domain::{PlanLatestRun, RunStatus, WorkStatus};
+use ot_client::domain::{PlanLatestRun, PlanQueueKind, RunStatus, WorkStatus};
 
 use crate::Intent;
 use crate::common::{Tone, work_label};
+use crate::loops::LoopsInput;
+use crate::loops::ordinal;
 use crate::plans::PlanSnapshot;
 
 /// The group of the plans list a plan sits under, in the order the groups are drawn.
@@ -17,6 +19,9 @@ pub enum PlanGroup {
     /// person has to look.
     NeedsYou,
     Running,
+    /// Lined up and will start on its own: waiting for a loop slot, queued in a chain, or claimed
+    /// and starting.
+    Queued,
     /// Not started: pending, queued or in the backlog.
     UpNext,
     /// Ended: completed, canceled, skipped or promoted.
@@ -24,13 +29,20 @@ pub enum PlanGroup {
 }
 
 impl PlanGroup {
-    pub const ALL: [Self; 4] = [Self::NeedsYou, Self::Running, Self::UpNext, Self::Completed];
+    pub const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Running,
+        Self::Queued,
+        Self::UpNext,
+        Self::Completed,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Running => "Running",
+            Self::Queued => "Queued",
             Self::UpNext => "Up next",
             Self::Completed => "Completed",
         }
@@ -50,6 +62,8 @@ pub enum PlanStateKind {
     Failed,
     /// A task's work waits for the reviewer.
     InReview,
+    /// Waiting for a slot, queued in a chain, or claimed and starting.
+    Queued,
     /// Pending, queued or in the backlog.
     UpNext,
     Done,
@@ -83,6 +97,25 @@ pub struct PlanState {
     pub task_position: Option<u32>,
     /// That task's title, when known.
     pub task_title: Option<String>,
+    /// For a queued plan: the stack that holds it, `loop:<id>` or `chain:<id>` (what
+    /// `LoopsInput::SelectStack` opens).
+    pub queue_stack: Option<String>,
+    /// For a queued plan: its 1-based place in the slot line or in its chain.
+    pub queue_position: Option<u32>,
+}
+
+impl PlanState {
+    /// How rows of the Queued group sort: slot waiters first by position, then chain entries by
+    /// (chain, position); a plan that is only starting last.
+    #[must_use]
+    pub fn queue_sort_key(&self) -> (u8, String, u32) {
+        let position = self.queue_position.unwrap_or(u32::MAX);
+        match &self.queue_stack {
+            Some(stack) if stack.starts_with("chain:") => (1, stack.clone(), position),
+            Some(_) => (0, String::new(), position),
+            None => (2, String::new(), position),
+        }
+    }
 }
 
 /// Which inline action a list row carries.
@@ -92,6 +125,8 @@ pub enum PlanRowActionKind {
     Resume,
     /// Go to the plan.
     Open,
+    /// Open the loop or chain that holds a queued plan.
+    OpenLoop,
 }
 
 /// The inline action on a plans-list row: its label, what it does, and why it is off.
@@ -103,6 +138,8 @@ pub struct PlanRowActionView {
     /// unreachable; the rest of Run plan's reasons (no tasks, an unusable driver) show on the plan
     /// the action opens, since the list does not hold that data.
     pub disabled_reason: Option<String>,
+    /// The stack [`PlanRowActionKind::OpenLoop`] opens.
+    pub stack_id: Option<String>,
 }
 
 impl PlanRowActionView {
@@ -113,11 +150,19 @@ impl PlanRowActionView {
         match self.kind {
             PlanRowActionKind::Resume => Intent::ResumePlan { plan_id },
             PlanRowActionKind::Open => Intent::OpenPlan { plan_id },
+            PlanRowActionKind::OpenLoop => match &self.stack_id {
+                Some(stack_id) => Intent::Loops {
+                    input: LoopsInput::SelectStack {
+                        stack_id: stack_id.clone(),
+                    },
+                },
+                None => Intent::OpenPlan { plan_id },
+            },
         }
     }
 }
 
-/// The inline action a row gets: only a plan that needs you has one. A stalled or failed run is
+/// The inline action a row gets: a plan that needs you has one, and a queued plan opens its loop. A stalled or failed run is
 /// resumed (the plan's remaining tasks run again); a blocked plan is opened, since a person has to
 /// unblock it first. Every other plan has none: its whole row opens it.
 #[must_use]
@@ -126,12 +171,16 @@ pub fn row_action(state: &PlanState) -> Option<PlanRowActionView> {
         PlanStateKind::Stalled | PlanStateKind::Failed => (PlanRowActionKind::Resume, "Resume"),
         PlanStateKind::Blocked => (PlanRowActionKind::Open, "Open"),
         PlanStateKind::InReview => (PlanRowActionKind::Open, "Review"),
+        PlanStateKind::Queued if state.queue_stack.is_some() => {
+            (PlanRowActionKind::OpenLoop, "Open loop")
+        }
         _ => return None,
     };
     Some(PlanRowActionView {
         kind,
         label: label.to_owned(),
         disabled_reason: None,
+        stack_id: state.queue_stack.clone(),
     })
 }
 
@@ -159,7 +208,8 @@ fn at(row: &PlanSnapshot, index: Option<usize>) -> (Option<u32>, Option<String>)
 /// A plan that ended is `Done` or `Closed`, whatever its last run did. Otherwise a blocked plan
 /// needs you (and names the blocked task); then the newest run decides: `STALE` is lost contact
 /// (stalled on the task in progress), `FAILED` a failed run; then a task in review needs you; then an `IN_PROGRESS` plan is
-/// running (on its task in progress, else the first task not resolved); the rest are up next.
+/// running (on its task in progress, else the first task not resolved); then a plan with a waiting
+/// loop, a queued chain entry or a claimed run is queued; the rest are up next.
 #[must_use]
 pub fn plan_state(row: &PlanSnapshot) -> PlanState {
     let status = row.plan.status;
@@ -171,6 +221,8 @@ pub fn plan_state(row: &PlanSnapshot) -> PlanState {
         note,
         task_position,
         task_title,
+        queue_stack: None,
+        queue_position: None,
     };
     match status {
         WorkStatus::Completed => {
@@ -263,6 +315,48 @@ pub fn plan_state(row: &PlanSnapshot) -> PlanState {
             task,
         );
     }
+    if let Some(queue) = &row.queued {
+        let (stack, note) = match queue.kind {
+            PlanQueueKind::Slot => (
+                queue.loop_id.map(|id| format!("loop:{id}")),
+                if queue.position <= 1 {
+                    "Next for a slot".to_owned()
+                } else {
+                    format!("Waiting for a slot · {} in line", ordinal(queue.position))
+                },
+            ),
+            PlanQueueKind::Chain => {
+                let name = queue.loop_name.as_deref().unwrap_or("chain");
+                (
+                    queue.chain_id.map(|id| format!("chain:{id}")),
+                    if queue.position <= 1 {
+                        format!("Next in {name}")
+                    } else {
+                        format!("Queued · {} in {name}", ordinal(queue.position))
+                    },
+                )
+            }
+        };
+        let mut queued = state(
+            PlanGroup::Queued,
+            PlanStateKind::Queued,
+            Tone::Active,
+            note,
+            (None, None),
+        );
+        queued.queue_stack = stack;
+        queued.queue_position = Some(queue.position);
+        return queued;
+    }
+    if run == Some(RunStatus::Queued) {
+        return state(
+            PlanGroup::Queued,
+            PlanStateKind::Queued,
+            Tone::Active,
+            "Starting…".to_owned(),
+            (None, None),
+        );
+    }
     state(
         PlanGroup::UpNext,
         PlanStateKind::UpNext,
@@ -274,7 +368,7 @@ pub fn plan_state(row: &PlanSnapshot) -> PlanState {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::TaskId;
+    use ot_client::domain::{ChainId, LoopId, PlanQueue, TaskId};
 
     use super::*;
     use crate::testing::plan;
@@ -289,6 +383,7 @@ mod tests {
             tasks: tasks.iter().map(|(s, _)| (TaskId::new_v7(), *s)).collect(),
             task_titles: tasks.iter().map(|(_, t)| (*t).to_owned()).collect(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: run.map(|status| PlanLatestRun {
                 status,
                 branch: Some("plan/x".to_owned()),
@@ -440,7 +535,7 @@ mod tests {
     fn groups_are_drawn_needs_you_first() {
         assert_eq!(
             PlanGroup::ALL.map(PlanGroup::label),
-            ["Needs you", "Running", "Up next", "Completed"]
+            ["Needs you", "Running", "Queued", "Up next", "Completed"]
         );
         assert!(PlanGroup::NeedsYou < PlanGroup::Completed);
     }
@@ -493,6 +588,147 @@ mod tests {
             Some(Intent::OpenPlan {
                 plan_id: "p1".into()
             })
+        );
+    }
+
+    fn queue(kind: PlanQueueKind, position: u32, chain: Option<&str>) -> PlanQueue {
+        PlanQueue {
+            kind,
+            loop_id: Some(LoopId::new_v7()),
+            chain_id: chain.map(|_| ChainId::new_v7()),
+            loop_name: chain.map(str::to_owned),
+            position,
+        }
+    }
+
+    fn queued_row(status: WorkStatus, run: Option<RunStatus>, q: PlanQueue) -> PlanSnapshot {
+        let mut r = row(status, run, &tasks());
+        r.queued = Some(q);
+        r
+    }
+
+    #[test]
+    fn a_plan_waiting_for_a_slot_is_queued_with_its_place_in_line() {
+        for (position, note) in [
+            (1, "Next for a slot"),
+            (2, "Waiting for a slot · 2nd in line"),
+            (3, "Waiting for a slot · 3rd in line"),
+            (11, "Waiting for a slot · 11th in line"),
+        ] {
+            let r = queued_row(W::Pending, None, queue(PlanQueueKind::Slot, position, None));
+            let s = plan_state(&r);
+            assert_eq!(
+                (s.group, s.kind, s.tone),
+                (PlanGroup::Queued, PlanStateKind::Queued, Tone::Active)
+            );
+            assert_eq!(s.note, note);
+            assert!(!s.kind.is_live());
+        }
+    }
+
+    #[test]
+    fn a_chain_entry_names_its_loop() {
+        let first = plan_state(&queued_row(
+            W::Pending,
+            None,
+            queue(PlanQueueKind::Chain, 1, Some("Release")),
+        ));
+        assert_eq!(first.note, "Next in Release");
+        let third = plan_state(&queued_row(
+            W::Pending,
+            None,
+            queue(PlanQueueKind::Chain, 3, Some("Release")),
+        ));
+        assert_eq!(third.note, "Queued · 3rd in Release");
+        assert!(
+            third
+                .queue_stack
+                .as_deref()
+                .is_some_and(|s| s.starts_with("chain:"))
+        );
+    }
+
+    #[test]
+    fn a_claimed_run_with_no_queue_place_is_starting() {
+        let s = plan_state(&row(W::Pending, Some(RunStatus::Queued), &tasks()));
+        assert_eq!(
+            (s.group, s.kind, s.note.as_str()),
+            (PlanGroup::Queued, PlanStateKind::Queued, "Starting…")
+        );
+        assert_eq!(row_action(&s), None);
+    }
+
+    #[test]
+    fn needs_you_and_ended_beat_queued() {
+        let q = || queue(PlanQueueKind::Slot, 1, None);
+        let blocked = plan_state(&queued_row(W::Blocked, None, q()));
+        assert_eq!(blocked.kind, PlanStateKind::Blocked);
+        for (run, kind) in [
+            (RunStatus::Failed, PlanStateKind::Failed),
+            (RunStatus::Stale, PlanStateKind::Stalled),
+        ] {
+            let s = plan_state(&queued_row(W::Pending, Some(run), q()));
+            assert_eq!((s.group, s.kind), (PlanGroup::NeedsYou, kind));
+        }
+        let mut review = queued_row(W::Pending, None, q());
+        review.in_review = vec![review.tasks[2].0];
+        assert_eq!(plan_state(&review).kind, PlanStateKind::InReview);
+        for status in [W::Completed, W::Canceled] {
+            let s = plan_state(&queued_row(status, None, q()));
+            assert_eq!(s.group, PlanGroup::Completed);
+        }
+    }
+
+    #[test]
+    fn running_beats_queued() {
+        let r = queued_row(
+            W::InProgress,
+            Some(RunStatus::InProgress),
+            queue(PlanQueueKind::Slot, 1, None),
+        );
+        assert_eq!(plan_state(&r).kind, PlanStateKind::Running);
+    }
+
+    #[test]
+    fn a_status_queued_plan_with_no_loop_stays_up_next() {
+        let s = plan_state(&row(W::Queued, None, &tasks()));
+        assert_eq!((s.group, s.note.as_str()), (PlanGroup::UpNext, "Queued"));
+    }
+
+    #[test]
+    fn queued_rows_sort_slots_first_then_chains_by_position() {
+        let key = |q| plan_state(&queued_row(W::Pending, None, q)).queue_sort_key();
+        let slot2 = key(queue(PlanQueueKind::Slot, 2, None));
+        let slot1 = key(queue(PlanQueueKind::Slot, 1, None));
+        let chain1 = key(queue(PlanQueueKind::Chain, 1, Some("A")));
+        let starting =
+            plan_state(&row(W::Pending, Some(RunStatus::Queued), &tasks())).queue_sort_key();
+        let mut keys = vec![
+            starting.clone(),
+            chain1.clone(),
+            slot2.clone(),
+            slot1.clone(),
+        ];
+        keys.sort();
+        assert_eq!(keys, [slot1, slot2, chain1, starting]);
+    }
+
+    #[test]
+    fn a_queued_row_opens_its_loop() {
+        let r = queued_row(W::Pending, None, queue(PlanQueueKind::Slot, 2, None));
+        let s = plan_state(&r);
+        let action = row_action(&s).expect("an open-loop action");
+        assert_eq!(
+            (action.kind, action.label.as_str()),
+            (PlanRowActionKind::OpenLoop, "Open loop")
+        );
+        let stack = s.queue_stack.clone().expect("a stack");
+        assert!(stack.starts_with("loop:"));
+        assert_eq!(
+            action.intent("p1"),
+            Intent::Loops {
+                input: LoopsInput::SelectStack { stack_id: stack }
+            }
         );
     }
 }

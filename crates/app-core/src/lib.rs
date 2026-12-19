@@ -291,8 +291,8 @@ pub use conversation::{
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
-    ReferenceKind, ReferenceView, RunConfigView, RunRowView, StartProblemView, TaskDetailRowView,
-    TaskGroupView,
+    QueueChipView, ReferenceKind, ReferenceView, RunConfigView, RunRowView, StartProblemView,
+    TaskDetailRowView, TaskGroupView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{
@@ -339,8 +339,8 @@ pub use loops::{
     ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
     ChainSegmentView, ChainSettingsView, ChainWrite, LoopActionView, LoopNodeView,
     LoopPlanChoiceView, LoopRowView, LoopStateView, LoopStopConfirmView, LoopsFilterView,
-    LoopsInput, LoopsModel, LoopsScopeGroupView, LoopsView, LoopsWrite, StackAction,
-    StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
+    LoopsInput, LoopsModel, LoopsScopeGroupView, LoopsView, LoopsWrite, PlanSelectionView,
+    StackAction, StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRestart,
     StackRowView, StackStatView, StackTreeItemView, StackTreeRowView,
 };

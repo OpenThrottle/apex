@@ -486,6 +486,7 @@ mod tests {
             ],
             task_titles: vec![String::new(); 2],
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         }
     }

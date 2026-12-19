@@ -1638,6 +1638,7 @@ impl AppClient for MemoryDaemon {
                         .filter(|t| t.in_review())
                         .map(|t| t.id)
                         .collect(),
+                    queued: None,
                     latest_run,
                 }
             })
@@ -4330,6 +4331,13 @@ impl AppClient for MemoryDaemon {
 
     async fn loop_start(&self, plan_id: PlanId) -> Fallible<ot_client::LoopStarted> {
         self.loop_start_now(plan_id)
+    }
+
+    async fn loop_start_many(
+        &self,
+        plan_ids: Vec<PlanId>,
+    ) -> Fallible<Vec<ot_client::LoopStartOutcome>> {
+        self.loop_start_many_now(plan_ids)
     }
 
     async fn loop_resume(&self, id: ot_client::domain::LoopId) -> Fallible<ot_client::LoopStarted> {

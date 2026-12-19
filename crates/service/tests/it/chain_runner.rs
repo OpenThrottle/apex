@@ -2000,6 +2000,187 @@ async fn plan_busy(
     )
 }
 
+/// Nothing caps how many loops may wait (OT plan 01a28ffd): with three slots, six started loops
+/// are all accepted, three run and three wait as `WAITING`, and each starts as a slot frees.
+#[tokio::test]
+async fn loops_started_past_the_slot_limit_wait_and_start_as_slots_free() -> anyhow::Result<()> {
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    let module = ot_api::OtApiServer::into_rpc(rig.service.clone());
+    let gated = [
+        rig.plan("One", "MODE_GATE write one").await?,
+        rig.plan("Two", "MODE_GATE write two").await?,
+        rig.plan("Three", "MODE_GATE write three").await?,
+    ];
+    let later = [
+        rig.plan("Four", "Write four").await?,
+        rig.plan("Five", "Write five").await?,
+        rig.plan("Six", "Write six").await?,
+    ];
+    rig.start_workers().await?;
+
+    let mut loops = Vec::new();
+    for plan in gated.iter().chain(&later) {
+        let started = rpc(
+            &module,
+            "loop.start",
+            serde_json::json!({ "planId": plan, "driver": "claude" }),
+        )
+        .await?;
+        loops.push(
+            started["loop"]["id"]
+                .as_str()
+                .context("no loop id")?
+                .parse::<ot_api::domain::LoopId>()?,
+        );
+    }
+
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let mut running = 0;
+        for plan in gated {
+            if rig.last_run(plan).await?.status == RunStatus::InProgress {
+                running += 1;
+            }
+        }
+        if running == 3 {
+            break;
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for three loops to run at once ({running} running)"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for plan in later {
+        assert_eq!(rig.last_run(plan).await?.status, RunStatus::Queued);
+    }
+    let overview: ot_api::LoopsOverview =
+        serde_json::from_value(rpc(&module, "loop.overview", serde_json::json!({})).await?)?;
+    assert_eq!(overview.slots_in_use(), 3, "{overview:#?}");
+    assert_eq!(overview.waiting(), 3, "{overview:#?}");
+    let page = store.page_plans(None, 50, None, None).await?;
+    let mut places: Vec<u32> = page
+        .items
+        .iter()
+        .filter_map(|item| item.queued.as_ref().map(|queue| queue.position))
+        .collect();
+    places.sort_unstable();
+    assert_eq!(places, [1, 2, 3], "the waiting plans carry their place");
+
+    rig.open_gate()?;
+    for id in &loops {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let looped = store.get_loop(*id).await?.context("loop gone")?;
+            if looped.state == LoopState::Done {
+                break;
+            }
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for loop {id} to finish: {looped:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    Ok(())
+}
+
+/// `loop.startMany` (OT plan 01a28ffd): six plans with three slots start three and leave three
+/// waiting in the order given; a plan that already has a loop is named, not started twice; a
+/// plan that cannot start is reported with the rest and does not stop them.
+#[tokio::test]
+async fn start_many_queues_in_order_skips_an_active_plan_and_reports_refusals_together()
+-> anyhow::Result<()> {
+    use ot_api::LoopStartResult;
+    let rig = Rig::new().await?;
+    let store = rig.service.store();
+    let module = ot_api::OtApiServer::into_rpc(rig.service.clone());
+    let plans = [
+        rig.plan("One", "MODE_GATE write one").await?,
+        rig.plan("Two", "MODE_GATE write two").await?,
+        rig.plan("Three", "MODE_GATE write three").await?,
+        rig.plan("Four", "Write four").await?,
+        rig.plan("Five", "Write five").await?,
+        rig.plan("Six", "Write six").await?,
+    ];
+    rig.start_workers().await?;
+    rpc(
+        &module,
+        "loop.start",
+        serde_json::json!({ "planId": plans[0], "driver": "claude" }),
+    )
+    .await?;
+
+    let missing = PlanId::new_v7();
+    let order = [
+        plans[0], plans[1], plans[2], missing, plans[3], plans[4], plans[5], plans[1],
+    ];
+    let outcomes: Vec<ot_api::LoopStartOutcome> = serde_json::from_value(
+        rpc(
+            &module,
+            "loop.startMany",
+            serde_json::json!({ "planIds": order }),
+        )
+        .await?,
+    )?;
+    let named: Vec<PlanId> = outcomes.iter().map(|o| o.plan_id).collect();
+    assert_eq!(
+        named,
+        [
+            plans[0], plans[1], plans[2], missing, plans[3], plans[4], plans[5]
+        ],
+        "in the order given, a repeat once"
+    );
+    assert!(matches!(outcomes[0].result, LoopStartResult::AlreadyQueued));
+    assert!(matches!(outcomes[3].result, LoopStartResult::Failed { .. }));
+    for index in [1, 2, 4, 5, 6] {
+        assert!(
+            matches!(outcomes[index].result, LoopStartResult::Started { .. }),
+            "{:?}",
+            outcomes[index]
+        );
+    }
+
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let mut running = 0;
+        for plan in &plans[..3] {
+            if rig.last_run(*plan).await?.status == RunStatus::InProgress {
+                running += 1;
+            }
+        }
+        if running == 3 {
+            break;
+        }
+        ensure!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for three loops to run at once ({running} running)"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let page = store.page_plans(None, 50, None, None).await?;
+    let place = |plan: PlanId| {
+        page.items
+            .iter()
+            .find(|item| item.plan.id == plan)
+            .and_then(|item| item.queued.as_ref().map(|queue| queue.position))
+    };
+    assert_eq!(
+        [place(plans[3]), place(plans[4]), place(plans[5])],
+        [Some(1), Some(2), Some(3)],
+        "the three that wait keep the order given"
+    );
+    assert_eq!(place(plans[0]), None);
+    let loops = store.plan_loops(plans[0]).await?;
+    assert_eq!(loops.len(), 1, "an active plan is not started twice");
+
+    rig.open_gate()?;
+    Ok(())
+}
+
 /// The whole plan end to end through the RPC: three loops run at once in one repository, a
 /// fourth waits for a slot, a loop delegates a chain that starts by itself and waits its turn,
 /// the plan guard refuses a duplicate, and once the slots free up everything lands a PR.

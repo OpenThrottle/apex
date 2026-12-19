@@ -83,6 +83,9 @@ pub struct ToolbarActionView {
     pub stat: Option<ToolbarStatView>,
     /// A count drawn as a small badge after the label (the running terminals); `None` draws none.
     pub count: Option<u32>,
+    /// A hint for an action that can be used (`disabled_reason` is the one for an action that
+    /// cannot): Queue's "All 3 loop slots are busy; it starts when one frees up".
+    pub tooltip: Option<String>,
 }
 
 impl ToolbarActionView {
@@ -94,7 +97,14 @@ impl ToolbarActionView {
             disabled_reason: None,
             stat: None,
             count: None,
+            tooltip: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 
     #[must_use]

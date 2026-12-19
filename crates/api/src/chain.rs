@@ -3,8 +3,8 @@
 
 use ot_domain::{
     Chain, ChainEntry, ChainId, ChainNode, DelegatedNode, DelegatedProgress, Loop, LoopId,
-    OnFailure, Patch, PlanId, PlanRun, RepositoryId, RunId, RunStatus, TreeProgress, WorkStatus,
-    chain_progress, tree_needs_you, tree_order,
+    LoopRefusal, OnFailure, Patch, PlanId, PlanQueue, PlanRun, RepositoryId, RunId, RunStatus,
+    TreeProgress, WorkStatus, chain_progress, tree_needs_you, tree_order,
 };
 use serde::{Deserialize, Serialize};
 
@@ -237,6 +237,38 @@ pub struct LoopStarted {
     pub looped: Loop,
     /// Its new attempt as created: `QUEUED` for a loop slot, never re-read.
     pub run: PlanRun,
+}
+
+/// What `loop.startMany` did with one plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopStartOutcome {
+    pub plan_id: PlanId,
+    #[serde(flatten)]
+    pub result: LoopStartResult,
+}
+
+/// Started (running, or waiting for a slot at `queued`) or refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "result",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LoopStartResult {
+    /// The loop began its attempt. `queued` is its place in the slot line, or `None` when it got
+    /// a slot at once.
+    Started {
+        started: Box<LoopStarted>,
+        #[serde(default)]
+        queued: Option<PlanQueue>,
+    },
+    /// The plan already has an active loop or a chain entry holding it: nothing was started.
+    AlreadyQueued,
+    /// The loop's rules refused the start.
+    Refused { refusal: LoopRefusal },
+    /// The start failed for another reason (no run target, say); `message` says why.
+    Failed { message: String },
 }
 
 /// A loop an agent delegated (or the user proposed under a parent): the child, and its first

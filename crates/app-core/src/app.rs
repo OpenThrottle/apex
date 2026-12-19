@@ -4118,6 +4118,8 @@ impl App {
             Change::ChainChanged(_) | Change::LoopChanged(_)
         ) {
             let mut effects = self.loops.update(loops::Event::Refresh);
+            // Every plans list shows its rows' queue place (slot line or chain), which this moves.
+            effects.push(Effect::ReloadPlans);
             // A loop starting or ending moves its plan in or out of the sidebar's live list.
             if let Change::LoopChanged(_) = event.change {
                 effects.extend(self.live_plans.update(sidebar::Event::Refresh));
@@ -7130,7 +7132,20 @@ impl App {
                 .detail
                 .as_ref()
                 .filter(|d| d.plan_id() == *id)
-                .map(PlanDetailScreen::toolbar),
+                .map(PlanDetailScreen::toolbar)
+                .map(|mut bar| {
+                    // Every slot taken: Start loop queues, and says so.
+                    if let (Some(tip), Some(primary)) =
+                        (self.loops.full_slots_tip(), bar.primary.as_mut())
+                        && primary.action.enabled()
+                        && primary.action.intent == Intent::StartRun
+                        && primary.action.label == crate::plan_layout::primary_label(None)
+                    {
+                        primary.action.label = "Queue".to_owned();
+                        primary.action.tooltip = Some(tip);
+                    }
+                    bar
+                }),
             Some(Route::Run { .. }) => self.run_on_top().map(RunScreen::toolbar),
             Some(Route::Project(id)) => Some(
                 match self.project.as_ref().filter(|p| p.project_id() == *id) {
@@ -7216,6 +7231,15 @@ impl App {
                 };
                 view.inspector_open = self.composer.inspector_open(self.inspector_width());
                 view.dock = self.dock_view(*plan_id, None);
+                view.queue_chip = self.plans.row(*plan_id).and_then(|row| {
+                    let state = crate::plan_state::plan_state(row);
+                    (state.kind == crate::plan_state::PlanStateKind::Queued).then_some(
+                        detail::QueueChipView {
+                            label: state.note,
+                            stack_id: state.queue_stack,
+                        },
+                    )
+                });
                 crate::plan_layout::set_chat_count(&mut view.tabs, view.dock.message_count);
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
@@ -7264,6 +7288,8 @@ impl App {
                         self.config.clock.now_ms(),
                     ),
                 };
+                let mut view = view;
+                self.loops.decorate_project(&mut view);
                 let title = view.name.clone();
                 (ScreenView::ProjectDetail { view }, title)
             }
@@ -8446,6 +8472,7 @@ mod tests {
             tasks: Vec::new(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         });
         let next = ot_client::Cursor::new(newer.plan.created_at, newer.plan.id);
@@ -8923,6 +8950,7 @@ mod tests {
             tasks: Vec::new(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         };
 
@@ -9182,6 +9210,7 @@ mod tests {
             tasks: Vec::new(),
             task_titles: Vec::new(),
             in_review: Vec::new(),
+            queued: None,
             latest_run: None,
         };
         let task_id = TaskId::new_v7();
@@ -9982,6 +10011,7 @@ mod tests {
                 tasks: vec![(t.id, t.status)],
                 task_titles: vec![t.title.clone()],
                 in_review: Vec::new(),
+                queued: None,
                 latest_run: None,
             }],
             None,
@@ -10013,6 +10043,7 @@ mod tests {
                 tasks: Vec::new(),
                 task_titles: Vec::new(),
                 in_review: Vec::new(),
+                queued: None,
                 latest_run: None,
             }],
             None,

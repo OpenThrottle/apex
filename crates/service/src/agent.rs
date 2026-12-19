@@ -379,6 +379,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "loop.delete",
     "loop.resume",
     "loop.start",
+    "loop.startMany",
     "loop.stop",
     "loop.updateSettings",
     "model.status",
