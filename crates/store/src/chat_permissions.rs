@@ -29,6 +29,7 @@ use ot_api::domain::{
 
 use crate::chat_rules::rules_in;
 use crate::chats::{get_chat_in, get_turn_in, insert_chat_event_in};
+use crate::schedule_runs::turn_allowed_commands_in;
 use crate::{Refusal, Store, StoreError};
 
 struct RequestRow {
@@ -94,6 +95,31 @@ impl TryFrom<RequestRow> for PermissionRequest {
 /// What the agent is told when the user declines a question.
 pub const DECLINED: &str =
     "The user declined to answer. Continue without the answer, or ask in your reply.";
+
+/// The tool a shell command is asked for with.
+const SHELL_TOOL: &str = "Bash";
+
+/// Whether a scheduled turn's `allowed` commands cover a request of `tool` with `input`: a shell
+/// command, inside the thread's folders and the sandbox, every part of which some entry matches
+/// (`ot_schedule::command_matches`). Never for a turn with no allowed commands.
+fn schedule_allows(
+    allowed: &[String],
+    tool: &str,
+    input: &serde_json::Value,
+    blocked_path: Option<&str>,
+) -> bool {
+    if allowed.is_empty() || tool != SHELL_TOOL || blocked_path.is_some() {
+        return false;
+    }
+    let unsandboxed = input
+        .get("dangerouslyDisableSandbox")
+        .is_some_and(|v| v.as_bool().unwrap_or(true));
+    !unsandboxed
+        && input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|command| ot_schedule::command_matches(allowed, command))
+}
 
 /// A request to record.
 struct NewRequest<'a> {
@@ -311,6 +337,23 @@ impl Store {
                 .await?
                 .iter()
                 .any(|rule| rule.spec.matches(tool, input, blocked_path));
+        // A shell command the schedule that started the turn allows is answered the same way
+        // (plan 01a2804e, Q9). Only a scheduled turn carries the schedule's commands, so a
+        // follow-up the user sends in the thread is never answered from them (Q7).
+        let by = if by_rule {
+            Some(PermissionResolvedBy::Rule)
+        } else if questions.is_none()
+            && schedule_allows(
+                &turn_allowed_commands_in(&mut tx, &turn_key).await?,
+                tool,
+                input,
+                blocked_path,
+            )
+        {
+            Some(PermissionResolvedBy::Schedule)
+        } else {
+            None
+        };
         sqlx::query!(
             "INSERT INTO chat_permission_requests
                  (turn_id, request_id, tool, input_json, description, blocked_path, requested_at,
@@ -328,11 +371,8 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let chat_key = turn.chat_id.to_string();
-        if by_rule {
-            let (decision, decided_by) = (
-                PermissionAnswer::Allow.as_str(),
-                PermissionResolvedBy::Rule.as_str(),
-            );
+        if let Some(by) = by {
+            let (decision, decided_by) = (PermissionAnswer::Allow.as_str(), by.as_str());
             sqlx::query!(
                 "UPDATE chat_permission_requests
                  SET decision = ?3, decided_by = ?4, decided_at = ?5
@@ -356,7 +396,7 @@ impl Store {
             let resolved = ChatAgentEvent::PermissionResolved {
                 request_id: request_id.to_owned(),
                 decision: PermissionAnswer::Allow,
-                by: PermissionResolvedBy::Rule,
+                by,
             };
             let allowed = insert_chat_event_in(
                 &mut tx,

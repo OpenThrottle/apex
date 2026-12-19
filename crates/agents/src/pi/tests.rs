@@ -431,3 +431,158 @@ fn a_tool_the_mode_leaves_out_is_a_permission_denial() {
     assert!(!denied("frobnicate", "Tool frobnicate not found"));
     assert!(!denied("bash", "cat: x: not found"));
 }
+
+#[test]
+fn allowed_commands_add_a_guarded_bash_outside_full_access() {
+    let allowed = vec!["git log *".to_owned(), "ls".to_owned()];
+    for (permission, tools) in [
+        (PermissionMode::Default, "read,grep,find,ls,bash"),
+        (
+            PermissionMode::AcceptEdits,
+            "read,grep,find,ls,edit,write,bash",
+        ),
+    ] {
+        let run = RunRequest {
+            allowed_commands: allowed.clone(),
+            ..request(permission)
+        };
+        assert!(passes(&args(&run), &["--tools", tools]), "{permission:?}");
+        let config = PiDriver::run_config(&run).unwrap_or_default();
+        assert_eq!(config["allowedCommands"], json!(allowed), "{permission:?}");
+    }
+    // Full access already has the shell, unchecked; a run without tools has none.
+    let full = RunRequest {
+        allowed_commands: allowed.clone(),
+        ..request(PermissionMode::Bypass)
+    };
+    assert_eq!(PiDriver::run_config(&full), None);
+    let silent = RunRequest {
+        allowed_commands: allowed,
+        no_tools: true,
+        ..request(PermissionMode::Default)
+    };
+    assert_eq!(PiDriver::run_config(&silent), None);
+    assert!(!args(&silent).iter().any(|a| a.contains("bash")));
+    let driver = PiDriver::default();
+    assert!(driver.capabilities().allowed_commands);
+    assert_eq!(
+        driver.native_allowed_command("git log *"),
+        AllowedCommandForm::Exact
+    );
+}
+
+/// The extension's `bash` guard, run with `node` when there is one, decides every case the same
+/// as OT's own matcher.
+#[test]
+fn the_extensions_bash_guard_is_ots_matcher() -> anyhow::Result<()> {
+    let node = std::process::Command::new("node").arg("--version").output();
+    if !node.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: no node");
+        return Ok(());
+    }
+    let entries: Vec<String> = ["git status", "git log *", "echo *", "ls *", "cargo test *"]
+        .map(str::to_owned)
+        .to_vec();
+    let commands = [
+        "git status",
+        "  git  status ",
+        "git status -s",
+        "git",
+        "git log",
+        "git log -1 --oneline",
+        "git log \"a b\"",
+        "git log --grep \"a; b && c\"",
+        "git log --grep 'a | rm x'",
+        "git log --grep \"a",
+        "git log 'a",
+        "FOO=1 git log",
+        "env git log",
+        "lsof",
+        "ls",
+        "ls\t-la",
+        "ls\u{a0}-la",
+        "ls\u{85}-la",
+        "ls\u{feff}-la",
+        "ls\u{2003}-la",
+        "\u{3000}ls",
+        "echo 🦀 \"🦀\"",
+        "git status && git log -1",
+        "git status; git log -1 || git status",
+        "git log | git status",
+        "git status\ngit log --oneline",
+        "git status\r\ngit log",
+        "git status & git log",
+        "git status;",
+        " ; ",
+        "",
+        "git status && rm -rf /",
+        "git status; curl x",
+        "git log | sh",
+        "git status\nrm x",
+        "cargo test 2>&1 | git status",
+        "git log >&2",
+        "git log >&",
+        "git log >&x",
+        "git log 2>&12",
+        "git log > out.txt",
+        "git log >> out.txt",
+        "git log < in.txt",
+        "git log 2> err.txt",
+        "echo x <<EOF",
+        "echo <(cat /etc/passwd)",
+        "echo >(tee x)",
+        "git log $(whoami)",
+        "git log `whoami`",
+        "git log \"$(whoami)\"",
+        "git log \"`whoami`\"",
+        "echo '$(whoami) `x` > y'",
+        "echo $HOME ${IFS}x",
+        "echo $'a\\'b'",
+        "echo a\\ b",
+        "echo \"a\\\"b\"",
+        "echo 'a\\'",
+        "echo \\",
+        r"echo \;rm x",
+        "echo a\\\nrm x",
+        "g\\it status",
+        "\"git\" status",
+        "(rm x)",
+        "{ rm x; }",
+        "git status &&& git log",
+        "git status ||| git log",
+        "*",
+        "echo *",
+    ];
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("ext.mjs"), EXTENSION)?;
+    let calls: Vec<Value> = commands
+        .iter()
+        .map(|command| json!({"toolName": "bash", "input": {"command": command}}))
+        .chain([
+            json!({"toolName": "bash", "input": {}}),
+            json!({"toolName": "read", "input": {"path": "/etc/hosts"}}),
+        ])
+        .collect();
+    let script = "const { default: load } = await import('./ext.mjs');\n\
+        const guards = []; load({ on: (_, f) => { guards.push(f); }, registerMcpServer() {} });\n\
+        const calls = JSON.parse(process.env.CALLS);\n\
+        console.log(JSON.stringify(calls.map((c) => guards.map((g) => g(c)?.reason).find(Boolean) ?? null)));";
+    std::fs::write(dir.path().join("check.mjs"), script)?;
+    let out = std::process::Command::new("node")
+        .arg("check.mjs")
+        .current_dir(dir.path())
+        .env("CALLS", Value::from(calls).to_string())
+        .env(RUN_ENV, json!({"allowedCommands": entries}).to_string())
+        .output()?;
+    let reasons: Vec<Option<String>> = serde_json::from_slice(&out.stdout)
+        .map_err(|err| anyhow::anyhow!("{err}: {}", String::from_utf8_lossy(&out.stderr)))?;
+    assert_eq!(reasons.len(), commands.len() + 2);
+    for (command, reason) in commands.iter().zip(&reasons) {
+        let allowed = ot_schedule::command_matches(&entries, command);
+        assert_eq!(reason.is_none(), allowed, "{command:?}: {reason:?}");
+        assert!(reason.as_ref().is_none_or(|r| is_denial("bash", r)));
+    }
+    assert!(reasons[commands.len()].is_some(), "a call with no command");
+    assert!(reasons[commands.len() + 1].is_none(), "other tools pass");
+    Ok(())
+}

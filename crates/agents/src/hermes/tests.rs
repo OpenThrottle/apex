@@ -409,6 +409,104 @@ fn the_runs_mcp_servers_replace_the_users() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn an_allowed_command_is_written_so_hermes_reads_it_as_ot_does() {
+    let patterns = |entry: &str| allowlist_pattern(entry);
+    assert_eq!(
+        patterns("git status"),
+        Some(vec!["[g]it status".to_owned()])
+    );
+    // The glob needs the space, so the bare command is its own pattern.
+    assert_eq!(
+        patterns("git reset --hard *"),
+        Some(vec![
+            "[g]it reset --hard".to_owned(),
+            "[g]it reset --hard *".to_owned()
+        ])
+    );
+    // Not the bare key of Hermes' `find` patterns, which would allow every `find -delete`.
+    assert_eq!(patterns("find"), Some(vec!["[f]ind".to_owned()]));
+    assert_eq!(
+        patterns("./deploy.sh *"),
+        Some(vec![
+            "[.]/deploy.sh".to_owned(),
+            "[.]/deploy.sh *".to_owned()
+        ])
+    );
+    for entry in [
+        "ls a?c",
+        "ls [ab]",
+        "ls a]",
+        "ls * x",
+        "echo $HOME",
+        "echo (a)",
+        "echo `a`",
+        "echo a > b",
+        "a && b",
+        "!x",
+        "-x",
+        "[x]",
+    ] {
+        assert_eq!(patterns(entry), None, "{entry}");
+    }
+}
+
+#[test]
+fn hermes_grants_its_allowed_commands_exactly() {
+    let driver = HermesDriver::default();
+    assert!(driver.capabilities().allowed_commands);
+    assert_eq!(
+        crate::express_allowed_command(&driver, "git log *"),
+        AllowedCommandForm::Exact
+    );
+    assert_eq!(
+        crate::express_allowed_command(&driver, "ls a?c"),
+        AllowedCommandForm::Unsupported
+    );
+}
+
+#[test]
+fn only_a_run_with_allowed_commands_has_a_list_and_asks() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let driver = driver(dir.path());
+    let plain = request();
+    let gated = RunRequest {
+        allowed_commands: vec!["git status".to_owned(), "chmod 777 *".to_owned()],
+        ..request()
+    };
+
+    let text = config(
+        "approvals:\n  mode: \"off\"\ncommand_allowlist: [\"rm\"]\n",
+        &plain,
+        &[],
+    );
+    assert!(
+        !text.contains("approvals") && !text.contains("command_allowlist"),
+        "{text}"
+    );
+    let text = config("", &gated, &[]);
+    let section = |key: &str| -> anyhow::Result<Value> {
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{key}: ")))
+            .ok_or_else(|| anyhow::anyhow!("no {key} in {text}"))?;
+        Ok(serde_json::from_str(line)?)
+    };
+    assert_eq!(
+        section("command_allowlist")?,
+        json!(["[g]it status", "[c]hmod 777", "[c]hmod 777 *"])
+    );
+    assert_eq!(section("approvals")?["mode"], "manual");
+    assert_eq!(section("approvals")?["single_query_mode"], "deny");
+
+    let spec = driver.command(&plain).map_err(anyhow::Error::msg)?;
+    assert_eq!(env(&spec, GATED_ENV), None);
+    let spec = driver.command(&gated).map_err(anyhow::Error::msg)?;
+    assert_eq!(env(&spec, GATED_ENV), Some(Path::new("1")));
+    assert_eq!(env(&spec, "HERMES_YOLO_MODE"), Some(Path::new("")));
+    Ok(())
+}
+
 /// A repository with skills in both places and a linked one, a worktree of it, and a home folder.
 fn tree(dir: &Path) -> std::io::Result<()> {
     for name in [
@@ -604,6 +702,19 @@ esac
     assert_eq!(
         std::fs::read_to_string(dir.path().join("log"))?,
         "gateway run --quiet --sessions-only --idle-exit\nstopped\n"
+    );
+
+    // A run with allowed commands is not --yolo.
+    let gated = std::process::Command::new("/bin/sh")
+        .args(["-c", SCRIPT, "openthrottle"])
+        .arg(&hermes)
+        .args(["hi", "--model=m"])
+        .env(HOME_ENV, dir.path())
+        .env(GATED_ENV, "1")
+        .output()?;
+    assert_eq!(
+        String::from_utf8_lossy(&gated.stdout),
+        "hi [--oneshot] [--query-file] [-] [--format] [stream-json] [--continue=openthrottle] [--create-if-missing] [--model=m]"
     );
 
     // A gateway that does not start says why.

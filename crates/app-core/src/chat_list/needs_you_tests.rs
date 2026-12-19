@@ -659,3 +659,170 @@ fn a_chat_published_again_while_an_answer_is_in_flight_reads_the_thread_again() 
     });
     read_token(&effects, id);
 }
+
+/// What "Allow on every run" offers on `cargo test` (plan 01a2804e): the exact command and its
+/// family, on Claude.
+fn cargo_test_offer(schedule: ot_client::domain::ScheduleId) -> ot_client::ScheduleGrantOffer {
+    let rule = |kind, value: &str| ot_client::domain::RuleSpec {
+        tool: "Bash".to_owned(),
+        kind,
+        value: value.to_owned(),
+    };
+    ot_client::ScheduleGrantOffer {
+        schedule_id: schedule,
+        schedule_name: "Nightly tests".to_owned(),
+        driver_name: "Claude Code".to_owned(),
+        scopes: vec![
+            ot_client::ScheduleGrantScope {
+                rule: rule(ot_client::domain::RuleKind::ExactCommand, "cargo test"),
+                entry: "cargo test".to_owned(),
+                effective: None,
+            },
+            ot_client::ScheduleGrantScope {
+                rule: rule(ot_client::domain::RuleKind::Command, "cargo test"),
+                entry: "cargo test *".to_owned(),
+                effective: None,
+            },
+        ],
+        refused: None,
+        full: false,
+        max: 20,
+    }
+}
+
+fn permission_view(panel: &NeedsYouView) -> &crate::needs_you::NeedsYouPermissionView {
+    match &panel.request {
+        NeedsYouRequestView::Permission { view } => view,
+        other => panic!("not a permission: {other:?}"),
+    }
+}
+
+#[test]
+fn a_scheduled_threads_prompt_gets_an_allow_on_every_run_button_with_the_default_scope() {
+    let schedule = ot_client::domain::ScheduleId::new_v7();
+    let mut row = waiting("Nightly tests", 100, ChatAttention::NeedsApproval);
+    row.chat.schedule_id = Some(schedule);
+    let id = row.chat.id;
+    let t = turn(id, 1, TurnStatus::Running, "go");
+    let mut screen = list(vec![row.clone()]);
+    let token = read_token(&screen.sync_needs_you(), id);
+    // The read asks the daemon what the request may add to the schedule.
+    let effects = screen.update(Event::NeedsYou(needs_you::Event::Loaded {
+        chat_id: id,
+        token,
+        page: page(&t, vec![permission(1, &t, "p1")]),
+    }));
+    assert_eq!(
+        effects,
+        [Effect::LoadScheduleOffer {
+            chat_id: id,
+            turn_id: t.id,
+            request_id: "p1".to_owned(),
+        }]
+    );
+    assert_eq!(permission_view(&panel(&screen).unwrap()).schedule, None);
+
+    let offered = needs_you::Event::OfferLoaded {
+        chat_id: id,
+        turn_id: t.id,
+        request_id: "p1".to_owned(),
+        offer: Some(cargo_test_offer(schedule)),
+    };
+    screen.update(Event::NeedsYou(offered.clone()));
+    let view = panel(&screen).unwrap();
+    let button = permission_view(&view).schedule.clone().expect("the button");
+    assert_eq!(
+        (
+            button.label.as_str(),
+            button.entry.as_str(),
+            button.key.as_str()
+        ),
+        ("Allow on every run of Nightly tests", "cargo test *", "4")
+    );
+    assert!(button.can_choose);
+
+    // Pressed, it sends what the thread's key 4 sends: the widest scope, with no picker.
+    let sent = screen.update(Event::NeedsYou(needs_you::Event::Permission {
+        request_id: "p1".to_owned(),
+        choice: PermissionChoice::AllowOnSchedule,
+    }));
+    let mut thread = ConversationScreen::new(Some(id), Some(&row));
+    thread.set_online(true);
+    thread.update(conversation::Event::Opened);
+    thread.update(conversation::Event::Loaded {
+        generation: 1,
+        before: None,
+        chat: None,
+        page: page(&t, vec![permission(1, &t, "p1")]),
+    });
+    thread.update(conversation::Event::ScheduleOfferLoaded {
+        turn_id: t.id,
+        request_id: "p1".to_owned(),
+        offer: Some(cargo_test_offer(schedule)),
+    });
+    let key = thread.update(conversation::Event::PermissionAnswerTapped {
+        turn_id: t.id,
+        request_id: "p1".to_owned(),
+        choice: PermissionChoice::AllowOnSchedule,
+        message: None,
+        scope: None,
+    });
+    assert_eq!(sent, key);
+    let [
+        Effect::RespondPermission {
+            rule: Some(rule), ..
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("an answer with the family: {sent:?}");
+    };
+    assert_eq!(rule.kind, ot_client::domain::RuleKind::Command);
+}
+
+#[test]
+fn a_full_schedule_disables_the_button_and_an_unscheduled_thread_has_none() {
+    let schedule = ot_client::domain::ScheduleId::new_v7();
+    let mut row = waiting("Nightly tests", 100, ChatAttention::NeedsApproval);
+    row.chat.schedule_id = Some(schedule);
+    let id = row.chat.id;
+    let t = turn(id, 1, TurnStatus::Running, "go");
+    let mut screen = list(vec![row]);
+    let token = read_token(&screen.sync_needs_you(), id);
+    load(&mut screen, id, token, &t, vec![permission(1, &t, "p1")]);
+    let mut full = cargo_test_offer(schedule);
+    full.full = true;
+    screen.update(Event::NeedsYou(needs_you::Event::OfferLoaded {
+        chat_id: id,
+        turn_id: t.id,
+        request_id: "p1".to_owned(),
+        offer: Some(full),
+    }));
+    let view = panel(&screen).unwrap();
+    let button = permission_view(&view).schedule.clone().expect("the button");
+    assert!(!button.can_choose && button.key.is_empty());
+    assert_eq!(
+        button.disabled_reason.as_deref(),
+        Some("This schedule already allows 20 commands; remove one in the schedule editor")
+    );
+    assert_eq!(
+        screen.update(Event::NeedsYou(needs_you::Event::Permission {
+            request_id: "p1".to_owned(),
+            choice: PermissionChoice::AllowOnSchedule,
+        })),
+        []
+    );
+
+    // A thread no schedule made asks for no offer and shows no button.
+    let row = waiting("Runs", 100, ChatAttention::NeedsApproval);
+    let id = row.chat.id;
+    let t = turn(id, 1, TurnStatus::Running, "go");
+    let mut screen = list(vec![row]);
+    let token = read_token(&screen.sync_needs_you(), id);
+    let effects = screen.update(Event::NeedsYou(needs_you::Event::Loaded {
+        chat_id: id,
+        token,
+        page: page(&t, vec![permission(1, &t, "p1")]),
+    }));
+    assert_eq!(effects, []);
+    assert_eq!(permission_view(&panel(&screen).unwrap()).schedule, None);
+}

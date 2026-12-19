@@ -70,7 +70,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
         "ot-import",
         &["ot-store", "ot-search", "ot-schedule", "ot-git"],
     ),
-    ("ot-agents", &["ot-api"]),
+    // `ot-schedule` for the allowed-command rules a driver's widened native form must pass too
+    // (plan 01a2804e).
+    ("ot-agents", &["ot-api", "ot-schedule"]),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),
     // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.

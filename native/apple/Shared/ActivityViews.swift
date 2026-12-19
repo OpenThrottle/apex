@@ -243,6 +243,7 @@ extension PermissionOutcome {
         switch self {
         case .allowed: ("Allowed", "checkmark")
         case .allowedByRule: ("Allowed by rule", "checkmark")
+        case .allowedBySchedule: ("Allowed by the schedule", "checkmark")
         case .denied: ("Denied", "minus.circle")
         case .cancelled: ("Cancelled", "stop.circle")
         case .interrupted: ("Interrupted", "clock")

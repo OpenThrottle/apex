@@ -1,4 +1,4 @@
-//! The Antigravity driver (`agy -p … --output-format stream-json`).
+//! The Antigravity driver (`agy -p … --output-format stream-json`; `agy acp` for a run that asks the app).
 //!
 //! agy assigns its own conversation id (`init.conversation_id`), which a later turn resumes with
 //! `--conversation <id>`. It has no system-prompt flag, so a system prompt is a prefix of the
@@ -21,6 +21,30 @@
 //! | supervised | `--settings {"agentMode":"","permissions":{"allow":[]}}` (agy's Default mode: a write, a shell command or an MCP call is refused, `result.denied_actions` names it) |
 //! | auto-accept edits | `--mode accept-edits` |
 //! | full access | `--dangerously-skip-permissions` |
+//!
+//! A run's allowed commands ([`RunRequest::allowed_commands`], plan 01a2804e) are `command(…)`
+//! allow rules ([`AntigravityDriver::allow_rules`]): in supervised inside the pinned settings, in
+//! auto-accept edits as a `--settings` of their own. Measured on 1.6.0, a rule matches a command
+//! that starts with its words, the bare command included, by whole words (`command(ls)` refused
+//! `lsof -v`), and each part of a `&&`, `;`, `|`, `&` or line-break chain is checked on its own (`echo
+//! hello && whoami` was refused under `command(echo hello)`). A substitution (`$(…)`, backticks) or
+//! a file redirection (`> out.txt`) was refused too. So `x *` is exact and an entry without the
+//! trailing ` *` widens to it ([`AgentDriver::native_allowed_command`]).
+//!
+//! ## Over ACP
+//!
+//! A run that asks the app ([`acp::asks_the_app`]: supervised or auto-accept edits, with
+//! [`RunRequest::permission_prompts`]) runs `agy acp --add-dir <dir>…` instead ([`crate::acp`]),
+//! so each shell command, edit or MCP call reaches the app as a permission request, and the app
+//! answers one its schedule or thread allows. Its mode is set over ACP (`default`, or
+//! `accept-edits`) and its model as agy's ACP id, which names the effort
+//! (`gemini-4-hydrogen-medium`). A full-access run, and one that cannot ask, keep `agy -p`.
+//! Measured on 1.6.1 (plan 01a2804e): `session/request_permission` came for `touch` and agy
+//! waited 5 s for the answer, an allow ran it and a reject did not; accept-edits wrote a file
+//! unasked and still asked for the shell; a `-p` conversation loads over ACP and an ACP session
+//! resumes with `--conversation`, so a thread may move between the two. Unlike `-p`, `agy acp`
+//! takes no `--settings`, so a supervised run cannot pin away a host `permissions.allow` rule:
+//! a command the user's own settings allow runs unasked, as under Claude Code.
 //!
 //! agy's own `--mode auto` is not offered: it runs shell commands in a terminal sandbox and asks
 //! (a model reviews) before leaving it, which no access mode here means. See [`events`] for the
@@ -51,10 +75,12 @@ use serde_json::{Value, json};
 use self::events::{
     AgentResponse, ErrorMessage, Event, Line, ResultInfo, State, Status, Step, ToolStep, parse_line,
 };
+use crate::acp::{self, AcpDecoder, AcpRun};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session,
+    SessionIds, SystemPrompt, UsageLimit,
 };
 
 /// The `agy` on PATH, or `$OT_AGY_BIN`.
@@ -114,10 +140,25 @@ impl AntigravityDriver {
         }
         match request.permission {
             PermissionMode::Default => {
-                args.extend(["--settings".to_owned(), DEFAULT_MODE_SETTINGS.to_owned()]);
+                let settings = if request.allowed_commands.is_empty() {
+                    DEFAULT_MODE_SETTINGS.to_owned()
+                } else {
+                    json!({
+                        "agentMode": "",
+                        "permissions": {"allow": Self::allow_rules(&request.allowed_commands)},
+                    })
+                    .to_string()
+                };
+                args.extend(["--settings".to_owned(), settings]);
             }
             PermissionMode::AcceptEdits => {
                 args.extend(["--mode".to_owned(), "accept-edits".to_owned()]);
+                if !request.allowed_commands.is_empty() {
+                    let settings = json!({
+                        "permissions": {"allow": Self::allow_rules(&request.allowed_commands)},
+                    });
+                    args.extend(["--settings".to_owned(), settings.to_string()]);
+                }
             }
             PermissionMode::Bypass => args.push("--dangerously-skip-permissions".to_owned()),
         }
@@ -132,9 +173,82 @@ impl AntigravityDriver {
         }
         args
     }
+
+    /// One `command(<words>)` allow rule per allowed command (OT's format, plan 01a2804e), the
+    /// trailing ` *` dropped: agy matches a rule's words as a prefix of the command anyway.
+    ///
+    /// These replace the host's own allow list for the run, as a later settings layer does, which
+    /// is narrower than the host's list, never wider. Deny rules, which only narrow, stay the
+    /// host's.
+    #[must_use]
+    pub fn allow_rules(allowed: &[String]) -> Vec<String> {
+        allowed
+            .iter()
+            .map(|entry| format!("command({})", entry.strip_suffix(" *").unwrap_or(entry)))
+            .collect()
+    }
+
+    /// The argument vector of a run over ACP (`request` already [`RunRequest::adapted`]):
+    /// `acp` and the run's folders. Mode, model and prompt go over the protocol.
+    #[must_use]
+    pub fn acp_args(request: &RunRequest) -> Vec<String> {
+        let mut args = vec!["acp".to_owned()];
+        for dir in &request.add_dirs {
+            args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+        }
+        args
+    }
+
+    /// The ACP session's mode for `permission`: agy's own ids.
+    #[must_use]
+    pub fn acp_mode(permission: PermissionMode) -> &'static str {
+        match permission {
+            PermissionMode::AcceptEdits => "accept-edits",
+            PermissionMode::Default | PermissionMode::Bypass => "default",
+        }
+    }
+
+    /// The ACP model id for `request`: agy's ACP ids name the effort (`gemini-4-hydrogen-medium`),
+    /// so the base model and the effort are joined, a model that already names one is kept, and
+    /// with neither set the session keeps agy's default.
+    #[must_use]
+    pub fn acp_model(request: &RunRequest) -> Option<String> {
+        let effort = request.effort.as_deref();
+        match (request.model.as_deref(), effort) {
+            (None, None) => None,
+            (Some(model), _)
+                if EFFORTS
+                    .iter()
+                    .any(|e| model.strip_suffix(&format!("-{e}")).is_some()) =>
+            {
+                Some(model.to_owned())
+            }
+            (model, effort) => Some(format!(
+                "{}-{}",
+                model.unwrap_or(MODEL),
+                effort.unwrap_or(DEFAULT_EFFORT)
+            )),
+        }
+    }
 }
 
 impl AgentDriver for AntigravityDriver {
+    /// agy matches a `command(…)` rule as a prefix ([`AntigravityDriver::allow_rules`]), so `x *`
+    /// is exact and `x` widens to `x *`. An entry agy would read as something other than literal
+    /// words is refused: one starting `regex:` (a regular-expression rule) or holding a
+    /// parenthesis, which would end or nest the rule's `command(…)`.
+    fn native_allowed_command(&self, entry: &str) -> AllowedCommandForm {
+        if entry.starts_with("regex:") || entry.contains(['(', ')']) {
+            AllowedCommandForm::Unsupported
+        } else if entry.ends_with(" *") {
+            AllowedCommandForm::Exact
+        } else {
+            AllowedCommandForm::Widened {
+                effective: format!("{entry} *"),
+            }
+        }
+    }
+
     fn id(&self) -> &'static str {
         "antigravity"
     }
@@ -158,9 +272,12 @@ impl AgentDriver for AntigravityDriver {
             target_required: true,
             // No forked session is built for this CLI yet, so `chat.fork` refuses its chats.
             fork: false,
-            permission_prompts: false,
+            // Over ACP (plan 01a2804e, PR3), live-tested on 1.6.1: see the module docs.
+            permission_prompts: true,
             native_compact: false,
-            allowed_commands: false,
+            // The app answers a request its schedule allows (over ACP); live-tested on 1.6.0 and
+            // 1.6.1 (plan 01a2804e): see the module docs.
+            allowed_commands: true,
             hide_skills: false,
             no_tools: false,
             mcp: false,
@@ -180,6 +297,7 @@ impl AgentDriver for AntigravityDriver {
             system_prompt: SystemPrompt::PromptPrefix,
             cwd_as_add_dir: true,
             close_stdin: true,
+            duplex: false,
         }
     }
 
@@ -204,15 +322,50 @@ impl AgentDriver for AntigravityDriver {
                 "agy model {model:?} already names its effort ({named}), which conflicts with {effort:?}; use {MODEL:?}"
             ));
         }
+        let args = if acp::asks_the_app(request) {
+            AcpRun::from_request(request)?;
+            Self::acp_args(request)
+        } else {
+            Self::args(request)
+        };
         Ok(CommandSpec {
             program: self.program.clone(),
-            args: Self::args(request)
-                .into_iter()
-                .map(OsString::from)
-                .collect(),
+            args: args.into_iter().map(OsString::from).collect(),
             cwd: request.cwd.clone(),
             env: Vec::new(),
         })
+    }
+
+    /// A run that asks the app goes over ACP ([`acp::asks_the_app`]).
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        acp::asks_the_app(request)
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if acp::asks_the_app(request) {
+            acp::prelude()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn permission_response(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Option<String> {
+        acp::permission_response(request_id, decision)
+    }
+
+    fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
+        if acp::asks_the_app(request)
+            && let Ok(mut run) = AcpRun::from_request(request)
+        {
+            run.mode = Some(Self::acp_mode(request.permission).to_owned());
+            run.model = Self::acp_model(request);
+            return Box::new(AcpDecoder::new(run));
+        }
+        self.decoder_for(spec)
     }
 
     fn account_source(&self) -> crate::AccountSource {
@@ -740,6 +893,135 @@ mod tests {
             ..conflict
         };
         assert!(driver().command(&same).is_ok());
+    }
+
+    #[test]
+    fn allowed_commands_are_command_rules_in_supervised_and_accept_edits() -> anyhow::Result<()> {
+        let allowed = vec!["git log *".to_owned(), "echo \"hi\"".to_owned()];
+        let with = |permission| RunRequest {
+            permission,
+            allowed_commands: allowed.clone(),
+            ..request()
+        };
+        let rules = json!(["command(git log)", "command(echo \"hi\")"]);
+        let supervised = argv(&with(PermissionMode::Default));
+        assert_eq!(supervised[6], "--settings");
+        let settings: Value = serde_json::from_str(&supervised[7])?;
+        assert_eq!(
+            settings,
+            json!({"agentMode": "", "permissions": {"allow": rules}})
+        );
+        let accept = argv(&with(PermissionMode::AcceptEdits));
+        assert_eq!(accept[6..9], ["--mode", "accept-edits", "--settings"]);
+        let settings: Value = serde_json::from_str(&accept[9])?;
+        assert_eq!(settings, json!({"permissions": {"allow": rules}}));
+        // Full access allows every command already.
+        assert_eq!(
+            argv(&with(PermissionMode::Bypass))[6..],
+            ["--dangerously-skip-permissions"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_without_a_trailing_star_widens_and_a_rule_like_one_is_refused() {
+        let driver = driver();
+        assert!(driver.capabilities().allowed_commands);
+        assert_eq!(
+            crate::express_allowed_command(&driver, "git log *"),
+            AllowedCommandForm::Exact
+        );
+        assert_eq!(
+            driver.native_allowed_command("git status"),
+            AllowedCommandForm::Widened {
+                effective: "git status *".to_owned()
+            }
+        );
+        // agy asks the app, which enforces the list exactly: the widened rule is never shown.
+        assert_eq!(
+            crate::express_allowed_command(&driver, "git status"),
+            AllowedCommandForm::Exact
+        );
+        for entry in ["regex:git *", "echo a)", "echo (a"] {
+            assert_eq!(
+                driver.native_allowed_command(entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_that_asks_the_app_goes_over_acp_and_full_access_stays_headless() {
+        let driver = driver();
+        let with = |permission| RunRequest {
+            permission,
+            permission_prompts: true,
+            allowed_commands: vec!["git log *".to_owned()],
+            add_dirs: vec![PathBuf::from("/extra")],
+            ..request()
+        };
+        let supervised = with(PermissionMode::Default);
+        assert!(driver.duplex_for(&supervised));
+        assert_eq!(driver.stdin_prelude(&supervised), acp::prelude());
+        let cwd = supervised.cwd.clone().expect("a cwd");
+        assert_eq!(
+            argv(&supervised),
+            [
+                "acp".to_owned(),
+                "--add-dir".to_owned(),
+                cwd.display().to_string(),
+                "--add-dir".to_owned(),
+                "/extra".to_owned(),
+            ]
+        );
+        assert!(driver.duplex_for(&with(PermissionMode::AcceptEdits)));
+        let full = with(PermissionMode::Bypass);
+        assert!(!driver.duplex_for(&full));
+        assert!(driver.stdin_prelude(&full).is_empty());
+        assert_eq!(argv(&full)[0], "-p");
+        let unasked = RunRequest {
+            permission_prompts: false,
+            ..supervised
+        };
+        assert!(!driver.duplex_for(&unasked));
+        assert_eq!(argv(&unasked)[0], "-p");
+    }
+
+    #[test]
+    fn the_acp_mode_and_model_name_agy_s_own_ids() {
+        assert_eq!(
+            AntigravityDriver::acp_mode(PermissionMode::Default),
+            "default"
+        );
+        assert_eq!(
+            AntigravityDriver::acp_mode(PermissionMode::AcceptEdits),
+            "accept-edits"
+        );
+        let model = |model: Option<&str>, effort: Option<&str>| {
+            AntigravityDriver::acp_model(&RunRequest {
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                ..request()
+            })
+        };
+        assert_eq!(model(None, None), None);
+        assert_eq!(
+            model(Some("gemini-4-hydrogen"), Some("low")).as_deref(),
+            Some("gemini-4-hydrogen-low")
+        );
+        assert_eq!(
+            model(Some("gemini-helium"), None).as_deref(),
+            Some("gemini-helium-medium")
+        );
+        assert_eq!(
+            model(None, Some("xhigh")).as_deref(),
+            Some("gemini-4-hydrogen-xhigh")
+        );
+        assert_eq!(
+            model(Some("gemini-4-hydrogen-high"), Some("high")).as_deref(),
+            Some("gemini-4-hydrogen-high")
+        );
     }
 
     #[test]

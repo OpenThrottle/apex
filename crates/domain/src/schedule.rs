@@ -313,8 +313,8 @@ pub struct ScheduleDraft {
     /// notification setting decides whether any do).
     #[serde(default)]
     pub notify_on_success: bool,
-    /// Shell commands the run may use without asking, as patterns in the CLI's own wildcard form
-    /// (`pnpm run social:x-post *`). Without full access a headless run refuses any command the
+    /// Shell commands the run may use without asking, in OT's own format: literal words,
+    /// optionally followed by a last word `*` for any arguments (`pnpm run social:x-post *`). Without full access a headless run refuses any command the
     /// project's settings do not allow, so a command a schedule depends on goes here. Only a driver
     /// whose [`DriverCapabilities::allowed_commands`](crate::DriverCapabilities) is true takes
     /// them. Checked by `ot_schedule::check_allowed_commands`.

@@ -780,6 +780,11 @@ details > summary::-webkit-details-marker { display: none; }
 .scope-row.active .scope-mark { border-color: var(--ot-color-tone-active); background: var(--ot-color-tone-active); }
 .scope-pattern { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 var(--ot-space-xs); border-radius: var(--ot-radius-sm); background: var(--ot-color-code-background); font: var(--ot-font-size-mono) ui-monospace, SFMono-Regular, Menlo, monospace; }
 .scope-default { margin: 0 0 0 auto; color: var(--ot-color-text-muted); }
+/* "Allow on every run": a scope with the wider grant its agent makes of it on a line under it. */
+.scope-row-stacked { flex-direction: column; align-items: stretch; gap: var(--ot-space-xxs); }
+.scope-line { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; }
+.scope-widened { margin: 0 0 0 calc(0.7em + var(--ot-space-sm)); color: var(--ot-color-text-muted); }
+.perm-schedule-refused { margin: 0; padding: 0 var(--ot-space-sm); color: var(--ot-color-text-muted); }
 .perm-foot { display: flex; align-items: center; gap: var(--ot-space-sm); align-self: stretch; margin: 0; color: var(--ot-color-text-muted); }
 /* The pending cards dock above the composer, behind a "Needs you" strip. */
 .asks-dock { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--ot-space-sm); width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; max-height: 55vh; overflow-y: auto; padding: 0 var(--ot-space-md) var(--ot-space-sm); }
@@ -837,6 +842,9 @@ details > summary::-webkit-details-marker { display: none; }
 .act-detail .act-output { max-height: 9.5lh; overflow: auto; }
 .resolved { display: flex; flex-direction: column; }
 .resolved-toggle { padding: var(--ot-space-xs) var(--ot-space-md); }
+.resolved-head { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; }
+.resolved-head .resolved-toggle { min-width: 0; }
+.resolved-link { flex: none; padding: 0; }
 .resolved-body { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); margin: 0 var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); user-select: text; }
 .resolved-reply { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
 
@@ -1595,6 +1603,11 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .se-preview-words { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ot-space-sm); }
 .se-preview-words .strong { font-weight: 600; }
 .se-preview-fires { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ot-space-xs) var(--ot-space-md); font-variant-numeric: tabular-nums; }
+.se-grants { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.se-grant { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ot-space-xs); margin: 0; color: var(--ot-color-text-muted); }
+.inline-code { padding: 0 var(--ot-space-xxs); border-radius: var(--ot-radius-sm); background: var(--ot-color-code-background); font: var(--ot-font-size-mono) ui-monospace, SFMono-Regular, Menlo, monospace; }
+.se-grant-entry { max-width: 100%; padding: 0 var(--ot-space-xs); border-radius: var(--ot-radius-sm); background: var(--ot-color-code-background); font: var(--ot-font-size-mono) ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.se-grant.refused { color: var(--ot-color-tone-danger); }
 .se-section { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .se-section-title { margin: 0; font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .se-prop { display: grid; grid-template-columns: var(--se-label) minmax(0, 1fr); column-gap: var(--ot-space-md); align-items: start; }
@@ -2654,6 +2667,10 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .ny-reply-field { resize: none; font: inherit; }
 .ny-actions { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ny-send { display: flex; justify-content: flex-end; }
+.ny-schedule { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-xxs); align-self: stretch; }
+.ny-schedule-btn { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--ot-space-xs); max-width: 100%; height: auto; text-align: left; white-space: normal; }
+.ny-schedule-label { min-width: 0; overflow-wrap: anywhere; }
+.ny-schedule-btn .scope-pattern { white-space: normal; overflow-wrap: anywhere; }
 .ny-sheet .ny-panel { height: 100%; }
 
 /* The Loops pane (loops.rs): a right-hand column beside the plans list, a sheet on a narrow window. */

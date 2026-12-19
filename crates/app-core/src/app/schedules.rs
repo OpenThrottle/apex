@@ -232,6 +232,7 @@ impl App {
     fn push_schedule_editor(&mut self, mut editor: ScheduleEditorScreen) -> Vec<Effect> {
         editor.set_online(self.online());
         editor.set_catalog(&self.catalog);
+        // Entering refreshes the editor, which asks what its allowed commands grant.
         if let Some(setup) = &self.schedule_setup {
             editor.set_setup(setup);
         }

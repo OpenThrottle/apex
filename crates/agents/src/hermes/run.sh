@@ -28,6 +28,10 @@ until [ -S "$socket" ] || [ -f "$socket.path" ]; do
   fi
   sleep 0.2
 done
-printf %s "$prompt" | "$hermes" chat --oneshot --query-file - --format stream-json --yolo \
+# A run with allowed commands is not --yolo: its config lists them, and the dangerous commands
+# Hermes would ask about are refused unless listed.
+yolo=--yolo
+[ "${OT_HERMES_GATED:-}" = 1 ] && yolo=
+printf %s "$prompt" | "$hermes" chat --oneshot --query-file - --format stream-json $yolo \
   --continue=openthrottle --create-if-missing "$@" &
 wait $!

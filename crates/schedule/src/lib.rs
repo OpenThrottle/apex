@@ -4,11 +4,16 @@
 //! Times cross this crate's boundary as [`UnixMillis`](ot_domain::UnixMillis), as everywhere else
 //! in the daemon; `jiff` stays inside.
 
+mod command;
 mod error;
 mod next;
 mod resume;
 mod validate;
 
+pub use command::{
+    ANY_ARGUMENTS, command_matches, entry_for_rule, entry_matches, migrate_allowed_command,
+    migrate_allowed_commands,
+};
 pub use error::ScheduleError;
 pub use next::{WORKTREE_BRANCH_PREFIX, next_fire, run_title, worktree_branch};
 pub use resume::{

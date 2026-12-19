@@ -634,12 +634,21 @@ async fn chats_a_schedule_made_carry_a_scheduled_marker() -> anyhow::Result<()> 
         .flat_map(|s| &s.rows)
         .filter(|r| r.scheduled)
         .collect();
-    assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r.schedule_id.is_some()));
-    assert!(
-        rows.iter()
-            .all(|r| r.schedule_name.as_deref() == Some("Daily digest"))
+    let names: Vec<Option<&str>> = rows.iter().map(|r| r.schedule_name.as_deref()).collect();
+    // Three finished runs of the digest, and the release notes run waiting on a prompt.
+    assert_eq!(
+        names.iter().filter(|n| **n == Some("Daily digest")).count(),
+        3
     );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| **n == Some("Release notes"))
+            .count(),
+        1
+    );
+    assert_eq!(rows.len(), 4);
     Ok(())
 }
 

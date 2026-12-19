@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{AgentDriver, AgentEvent, CommandSpec, child_env};
+use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, child_env};
 
 /// How much stderr is kept for the error message.
 const STDERR_KEEP: usize = 64 * 1024;
@@ -59,9 +59,16 @@ async fn write_line(stdin: &mut ChildStdin, line: &str) -> std::io::Result<()> {
     stdin.flush().await
 }
 
-/// Feed the child's stdin: the initial lines, then each later one, until `close` fires, the
-/// channel ends, or a write fails (the child exited). Returning drops, and so closes, stdin.
-async fn feed_stdin(mut stdin: ChildStdin, input: Input, mut close: oneshot::Receiver<()>) {
+/// Feed the child's stdin: the initial lines, then each reply of the decoder and each later
+/// line, until `close` fires, `later` ends, or a write fails (the child exited). Replies go
+/// first, so one decoded before the run's result is written before stdin closes. Returning
+/// drops, and so closes, stdin.
+async fn feed_stdin(
+    mut stdin: ChildStdin,
+    input: Input,
+    mut replies: mpsc::UnboundedReceiver<String>,
+    mut close: oneshot::Receiver<()>,
+) {
     let Input { initial, mut later } = input;
     for line in &initial {
         if let Err(error) = write_line(&mut stdin, line).await {
@@ -70,15 +77,18 @@ async fn feed_stdin(mut stdin: ChildStdin, input: Input, mut close: oneshot::Rec
         }
     }
     loop {
-        tokio::select! {
-            _ = &mut close => return,
+        let line = tokio::select! {
+            biased;
+            Some(line) = replies.recv() => line,
             line = later.recv() => {
                 let Some(line) = line else { return };
-                if let Err(error) = write_line(&mut stdin, &line).await {
-                    tracing::debug!(%error, "agent stdin closed; dropping the line");
-                    return;
-                }
+                line
             }
+            _ = &mut close => return,
+        };
+        if let Err(error) = write_line(&mut stdin, &line).await {
+            tracing::debug!(%error, "agent stdin closed; dropping the line");
+            return;
         }
     }
 }
@@ -93,8 +103,36 @@ async fn feed_stdin(mut stdin: ChildStdin, input: Input, mut close: oneshot::Rec
 /// to `input.later`, and stdin is closed when the run's [`AgentEvent::Finished`] is decoded (the
 /// CLI then exits) or when the channel ends. A write to a child that already exited is logged and
 /// ends the writing; it never fails the run.
+///
+/// A [`crate::DriverTraits::duplex`] driver needs the request too: run it with [`run_request`].
 pub async fn run(
     driver: &dyn AgentDriver,
+    spec: CommandSpec,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    input: Option<Input>,
+) -> Result<Exit, RunError> {
+    run_inner(driver, None, spec, events, input).await
+}
+
+/// [`run`] for the run of `request` that `spec` starts: the decoder is the driver's
+/// [`AgentDriver::run_decoder`]. A [`crate::DriverTraits::duplex`] driver's stdin is always a
+/// pipe: with no `input` its [`AgentDriver::stdin_prelude`] is written first and nothing later,
+/// and every reply its decoder hands back ([`crate::Decoder::replies`]) is written as it comes.
+/// Once such a run's [`AgentEvent::Finished`] is decoded, stdin closes and the CLI has
+/// [`STOP_GRACE`] to exit before it is stopped.
+pub async fn run_request(
+    driver: &dyn AgentDriver,
+    request: &RunRequest,
+    spec: CommandSpec,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    input: Option<Input>,
+) -> Result<Exit, RunError> {
+    run_inner(driver, Some(request), spec, events, input).await
+}
+
+async fn run_inner(
+    driver: &dyn AgentDriver,
+    request: Option<&RunRequest>,
     spec: CommandSpec,
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
@@ -113,6 +151,21 @@ pub async fn run(
     }
     // Never on a PATH the login shell is about to replace (`otd` listens before it answers).
     crate::search_path::settled().await;
+    let duplex = request.map_or_else(|| driver.traits().duplex, |r| driver.duplex_for(r));
+    // A duplex run with no input of the caller's still writes its prelude; nothing sends later
+    // lines, and the sender is held to the end so stdin stays open until the result.
+    let mut _no_later = None;
+    let input = match (input, duplex) {
+        (None, true) => {
+            let (sender, later) = mpsc::unbounded_channel();
+            _no_later = Some(sender);
+            Some(Input {
+                initial: request.map(|r| driver.stdin_prelude(r)).unwrap_or_default(),
+                later,
+            })
+        }
+        (input, _) => input,
+    };
     let close_stdin = driver.traits().close_stdin && input.is_none();
     let mut command = Command::new(&spec.program);
     command
@@ -144,11 +197,14 @@ pub async fn run(
     let mut held_stdin = None;
     let mut close_input = None;
     let mut writer = None;
+    let mut reply_to = None;
     if let Some(input) = input {
         if let Some(stdin) = child.stdin.take() {
             let (close, closed) = oneshot::channel();
+            let (replies, replied) = mpsc::unbounded_channel();
             close_input = Some(close);
-            writer = Some(tokio::spawn(feed_stdin(stdin, input, closed)));
+            reply_to = Some(replies);
+            writer = Some(tokio::spawn(feed_stdin(stdin, input, replied, closed)));
         }
     } else {
         held_stdin = child.stdin.take();
@@ -173,11 +229,20 @@ pub async fn run(
         String::from_utf8_lossy(&kept).into_owned()
     });
 
-    let mut decoder = driver.decoder_for(&spec);
+    let mut decoder = match request {
+        Some(request) => driver.run_decoder(request, &spec),
+        None => driver.decoder_for(&spec),
+    };
     let mut finished = false;
     let mut lines = BufReader::new(stdout).lines();
     while let Some(line) = lines.next_line().await? {
-        for event in decoder.decode(&line) {
+        let decoded = decoder.decode(&line);
+        if duplex && let Some(reply_to) = &reply_to {
+            for reply in decoder.replies() {
+                let _ = reply_to.send(reply);
+            }
+        }
+        for event in decoded {
             if matches!(event, AgentEvent::Finished { .. }) {
                 finished = true;
                 // The result is out: closing stdin is what lets the CLI exit.
@@ -187,8 +252,33 @@ pub async fn run(
             }
             let _ = events.send(event);
         }
+        if finished && duplex {
+            break;
+        }
     }
-    let status = child.wait().await?;
+    // A duplex CLI (an ACP agent) has its result out and its stdin closed; one that lingers is
+    // stopped after the grace rather than waited on forever.
+    let status = if finished && duplex {
+        let drained = tokio::time::timeout(STOP_GRACE, async {
+            while let Ok(Some(_)) = lines.next_line().await {}
+            child.wait().await
+        })
+        .await;
+        match drained {
+            Ok(status) => status?,
+            Err(_) => {
+                tracing::debug!("the agent did not exit after its result; stopping it");
+                drop(child);
+                if let Some(writer) = writer {
+                    writer.abort();
+                }
+                stderr_task.abort();
+                return Ok(Exit { code: None });
+            }
+        }
+    } else {
+        child.wait().await?
+    };
     if let Some(writer) = writer {
         writer.abort();
     }

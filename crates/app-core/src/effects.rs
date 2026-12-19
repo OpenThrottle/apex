@@ -2133,6 +2133,33 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ChatList(chat_list::Event::NeedsYou(event)));
         }
+        Effect::LoadScheduleOffer {
+            chat_id,
+            turn_id,
+            request_id,
+        } => {
+            // A failed read offers nothing: the card keeps its other answers.
+            let offer = client
+                .chat_permission_schedule_offer(chat_id, turn_id, request_id.clone())
+                .await
+                .ok()
+                .flatten();
+            out.send(Event::ChatList(chat_list::Event::NeedsYou(
+                needs_you::Event::OfferLoaded {
+                    chat_id,
+                    turn_id,
+                    request_id: request_id.clone(),
+                    offer: offer.clone(),
+                },
+            )));
+            out.send(Event::Conversation(
+                conversation::Event::ScheduleOfferLoaded {
+                    turn_id,
+                    request_id,
+                    offer,
+                },
+            ));
+        }
         Effect::RespondPermission {
             chat_id,
             turn_id,
@@ -2906,6 +2933,25 @@ pub(crate) async fn perform<C: AppClient>(
                         generation,
                         failure,
                     }
+                }
+            };
+            out.send(Event::ScheduleEditor(event));
+        }
+        Effect::AllowedCommandForms {
+            driver,
+            commands,
+            generation,
+        } => {
+            let event = match client
+                .scheduling_allowed_command_forms(driver, commands)
+                .await
+            {
+                Ok(forms) => {
+                    schedule_editor::Event::AllowedCommandFormsLoaded { generation, forms }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_editor::Event::AllowedCommandFormsFailed { generation }
                 }
             };
             out.send(Event::ScheduleEditor(event));

@@ -14,7 +14,7 @@ use crate::StoreError;
 static MIGRATOR: Migrator = sqlx::migrate!("../../databases/openthrottle/migrations");
 
 /// Open `path` in WAL mode with foreign keys on, creating it and its parent folder if needed, and
-/// run every pending migration.
+/// run every pending migration, then the rewrites that need Rust (saved allowed commands).
 pub async fn open_pool(path: &Path) -> Result<SqlitePool, StoreError> {
     register_sqlite_vec();
     if let Some(parent) = path.parent() {
@@ -33,6 +33,7 @@ pub async fn open_pool(path: &Path) -> Result<SqlitePool, StoreError> {
         .connect_with(options)
         .await?;
     MIGRATOR.run(&pool).await?;
+    crate::schedules::migrate_allowed_commands(&pool).await?;
     Ok(pool)
 }
 

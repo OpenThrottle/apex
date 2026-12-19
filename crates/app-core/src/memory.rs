@@ -4681,15 +4681,26 @@ impl AppClient for MemoryDaemon {
     async fn chat_permission_respond(
         &self,
         chat_id: ChatId,
-        _turn_id: ChatTurnId,
+        turn_id: ChatTurnId,
         _request_id: String,
         decision: PermissionChoice,
         _message: Option<String>,
         rule: Option<RuleSpec>,
     ) -> Fallible<()> {
-        // The demo agent never waits on an answer; only "always allow" has an effect to keep.
+        // The demo agent never waits on an answer; only "always allow" and "allow on every run"
+        // have an effect to keep.
         self.reach()?;
-        self.chat_permission_respond_now(chat_id, decision, rule)
+        self.chat_permission_respond_now(chat_id, turn_id, decision, rule)
+    }
+
+    async fn chat_permission_schedule_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        _request_id: String,
+    ) -> Fallible<Option<ot_client::ScheduleGrantOffer>> {
+        self.reach()?;
+        Ok(self.schedule_offer_now(chat_id, turn_id))
     }
 
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {
@@ -4837,6 +4848,15 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<SchedulePreview> {
         self.reach()?;
         self.schedule_preview_now(&spec, &timezone)
+    }
+
+    async fn scheduling_allowed_command_forms(
+        &self,
+        driver: String,
+        commands: Vec<String>,
+    ) -> Fallible<Vec<ot_client::AllowedCommandGrant>> {
+        self.reach()?;
+        Ok(self.allowed_command_forms_now(&driver, commands))
     }
 
     async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {

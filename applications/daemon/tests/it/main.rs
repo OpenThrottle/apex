@@ -43,6 +43,7 @@ mod projects;
 mod publish;
 mod repository_skills;
 mod runs;
+mod schedule_grant;
 mod search;
 mod settings;
 mod shells;

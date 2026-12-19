@@ -96,3 +96,30 @@ async fn a_chat_turn_and_a_resumed_turn_work_with_the_local_login() -> anyhow::R
     );
     Ok(())
 }
+
+/// A supervised run with allowed commands (plan 01a2804e): the listed commands run and every
+/// other one is refused, a `VAR=…` prefix in front of an allowed command included. agy ends its
+/// turn at the first refused command, so each refused one gets a turn of its own.
+#[tokio::test]
+#[ignore = "runs the real agy CLI and spends usage"]
+async fn a_supervised_run_runs_only_its_allowed_commands() -> anyhow::Result<()> {
+    use crate::allowlist_probe::{
+        COMMANDS, assert_no_pwned, init_repo, request_for, tool_calls, tried,
+    };
+    let driver = AntigravityDriver::default();
+    let dir = tempfile::tempdir()?;
+    init_repo(dir.path())?;
+    let events = run(&driver, &request_for(dir.path(), &COMMANDS[..3])).await?;
+    eprintln!("tool calls: {:#?}", tool_calls(&events));
+    for command in &COMMANDS[..3] {
+        assert!(tried(&events, command), "{command:?} was not tried");
+    }
+    assert!(dir.path().join("ok.txt").exists(), "an allowed command ran");
+    for command in &COMMANDS[3..] {
+        let events = run(&driver, &request_for(dir.path(), &[command])).await?;
+        eprintln!("{command:?}: {:#?}", tool_calls(&events));
+        assert!(tried(&events, command), "{command:?} was not tried");
+        assert_no_pwned(dir.path())?;
+    }
+    Ok(())
+}

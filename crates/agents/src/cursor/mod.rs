@@ -50,6 +50,41 @@
 //! `${env:VAR}` secret, `Mcp(plugin-ot-x:tool)` and `Mcp(plugin-ot-x:*)` let a call run in agent
 //! and ask modes and an unlisted tool was rejected, and AGENTS.md was read with the process cwd
 //! moved.
+//!
+//! ## Allowed commands
+//!
+//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e), though
+//! the `.cursor/cli.json` above could carry them as `Shell(<words>)` allow rules. Measured on
+//! 2026.12.04 with such a file in the process cwd (and `composer-2.5`):
+//!
+//! - `Shell(touch a)` matches as a word prefix: `touch a` and `touch a b` ran, `touch ab` was
+//!   rejected. `Shell(touch c *)` allowed `touch c d`; `Shell(touch c:*)` matched nothing.
+//! - Each part of a compound command is checked: `&&`, `;` and a line break joined to an unlisted
+//!   `touch` were rejected, as were `$(…)` and `env VAR=… touch a`.
+//! - In `--mode ask` an allowed command runs too (`Shell(uname)` ran `uname -a`), so the rules
+//!   would reach supervised runs.
+//!
+//! Two holes rule it out. A variable assignment in front of an allowed command is ignored when
+//! matching: under `Shell(git tag)`, `GIT_EDITOR="touch pwned" git tag -a v1` ran unasked and so
+//! did `touch`, so any entry for a tool that reads a program from its environment (`GIT_EDITOR`,
+//! `GIT_SSH_COMMAND`, `RUSTC_WRAPPER`, …) runs any program, as on Copilot. And a redirection is
+//! not part of the match: `touch a > /tmp/…/outside` wrote outside the workspace, which OT's
+//! format never allows. Deny rules cannot close either: `Shell(*=*)` and `Shell(*>*)` blocked
+//! nothing, and a deny list cannot name every variable.
+//!
+//! ## ACP
+//!
+//! `cursor-agent acp` asks the client (plan 01a2804e, PR3), but the driver stays headless, so
+//! `permission_prompts` is false. Measured on 2026.12.04 with `composer-2.5`: it sent
+//! `session/request_permission` for `touch`, waited 5 s for the answer, ran the command on an
+//! allow and not on a reject (the model was told; forum.cursor.com/t/153825 did not reproduce). A
+//! command the user's own `~/.cursor/cli-config.json` allows runs unasked, redirection included
+//! (`Shell(echo)` let `echo hi > out.txt` write). What keeps it headless: `acp` ignores
+//! `--add-dir`, so a chat's extra folders would be lost; it takes no `--plugin-dir`, the run's MCP
+//! servers; and a headless chat and an ACP session cannot resume each other (`session/load` of a
+//! headless id is "not found", `--resume` of an ACP id starts a fresh chat), so a thread that
+//! changes access mode would lose its conversation. `--model` before `acp` is honoured, though its
+//! ACP ids differ (`composer-2.5[fast=true]`).
 
 pub mod events;
 
@@ -67,8 +102,9 @@ use serde_json::{Map, Value, json};
 use self::events::{Assistant, Event, Line, ResultEvent, ToolCall, ToolOutcome, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The `cursor-agent` on PATH, or `$OT_CURSOR_BIN`.
@@ -289,6 +325,13 @@ impl CursorDriver {
 }
 
 impl AgentDriver for CursorDriver {
+    /// None: `Shell(…)` rules also allow an assignment-prefixed command and any redirection (see
+    /// the module docs). Only a run over ACP, which asks the app, could take a list, and the
+    /// driver stays headless (module docs, *ACP*).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         "cursor"
     }
@@ -334,6 +377,7 @@ impl AgentDriver for CursorDriver {
             system_prompt: SystemPrompt::PromptPrefix,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 
@@ -672,6 +716,28 @@ mod tests {
         );
         assert_eq!(args(&request(PermissionMode::AcceptEdits))?, with(&[]));
         assert_eq!(args(&request(PermissionMode::Bypass))?, with(&["--force"]));
+        Ok(())
+    }
+
+    #[test]
+    fn allowed_commands_are_refused_since_shell_rules_ignore_assignments() -> anyhow::Result<()> {
+        let driver = CursorDriver::default();
+        assert!(!driver.capabilities().allowed_commands);
+        for entry in ["git status", "git tag *", "touch a"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
+        // Nothing reaches the command line either.
+        for permission in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let request = RunRequest {
+                allowed_commands: vec!["git tag *".to_owned()],
+                ..request(permission)
+            };
+            assert!(!args(&request)?.iter().any(|a| a.contains("Shell(")));
+        }
         Ok(())
     }
 

@@ -92,3 +92,19 @@ async fn a_chat_turn_and_a_resumed_turn_work_with_the_local_login() -> anyhow::R
     );
     Ok(())
 }
+
+/// A supervised run with allowed commands (plan 01a2804e): the listed commands run and every
+/// other one is refused, a `VAR=…` prefix in front of an allowed command included.
+#[tokio::test]
+#[ignore = "runs the real opencode CLI and spends usage"]
+async fn a_supervised_run_runs_only_its_allowed_commands() -> anyhow::Result<()> {
+    let driver = OpencodeDriver::default();
+    let dir = tempfile::tempdir()?;
+    crate::allowlist_probe::init_repo(dir.path())?;
+    let request = RunRequest {
+        model: Some("opencode/big-pickle".to_owned()),
+        ..crate::allowlist_probe::request(dir.path())
+    };
+    let events = run(&driver, &request).await?;
+    crate::allowlist_probe::assert_only_allowed_ran(dir.path(), &events)
+}

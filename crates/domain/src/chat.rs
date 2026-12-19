@@ -1200,6 +1200,11 @@ pub enum PermissionChoice {
     /// ([`crate::RuleSpec`]). Refused when no safe rule can be formed.
     AlwaysAllow,
     Deny,
+    /// Allow this one, save the thread rule as [`Self::AlwaysAllow`] does, and add the picked
+    /// scope as an entry to the `allowedCommands` of the schedule that started the turn, so every
+    /// later run of it is allowed the command too (plan 01a2804e, decisions Q4 to Q7). Only a shell
+    /// command, only on a turn a schedule started; refused otherwise, with nothing answered.
+    AllowOnSchedule,
 }
 
 /// How a permission request was answered, as stored and as the resolving event carries it.
@@ -1225,7 +1230,9 @@ impl PermissionAnswer {
     #[must_use]
     pub fn from_choice(choice: PermissionChoice, message: Option<String>) -> Self {
         match choice {
-            PermissionChoice::Allow | PermissionChoice::AlwaysAllow => Self::Allow,
+            PermissionChoice::Allow
+            | PermissionChoice::AlwaysAllow
+            | PermissionChoice::AllowOnSchedule => Self::Allow,
             PermissionChoice::Deny => Self::Deny {
                 message: message.filter(|m| !m.trim().is_empty()),
             },
@@ -1256,6 +1263,9 @@ pub enum PermissionResolvedBy {
     Interrupted,
     /// An "always allow in this thread" rule covered it: nobody was asked.
     Rule,
+    /// The allowed commands of the schedule that started the turn covered it: nobody was asked
+    /// (plan 01a2804e, decision Q9). Only a shell command of a turn the schedule started.
+    Schedule,
 }
 
 impl PermissionResolvedBy {
@@ -1266,6 +1276,7 @@ impl PermissionResolvedBy {
             Self::Cancel => "cancel",
             Self::Interrupted => "interrupted",
             Self::Rule => "rule",
+            Self::Schedule => "schedule",
         }
     }
 }
@@ -1279,6 +1290,7 @@ impl FromStr for PermissionResolvedBy {
             "cancel" => Ok(Self::Cancel),
             "interrupted" => Ok(Self::Interrupted),
             "rule" => Ok(Self::Rule),
+            "schedule" => Ok(Self::Schedule),
             _ => Err(ChatParseError {
                 what: "permission resolver",
                 value: s.to_owned(),

@@ -8,10 +8,16 @@
 //! allow" opens a choice of scope ([`RuleScopeView`], narrowest first); its key answers at once
 //! with the default scope.
 //!
-//! Keys: `1` allows once, `2` always allows in this thread and `3` denies, and a
+//! On a turn a schedule started, a fourth answer allows the command on every run of that schedule
+//! ([`ScheduleChoiceView`], plan 01a2804e): its own scopes, only those the schedule's agent can
+//! take, with the wider grant spelled out when the agent widens one.
+//!
+//! Keys: `1` allows once, `2` always allows in this thread, `3` denies and `4` allows on every run
+//! of the schedule, and a
 //! question's options are numbered `1` to `9` in the order they are drawn, across all of the
 //! card's questions. A UI acts on a number key only while no text field has the keyboard.
 
+use ot_client::ScheduleGrantOffer;
 use ot_client::domain::{PermissionChoice, RuleKind, RuleSpec};
 use serde_json::Value;
 
@@ -24,6 +30,9 @@ pub const ALLOW_KEY: &str = "1";
 pub const ALWAYS_ALLOW_KEY: &str = "2";
 /// The key that denies a permission request.
 pub const DENY_KEY: &str = "3";
+/// The key that allows a permission request on every run of the schedule that started the turn.
+/// It has no key while the choice cannot be made ([`ScheduleChoiceView::can_choose`]).
+pub const SCHEDULE_KEY: &str = "4";
 /// A question's options are numbered up to this; later ones have no key.
 const MAX_OPTION_KEYS: usize = 9;
 
@@ -57,6 +66,50 @@ pub struct RuleScopeView {
     pub pattern: String,
     /// The rule as the thread's rules list words it ([`RuleSpec::subject`]).
     pub subject: String,
+}
+
+/// "Allow on every run of <schedule>" on a scheduled run's card (plan 01a2804e): adds the picked
+/// scope to the schedule's allowed commands, allows the request and saves the thread rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleChoiceView {
+    /// The schedule it adds to, for the answered line's link to its editor.
+    pub schedule_id: String,
+    /// "Allow on every run of Daily poster".
+    pub label: String,
+    /// The explanation under the label: "Any git log *, on every run", or "On every run. Pick
+    /// how much" when it opens [`Self::scopes`].
+    pub detail: String,
+    /// [`SCHEDULE_KEY`]; empty while it cannot be chosen.
+    pub key: String,
+    /// The scopes it can add, narrowest first; only those the schedule's agent can take. The
+    /// index of the picked one is `PermissionAnswerTapped::scope`.
+    pub scopes: Vec<ScheduleScopeView>,
+    /// The scope its key and an unopened row add: the widest the agent can take (command family,
+    /// then prefix, then the exact command).
+    pub default_scope: u32,
+    /// It can be chosen now. False when it is full (`disabled_reason`) or refused
+    /// (`refused_reason`).
+    pub can_choose: bool,
+    /// Shown disabled with this: "This schedule already allows 20 commands; remove one in the
+    /// schedule editor".
+    pub disabled_reason: Option<String>,
+    /// Why no scope can be added, drawn in place of the choice (a compound command, an entry the
+    /// format refuses, an agent that cannot take it): "Can't allow this on every run: …".
+    pub refused_reason: Option<String>,
+}
+
+/// One scope [`ScheduleChoiceView`] can add.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleScopeView {
+    /// "This exact command" or "Any", as the "Always allow" scopes say it.
+    pub label: String,
+    /// The pattern after the label (`git log *`); empty when the label says it all.
+    pub pattern: String,
+    /// The entry the schedule's list gets, in OT's format: `git log --oneline` or `git log *`.
+    pub entry: String,
+    /// When the schedule's agent can only allow more than `entry`, what it allows: "On Copilot
+    /// this allows every `npm run` command". Drawn beside the scope, never hidden.
+    pub widened: Option<String>,
 }
 
 /// One line of an edit card's diff.
@@ -107,6 +160,9 @@ pub struct PermissionCardView {
     /// "Deny", and its key.
     pub deny_label: String,
     pub deny_key: String,
+    /// "Allow on every run of <schedule>": only on a turn a schedule started, once its offer is
+    /// read (plan 01a2804e). Its row is in `answers` (key `4`) only while it can be chosen.
+    pub schedule: Option<ScheduleChoiceView>,
 }
 
 /// A question's card, ready to draw.
@@ -391,7 +447,125 @@ pub fn permission_card(
         always_key,
         deny_label: "Deny".to_owned(),
         deny_key: DENY_KEY.to_owned(),
+        schedule: None,
     }
+}
+
+/// How wide a scope is, for the schedule choice's default: the family, then the prefix, then the
+/// exact command (decision Q8).
+const fn breadth(kind: RuleKind) -> u8 {
+    match kind {
+        RuleKind::Command => 2,
+        RuleKind::Prefix => 1,
+        _ => 0,
+    }
+}
+
+/// The index, in `offer.scopes`, of the scope the schedule choice adds by default: the widest the
+/// agent can take. None when it offers none.
+#[must_use]
+pub fn schedule_default_scope(offer: &ScheduleGrantOffer) -> Option<usize> {
+    offer
+        .scopes
+        .iter()
+        .enumerate()
+        .rev()
+        .max_by_key(|(_, scope)| breadth(scope.rule.kind))
+        .map(|(index, _)| index)
+}
+
+/// What a widened entry allows on the schedule's agent, in words.
+#[must_use]
+pub fn widened_note(driver: &str, effective: &str) -> String {
+    match effective.strip_suffix(" *") {
+        Some(words) => format!("On {driver} this allows every `{words}` command"),
+        None => format!("On {driver} this allows `{effective}`"),
+    }
+}
+
+/// The schedule's name as a sentence says it.
+fn schedule_name(offer: &ScheduleGrantOffer) -> &str {
+    let name = offer.schedule_name.trim();
+    if name.is_empty() {
+        "this schedule"
+    } else {
+        name
+    }
+}
+
+/// The schedule choice for `offer`.
+#[must_use]
+pub fn schedule_choice(offer: &ScheduleGrantOffer) -> ScheduleChoiceView {
+    let scopes: Vec<ScheduleScopeView> = offer
+        .scopes
+        .iter()
+        .map(|scope| {
+            let shown = scope_view(&scope.rule);
+            ScheduleScopeView {
+                label: shown.label,
+                pattern: shown.pattern,
+                entry: scope.entry.clone(),
+                widened: scope
+                    .effective
+                    .as_deref()
+                    .map(|effective| widened_note(&offer.driver_name, effective)),
+            }
+        })
+        .collect();
+    let refused_reason = offer
+        .refused
+        .as_deref()
+        .filter(|_| scopes.is_empty())
+        .map(|reason| format!("Can't allow this on every run: {reason}"));
+    let disabled_reason = (offer.full && refused_reason.is_none()).then(|| {
+        format!(
+            "This schedule already allows {} commands; remove one in the schedule editor",
+            offer.max
+        )
+    });
+    let can_choose = !scopes.is_empty() && disabled_reason.is_none();
+    let detail = match scopes.as_slice() {
+        [] => String::new(),
+        [only] if only.pattern.is_empty() => format!("{}, on every run", only.label),
+        [only] => format!("{} {}, on every run", only.label, only.pattern),
+        _ => "On every run. Pick how much".to_owned(),
+    };
+    ScheduleChoiceView {
+        schedule_id: offer.schedule_id.to_string(),
+        label: format!("Allow on every run of {}", schedule_name(offer)),
+        detail,
+        key: if can_choose {
+            SCHEDULE_KEY.to_owned()
+        } else {
+            String::new()
+        },
+        default_scope: schedule_default_scope(offer)
+            .and_then(|i| u32::try_from(i).ok())
+            .unwrap_or_default(),
+        scopes,
+        can_choose,
+        disabled_reason,
+        refused_reason,
+    }
+}
+
+/// `card` with the schedule choice `offer` makes, and its row when it can be chosen.
+#[must_use]
+pub fn with_schedule(
+    mut card: PermissionCardView,
+    offer: &ScheduleGrantOffer,
+) -> PermissionCardView {
+    let choice = schedule_choice(offer);
+    if choice.can_choose {
+        card.answers.push(AnswerRowView {
+            choice: PermissionChoice::AllowOnSchedule,
+            label: choice.label.clone(),
+            detail: choice.detail.clone(),
+            key: SCHEDULE_KEY.to_owned(),
+        });
+    }
+    card.schedule = Some(choice);
+    card
 }
 
 /// The card of a request a sandboxed surface (an app or a visual) makes: "Allow {action}?", and who
@@ -681,6 +855,84 @@ mod tests {
                 site.scopes[1].pattern.as_str()
             ),
             ("Any page on", "x.com")
+        );
+    }
+
+    fn grant(kind: RuleKind, value: &str, entry: &str) -> ot_client::ScheduleGrantScope {
+        ot_client::ScheduleGrantScope {
+            rule: RuleSpec {
+                tool: "Bash".to_owned(),
+                kind,
+                value: value.to_owned(),
+            },
+            entry: entry.to_owned(),
+            effective: None,
+        }
+    }
+
+    fn offer(scopes: Vec<ot_client::ScheduleGrantScope>) -> ScheduleGrantOffer {
+        ScheduleGrantOffer {
+            schedule_id: ot_client::domain::ScheduleId::new_v7(),
+            schedule_name: "  ".to_owned(),
+            driver_name: "Copilot".to_owned(),
+            scopes,
+            refused: None,
+            full: false,
+            max: 20,
+        }
+    }
+
+    #[test]
+    fn the_schedule_default_is_the_family_then_the_prefix_then_the_exact_command() {
+        let exact = grant(
+            RuleKind::ExactCommand,
+            "npm run build --x",
+            "npm run build --x",
+        );
+        let prefix = grant(RuleKind::Prefix, "npm run build", "npm run build *");
+        let family = grant(RuleKind::Command, "npm run", "npm run *");
+        let all = offer(vec![exact.clone(), prefix.clone(), family]);
+        assert_eq!(schedule_default_scope(&all), Some(2));
+        assert_eq!(
+            schedule_default_scope(&offer(vec![exact.clone(), prefix])),
+            Some(1)
+        );
+        assert_eq!(schedule_default_scope(&offer(vec![exact])), Some(0));
+        assert_eq!(schedule_default_scope(&offer(Vec::new())), None);
+    }
+
+    #[test]
+    fn one_schedule_scope_says_itself_and_an_unnamed_schedule_reads_this_schedule() {
+        let mut one = offer(vec![grant(
+            RuleKind::Prefix,
+            "npm run build",
+            "npm run build *",
+        )]);
+        one.scopes[0].effective = Some("npm run *".to_owned());
+        let choice = schedule_choice(&one);
+        assert_eq!(choice.label, "Allow on every run of this schedule");
+        assert_eq!(choice.detail, "Any npm run build *, on every run");
+        assert_eq!(
+            choice.scopes[0].widened.as_deref(),
+            Some("On Copilot this allows every `npm run` command")
+        );
+        assert_eq!(
+            widened_note("Copilot", "make"),
+            "On Copilot this allows `make`"
+        );
+        let card = with_schedule(
+            permission_card(
+                "Bash",
+                &json!({"command": "npm run build"}),
+                None,
+                None,
+                None,
+            ),
+            &one,
+        );
+        assert_eq!(
+            card.answers.last().map(|a| (a.key.as_str(), a.choice)),
+            Some(("4", PermissionChoice::AllowOnSchedule))
         );
     }
 

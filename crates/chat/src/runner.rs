@@ -527,14 +527,16 @@ impl ChatRunner {
         let (tx, mut rx) = mpsc::unbounded_channel();
         // The sender stays here for the whole run: dropping it would close the agent's stdin.
         let (answers, later) = mpsc::unbounded_channel();
-        let input = request.permission_prompts.then(|| Input {
-            initial: driver.stdin_prelude(&request),
-            later,
-        });
+        // A driver that asks the app over its stdin always starts with a prelude (Claude's
+        // prompt, ACP's `initialize`). One that has none for this run (a full-access agy turn
+        // in its headless mode) keeps the closed stdin its CLI needs.
+        let initial = driver.stdin_prelude(&request);
+        let input =
+            (request.permission_prompts && !initial.is_empty()).then(|| Input { initial, later });
         let mut seen = Seen::default();
         let ended = {
             // Dropping this future at the end of the block kills the child.
-            let run = process::run(&*driver, spec, tx, input);
+            let run = process::run_request(&*driver, &request, spec, tx, input);
             tokio::pin!(run);
             let mut tick = tokio::time::interval(self.config.cancel_poll);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

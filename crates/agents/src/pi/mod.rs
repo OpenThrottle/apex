@@ -26,6 +26,16 @@
 //! | auto-accept edits | those, and `edit` and `write` inside the run's folders only |
 //! | full access | Pi's own selection |
 //!
+//! A supervised or accept-edits run with allowed commands ([`RunRequest::allowed_commands`], plan
+//! 01a2804e) also gets `bash`, and the extension refuses a `bash` call unless OT's own matcher
+//! (`ot_schedule::command_matches`, ported line for line to the extension) allows its command: every
+//! part of a compound command must match an entry, and a substitution or a file redirection never
+//! does. So every entry is exact on Pi. The matcher sees the command Pi runs, except for a
+//! `commandPrefix` or `shellPath` in the user's own Pi settings, and an extension of the user's that
+//! rewrites a call after the driver's. Checked against Pi 1.10.0 on 2026-12-18 (`live_pi`): under
+//! `echo hello *`, `ls` and `touch ok.txt`, those ran, and Pi refused `touch` of another file,
+//! `&&`, `;`, `$(…)`, a backtick, `> file`, a `VAR=…` prefix, `lsof` and `ls -la`.
+//!
 //! `--tools` is an allowlist, so a tool from a newer Pi or a user's extension is simply absent.
 //! `codemode` and `tool_search`, which Pi turns on by itself for MCP servers and which reach tools
 //! outside the list, are excluded by name as well. Pi's `edit` and `write` take any path, so in
@@ -62,8 +72,9 @@ use serde_json::{Map, Value, json};
 use self::events::{Event, Line, Message, ToolEnd, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The driver's id.
@@ -291,6 +302,9 @@ impl PiDriver {
             PermissionMode::Bypass => return Vec::new(),
         };
         let mut tools = tools.to_owned();
+        if !request.allowed_commands.is_empty() {
+            tools.push_str(",bash");
+        }
         for spec in request.mcp.iter().flat_map(|mcp| &mcp.included) {
             let server: String = spec
                 .name
@@ -344,6 +358,12 @@ impl PiDriver {
         }
         if request.permission == PermissionMode::AcceptEdits {
             config.insert("roots".to_owned(), json!(request.add_dirs));
+        }
+        if request.permission != PermissionMode::Bypass && !request.allowed_commands.is_empty() {
+            config.insert(
+                "allowedCommands".to_owned(),
+                json!(request.allowed_commands),
+            );
         }
         (!config.is_empty()).then_some(Value::Object(config))
     }
@@ -404,6 +424,11 @@ impl PiDriver {
 }
 
 impl AgentDriver for PiDriver {
+    /// Every entry is exact: the extension checks a `bash` call with OT's own matcher.
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Exact
+    }
+
     fn id(&self) -> &'static str {
         ID
     }
@@ -428,7 +453,7 @@ impl AgentDriver for PiDriver {
             fork: true,
             permission_prompts: false,
             native_compact: false,
-            allowed_commands: false,
+            allowed_commands: true,
             hide_skills: false,
             no_tools: true,
             mcp: true,
@@ -482,6 +507,7 @@ impl AgentDriver for PiDriver {
             system_prompt: SystemPrompt::Flag,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 

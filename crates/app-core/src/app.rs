@@ -859,6 +859,11 @@ pub enum Intent {
     NeedsYouAlwaysAllow {
         request_id: String,
     },
+    /// Allow it on every run of the schedule that started its turn, with the scope the button
+    /// names (`NeedsYouPermissionView::schedule`, plan 01a2804e).
+    NeedsYouAllowOnSchedule {
+        request_id: String,
+    },
     /// Deny it.
     NeedsYouDeny {
         request_id: String,
@@ -3118,11 +3123,12 @@ impl App {
                     capabilities,
                     checkouts,
                 };
-                if let Some(editor) = &mut self.schedule_editor {
-                    editor.set_setup(&setup);
-                }
+                let effects = match &mut self.schedule_editor {
+                    Some(editor) => editor.set_setup(&setup),
+                    None => Vec::new(),
+                };
                 self.schedule_setup = Some(setup);
-                Vec::new()
+                effects
             }
             Event::ScheduleSetupFailed { .. } => Vec::new(),
             Event::ScheduleWritten {
@@ -5365,6 +5371,13 @@ impl App {
                     .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
                         request_id,
                         choice: PermissionChoice::AlwaysAllow,
+                    }))
+            }
+            Intent::NeedsYouAllowOnSchedule { request_id } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
+                        request_id,
+                        choice: PermissionChoice::AllowOnSchedule,
                     }))
             }
             Intent::NeedsYouDeny { request_id } => {

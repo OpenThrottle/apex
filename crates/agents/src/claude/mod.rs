@@ -16,8 +16,9 @@ use self::events::{
     Line, ModelUsage, StreamJson, System, Tagged, parse_line, shape_error,
 };
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Install, Open, Outcome,
-    PermissionDecision, PermissionMode, RunRequest, Session, StagedImages, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, HostEnv, Install,
+    Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session, StagedImages,
+    UsageLimit,
 };
 
 /// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
@@ -304,6 +305,12 @@ const MAX_TARGETS: u32 = 4;
 const CONTEXT_WINDOW: u64 = 1_000_000;
 
 impl AgentDriver for ClaudeDriver {
+    /// Claude's `--allowedTools Bash(entry)` matches exactly as OT's format reads (plan
+    /// 01a2804e, Q16), and the app also answers its prompts from the list.
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Exact
+    }
+
     fn id(&self) -> &'static str {
         "claude"
     }

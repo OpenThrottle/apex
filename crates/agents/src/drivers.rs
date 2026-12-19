@@ -172,6 +172,22 @@ impl Drivers {
         self.drivers.get(id).map(|entry| entry.driver.clone())
     }
 
+    /// What the allowed command `entry` grants on the driver named `id`
+    /// ([`crate::express_allowed_command`]), so the schedule store, the editor and the permission
+    /// card show and refuse an entry the same way; `None` when there is no such driver.
+    #[must_use]
+    pub fn express_allowed_command(
+        &self,
+        id: &str,
+        entry: &str,
+    ) -> Option<crate::AllowedCommandForm> {
+        let entry_driver = self.drivers.get(id)?;
+        Some(crate::express_allowed_command(
+            entry_driver.driver.as_ref(),
+            entry,
+        ))
+    }
+
     /// Where the CLI of the driver named `id` is, looked up now unless already found; `None` when
     /// there is no such driver, it runs no installed CLI, or its CLI is not installed.
     #[must_use]

@@ -24,6 +24,18 @@
 //! `monitor`. So both modes take an allowlist, which fails narrow: a tool a newer grok adds is
 //! simply absent. MCP tools (`search_tool`, `use_tool`) stay, as they do for Claude.
 //!
+//! ## Allowed commands
+//!
+//! A schedule's allowed commands are not passed (`allowed_commands: false`, plan 01a2804e): a
+//! headless run treats `--allow` as nothing more than an auto-approval, never as a limit. Measured
+//! on 1.0.92 with `--tools read_file,list_dir,grep,run_terminal_cmd --allow 'Bash(echo hello *)'`,
+//! `touch pwned` ran unasked under `--permission-mode` `dontAsk`, `default` and `plan` alike, and
+//! still did with `[features] support_permission = true` in the project's `.grok/config.toml`.
+//! `--deny 'Bash(touch *)'` did refuse it, but deny rules win over allow rules, so a deny list
+//! cannot leave only the allowed commands. Giving a supervised run the shell tool with these flags
+//! would therefore run every command, so its shell stays removed. (The shell's ID for `--tools` is
+//! `run_terminal_cmd`; `run_terminal_command`, the name the model sees, names no tool there.)
+//!
 //! A session works only in its working directory: `--add-dir` is refused ("additionalDirectories
 //! is not supported"), so a turn takes one target. See [`events`] for the stream model.
 
@@ -38,8 +50,9 @@ use serde_json::Value;
 use self::events::{End, Event, Line, ToolCallUpdate, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
-    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The `grok` on PATH, or `$OT_GROK_BIN`.
@@ -147,6 +160,13 @@ impl GrokDriver {
 }
 
 impl AgentDriver for GrokDriver {
+    /// Every entry is refused: a headless run's `--allow` rules approve commands but limit none,
+    /// so the shell would run anything (see the module docs). The ACP driver may replace this
+    /// (plan 01a2804e).
+    fn native_allowed_command(&self, _entry: &str) -> AllowedCommandForm {
+        AllowedCommandForm::Unsupported
+    }
+
     fn id(&self) -> &'static str {
         "grok"
     }
@@ -169,6 +189,7 @@ impl AgentDriver for GrokDriver {
             fork: true,
             permission_prompts: false,
             native_compact: false,
+            // Live-tested on 1.0.92 and refused (plan 01a2804e): see the module docs.
             allowed_commands: false,
             hide_skills: false,
             no_tools: true,
@@ -189,6 +210,7 @@ impl AgentDriver for GrokDriver {
             system_prompt: SystemPrompt::Flag,
             cwd_as_add_dir: false,
             close_stdin: true,
+            duplex: false,
         }
     }
 
@@ -500,6 +522,31 @@ mod tests {
             permission,
             cwd: Some(PathBuf::from("/work")),
             ..RunRequest::new("hi", Uuid::nil())
+        }
+    }
+
+    #[test]
+    fn allowed_commands_are_refused_since_allow_rules_limit_nothing() {
+        let driver = GrokDriver::default();
+        assert!(!driver.capabilities().allowed_commands);
+        for entry in ["git status", "git log *", "echo hello *"] {
+            assert_eq!(
+                crate::express_allowed_command(&driver, entry),
+                AllowedCommandForm::Unsupported,
+                "{entry}"
+            );
+        }
+        // Nothing reaches argv either: a supervised run keeps no shell and no allow rule.
+        for permission in [PermissionMode::Default, PermissionMode::AcceptEdits] {
+            let args = GrokDriver::args(&RunRequest {
+                allowed_commands: vec!["git log *".to_owned()],
+                ..request(permission)
+            });
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a == "--allow" || a.contains("run_terminal"))
+            );
         }
     }
 

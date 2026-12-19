@@ -21,7 +21,7 @@ use ot_client::domain::{
     DriverCapabilities, IntervalUnit, MisfirePolicy, NewSchedule, ProjectId, RepositoryId,
     ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, Workspace, WorktreeRepository,
 };
-use ot_client::{ScheduleField, ScheduleListItem, SchedulePreview};
+use ot_client::{AllowedCommandGrant, ScheduleField, ScheduleListItem, SchedulePreview};
 
 use crate::app::Intent;
 use crate::badge::ProjectRefView;
@@ -218,6 +218,16 @@ pub enum Event {
         generation: u64,
         failure: ClientFailure,
     },
+    /// What the typed allowed commands grant on the chosen agent (`scheduling.allowedCommandForms`,
+    /// plan 01a2804e); `generation` is echoed so a stale answer is ignored.
+    AllowedCommandFormsLoaded {
+        generation: u64,
+        forms: Vec<AllowedCommandGrant>,
+    },
+    /// The read failed: no notes are shown, and the daemon still checks at save.
+    AllowedCommandFormsFailed {
+        generation: u64,
+    },
     Saved {
         item: Box<ScheduleListItem>,
     },
@@ -321,6 +331,17 @@ pub struct PreviewFireView {
     pub relative_label: String,
 }
 
+/// What an allowed command grants on the chosen agent, when that is not the command itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedCommandNoteView {
+    /// The command as typed, in code type: `npm run build *`.
+    pub command: String,
+    /// "On Antigravity this allows every `npm run` command", or why the agent cannot take it.
+    pub note: String,
+    /// The agent cannot take it: the save is refused until it is removed.
+    pub refused: bool,
+}
+
 const MISSING_CHECKOUT_ERROR: &str =
     "This schedule's checkout no longer exists. Choose New worktree or another checkout.";
 
@@ -417,6 +438,9 @@ pub struct ScheduleEditorView {
     /// What the field does, or why it is unavailable.
     pub allowed_commands_description: String,
     pub allowed_commands_error: Option<String>,
+    /// One note per typed command the chosen agent widens or refuses, in the order typed (plan
+    /// 01a2804e, Q10); a command it takes as it is has none.
+    pub allowed_command_notes: Vec<AllowedCommandNoteView>,
     pub enabled: bool,
     /// Why the Enabled switch cannot be used: an agent made this schedule and it waits for the
     /// user's approval, which is the Approve button on its detail.
@@ -483,6 +507,11 @@ pub struct ScheduleEditorScreen {
     preview: Option<SchedulePreview>,
     preview_generation: u64,
     preview_loading: bool,
+    /// The driver and commands the newest `scheduling.allowedCommandForms` asked about, and its
+    /// generation; `forms` is its answer, once in.
+    forms_asked: Option<(String, Vec<String>)>,
+    forms_generation: u64,
+    forms: Vec<AllowedCommandGrant>,
     field_errors: HashMap<ScheduleField, String>,
     saving: bool,
     online: bool,
@@ -519,6 +548,14 @@ fn valid_clock(text: &str) -> bool {
 }
 
 /// `YYYY-MM-DD`.
+/// `text` as a sentence: its first letter upper case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 fn valid_date(text: &str) -> bool {
     let b = text.as_bytes();
     b.len() == 10
@@ -605,6 +642,9 @@ impl ScheduleEditorScreen {
             preview: None,
             preview_generation: 0,
             preview_loading: false,
+            forms_asked: None,
+            forms_generation: 0,
+            forms: Vec::new(),
             field_errors: HashMap::new(),
             saving: false,
             online: false,
@@ -732,7 +772,9 @@ impl ScheduleEditorScreen {
     pub(crate) fn schedule_loaded(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
         if self.original.is_none() && self.schedule_id == Some(item.schedule.id) {
             self.load(item);
-            return self.preview_effects();
+            let mut effects = self.preview_effects();
+            effects.extend(self.forms_effects());
+            return effects;
         }
         Vec::new()
     }
@@ -745,10 +787,12 @@ impl ScheduleEditorScreen {
         }
     }
 
-    /// What the driver offers and the registered checkouts arrived.
-    pub(crate) fn set_setup(&mut self, setup: &ScheduleSetup) {
+    /// What the driver offers and the registered checkouts arrived: ask what the allowed
+    /// commands grant on the chosen agent, now that it is known.
+    pub(crate) fn set_setup(&mut self, setup: &ScheduleSetup) -> Vec<Effect> {
         self.setup = Some(setup.clone());
         self.normalize();
+        self.forms_effects()
     }
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
@@ -767,9 +811,13 @@ impl ScheduleEditorScreen {
         self.error = Some(message);
     }
 
-    /// Ask for what the editor shows from the daemon: the first preview.
+    /// Ask for what the editor shows from the daemon: the first preview, and what the allowed
+    /// commands grant.
     pub(crate) fn refresh(&mut self) -> Vec<Effect> {
-        self.preview_effects()
+        let mut effects = self.preview_effects();
+        self.forms_asked = None;
+        effects.extend(self.forms_effects());
+        effects
     }
 
     /// The title of the screen.
@@ -996,6 +1044,61 @@ impl ScheduleEditorScreen {
         }
     }
 
+    /// A new `scheduling.allowedCommandForms` when the chosen agent or the typed commands changed
+    /// since the last one (plan 01a2804e). None while offline, while the agent cannot take
+    /// commands at all, or with none typed; the old answer is dropped then.
+    fn forms_effects(&mut self) -> Vec<Effect> {
+        let commands = self.allowed_commands_list();
+        let driver = self.caps().map(|caps| caps.id.clone());
+        let asked = match driver {
+            Some(driver) if self.online && !commands.is_empty() => Some((driver, commands)),
+            _ => None,
+        };
+        if asked == self.forms_asked {
+            return Vec::new();
+        }
+        self.forms_generation += 1;
+        self.forms.clear();
+        self.forms_asked.clone_from(&asked);
+        match asked {
+            Some((driver, commands)) => vec![Effect::AllowedCommandForms {
+                driver,
+                commands,
+                generation: self.forms_generation,
+            }],
+            None => Vec::new(),
+        }
+    }
+
+    /// The answer for each typed command, when the newest read is in.
+    fn form_of(&self, command: &str) -> Option<&AllowedCommandGrant> {
+        self.forms.iter().find(|form| form.command == command)
+    }
+
+    /// The notes beside the allowed commands: one per command the agent widens or refuses.
+    fn allowed_command_notes(&self) -> Vec<AllowedCommandNoteView> {
+        let agent = self.caps().map_or("This agent", |caps| caps.name.as_str());
+        self.allowed_commands_list()
+            .iter()
+            .filter_map(|command| {
+                let form = self.form_of(command)?;
+                if let Some(reason) = &form.refused {
+                    return Some(AllowedCommandNoteView {
+                        command: command.clone(),
+                        note: sentence(reason),
+                        refused: true,
+                    });
+                }
+                let effective = form.effective.as_deref()?;
+                Some(AllowedCommandNoteView {
+                    command: command.clone(),
+                    note: crate::conversation::widened_note(agent, effective),
+                    refused: false,
+                })
+            })
+            .collect()
+    }
+
     fn clear(&mut self, fields: &[ScheduleField]) {
         for field in fields {
             self.field_errors.remove(field);
@@ -1190,6 +1293,18 @@ impl ScheduleEditorScreen {
                 }
                 return Vec::new();
             }
+            Event::AllowedCommandFormsLoaded { generation, forms } => {
+                if generation == self.forms_generation {
+                    self.forms = forms;
+                }
+                return Vec::new();
+            }
+            Event::AllowedCommandFormsFailed { generation } => {
+                if generation == self.forms_generation {
+                    self.forms.clear();
+                }
+                return Vec::new();
+            }
             Event::Saved { item } => {
                 self.saving = false;
                 self.error = None;
@@ -1215,12 +1330,13 @@ impl ScheduleEditorScreen {
             }
         }
         self.normalize();
+        let mut effects = self.forms_effects();
         if preview {
             self.field_errors
                 .retain(|field, _| !matches!(field, ScheduleField::Spec | ScheduleField::Timezone));
-            return self.preview_effects();
+            effects.extend(self.preview_effects());
         }
-        Vec::new()
+        effects
     }
 
     // ----- saving -----
@@ -1282,6 +1398,13 @@ impl ScheduleEditorScreen {
                 Err(_) => return Err("Enter the age limit in days, or leave it empty".to_owned()),
             },
         };
+        if let Some(refused) = self
+            .allowed_commands_list()
+            .iter()
+            .find(|command| self.form_of(command).is_some_and(|f| f.refused.is_some()))
+        {
+            return Err(format!("Remove {refused} from the allowed commands"));
+        }
         Ok(ScheduleDraft {
             name: self.name.trim().to_owned(),
             prompt: self.prompt.trim().to_owned(),
@@ -1689,6 +1812,7 @@ impl ScheduleEditorScreen {
                 ALLOWED_COMMANDS_UNSUPPORTED.to_owned()
             },
             allowed_commands_error: self.error_of(ScheduleField::AllowedCommands),
+            allowed_command_notes: self.allowed_command_notes(),
             enabled: self.enabled,
             enabled_locked_reason: self
                 .approval_pending()
@@ -2197,6 +2321,95 @@ mod tests {
                     RetryTarget::ScheduleEditor(rig.screen.token())
                 )
             )]
+        );
+    }
+
+    #[test]
+    fn a_widened_or_refused_allowed_command_is_noted_and_a_refused_one_blocks_the_save() {
+        let mut rig = rig();
+        rig.screen.update(Event::NameChanged("Poster".to_owned()));
+        rig.screen.update(Event::PromptChanged("Post".to_owned()));
+        let effects = rig.screen.update(Event::AllowedCommandsChanged(
+            "npm run build *\ngit status\nbash *".to_owned(),
+        ));
+        let [
+            Effect::AllowedCommandForms {
+                driver,
+                commands,
+                generation,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("one read of the forms: {effects:?}");
+        };
+        assert_eq!(driver, "claude");
+        assert_eq!(commands, &["npm run build *", "git status", "bash *"]);
+        // The same list asks nothing again; a stale answer is ignored.
+        assert!(
+            rig.screen
+                .update(Event::AllowedCommandsChanged(
+                    "npm run build *\ngit status\nbash *\n".to_owned()
+                ))
+                .is_empty()
+        );
+        let grant =
+            |command: &str, effective: Option<&str>, refused: Option<&str>| AllowedCommandGrant {
+                command: command.to_owned(),
+                effective: effective.map(str::to_owned),
+                refused: refused.map(str::to_owned),
+            };
+        let forms = vec![
+            grant("npm run build *", Some("npm run *"), None),
+            grant("git status", None, None),
+            grant("bash *", None, Some("this agent cannot express it")),
+        ];
+        rig.screen.update(Event::AllowedCommandFormsLoaded {
+            generation: generation - 1,
+            forms: forms.clone(),
+        });
+        assert!(rig.screen.view().allowed_command_notes.is_empty());
+        rig.screen.update(Event::AllowedCommandFormsLoaded {
+            generation: *generation,
+            forms,
+        });
+        let v = rig.screen.view();
+        assert_eq!(
+            v.allowed_command_notes,
+            [
+                AllowedCommandNoteView {
+                    command: "npm run build *".to_owned(),
+                    note: "On Claude Code this allows every `npm run` command".to_owned(),
+                    refused: false,
+                },
+                AllowedCommandNoteView {
+                    command: "bash *".to_owned(),
+                    note: "This agent cannot express it".to_owned(),
+                    refused: true,
+                },
+            ]
+        );
+        assert!(!v.can_save);
+        assert_eq!(
+            v.save_disabled_reason.as_deref(),
+            Some("Remove bash * from the allowed commands")
+        );
+
+        // Removing it asks again and drops the old notes until the answer is in.
+        let effects = rig.screen.update(Event::AllowedCommandsChanged(
+            "npm run build *\ngit status".to_owned(),
+        ));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::AllowedCommandForms { .. }]
+        ));
+        let v = rig.screen.view();
+        assert!(v.allowed_command_notes.is_empty());
+        assert!(v.can_save, "{:?}", v.save_disabled_reason);
+        // Clearing the box asks nothing.
+        assert!(
+            rig.screen
+                .update(Event::AllowedCommandsChanged(String::new()))
+                .is_empty()
         );
     }
 

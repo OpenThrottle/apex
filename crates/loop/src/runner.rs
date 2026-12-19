@@ -4101,7 +4101,9 @@ impl Inner {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let driver = Arc::clone(&ctx.driver);
-        let process = async move { ot_agents::process::run(driver.as_ref(), spec, tx, None).await };
+        let process = async move {
+            ot_agents::process::run_request(driver.as_ref(), &request, spec, tx, None).await
+        };
         let consume = async {
             let mut lines = Lines::default();
             let mut finished = None;

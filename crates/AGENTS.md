@@ -34,7 +34,9 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
   `OT_CURSOR_BIN` / `OT_GROK_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN` / `OT_PI_BIN` / `OT_GOOSE_BIN` / `OT_CLINE_BIN` / `OT_HERMES_BIN`. A driver maps the three access modes to its CLI's
   own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
-  subscription usage limit as `Outcome::UsageLimited`. `account` probes which login a run would bill
+  subscription usage limit as `Outcome::UsageLimited`. `express_allowed_command` (also `Drivers::express_allowed_command`) says what a schedule's
+  allowed command grants on a driver (plan 01a2804e): `Exact` when it can ask the app, otherwise its
+  `native_allowed_command`, a `Widened` form refused (`Unsupported`) unless it passes `check_allowed_commands`; Claude is `Exact` today; Antigravity, Copilot and OpenCode ask the app over ACP (below), so every entry is `Exact` for them (OpenCode's headless runs, a fork among them, still render entries as `bash` patterns in its inline config, leaving out one holding `?` and denying redirections); Antigravity's native `command(<words>)` allow rules, which match as a word prefix (`x` widened to `x *`), are used only by a run that cannot ask. Hermes is `Exact` too: a run with allowed commands drops `--yolo` (`OT_HERMES_GATED`), sets `approvals.mode: manual` and writes `command_allowlist` into the thread's `config.yaml`, `x *` as `[x]` and `[x] *` with the first letter as a one-letter glob class, because an entry spelled like one of Hermes' dangerous-pattern keys (`find`, `kill`, `echo`) would approve that whole pattern; Hermes gates only commands matching those patterns, refuses an unlisted one in a headless run, and an entry holding a glob character, `$`, a parenthesis, a backtick or an operator is `Unsupported` for it. Pi is `Exact`: a supervised or accept-edits run with allowed commands also gets `bash`, and the driver's extension refuses a `bash` call unless its command passes `command_matches`, ported line for line to `pi/extension.mjs` (a unit test runs both on the same cases under `node`). Copilot's native `shell(…)` rules stay unused: they also allow the command behind any `VAR=…` prefix (`GIT_EDITOR=…`), which can run any program. Grok stays `Unsupported` too: a headless run's `--allow` rules only auto-approve, so an unlisted command runs anyway in every permission mode. Cursor stays `Unsupported` as well: its `Shell(…)` rules in `.cursor/cli.json` ignore a `VAR=…` prefix, like Copilot's, and never match a redirection, so `> file` writes anywhere. Codex stays `Unsupported`: its execpolicy `prefix_rule` allow rules work under the driver's read-only sandbox, but they load only from a config layer's `rules/` folder (the user's `~/.codex`, a trusted project, or a whole other `CODEX_HOME`), so no run can be given its own; `codex app-server`'s `item/commandExecution/requestApproval` is the route for PR3. `acp` is an Agent Client Protocol client transport a driver opts into (plan 01a2804e, PR3): `DriverTraits::duplex`, `acp::prelude` as its `stdin_prelude`, an `AcpDecoder` from `run_decoder` (it opens or loads the session, sets mode and model, sends the prompt, answers every `fs/*` or `terminal/*` request with an error, and hands its requests back through `Decoder::replies`), `acp::permission_response`, and a run through `process::run_request`. `session/request_permission` becomes the same `PermissionRequested` Claude's prompts do (a shell call is `Bash` with its `command`, via `acp::host_tool`), so app-side enforcement, thread rules and the schedule choice work unchanged; an allow picks `allow_once`, never `allow_always`. Antigravity, Copilot and OpenCode use it for a run that asks the app (`acp::asks_the_app`: `permission_prompts` outside full access; OpenCode also not for a fork, which ACP lacks), chosen per request by `AgentDriver::duplex_for`; their full-access runs, and runs that cannot ask, keep the headless mode and its recordings. Each other driver switches, with `permission_prompts: true`, only after its `live_acp` probe passes. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
   Google account, `cursor-agent status --format json`, the ids beside grok's tokens in `auth.json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode, Pi, Goose, Cline and Hermes bill per provider and are unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
@@ -169,6 +171,13 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
 - `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
   zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
   branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.
+  It owns OT's allowed-command format (plan 01a2804e): literal words, optionally a last word `*` that also
+  matches the bare command (`git log *`), checked by `check_allowed_commands`; `command_matches` (`command.rs`)
+  matches a command against a list at word boundaries, each part of a compound command on its own, never a
+  substitution or file redirection; `entry_for_rule` turns a thread rule's scope into an entry. `store`
+  rewrites old `x:*` entries to `x *` on open, and answers a scheduled turn's matching permission request
+  itself (`record_permission_request`, resolver `schedule`) from the commands saved on the turn, never on
+  the user's own follow-up.
 
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
@@ -200,7 +209,7 @@ another version is the check that the CLI has not drifted from them:
 | `grok` | `live_grok` | grok 1.0.92 | |
 | `opencode` | `live_opencode` | opencode 2.4.1 | |
 | `copilot` | `live_copilot` | Copilot CLI 1.0.118 | |
-| `pi` | `live_pi` | Pi 1.9.1 (accept-edits confinement checked on 1.10.0) | 1.1 or later |
+| `pi` | `live_pi` | Pi 1.9.1 (accept-edits confinement and allowed commands checked on 1.10.0) | 1.1 or later |
 | `goose` | `live_goose` | Goose 1.63.0 | 1.53 or later |
 | `cline` | `live_cline` | Cline 3.0.76 | 3.0 or later |
 | `hermes` | `live_hermes` | Hermes Agent 1.0.2 | 1.0.x only |
@@ -216,6 +225,89 @@ variables apply). Claude Code has no `live_claude`, so this is its only live che
 ```bash
 cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^loop_runs::a_real_claude_/)'
 ```
+
+### Allowed commands by agent
+
+A schedule's allowed commands (OT's format: literal words, optionally followed by ` *`; plan
+01a2804e) reach each agent as below, as of 2026-12-18. "Exact" means the agent allows what OT's
+matcher allows, or less; "widened" means the schedule editor and the permission card show the wider
+form. An agent marked no has `allowed_commands: false`, so a schedule on it cannot list any. ACP
+(PR3 of the plan) moves one from no to yes once a live test shows it asks the app.
+
+The ACP probe (`tests/it/live_acp.rs`, 2026-12-18) asks each CLI's ACP mode to `touch` a file on
+a supervised run and denies every request. It passed on Antigravity (`agy acp`), Copilot
+(`copilot --acp`), Cursor (`cursor-agent acp`) and OpenCode (`opencode acp`, only with `bash`
+set to `ask` in its inline config: by default it runs the shell unasked). It failed on Grok
+(`grok agent stdio`, 1.0.116, ran the command without asking, in both probes), Cline and Goose.
+Cline (3.0.77) asks and waits, but only with a placeholder `CLINE_API_KEY` and its model set over
+ACP: its ACP mode otherwise wants `authenticate`, an interactive sign-in to Cline, ClinePass or
+ChatGPT, never restores a provider set up with `cline auth`, and the key it is given replaces that
+provider's own; its shell call is `run_commands` with a `commands` list, which the app cannot
+match. Goose (1.64.0, run on local Ollama since its provider had no credits) asks and waits in
+its `approve` mode, but its shell request is `kind: "other"`, so it never reaches the app as
+`Bash`, and the driver offers full access only (its one reading tool is `shell`). Neither has a
+native list, so neither takes allowed commands (Q15). Passing makes a driver eligible. The `_allow` probes (Antigravity, Copilot, Cursor, OpenCode)
+hold each request 5 s and then allow it: nothing ran before the answer and the command ran after
+it. OpenCode (2.4.1) has switched as well: a supervised or auto-accept-edits run that does not
+fork runs `opencode acp`, whose inline config sets the denied `edit` and `bash` to `ask` and
+carries the model; it starts its own private server, which takes that config and exits with it,
+and its sessions cross between `run` and ACP both ways. Through `otd`,
+`schedule_grant::a_real_opencode_…` shows `touch ok.txt` answered by the app and
+`GIT_EDITOR=… git tag` left to a card (OpenCode ends the turn after that deny, so a request still
+open is closed as interrupted). Antigravity (1.6.1) and Copilot (1.0.129) have switched: a supervised or auto-accept-edits run
+goes over ACP, and `otd`'s `schedule_grant::a_real_{antigravity,copilot}_…` runs show the
+schedule's `touch ok.txt` answered by the app with no card and `GIT_EDITOR=… git tag` left to the
+user's card. Their sessions cross between `-p` and ACP both ways, so a thread may change access
+mode. Cursor (2026.12.04) passed both probes but stays headless: `cursor-agent acp` ignores
+`--add-dir` (a chat's extra folders would be lost) and takes no `--plugin-dir` (its run's MCP
+servers), and its ACP sessions and headless chats cannot resume each other (`session/load` of a
+headless id is "not found", and `--resume` of an ACP id starts a fresh chat). Its reject did reach
+the model (forum.cursor.com/t/153825 did not reproduce), and an agy request reached the client in
+every one of eight runs (discuss.ai.google.dev/t/198151 did not reproduce):
+
+```bash
+cargo nextest run --workspace --run-ignored only --no-capture -E 'package(ot-agents) & test(/^live_acp::/)'
+```
+
+| Agent | `permission_prompts` | `allowed_commands` | How | Form |
+| --- | --- | --- | --- | --- |
+| Claude Code | yes | yes | `--allowedTools Bash(<entry>)`, and the app answers a matching request itself | exact |
+| OpenCode | yes | yes | over ACP: the app answers a matching request itself; a headless fork gets `bash` patterns | exact; a fork leaves out an entry holding `?` |
+| Antigravity | yes | yes | over ACP: the app answers a matching request itself | exact |
+| Copilot | yes | yes | over ACP: the app answers a matching request itself | exact |
+| Hermes | no | yes | `command_allowlist` in the thread's `config.yaml`, `--yolo` dropped, approvals `manual` | exact for the commands Hermes gates (its dangerous patterns); others run as under full access |
+| Pi | no | yes | the driver's extension checks each `bash` call with a port of `command_matches` | exact |
+| Cursor | no | no | `Shell(…)` rules ignore a `VAR=…` prefix and never match a redirection; ACP passed but loses extra folders, MCP servers and session resume | |
+| Grok | no | no | headless `--allow` only auto-approves, so an unlisted command runs anyway; `grok agent stdio` (ACP) runs the shell without asking | |
+| Codex | no | no | execpolicy rules load only from a config layer's `rules/`, with no per-run route | |
+| Goose, Cline, `local` | no | no | no native list; ACP asks, but Goose's shell request is not `Bash` (and it is full access only) and Cline's needs a Cline sign-in, not its own provider; `local` not live-tested | |
+
+The probe the yes rows passed: a supervised run with `echo hello *`, `ls`, `touch ok.txt` and
+`git tag *` allowed is asked to try the commands in `tests/it/allowlist_probe.rs`, and the files on
+disk show that only the listed ones ran, a `VAR=…` or `env VAR=…` prefix in front of `git tag`
+included (`live_opencode`, `live_antigravity`; Pi's and Hermes' own tests in `live_pi` and
+`live_hermes`). Through a real `otd`, a scheduled run on each is
+`schedule_grant::a_real_<opencode|antigravity|pi>_scheduled_run_runs_only_its_allowed_commands`:
+
+```bash
+cargo nextest run --workspace --run-ignored only --no-capture -E 'package(otd) & test(/^schedule_grant::a_real_/)'
+```
+
+The PR1 checklist itself, on each agent that asks the app over ACP, is
+`schedule_grant::a_real_<opencode|antigravity|copilot>_grant_reaches_the_next_run` (passed
+2026-12-18 on OpenCode 2.4.1, agy 1.6.1 and Copilot 1.0.129): the first run's `touch granted.txt`
+gets a card offering "Allow on every run of Daily poster", picking it runs the command and adds
+the entry, approval, the on/off switch, the anchor and the next fire are unchanged, and the next
+run's same request is answered by the schedule with no card. Hermes and Pi cannot ask the app
+(`permission_prompts: false`), so they never show the card: their schedule's list is edited in the
+schedule editor only.
+
+Hermes has no such daemon test: it runs on full access only, which needs a new worktree per run.
+Its live tests need a provider; with none in `~/.hermes`, point `HERMES_HOME` at a folder whose
+`config.yaml` names a local model (`provider: custom`, `base_url: http://localhost:11434/v1`) and
+that links `hermes-agent`, `installs`, `runtime` and `tools` from `~/.hermes`. The service test
+`scheduling::allowed_command_forms_follow_each_agents_live_tested_allow_list` holds the table's
+last column.
 
 ## Consuming app-core
 
@@ -312,7 +404,8 @@ from its header, and from the toolbar button labelled `badge_label`) on a wide w
 It shows one thread at a time, longest wait first, with `position` ("1 of 2") and previous and next
 (`Intent::NeedsYouStep`; `N`, `next_key`, is `ChatShortcut` in SwiftUI and a page key in Dioxus, outside text fields). Its
 `request` is `Loading`, a `Question` (one single-choice question with numbered options: `NeedsYouPick { request_id, index }`),
-a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`) or `OpenToAnswer` (several questions, several
+a `Permission` (`NeedsYouAllow` and `NeedsYouDeny`, keys `1` and `3`; on a turn a schedule started, its `schedule` button
+"Allow on every run of <schedule>" sends `NeedsYouAllowOnSchedule`, key `4`, from `chat.permission.scheduleOffer`, plan 01a2804e) or `OpenToAnswer` (several questions, several
 choices or a delegated thread's ask: only Open thread). `reply` is the free text: a question's answer in the user's own
 words, and for a permission request a deny whose text is the message the agent is told (`NeedsYouReply`). `before` is the
 "Read 9 files, edited 3 files, ran 1 command" line. Open thread is `Intent::OpenChat { chat_id }`. Answers send the very
