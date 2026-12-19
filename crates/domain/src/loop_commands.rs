@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PlanId, RepositoryId, StatusParseError};
 
+/// How long one loop agent turn may run when nothing sets `turnTimeoutMinutes`: 5 h, about 30 %
+/// over the longest real turn measured (231 min, plan 01a28f12).
+pub const DEFAULT_TURN_TIMEOUT_MINUTES: u32 = 300;
+/// The largest `turnTimeoutMinutes` accepted: one day.
+pub const MAX_TURN_TIMEOUT_MINUTES: u32 = 1440;
+
 /// Which of the three lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

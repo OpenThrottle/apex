@@ -5,7 +5,9 @@
 //! run to see the repository's UI, and a short `about` for its prompt: `{ "commands": [..],
 //! "about": ".." }`, nothing else. It is read from the file only. `validation.skipBeforeFinal` (a boolean, default false) opts a run out of the per-task
 //! validation on a plan's last task when a final list runs straight after it; like
-//! `timeoutMinutes`, it is not part of the text an approval covers.
+//! `timeoutMinutes`, it is not part of the text an approval covers. Nor is the top-level
+//! `turnTimeoutMinutes` (1 to 1440), how long one agent turn of a loop run may run, nor
+//! `maxRunCostUsd` (a positive number of dollars), what a loop run may spend before it stops.
 //!
 //! The file is repository text that ends up as shell commands, so it is read like
 //! `worktree.json` ([`crate::custom_worktree::read_config`]): from the primary checkout, at most
@@ -17,6 +19,7 @@
 
 use std::path::Path;
 
+use ot_domain::MAX_TURN_TIMEOUT_MINUTES;
 use serde_json::Value;
 
 use crate::custom_worktree::{command_hash, read_checkout_file};
@@ -43,7 +46,16 @@ pub struct LoopFile {
     pub skip_validation_before_final: bool,
     /// The `verify` block: `None` when absent or `null`.
     pub verify: Option<VerifyList>,
+    /// The top-level `turnTimeoutMinutes`: how long one agent turn of a loop run may run, 1 to
+    /// [`MAX_TURN_TIMEOUT_MINUTES`]. A number, not a command, so no approval covers it.
+    pub turn_timeout_minutes: Option<u32>,
+    /// The top-level `maxRunCostUsd`, in millionths of a dollar: once a loop run's agent turns
+    /// have cost this much, it starts no other turn. `None` when absent: no ceiling.
+    pub max_run_cost_micros: Option<u64>,
 }
+
+/// The largest `maxRunCostUsd` accepted, in dollars.
+pub const MAX_RUN_COST_USD: f64 = 100_000.0;
 
 /// The longest `verify.about` may be, in characters: it goes into every task prompt as written.
 pub const MAX_VERIFY_ABOUT_CHARS: usize = 500;
@@ -138,7 +150,47 @@ pub fn parse(text: &str) -> Result<LoopFile, String> {
         )?,
         skip_validation_before_final: skip_before_final(object.get("validation"))?,
         verify: verify(object.get("verify"))?,
+        turn_timeout_minutes: turn_timeout(object.get("turnTimeoutMinutes"))?,
+        max_run_cost_micros: run_cost(object.get("maxRunCostUsd"))?,
     })
+}
+
+fn run_cost(value: Option<&Value>) -> Result<Option<u64>, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .filter(|usd| usd.is_finite() && *usd > 0.0 && *usd <= MAX_RUN_COST_USD)
+        .map(|usd| {
+            // A config value: millionths of a dollar lose nothing that matters.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let micros = (usd * 1_000_000.0).round() as u64;
+            Some(micros.max(1))
+        })
+        .ok_or_else(|| {
+            format!(
+                "{CONFIG_PATH}: \"maxRunCostUsd\" must be a number of dollars above 0, at most \
+                 {MAX_RUN_COST_USD}"
+            )
+        })
+}
+
+fn turn_timeout(value: Option<&Value>) -> Result<Option<u32>, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|minutes| u32::try_from(minutes).ok())
+        .filter(|minutes| (1..=MAX_TURN_TIMEOUT_MINUTES).contains(minutes))
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "{CONFIG_PATH}: \"turnTimeoutMinutes\" must be a whole number from 1 to \
+                 {MAX_TURN_TIMEOUT_MINUTES}"
+            )
+        })
 }
 
 fn verify(value: Option<&Value>) -> Result<Option<VerifyList>, String> {
@@ -472,6 +524,40 @@ mod tests {
     }
 
     #[test]
+    fn the_turn_timeout_is_a_top_level_number_of_minutes() {
+        assert_eq!(
+            parse(r#"{ "turnTimeoutMinutes": 90 }"#).map(|file| file.turn_timeout_minutes),
+            Ok(Some(90))
+        );
+        assert_eq!(
+            parse(r#"{ "turnTimeoutMinutes": null, "setup": { "commands": ["a"] } }"#)
+                .map(|file| file.turn_timeout_minutes),
+            Ok(None)
+        );
+        assert_eq!(
+            parse(r#"{ "turnTimeoutMinutes": 1440 }"#).map(|file| file.turn_timeout_minutes),
+            Ok(Some(1440))
+        );
+    }
+
+    #[test]
+    fn the_run_cost_ceiling_is_a_top_level_number_of_dollars() {
+        assert_eq!(
+            parse(r#"{ "maxRunCostUsd": 12.5 }"#).map(|file| file.max_run_cost_micros),
+            Ok(Some(12_500_000))
+        );
+        assert_eq!(
+            parse(r#"{ "maxRunCostUsd": 3 }"#).map(|file| file.max_run_cost_micros),
+            Ok(Some(3_000_000))
+        );
+        assert_eq!(
+            parse(r#"{ "maxRunCostUsd": null }"#).map(|file| file.max_run_cost_micros),
+            Ok(None)
+        );
+        assert_eq!(parse("{}").map(|file| file.max_run_cost_micros), Ok(None));
+    }
+
+    #[test]
     fn a_malformed_file_is_an_error_with_a_reason() {
         for bad in [
             "nope",
@@ -483,6 +569,14 @@ mod tests {
             r#"{ "setup": { "commands": ["a"], "timeoutMinutes": "5" } }"#,
             r#"{ "validation": { "commands": ["a"], "skipBeforeFinal": "yes" } }"#,
             r#"{ "validation": { "skipBeforeFinal": 1 } }"#,
+            r#"{ "turnTimeoutMinutes": 0 }"#,
+            r#"{ "turnTimeoutMinutes": 1441 }"#,
+            r#"{ "turnTimeoutMinutes": "60" }"#,
+            r#"{ "turnTimeoutMinutes": 1.5 }"#,
+            r#"{ "maxRunCostUsd": 0 }"#,
+            r#"{ "maxRunCostUsd": -2 }"#,
+            r#"{ "maxRunCostUsd": "5" }"#,
+            r#"{ "maxRunCostUsd": 100001 }"#,
         ] {
             let err = parse(bad).err();
             assert!(err.is_some_and(|why| why.contains(CONFIG_PATH)), "{bad}");

@@ -147,6 +147,10 @@ per-task validation on the plan's last task when an approved final list runs rig
 validation list from the plan's run config or the repository setting never skips. The headless runner
 (`crates/loop`) honours it; here, skip it only if the user asked you to.
 
+The file's top-level `turnTimeoutMinutes` (default 300) and `maxRunCostUsd` (no default), and a
+plan's lower `run.` values, bound the headless runner's agent turns and run cost; it blocks the task
+that hits one. This skill has no turn clock or cost meter to apply them with: ignore them here.
+
 apex's committed per-task list is `cargo fmt --all` then
 `cargo xtask validate-task --base {taskStartSha}` (30 min each): it builds, lints and tests the
 crates the task touched, uncommitted and untracked files included, so it can run before the commit.

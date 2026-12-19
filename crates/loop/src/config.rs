@@ -11,12 +11,15 @@
 //! `setupCommands` run once before the first task, `validationCommands` after each task's agent
 //! turn (per task only) and `finalValidationCommands` on the squashed head. A plan cannot set a
 //! timeout: each list carries its own, which other sources may set. `reviewEachTask` holds the run
-//! after each task that committed something until the user approves it.
+//! after each task that committed something until the user approves it. `turnTimeoutMinutes`
+//! may only lower the repository's limit on one agent turn (plan 01a28f12): a plan is
+//! agent-writable, so it must never lift its own bound. `maxRunCostUsd` may likewise only lower
+//! the repository's ceiling on what the run spends (or set one where it has none).
 
 use std::time::Duration;
 
 use ot_agents::PermissionMode;
-use ot_store::domain::ChatAccess;
+use ot_store::domain::{ChatAccess, DEFAULT_TURN_TIMEOUT_MINUTES, MAX_TURN_TIMEOUT_MINUTES};
 
 use crate::race::{RaceConfig, RaceSection};
 use serde::Deserialize;
@@ -48,6 +51,193 @@ impl CommandList {
     }
 }
 
+/// Where a run's limit on one agent turn came from, which is where the user changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnLimitSource {
+    /// Nothing set it: [`DEFAULT_TURN_TIMEOUT_MINUTES`].
+    Default,
+    /// The repository's `.openthrottle/ot-loop.json`.
+    File,
+    /// The plan's `run.turnTimeoutMinutes`, lower than the repository's.
+    Plan,
+}
+
+/// How long one agent turn of a run may run, wall clock, before the runner kills the agent and
+/// blocks the task (plan 01a28f12). Every turn has its own clock: a task's turn, each fix turn,
+/// each final-gate fix turn. A wait at the review gate is outside every turn, so it never counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnLimit {
+    pub minutes: u32,
+    pub source: TurnLimitSource,
+}
+
+impl Default for TurnLimit {
+    fn default() -> Self {
+        Self {
+            minutes: DEFAULT_TURN_TIMEOUT_MINUTES,
+            source: TurnLimitSource::Default,
+        }
+    }
+}
+
+impl TurnLimit {
+    /// The repository's limit (`file`, else the default), lowered by the plan's when that is
+    /// lower. A plan's higher limit is ignored.
+    #[must_use]
+    pub fn resolve(file: Option<u32>, plan: Option<u32>) -> Self {
+        let base = file.map_or_else(Self::default, |minutes| Self {
+            minutes,
+            source: TurnLimitSource::File,
+        });
+        match plan {
+            Some(minutes) if minutes < base.minutes => Self {
+                minutes,
+                source: TurnLimitSource::Plan,
+            },
+            _ => base,
+        }
+    }
+
+    /// The limit, `minute` long per minute (a real minute but in tests).
+    #[must_use]
+    pub fn duration(self, minute: Duration) -> Duration {
+        minute.saturating_mul(self.minutes)
+    }
+
+    /// Where the limit is set, and so where to change it.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self.source {
+            TurnLimitSource::Default => {
+                "the default; set turnTimeoutMinutes in .openthrottle/ot-loop.json to change it"
+            }
+            TurnLimitSource::File => "turnTimeoutMinutes in .openthrottle/ot-loop.json",
+            TurnLimitSource::Plan => "run.turnTimeoutMinutes in the plan's run config",
+        }
+    }
+
+    /// The start-of-run line for the plan output.
+    #[must_use]
+    pub fn describe(self) -> String {
+        format!(
+            "[loop] each agent turn may run up to {} min ({})",
+            self.minutes,
+            self.setting()
+        )
+    }
+
+    /// Why a task is blocked when one of its turns outlived the limit.
+    #[must_use]
+    pub fn reason(self) -> String {
+        format!(
+            "the agent turn hit the {}-minute limit and was stopped ({})",
+            self.minutes,
+            self.setting()
+        )
+    }
+}
+
+/// Where a run's cost ceiling came from, which is where the user changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CostCeilingSource {
+    /// The repository's `.openthrottle/ot-loop.json`.
+    File,
+    /// The plan's `run.maxRunCostUsd`, lower than the repository's (or the only one).
+    Plan,
+}
+
+/// The most a run's agent turns may cost before the run starts no other turn (plan 01a28f12).
+/// Checked before each turn starts, on what the driver reported: a turn already running is not
+/// cut, and a turn whose cost is unknown adds nothing (it is never counted as $0 spent, nor
+/// guessed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CostCeiling {
+    /// Millionths of a dollar.
+    pub micros: u64,
+    pub source: CostCeilingSource,
+}
+
+impl CostCeiling {
+    /// The repository's ceiling (`file`), lowered by the plan's when that is lower; a plan sets
+    /// one where the repository has none, which only lowers "no ceiling". Both in millionths of
+    /// a dollar.
+    #[must_use]
+    pub fn resolve(file: Option<u64>, plan: Option<u64>) -> Option<Self> {
+        let file = file.map(|micros| Self {
+            micros,
+            source: CostCeilingSource::File,
+        });
+        let plan = plan.map(|micros| Self {
+            micros,
+            source: CostCeilingSource::Plan,
+        });
+        match (file, plan) {
+            (Some(file), Some(plan)) if plan.micros < file.micros => Some(plan),
+            (Some(file), _) => Some(file),
+            (None, plan) => plan,
+        }
+    }
+
+    /// The ceiling in dollars.
+    #[must_use]
+    pub fn usd(self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        let usd = self.micros as f64 / 1_000_000.0;
+        usd
+    }
+
+    /// Whether `spent_usd` has reached the ceiling.
+    #[must_use]
+    pub fn reached(self, spent_usd: f64) -> bool {
+        spent_usd >= self.usd()
+    }
+
+    /// Where the ceiling is set, and so where to change it.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self.source {
+            CostCeilingSource::File => "maxRunCostUsd in .openthrottle/ot-loop.json",
+            CostCeilingSource::Plan => "run.maxRunCostUsd in the plan's run config",
+        }
+    }
+
+    /// The start-of-run line for the plan output.
+    #[must_use]
+    pub fn describe(self) -> String {
+        format!(
+            "[loop] the run starts no agent turn once it has cost ${:.2} ({})",
+            self.usd(),
+            self.setting()
+        )
+    }
+
+    /// Why the task about to run is blocked: `spent_usd` is the known sum, and `unknown` the
+    /// turns that reported no cost, which make it a floor.
+    #[must_use]
+    pub fn reason(self, spent_usd: f64, unknown: u32) -> String {
+        let spent = match unknown {
+            0 => format!("${spent_usd:.2} spent"),
+            1 => format!("at least ${spent_usd:.2} spent; 1 turn reported no cost"),
+            n => format!("at least ${spent_usd:.2} spent; {n} turns reported no cost"),
+        };
+        format!(
+            "run cost ceiling ${:.2} reached ({spent}), so no further agent turn was started ({})",
+            self.usd(),
+            self.setting()
+        )
+    }
+
+    /// The one line a run writes when its driver reports no cost: the ceiling cannot hold it.
+    #[must_use]
+    pub fn cannot_apply(self, driver: &str) -> String {
+        format!(
+            "[loop] the cost ceiling of ${:.2} cannot apply: {driver} does not report cost ({})",
+            self.usd(),
+            self.setting()
+        )
+    }
+}
+
 /// How a run of a plan is configured.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunConfig {
@@ -74,6 +264,17 @@ pub struct RunConfig {
     pub skip_validation_before_final: bool,
     /// Race the plan's tasks on several drivers and keep the best result (OT plan 01a24a2c).
     pub race: Option<RaceConfig>,
+    /// The plan's own `run.turnTimeoutMinutes`, which can only lower [`Self::turn_limit`].
+    pub plan_turn_timeout_minutes: Option<u32>,
+    /// How long one agent turn may run, set by the runner from the resolved commands (never by a
+    /// plan directly).
+    pub turn_limit: TurnLimit,
+    /// The plan's own `run.maxRunCostUsd`, in millionths of a dollar, which can only lower
+    /// [`Self::cost_ceiling`].
+    pub plan_max_run_cost_micros: Option<u64>,
+    /// What the run may spend before it starts no other turn; `None`, no ceiling. Set by the
+    /// runner from the resolved commands, like [`Self::turn_limit`].
+    pub cost_ceiling: Option<CostCeiling>,
 }
 
 impl Default for RunConfig {
@@ -89,6 +290,10 @@ impl Default for RunConfig {
             review_each_task: false,
             skip_validation_before_final: false,
             race: None,
+            plan_turn_timeout_minutes: None,
+            turn_limit: TurnLimit::default(),
+            plan_max_run_cost_micros: None,
+            cost_ceiling: None,
         }
     }
 }
@@ -125,6 +330,10 @@ struct Section {
     review_each_task: Option<bool>,
     #[serde(default)]
     race: Option<RaceSection>,
+    #[serde(default)]
+    turn_timeout_minutes: Option<u32>,
+    #[serde(default)]
+    max_run_cost_usd: Option<f64>,
 }
 
 /// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
@@ -223,6 +432,27 @@ impl RunConfig {
             .map(RaceConfig::from_section)
             .transpose()
             .map_err(RunConfigError)?;
+        if let Some(minutes) = section.turn_timeout_minutes {
+            if !(1..=MAX_TURN_TIMEOUT_MINUTES).contains(&minutes) {
+                return Err(RunConfigError(format!(
+                    "turnTimeoutMinutes must be from 1 to {MAX_TURN_TIMEOUT_MINUTES}, not {minutes}"
+                )));
+            }
+            config.plan_turn_timeout_minutes = Some(minutes);
+            config.turn_limit = TurnLimit::resolve(None, Some(minutes));
+        }
+        if let Some(usd) = section.max_run_cost_usd {
+            if !(usd.is_finite() && usd > 0.0) {
+                return Err(RunConfigError(format!(
+                    "maxRunCostUsd must be a positive number of dollars, not {usd}"
+                )));
+            }
+            // A config value: millionths of a dollar lose nothing that matters.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let micros = ((usd * 1_000_000.0).round() as u64).max(1);
+            config.plan_max_run_cost_micros = Some(micros);
+            config.cost_ceiling = CostCeiling::resolve(None, Some(micros));
+        }
         Ok(config)
     }
 }
@@ -232,6 +462,78 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_plan_only_ever_lowers_the_turn_limit() -> Result<(), RunConfigError> {
+        assert_eq!(TurnLimit::resolve(None, None), TurnLimit::default());
+        assert_eq!(TurnLimit::default().minutes, 300);
+        let file = TurnLimit::resolve(Some(90), None);
+        assert_eq!((file.minutes, file.source), (90, TurnLimitSource::File));
+        let lowered = TurnLimit::resolve(Some(90), Some(30));
+        assert_eq!(
+            (lowered.minutes, lowered.source),
+            (30, TurnLimitSource::Plan)
+        );
+        assert_eq!(TurnLimit::resolve(Some(90), Some(600)), file);
+        assert_eq!(TurnLimit::resolve(None, Some(600)), TurnLimit::default());
+
+        let config = RunConfig::from_plan(Some(&json!({ "run": { "turnTimeoutMinutes": 20 } })))?;
+        assert_eq!(config.plan_turn_timeout_minutes, Some(20));
+        for bad in [json!(0), json!(1441), json!(-1), json!("20")] {
+            let value = json!({ "run": { "turnTimeoutMinutes": bad } });
+            assert!(RunConfig::from_plan(Some(&value)).is_err(), "{bad}");
+        }
+        assert_eq!(
+            lowered.reason(),
+            "the agent turn hit the 30-minute limit and was stopped \
+             (run.turnTimeoutMinutes in the plan's run config)"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_plan_only_ever_lowers_the_cost_ceiling() -> Result<(), RunConfigError> {
+        assert_eq!(CostCeiling::resolve(None, None), None);
+        let file = CostCeiling::resolve(Some(10_000_000), None);
+        assert_eq!(
+            file,
+            Some(CostCeiling {
+                micros: 10_000_000,
+                source: CostCeilingSource::File
+            })
+        );
+        assert_eq!(
+            CostCeiling::resolve(Some(10_000_000), Some(20_000_000)),
+            file
+        );
+        let lowered = CostCeiling::resolve(Some(10_000_000), Some(2_500_000));
+        assert_eq!(lowered.map(|c| c.source), Some(CostCeilingSource::Plan));
+        // Where the repository sets none, a plan's own only lowers "no ceiling".
+        assert_eq!(
+            CostCeiling::resolve(None, Some(2_500_000)).map(|c| c.micros),
+            Some(2_500_000)
+        );
+
+        let config = RunConfig::from_plan(Some(&json!({ "run": { "maxRunCostUsd": 2.5 } })))?;
+        assert_eq!(config.plan_max_run_cost_micros, Some(2_500_000));
+        for bad in [json!(0), json!(-1), json!("2")] {
+            let value = json!({ "run": { "maxRunCostUsd": bad } });
+            assert!(RunConfig::from_plan(Some(&value)).is_err(), "{bad}");
+        }
+        let ceiling = lowered.ok_or_else(|| RunConfigError("no ceiling".to_owned()))?;
+        assert!(ceiling.reached(2.5) && !ceiling.reached(2.49));
+        assert_eq!(
+            ceiling.reason(3.1, 0),
+            "run cost ceiling $2.50 reached ($3.10 spent), so no further agent turn was started \
+             (run.maxRunCostUsd in the plan's run config)"
+        );
+        assert!(
+            ceiling
+                .reason(3.1, 2)
+                .contains("(at least $3.10 spent; 2 turns reported no cost)")
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_cap_only_ever_lowers_the_permission() -> Result<(), RunConfigError> {

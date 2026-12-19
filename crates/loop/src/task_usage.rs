@@ -105,9 +105,12 @@ pub(crate) fn tokens(usage: Option<TokenUsage>) -> Option<TurnTokens> {
 }
 
 /// How a turn ended, as stored: a cancel wins over the error it is reported as.
-pub(crate) fn turn_outcome(outcome: &Outcome, cancelled: bool) -> TurnOutcome {
+pub(crate) fn turn_outcome(outcome: &Outcome, cancelled: bool, timed_out: bool) -> TurnOutcome {
     if cancelled {
         return TurnOutcome::Cancelled;
+    }
+    if timed_out {
+        return TurnOutcome::TimedOut;
     }
     match outcome {
         Outcome::Success => TurnOutcome::Success,
@@ -153,9 +156,20 @@ mod tests {
                 &Outcome::Error {
                     message: "x".into()
                 },
-                true
+                true,
+                false
             ),
             TurnOutcome::Cancelled
+        );
+        assert_eq!(
+            turn_outcome(
+                &Outcome::Error {
+                    message: "x".into()
+                },
+                false,
+                true
+            ),
+            TurnOutcome::TimedOut
         );
     }
 }
