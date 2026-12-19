@@ -863,6 +863,12 @@ pub enum Effect {
         generation: u64,
         after: std::time::Duration,
     },
+    /// The effects after this one in the same batch are refresh `generation`'s: send
+    /// `Event::RefreshSettled` once they have all finished, and no sooner than
+    /// [`REFRESH_MIN_SPIN`](crate::driver::REFRESH_MIN_SPIN) after the refresh began.
+    SettleRefresh {
+        generation: u64,
+    },
     /// The state worth keeping offline changed: write the cache soon (coalesced).
     Persist,
 

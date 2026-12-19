@@ -385,6 +385,14 @@ fn page_code(step: &PageStep) -> String {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }
                 Gesture::Reveal => "el.scrollIntoView({ block: 'start' });",
+                Gesture::Hover => {
+                    // `mouseenter` does not bubble: a pointer sends it to each element it
+                    // enters, the tooltip's wrapper around the element too.
+                    "el.dispatchEvent(new MouseEvent('mouseover', { ...at }));
+                     const entered = [];
+                     for (let n = el; n && n.nodeType === 1; n = n.parentElement) entered.unshift(n);
+                     for (const n of entered) n.dispatchEvent(new MouseEvent('mouseenter', { ...at, bubbles: false }));"
+                }
                 Gesture::Enter { new_tab: true } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
                 }

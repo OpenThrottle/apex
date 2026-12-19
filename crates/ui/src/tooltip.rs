@@ -8,6 +8,9 @@
 //! the tip's own size when it first renders (hidden), so it flips and shifts at the window edges
 //! without CSS anchor positioning.
 //!
+//! An element with `data-tip-unless="<selector>"` shows its tip only while the part matching it is
+//! not drawn, so a tip never just repeats a visible label.
+//!
 //! Escape, pointer down and scroll anywhere hide the tip (one capture listener on the window, sent
 //! only while a tip is up). The wrapper takes the pointer and focus events, so a disabled button
 //! inside it (which a webview gives no pointer events) still shows its reason.
@@ -42,7 +45,15 @@ const PAGE_SCRIPT: &str = r#"
     }
     return null;
   };
+  // `data-tip-unless="<selector>"`: the tip only says what that part of the element would, so it
+  // shows only while that part is not drawn (an icon tab whose label a narrow column hides).
+  const redundant = (el) => {
+    const unless = el && el.getAttribute('data-tip-unless');
+    const part = unless && el.querySelector(unless);
+    return !!part && part.getClientRects().length > 0;
+  };
   const enter = (el, keyboard) => {
+    if (redundant(el)) el = null;
     if (el === current) return;
     if (current) dioxus.send(['hide']);
     current = el;
@@ -290,8 +301,10 @@ fn TipView(active: Active) -> Element {
         placement,
     } = active;
     let (style, side) = match placement {
+        // Every declaration in both: a change of `style` updates the ones it names and keeps the
+        // rest, so the measuring pass's `visibility: hidden` stayed and no tip was ever seen.
         Some(p) => (
-            format!("left: {}px; top: {}px;", p.x, p.y),
+            format!("left: {}px; top: {}px; visibility: visible;", p.x, p.y),
             if p.side == Side::Below {
                 "below"
             } else {

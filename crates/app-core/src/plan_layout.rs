@@ -16,10 +16,10 @@ use crate::{Intent, Tab};
 /// The tabs under the plan's header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PlanTab {
-    /// The tasks grouped by wave: the default.
-    #[default]
+    /// The tasks grouped by wave.
     Tasks,
-    /// The plan's description.
+    /// The plan's description: the tab a plan opens on.
+    #[default]
     Brief,
     /// The plan's loop and every attempt (its runs), labelled "Loop".
     Runs,
@@ -30,9 +30,10 @@ pub enum PlanTab {
 }
 
 impl PlanTab {
+    /// Brief first, and the tab a plan opens on: what the plan is for, then its tasks.
     pub const ALL: [Self; 5] = [
-        Self::Tasks,
         Self::Brief,
+        Self::Tasks,
         Self::Runs,
         Self::Output,
         Self::Chat,
@@ -287,16 +288,16 @@ mod tests {
     use WorkStatus::{Completed, InProgress, Pending};
 
     #[test]
-    fn tabs_default_to_tasks_and_carry_counts() {
-        assert_eq!(PlanTab::default(), PlanTab::Tasks);
+    fn tabs_default_to_the_brief_and_carry_counts() {
+        assert_eq!(PlanTab::default(), PlanTab::Brief);
         let tabs = tab_views(PlanTab::Tasks, 9, 0, None, None);
         assert_eq!(
             tabs.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
-            ["Tasks", "Brief", "Loop", "Output", "Chat"]
+            ["Brief", "Tasks", "Loop", "Output", "Chat"]
         );
-        assert_eq!(tabs[0].count, Some(9));
+        assert_eq!(tabs[1].count, Some(9));
         assert_eq!(tabs[2].count, None);
-        assert!(tabs[0].selected && !tabs[1].selected);
+        assert!(tabs[1].selected && !tabs[0].selected);
         assert_eq!(PlanTab::at(2), Some(PlanTab::Runs));
         assert_eq!(PlanTab::at(4), Some(PlanTab::Chat));
         assert_eq!(PlanTab::at(5), None);
@@ -325,7 +326,7 @@ mod tests {
         let dots: Vec<_> = tabs.iter().map(|t| t.dot).collect();
         assert_eq!(
             dots,
-            [Some(Tone::Warning), None, Some(Tone::Active), None, None]
+            [None, Some(Tone::Warning), Some(Tone::Active), None, None]
         );
         let unrun = tab_views(PlanTab::Tasks, 3, 0, Some(Tone::Neutral), None);
         assert_eq!(unrun[2].dot, None, "no run, no dot");

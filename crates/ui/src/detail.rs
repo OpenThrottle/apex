@@ -18,10 +18,10 @@ use crate::open_in_tab::tab_attr;
 use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
 
-/// The plan tabs' icons, in `PlanTab::ALL` order: Tasks, Brief, Loop, Output, Chat.
+/// The plan tabs' icons, in `PlanTab::ALL` order: Brief, Tasks, Loop, Output, Chat.
 const TAB_ICONS: [&str; 5] = [
-    "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
     "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6",
+    "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
     "M17 2l4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3",
     "M4 17l6-6-6-6M12 19h8",
     "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
@@ -241,7 +241,8 @@ fn BriefTab(view: PlanDetailView) -> Element {
         if view.summary.is_none() && view.description_doc.is_none() {
             Empty { text: "This plan has no description" }
         } else {
-            section { class: "card pad",
+            // In the page's body, not a card: the brief is the page's text.
+            section { class: "plan-brief",
                 if let Some(summary) = &view.summary {
                     p { class: "para", "{summary}" }
                 }

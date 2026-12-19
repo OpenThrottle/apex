@@ -265,7 +265,7 @@ pub(crate) fn SkillFile(
         section { class: "skill-file", aria_label: "{content.path}",
             div { class: "skill-file-head",
                 if !content.modes.is_empty() {
-                    div { class: "seg", role: "group", aria_label: "{content.path}",
+                    div { class: "seg-group", role: "group", aria_label: "{content.path}",
                         for mode in content.modes.iter() {
                             {
                                 let rendered = mode.rendered;

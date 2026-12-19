@@ -18,7 +18,9 @@ use ot_app_core::{
 };
 
 use crate::chat_list::{ChoiceButton, ICON_MORE};
-use crate::common::{Banner, Disclosure, Dot, Icon, KeyHints, Modal, Wide, copy, send, tone};
+use crate::common::{
+    Banner, Disclosure, Dot, ICON_REFRESH, Icon, KeyHints, Modal, Wide, copy, send, tone,
+};
 use crate::inspector::DetailLayout;
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::markdown::Markdown;
@@ -277,7 +279,6 @@ pub(crate) fn FilterBox(
 }
 
 pub(crate) const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
-const ICON_REFRESH: &str = "M20 12a8 8 0 11-2.5-5.8M20 4v5h-5";
 
 /// The View sheet's rows: Group, Sort, each enabled filter, then Clear filters (when any is set)
 /// and Refresh. `IssuesScreen`'s handlers rely on this order. The first group and sort choices

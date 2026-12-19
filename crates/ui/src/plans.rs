@@ -4,8 +4,9 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, LoopsInput, LoopsView, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PlanGroupView, PlanRowView,
-    PlansView, ProjectChoice, ProjectRefView, Tab, UnderlineTabView, project_items,
+    Intent, LoopsInput, LoopsView, NO_PROJECT_FOOTER, NO_PROJECT_LABEL, PlanGroupView,
+    PlanRowActionKind, PlanRowView, PlansView, ProjectChoice, ProjectRefView, Tab,
+    UnderlineTabView, project_items,
 };
 
 use crate::badge::{Badge, BadgeSize};
@@ -394,8 +395,8 @@ fn PlanGroupSection(group: PlanGroupView, add_to: Vec<(String, String)>) -> Elem
     }
 }
 
-/// One plan in the list: a status dot, the title over its meta line, the state note in its tone,
-/// progress, and the inline Resume or Open when the plan needs you. The whole row opens the plan.
+/// One plan in the list: a status dot, the title over its meta line, progress over the state note
+/// in its tone, and its actions menu (Resume first, when the plan can be resumed). The whole row opens the plan.
 #[component]
 fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
     let id = row.id.clone();
@@ -417,14 +418,17 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                 button { class: "plan-row-title", "{row.title}" }
                 span { class: "plan-row-meta", "{meta}" }
             }
-            span { class: "plan-row-note {note_class}", "{row.state.note}" }
-            div { class: "plan-row-progress",
-                if row.total == 0 {
-                    span { class: "plan-row-none", "No tasks yet" }
-                } else {
-                    Progress { value: row.progress, tone: Some(row.state.tone) }
-                    span { class: "plan-row-count", "{row.done}/{row.total}" }
+            // One column: the bar and its count, the state note under it.
+            div { class: "plan-row-state",
+                div { class: "plan-row-progress",
+                    if row.total == 0 {
+                        span { class: "plan-row-none", "No tasks yet" }
+                    } else {
+                        Progress { value: row.progress, tone: Some(row.state.tone) }
+                        span { class: "plan-row-count", "{row.done}/{row.total}" }
+                    }
                 }
+                span { class: "plan-row-note {note_class}", "{row.state.note}" }
             }
             div { class: "plan-row-action",
                 div { class: "plan-row-menu",
@@ -456,6 +460,24 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                                     menu_open.set(false);
                                 }
                             },
+                            // Resume lives here rather than as a button on the row; Open and
+                            // Review are the row's own click.
+                            if let Some(action) = row.action.clone().filter(|a| a.kind == PlanRowActionKind::Resume) {
+                                button {
+                                    role: "menuitem",
+                                    disabled: action.disabled_reason.is_some(),
+                                    "data-tip": action.disabled_reason.clone().unwrap_or_default(),
+                                    onclick: {
+                                        let intent = action.intent(&id);
+                                        move |event: MouseEvent| {
+                                            event.stop_propagation();
+                                            menu_open.set(false);
+                                            send(intent.clone());
+                                        }
+                                    },
+                                    "{action.label}"
+                                }
+                            }
                             if let Some(label) = row.loop_label.clone() {
                                 button { role: "menuitem", disabled: true, "{label}" }
                             } else {
@@ -498,22 +520,6 @@ fn PlanListRow(row: PlanRowView, add_to: Vec<(String, String)>) -> Element {
                                 }
                             }
                         }
-                    }
-                }
-                if let Some(action) = &row.action {
-                    button {
-                        class: "btn toolbar-btn",
-                        disabled: action.disabled_reason.is_some(),
-                        "data-tip": action.disabled_reason.clone().unwrap_or_default(),
-                        aria_label: "{action.label} {row.title}",
-                        onclick: {
-                            let intent = action.intent(&id);
-                            move |event: MouseEvent| {
-                                event.stop_propagation();
-                                send(intent.clone());
-                            }
-                        },
-                        "{action.label}"
                     }
                 }
             }

@@ -119,7 +119,7 @@ impl SettingsGroup {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::App => "App",
+            Self::App => "Application",
             Self::Agents => "Agents",
             Self::Repositories => "Repositories",
             Self::Automation => "Automation",
@@ -2246,7 +2246,7 @@ mod tests {
             listed,
             [
                 (
-                    "App",
+                    "Application",
                     vec!["General", "Appearance", "Terminal", "Dictation"]
                 ),
                 (

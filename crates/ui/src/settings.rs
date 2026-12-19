@@ -21,7 +21,8 @@ use ot_app_core::{
 use crate::agent_clients::AgentClientsPage;
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send, tone,
+    ActionButton, Banner, Icon, Modal, Pill, Progress, Segmented, copy, date_time, open_url, send,
+    tone,
 };
 use crate::mcp::McpSection;
 use crate::model_download::ModelDownloadRow;
@@ -881,59 +882,71 @@ fn DictationSection(view: DictationSettingsView) -> Element {
     }
 }
 
-/// The allowed sites of the Browser section: the saved hosts (each removable), a box to add one, and
-/// the line that says an empty list allows any site. app-core's view decides every word.
+/// A cross, to remove one allowed site.
+const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+
+/// The allowed sites of the Browser section, stacked like the rows above it: the label over the
+/// description, the saved hosts as chips (each with its own remove cross), then a box to add one.
+/// An empty list says it allows any site. app-core's view decides every word.
 #[component]
 fn BrowserSites(view: BrowserSitesView) -> Element {
     let mut draft = use_signal(String::new);
+    let mut add = move || {
+        if !draft().trim().is_empty() {
+            browser(BrowserInput::SiteAdded { text: draft() });
+            draft.set(String::new());
+        }
+    };
     rsx! {
-        div { id: "browser-sites", class: "agent-row",
-            div { class: "ws-row-title", "{view.label}" }
-            div { class: "caption", "{view.description}" }
-            if view.sites.is_empty() {
-                div { class: "caption", "{view.empty_note}" }
+        div { id: "browser-sites", class: "ws-row ws-row-stack browser-sites", "data-row": "browser-sites",
+            div { class: "ws-row-text",
+                div { class: "ws-row-title", "{view.label}" }
+                div { class: "ws-row-desc", "{view.description}" }
             }
-            for site in view.sites.iter() {
-                div { class: "actions", key: "{site}",
-                    pre { class: "code", "{site}" }
-                    ActionButton {
-                        label: view.remove_label.clone(),
-                        enabled: view.can_edit,
-                        reason: view.disabled_reason.clone(),
-                        primary: false,
-                        onclick: {
-                            let site = site.clone();
-                            move |()| browser(BrowserInput::SiteRemoved { site: site.clone() })
-                        },
+            if view.sites.is_empty() {
+                div { class: "ws-row-desc", "{view.empty_note}" }
+            } else {
+                ul { class: "site-chips", aria_label: "{view.label}",
+                    for site in view.sites.iter() {
+                        li { class: "site-chip", key: "{site}",
+                            span { class: "site-chip-host", "{site}" }
+                            button {
+                                class: "icon-btn site-chip-remove",
+                                disabled: !view.can_edit,
+                                aria_label: "{view.remove_label} {site}",
+                                "data-tip": view.disabled_reason.clone().unwrap_or_else(|| format!("{} {site}", view.remove_label)),
+                                onclick: {
+                                    let site = site.clone();
+                                    move |_| browser(BrowserInput::SiteRemoved { site: site.clone() })
+                                },
+                                Icon { d: ICON_REMOVE }
+                            }
+                        }
                     }
                 }
             }
             if let Some(error) = &view.error {
                 div { class: "composer-error", role: "alert", "{error}" }
             }
-            div { class: "actions",
+            div { class: "site-add",
                 input {
                     class: "field",
                     value: "{draft}",
                     disabled: !view.can_edit,
                     placeholder: "{view.placeholder}",
+                    aria_label: "{view.placeholder}",
                     oninput: move |event| draft.set(event.value()),
                     onkeydown: move |event| {
-                        if event.key() == Key::Enter && !draft().trim().is_empty() {
-                            browser(BrowserInput::SiteAdded { text: draft() });
-                            draft.set(String::new());
+                        if event.key() == Key::Enter {
+                            add();
                         }
                     },
                 }
-                ActionButton {
+                RowButton {
                     label: view.add_label.clone(),
                     enabled: view.can_edit && !draft().trim().is_empty(),
                     reason: view.disabled_reason.clone(),
-                    primary: false,
-                    onclick: move |()| {
-                        browser(BrowserInput::SiteAdded { text: draft() });
-                        draft.set(String::new());
-                    },
+                    onclick: move |()| add(),
                 }
             }
         }

@@ -9,7 +9,9 @@ use ot_app_core::{
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
-use crate::common::{Banner, Dot, Icon, Pill, Wide, control_tip, send};
+use crate::common::{
+    Banner, Dot, ICON_CHEVRON_DOWN, ICON_REFRESH, Icon, Pill, Wide, control_tip, send,
+};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::open_in_tab::tab_attr;
 use crate::scheduled::ScheduledLayout;
@@ -551,6 +553,7 @@ fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
             inspector,
             terminal_open: view.terminal_panel.open,
             terminal_running: view.terminal_panel.running_count,
+            refreshing: view.refreshing,
             terminal_in_switch,
             toolbar,
             toolbar_extra,
@@ -631,6 +634,8 @@ fn beside_view(view: &AppView, beside: ot_app_core::BesidePaneView) -> AppView {
     other.can_go_forward = beside.can_go_forward;
     other.problem = beside.problem;
     other.toolbar = beside.toolbar;
+    // A refresh reads the focused pane's page again, never this one.
+    other.refreshing = false;
     other.beside = None;
     other
 }
@@ -836,6 +841,8 @@ fn Header(
     inspector: Option<bool>,
     terminal_open: bool,
     terminal_running: u32,
+    /// An `Intent::Refresh` is still reading: the refresh icon spins.
+    refreshing: bool,
     /// The thread header's switch has Terminal: the header draws no button of its own.
     terminal_in_switch: bool,
     /// A screen's route toolbar: breadcrumb, secondary actions and the primary action. The
@@ -943,9 +950,10 @@ fn Header(
             button {
                 class: "icon-btn",
                 aria_label: "Refresh",
-                "data-tip": "Refresh",
+                aria_busy: "{refreshing}",
+                "data-tip": if refreshing { "Refreshing…" } else { "Refresh" },
                 onclick: move |_| send(Intent::Refresh),
-                "↻"
+                Icon { d: ICON_REFRESH, class: refreshing.then_some("spinning") }
             }
             // The tone's dot alone; the label shows beside it on hover, the tooltip carries the
             // detail, and a screen reader hears the whole status.
@@ -1190,7 +1198,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
                     aria_haspopup: "menu",
                     aria_expanded: "{open()}",
                     onclick: move |_| open.toggle(),
-                    span { aria_hidden: "true", "\u{25be}" }
+                    Icon { d: ICON_CHEVRON_DOWN, class: "split-more-icon" }
                 }
             }
             if split && open() {

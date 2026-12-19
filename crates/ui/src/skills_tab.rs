@@ -105,7 +105,7 @@ pub(crate) fn ChoiceControl(
 ) -> Element {
     rsx! {
         div {
-            class: "seg",
+            class: "seg-group",
             role: "group",
             aria_label: "{label}",
             onclick: |event| event.stop_propagation(),

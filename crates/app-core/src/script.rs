@@ -105,6 +105,7 @@
 //! `Intent::CopyText`). `shot:<name>` does nothing in the app: it
 //! notes `shot <name>` ([`Script::take_notes`]) and waits for the file `<name>.done` in
 //! `OT_APP_SHOT_DIR` (the temp dir without it), so the caller can capture the window there.
+//! `hover:<selector>` moves the pointer onto the first element matching it, as for its tooltip.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -244,6 +245,9 @@ pub enum Gesture {
     /// Scroll the element to the top of its scrolling box (`reveal:<selector>`), for a shot of
     /// what is below the fold.
     Reveal,
+    /// The pointer moved onto the element's centre (`hover:<selector>`): `mouseover` and
+    /// `mouseenter`, as a real pointer sends them, so its tooltip shows.
+    Hover,
 }
 
 /// What a UI does next.
@@ -1012,6 +1016,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         },
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
+        "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
         // The split view's other pane, which a click only focuses (plan 01a2785b).
         "focuspane" => one(Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)),
         "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),

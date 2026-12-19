@@ -152,6 +152,17 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
     },
     Scenario {
+        name: "skills-list",
+        about: "the Skills list at four widths: every column, where-it-lives narrowed, then dropped, then the calls under the name",
+        open_task: false,
+        open_plan: false,
+        window: Some("1500x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:skills,sleep:2000,shot:skills-wide,window:1150x900,sleep:800,shot:skills-medium,\
+                 window:860x900,sleep:800,shot:skills-narrow,window:520x900,sleep:800,shot:skills-phone",
+    },
+    Scenario {
         name: "plan-tabs-narrow",
         about: "the plan page 520 px wide: icon tabs, only the selected one labelled",
         open_task: false,

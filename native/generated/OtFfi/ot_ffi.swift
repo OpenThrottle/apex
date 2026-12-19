@@ -5839,6 +5839,7 @@ public struct AppView: Equatable, Hashable {
     public var canGoForward: Bool
     public var pageScroll: PageScrollView
     public var connection: ConnectionView
+    public var refreshing: Bool
     public var problem: ScreenProblem?
     public var commander: CommanderView?
     public var sidebarHidden: Bool
@@ -5854,7 +5855,7 @@ public struct AppView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(screen: ScreenView, title: String, tab: Tab, sidebarTab: Tab, tabs: [TabEntry], openTabs: OpenTabsView, livePlans: [LivePlanView], liveThreads: [LiveThreadView], loops: LoopsView, canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, pageScroll: PageScrollView, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?, contextAttach: ContextAttachView?, feedback: FeedbackSheetView?, beside: BesidePaneView?) {
+    public init(screen: ScreenView, title: String, tab: Tab, sidebarTab: Tab, tabs: [TabEntry], openTabs: OpenTabsView, livePlans: [LivePlanView], liveThreads: [LiveThreadView], loops: LoopsView, canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, pageScroll: PageScrollView, connection: ConnectionView, refreshing: Bool, problem: ScreenProblem?, commander: CommanderView?, sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32, toolbar: RouteToolbarView?, contextAttach: ContextAttachView?, feedback: FeedbackSheetView?, beside: BesidePaneView?) {
         self.screen = screen
         self.title = title
         self.tab = tab
@@ -5869,6 +5870,7 @@ public struct AppView: Equatable, Hashable {
         self.canGoForward = canGoForward
         self.pageScroll = pageScroll
         self.connection = connection
+        self.refreshing = refreshing
         self.problem = problem
         self.commander = commander
         self.sidebarHidden = sidebarHidden
@@ -5913,6 +5915,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
                 canGoForward: FfiConverterBool.read(from: &buf), 
                 pageScroll: FfiConverterTypePageScrollView.read(from: &buf), 
                 connection: FfiConverterTypeConnectionView.read(from: &buf), 
+                refreshing: FfiConverterBool.read(from: &buf), 
                 problem: FfiConverterOptionTypeScreenProblem.read(from: &buf), 
                 commander: FfiConverterOptionTypeCommanderView.read(from: &buf), 
                 sidebarHidden: FfiConverterBool.read(from: &buf), 
@@ -5943,6 +5946,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canGoForward, into: &buf)
         FfiConverterTypePageScrollView.write(value.pageScroll, into: &buf)
         FfiConverterTypeConnectionView.write(value.connection, into: &buf)
+        FfiConverterBool.write(value.refreshing, into: &buf)
         FfiConverterOptionTypeScreenProblem.write(value.problem, into: &buf)
         FfiConverterOptionTypeCommanderView.write(value.commander, into: &buf)
         FfiConverterBool.write(value.sidebarHidden, into: &buf)

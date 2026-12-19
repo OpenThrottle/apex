@@ -9,13 +9,55 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, SettingsGroupEntry, SettingsSearchHit, no_settings_match, search_settings,
+    Intent, SettingsGroupEntry, SettingsPage, SettingsSearchHit, Tab, no_settings_match,
+    search_settings,
 };
 
 use crate::common::send;
+use crate::shell::tab_icon;
 
 /// A left chevron, for "Back to app".
 const ICON_BACK: &str = "m15 18-6-6 6-6";
+
+/// One 24-unit stroke path per page, drawn like the app sidebar's: a page about one of its
+/// screens (Source control, Issues, Scheduled runs) wears that screen's icon.
+const fn page_icon(page: SettingsPage) -> &'static str {
+    match page {
+        // Three sliders, each with its knob.
+        SettingsPage::General => {
+            "M4 6h9M17 6h3M15 4v4M4 12h3M11 12h9M9 10v4M4 18h11M19 18h1M17 16v4"
+        }
+        // A circle split down the middle: light and dark.
+        SettingsPage::Appearance => {
+            "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 3v18M12 7h4M12 11h6M12 15h5"
+        }
+        SettingsPage::Terminal => crate::terminal::ICON_TERMINAL,
+        // A microphone on its stand.
+        SettingsPage::Dictation => {
+            "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM19 11a7 7 0 0 1-14 0M12 18v3"
+        }
+        // A prompt: the CLIs are run from one.
+        SettingsPage::AgentClis => "M4 7l5 5-5 5M12 17h8",
+        // A chip.
+        SettingsPage::Models => {
+            "M7 7h10v10H7zM10 10h4v4h-4zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"
+        }
+        // A plug: servers and skills plugged into the agents.
+        SettingsPage::Mcp => "M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5",
+        SettingsPage::Browser => crate::browser_pane::ICON_GLOBE,
+        // Two links of a chain.
+        SettingsPage::ConnectedAgents => {
+            "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"
+        }
+        // Stacked sheets: copies of one repository side by side.
+        SettingsPage::Worktrees => "M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
+        SettingsPage::SourceControl => tab_icon(Tab::Repositories),
+        SettingsPage::Issues => tab_icon(Tab::Issues),
+        SettingsPage::ScheduledRuns => tab_icon(Tab::Scheduled),
+        // A phone.
+        SettingsPage::Devices => "M7 2h10v20H7zM11 18h2",
+    }
+}
 
 #[component]
 pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
@@ -110,6 +152,17 @@ pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
                                             "data-tip": "{entry.description}",
                                             aria_current: if entry.selected { "page" } else { "false" },
                                             onclick: move |_| send(Intent::OpenSettingsPage { page }),
+                                            svg {
+                                                class: "tab-icon",
+                                                view_box: "0 0 24 24",
+                                                fill: "none",
+                                                stroke: "currentColor",
+                                                stroke_width: "2",
+                                                stroke_linecap: "round",
+                                                stroke_linejoin: "round",
+                                                "aria-hidden": "true",
+                                                path { d: "{page_icon(page)}" }
+                                            }
                                             span { class: "tab-label", "{entry.label}" }
                                         }
                                     }

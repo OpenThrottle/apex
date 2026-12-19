@@ -5,11 +5,8 @@
 pub const TABS_LABEL: &str = "Skills";
 /// The column heads over the list, in order.
 pub const COLUMN_SKILL: &str = "Skill";
-pub const COLUMN_WHAT: &str = "What it does";
 pub const COLUMN_WHERE: &str = "Where it lives";
-pub const COLUMN_AGENT: &str = "Agent";
 pub const COLUMN_CALLS: &str = "Calls and how they ended";
-pub const COLUMN_LAST: &str = "Last";
 /// The range radio group's name.
 pub const RANGE_LABEL: &str = "Range";
 /// Opens the inspector's sheet on a narrow window.

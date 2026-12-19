@@ -68,6 +68,34 @@ pub const ECHO_QUIET: Duration = Duration::from_millis(400);
 /// How long the tabs stay unchanged before they are written: opening, closing and switching
 /// come in bursts (⌃Tab held down), and only where they end up matters at the next launch.
 pub const TABS_SAVE_DELAY: Duration = Duration::from_millis(500);
+/// The shortest a refresh shows as running: one turn of the header's refresh icon (`.spinning`
+/// in the UI's `app.css`). A local daemon answers in milliseconds, and a spin that short reads
+/// as a flicker, not as "it refreshed".
+pub const REFRESH_MIN_SPIN: Duration = Duration::from_millis(600);
+/// The longest a refresh shows as running, whatever its effects are still waiting on: past it
+/// the button is still, and the screen's own state says what is late.
+pub const REFRESH_MAX_SPIN: Duration = Duration::from_secs(15);
+
+/// Held by every effect of one refresh (`Effect::SettleRefresh`); the last one dropped, once
+/// each effect has sent its results, sends `Event::RefreshSettled`, so the results are applied
+/// before the spin stops.
+struct RefreshGuard {
+    generation: u64,
+    started: tokio::time::Instant,
+    out: Out,
+}
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        let generation = self.generation;
+        let out = self.out.clone();
+        let until = self.started + REFRESH_MIN_SPIN;
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until).await;
+            out.send(Event::RefreshSettled { generation });
+        });
+    }
+}
 
 /// Receives each new view. Called from the driver's task, never concurrently.
 pub trait ViewSink: Send + Sync + 'static {
@@ -524,8 +552,14 @@ impl<K: Connector> Shared<K> {
     }
 
     fn perform(self: &Arc<Self>, effect: Effect) {
+        self.perform_held(effect, None);
+    }
+
+    /// Performs `effect`; a request to the daemon keeps `refresh` until it has finished.
+    fn perform_held(self: &Arc<Self>, effect: Effect, refresh: Option<Arc<RefreshGuard>>) {
         match effect {
-            Effect::Persist => {}
+            // `run` takes it out of the batch before anything is performed.
+            Effect::Persist | Effect::SettleRefresh { .. } => {}
             Effect::Reconnect => {
                 self.stop_subscription();
                 *lock(&self.client) = None;
@@ -1139,6 +1173,7 @@ impl<K: Connector> Shared<K> {
                 let images = Arc::clone(&self.images);
                 tokio::spawn(async move {
                     effects::perform(&*client, other, &out, &avatars, &images).await;
+                    drop(refresh);
                 });
             }
         }
@@ -1856,13 +1891,32 @@ async fn run<K: Connector>(
                 if matches!(event, Event::Window(WindowEvent::SaveWindows)) {
                     tabs_due = Some(Instant::now() + TABS_SAVE_DELAY);
                 }
-                for effect in app.update(event) {
+                let effects = app.update(event);
+                // A refresh's effects share one guard: its last holder ends the spin.
+                let refresh = effects.iter().find_map(|effect| match effect {
+                    Effect::SettleRefresh { generation } => {
+                        let (generation, out) = (*generation, shared.out.clone());
+                        // A second settle for the same generation changes nothing.
+                        tokio::spawn(async move {
+                            tokio::time::sleep(REFRESH_MAX_SPIN).await;
+                            out.send(Event::RefreshSettled { generation });
+                        });
+                        Some(Arc::new(RefreshGuard {
+                            generation,
+                            started: tokio::time::Instant::now(),
+                            out: shared.out.clone(),
+                        }))
+                    }
+                    _ => None,
+                });
+                for effect in effects {
                     if effect == Effect::Persist {
                         persist_pending = true;
                     } else {
-                        shared.perform(effect);
+                        shared.perform_held(effect, refresh.clone());
                     }
                 }
+                drop(refresh);
                 if let Some(tabs) = app.take_tabs_to_save() {
                     // The other windows look here for the tab that shows a thread.
                     if let Some(seat) = &shared.options.window

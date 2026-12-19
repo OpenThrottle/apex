@@ -964,7 +964,7 @@ fn OverrideRow(row: McpOverrideRowView) -> Element {
                 }
             }
             div {
-                class: "seg",
+                class: "seg-group",
                 role: "group",
                 aria_label: "{row.group_label}",
                 for option in options.iter().cloned() {

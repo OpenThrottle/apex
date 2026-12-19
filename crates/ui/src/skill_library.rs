@@ -172,11 +172,8 @@ pub fn SkillsScreen(view: SkillLibraryView) -> Element {
                         div { class: "skl-cols", aria_hidden: "true",
                             span {}
                             span { {copy::COLUMN_SKILL} }
-                            span { class: "skl-what", {copy::COLUMN_WHAT} }
                             span { class: "skl-where", {copy::COLUMN_WHERE} }
-                            span { class: "skl-agents", {copy::COLUMN_AGENT} }
-                            span { {copy::COLUMN_CALLS} }
-                            span { class: "skl-last", {copy::COLUMN_LAST} }
+                            span { class: "skl-state", {copy::COLUMN_CALLS} }
                         }
                         for group in view.groups.iter() {
                             ListGroup {
@@ -346,7 +343,8 @@ fn DetailsButton(onopen: EventHandler<()>) -> Element {
     }
 }
 
-/// One skill on one 44px line. Clicking it or Enter opens its page.
+/// One skill in the list: a state dot, the name over what it does, where it lives, and its calls
+/// over the flag (or the last call) and the agents. Clicking it or Enter opens its page.
 #[component]
 fn SkillRow(row: SkillLibraryRowView) -> Element {
     let name = row.name.clone();
@@ -367,47 +365,55 @@ fn SkillRow(row: SkillLibraryRowView) -> Element {
                 }
             },
             StateDot { shown: !row.hidden, label: row.state_label.clone() }
-            span { class: "skill-name", title: "{row.name}", "{row.name}" }
-            span { class: "skill-text",
+            // One column: the name over what it does.
+            div { class: "skl-main",
+                span { class: "skill-name", title: "{row.name}", "{row.name}" }
                 if let Some(description) = &row.description {
-                    span { class: "skill-desc", "{description}" }
-                }
-                if let Some(flag) = &row.flag {
-                    span {
-                        class: "skill-note {tone(flag.tone)}",
-                        "data-tip": row.attention_reason.clone(),
-                        "{flag.label}"
-                    }
+                    span { class: "skl-desc", title: "{description}", "{description}" }
                 }
             }
             span { class: "skl-where", title: "{row.location}", "{row.location}" }
-            span {
-                class: "skl-agents",
-                role: "img",
-                aria_label: "{row.agents_label}",
-                "data-tip": "{row.agents_label}",
-                for agent in row.agents.iter() {
-                    AgentSquare { key: "{agent.key}", agent: agent.clone() }
+            // One column: the calls and their bar, then the flag in its tone (or the last call)
+            // beside the agents under it.
+            div { class: "skl-state",
+                div { class: "skl-calls",
+                    match &row.calls {
+                        SkillCallsView::Loading => rsx! {
+                            span { class: "pg-muted", "\u{2026}" }
+                        },
+                        SkillCallsView::Unavailable { message } => rsx! {
+                            span { class: "pg-muted", "{message}" }
+                        },
+                        SkillCallsView::Never { label } => rsx! {
+                            span { class: "pg-muted", "{label}" }
+                        },
+                        SkillCallsView::Called { calls, bar, bar_label } => rsx! {
+                            span { class: "skl-calls-n", "{calls}" }
+                            OutcomeBar { bar: bar.clone(), label: bar_label.clone() }
+                        },
+                    }
+                }
+                div { class: "skl-note-line",
+                    if let Some(flag) = &row.flag {
+                        span {
+                            class: "skl-note {tone(flag.tone)}",
+                            "data-tip": row.attention_reason.clone(),
+                            "{flag.label}"
+                        }
+                    } else {
+                        span { class: "skl-note skl-last", "{row.last_called}" }
+                    }
+                    span {
+                        class: "skl-agents",
+                        role: "img",
+                        aria_label: "{row.agents_label}",
+                        "data-tip": "{row.agents_label}",
+                        for agent in row.agents.iter() {
+                            AgentSquare { key: "{agent.key}", agent: agent.clone() }
+                        }
+                    }
                 }
             }
-            div { class: "skl-calls",
-                match &row.calls {
-                    SkillCallsView::Loading => rsx! {
-                        span { class: "pg-muted", "\u{2026}" }
-                    },
-                    SkillCallsView::Unavailable { message } => rsx! {
-                        span { class: "pg-muted", "{message}" }
-                    },
-                    SkillCallsView::Never { label } => rsx! {
-                        span { class: "pg-muted", "{label}" }
-                    },
-                    SkillCallsView::Called { calls, bar, bar_label } => rsx! {
-                        span { class: "skl-calls-n", "{calls}" }
-                        OutcomeBar { bar: bar.clone(), label: bar_label.clone() }
-                    },
-                }
-            }
-            span { class: "skl-last", "{row.last_called}" }
         }
     }
 }
@@ -1121,7 +1127,7 @@ fn PageInspector(
         div { class: "skl-insp",
             section { class: "props", aria_label: "{view.locations_heading}",
                 h2 { class: "props-title", "{view.locations_heading}" }
-                div { class: "seg", role: "group", aria_label: "{view.locations_heading}",
+                div { class: "seg-group", role: "group", aria_label: "{view.locations_heading}",
                     for (label , hide) in [(view.shown_label.clone(), false), (view.hidden_label.clone(), true)] {
                         {
                             let name = name.clone();

@@ -1579,7 +1579,7 @@ mod tests {
         );
         let view = screen.view();
         assert_eq!(view.pill_label, "Lost contact");
-        assert_eq!(view.tab, PlanTab::Tasks);
+        assert_eq!(view.tab, PlanTab::Brief);
         let banner = view.run_banner.expect("banner");
         assert_eq!(
             banner.title,

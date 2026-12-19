@@ -155,11 +155,13 @@ pub struct SavedHistory {
     pub forward: Vec<SavedStep>,
 }
 
-/// One step of a tab's history: its screens, bottom first, and how far the top one was scrolled.
+/// One step of a tab's history: its screens, bottom first, how far the top one was scrolled, and
+/// the tab a plan on top showed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedStep {
     pub stack: Vec<SavedRoute>,
     pub scroll: i32,
+    pub plan_tab: Option<crate::plan_layout::PlanTab>,
 }
 
 /// The thread a tab showed: a chat, or a new thread when `chat_id` is `None`.
