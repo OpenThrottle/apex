@@ -85,7 +85,6 @@ use crate::availability::{
     AssumeBrowser, AssumeGranted, BrowserCheck, DriverCheck, PermissionCheck, RegistryCheck,
     screen_recording_refusal,
 };
-use crate::blocked::blocked_reply;
 use crate::browser_sites::{BrowserSitesError, LoopBrowserSites, loop_browser_sites};
 use crate::caveat_report;
 use crate::caveats;
@@ -125,10 +124,38 @@ use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCom
 use ot_git::custom_worktree::{self, ListDecision, ListKind};
 use ot_git::loop_config::{self, CONFIG_PATH, LoopFile};
 use ot_git::{Git, GitError, HookCheck, check_commit_msg, resolves, slug};
+use ot_store::domain::blocked_reply;
 use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
 /// The longest task summary kept.
 const MAX_SUMMARY: usize = 4000;
+
+/// Adds one turn's reply to the replies before it: the task turn's as it is, a fix turn's under
+/// its label. An empty reply adds nothing.
+fn add_reply(earlier: Option<String>, label: Option<&str>, reply: Option<&str>) -> Option<String> {
+    let reply = reply.map(str::trim).filter(|r| !r.is_empty());
+    let Some(reply) = reply else { return earlier };
+    let part = match label {
+        Some(label) => format!("{label}: {reply}"),
+        None => reply.to_owned(),
+    };
+    Some(match earlier {
+        Some(earlier) => format!("{earlier}\n\n{part}"),
+        None => part,
+    })
+}
+
+/// The task's summary: the replies of its earlier turns and the last turn's.
+fn final_reply(
+    earlier: Option<String>,
+    label: Option<&str>,
+    reply: Option<String>,
+) -> Option<String> {
+    if label.is_none() {
+        return reply;
+    }
+    add_reply(earlier, label, reply.as_deref())
+}
 /// The longest commit header.
 const MAX_HEADER: usize = 100;
 /// How much of a failed validation's output goes to the plan output.
@@ -314,7 +341,7 @@ impl ReportedBlock {
     /// (a run that works a task marks it `IN_PROGRESS`), as is a task that changed since the run
     /// was created; one blocked by an earlier run did not. The task's summary says who blocked
     /// it: an agent's keeps its `BLOCKED:` marker
-    /// ([`crate::blocked::BlockedReply::marked_summary`]), the runner's never has one.
+    /// ([`ot_store::domain::BlockedReply::marked_summary`]), the runner's never has one.
     fn interrupted(run: &PlanRun, plan: &Plan, tasks: &[Task]) -> Option<Interrupted> {
         if run.attempts <= 1 || plan.status != WorkStatus::Blocked {
             return None;
@@ -3312,6 +3339,10 @@ impl Inner {
         let mut validation_skipped = false;
         let round_id = round.as_ref().map(|r| r.id);
         let mut reported: Option<TaskCaveats> = None;
+        // The replies of the turns before the current one, and what the current turn is (a fix
+        // turn names itself). A review answer keeps only its own reply.
+        let mut earlier: Option<String> = None;
+        let mut turn_label: Option<&'static str> = None;
         let (summary, agent_session, committed) = loop {
             if turn.cancelled {
                 return self.cancel_task(ctx, task, session.id).await;
@@ -3408,6 +3439,10 @@ impl Inner {
                 ctx.out
                     .line(Some(task.id), "[loop] validation failed; one fix attempt")
                     .await;
+                if round.is_none() {
+                    earlier = add_reply(earlier, turn_label, turn.result.as_deref());
+                    turn_label = Some("Fix after validation");
+                }
                 let session = turn
                     .session_id
                     .clone()
@@ -3454,13 +3489,21 @@ impl Inner {
                     ctx.out
                         .line(Some(task.id), &format!("[loop] committed {}", short(&sha)))
                         .await;
-                    break (turn.result, turn.session_id, true);
+                    break (
+                        final_reply(earlier, turn_label, turn.result),
+                        turn.session_id,
+                        true,
+                    );
                 }
                 Committed::Nothing => {
                     ctx.out
                         .line(Some(task.id), "[loop] no changes, so no commit")
                         .await;
-                    break (turn.result, turn.session_id, false);
+                    break (
+                        final_reply(earlier, turn_label, turn.result),
+                        turn.session_id,
+                        false,
+                    );
                 }
                 Committed::Refused(output) if !fix_used => {
                     fix_used = true;
@@ -3473,6 +3516,10 @@ impl Inner {
                             ),
                         )
                         .await;
+                    if round.is_none() {
+                        earlier = add_reply(earlier, turn_label, turn.result.as_deref());
+                        turn_label = Some("Fix after refused commit");
+                    }
                     let session = turn
                         .session_id
                         .clone()

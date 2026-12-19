@@ -58,8 +58,8 @@ pub struct Task {
     pub caveats: Option<TaskCaveats>,
 }
 
-/// The two caveat headings at the end of a task's final reply: `Not verified:` and `Decided
-/// without the user:`. The runner parses them; the pull request body and the app read them.
+/// The caveat headings at the end of a task's final reply: `Not verified:`, `Decided without
+/// the user:` and `Obstacles:`. The runner parses them; the pull request body and the app read them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCaveats {
@@ -67,6 +67,11 @@ pub struct TaskCaveats {
     pub not_verified: Reported<String>,
     /// What the agent settled that the user might have wanted to.
     pub decided: Reported<Decision>,
+    /// What the agent had to work around: setup problems, flags a command needed, troublesome
+    /// dependencies. Information for the next task and the user, not a review item. Rows stored
+    /// before this heading existed read as [`Reported::NotReported`].
+    #[serde(default)]
+    pub obstacles: Reported<String>,
 }
 
 impl TaskCaveats {
@@ -79,10 +84,11 @@ impl TaskCaveats {
 
 /// What a reply said under one caveat heading. A missing heading is told apart from `None`: the
 /// first means the agent did not report, the second that it reported nothing.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "state", content = "items")]
 pub enum Reported<T> {
     /// The heading is missing from the reply.
+    #[default]
     NotReported,
     /// The heading is followed by `None`.
     Nothing,

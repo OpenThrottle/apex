@@ -31,7 +31,12 @@ token. Check your work with the tests of the crates you changed only, as
 `cargo nextest run --workspace -E 'package(<crate>)'` (never `-p`, which compiles a second copy of
 their dependencies). Do not run the per-task list or the final list: the caller validates.
 
-Report what you changed and what you could not.
+End your reply with these four headings, each on its own line, with `-` bullets or `None`:
+
+Changed: each file and what changed in it, a few lines.
+Not done: anything in the acceptance criteria left undone, and why.
+Not verified: what you did not check.
+Obstacles: workarounds, commands that needed a special flag, environment problems.
 
 Do NOT change any OpenThrottle plan or task status, and do NOT commit: the caller owns both.
 ```

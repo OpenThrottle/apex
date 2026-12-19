@@ -13,8 +13,8 @@ arguments:
   planId: string
 metadata:
   author: openthrottle
-  last-reviewed: '2026-12-09'
-  version: '1.2.0'
+  last-reviewed: '2026-12-19'
+  version: '1.3.0'
 ---
 
 `$planId` is the only argument. If it is not an OpenThrottle plan or task id, stop and say so.
@@ -173,7 +173,9 @@ non-default tier, and mind `READ_COST_CORRECTLY` in the JSON: in CLAUDE.md, a hi
 cancel poll, inbox claims and settling stay in the parent turn. A subagent never touches OT status
 or git history. If it fails, the parent still owns step 5. A subagent sees only its prompt: build it
 from the task row ([references/model-routing.md](./references/model-routing.md)). A row too thin to
-delegate from is a sign to do the task yourself.
+delegate from is a sign to do the task yourself. A subagent ends its reply with `Changed:`,
+`Not done:`, `Not verified:` and `Obstacles:`; the parent carries its obstacles into the task's
+`append_plan_output` narration.
 
 **Fan-out:** step 2 may be split across agents only when the units write disjoint files and share no
 invariant. Read [references/fan-out.md](./references/fan-out.md) first.

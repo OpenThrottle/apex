@@ -2411,6 +2411,50 @@ async fn a_blocked_fix_turn_blocks_the_task_without_validating_again() -> anyhow
 }
 
 #[tokio::test]
+async fn a_validation_fix_keeps_the_tasks_own_summary_and_adds_the_fix() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let ended = fx
+        .run_replies(
+            &[
+                ("echo work > work.txt", "Wrote work.txt."),
+                ("echo ok > fixed.txt", "Made the check pass."),
+            ],
+            &["test -f fixed.txt".to_owned()],
+        )
+        .await?;
+    ended.assert_completed("Wrote work.txt.\n\nFix after validation: Made the check pass.");
+    assert_eq!(ended.asked, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_commit_fix_keeps_the_tasks_own_summary_and_adds_the_fix() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = Fixture::new().await?;
+    let hooks = fx.root.join("repo/.git/hooks");
+    std::fs::create_dir_all(&hooks)?;
+    let hook = hooks.join("pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ntest -f fixed.txt || { echo 'lint failed' >&2; exit 1; }\n",
+    )?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    let ended = fx
+        .run_replies(
+            &[
+                ("echo work > work.txt", "Wrote work.txt."),
+                ("echo ok > fixed.txt", "Satisfied the hook."),
+            ],
+            &[],
+        )
+        .await?;
+    ended.assert_completed("Wrote work.txt.\n\nFix after refused commit: Satisfied the hook.");
+    assert_eq!(ended.asked, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_reply_that_only_mentions_blocked_completes_the_task() -> anyhow::Result<()> {
     let fx = Fixture::new().await?;
     for reply in [

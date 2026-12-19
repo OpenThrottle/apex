@@ -25,6 +25,12 @@ When a task doesn't clearly pass, the parent does step 2 itself.
   build commands queue behind each other, and a build one agent starts rebuilds what another just changed.
   Fan-out agents write files; the parent validates once they all report back.
 
+## What a fan-out agent reports
+
+Each agent ends its reply with the four-part report from the delegation prompt in
+[model-routing.md](./model-routing.md): `Changed:`, `Not done:`, `Not verified:` and `Obstacles:`.
+The parent reads every report before validating and merges the obstacles.
+
 ## Concurrency
 
 - **Default-tier fan-out agents: at most 4 at once**

@@ -178,6 +178,7 @@ impl ChatRunner {
                     TurnStatus::Interrupted,
                     Some("the daemon stopped while this turn was running"),
                     None,
+                    None,
                 )
                 .await;
                 return Ok(());
@@ -628,8 +629,14 @@ impl ChatRunner {
                 } else {
                     (status, outcome)
                 };
-                self.settle(&started, status, outcome.as_deref(), cost)
-                    .await;
+                self.settle_with_reply(
+                    &started,
+                    status,
+                    outcome.as_deref(),
+                    cost,
+                    reply.as_deref(),
+                )
+                .await;
                 if status == TurnStatus::Completed && started.seq == 1 && !compacting {
                     self.retitle(&started, reply);
                 }
@@ -927,6 +934,23 @@ impl ChatRunner {
             },
             None => None,
         };
+        // A chat bound to the very task it is about was handed it by another agent (`delegate_task`).
+        if let Some(task) = &task {
+            match self.store.chat_task(turn.chat_id).await {
+                Ok(Some(bound)) if bound == task.id => {
+                    return Some(crate::brief::delegated_system_prompt(
+                        &plan.title,
+                        plan.id,
+                        &task.title,
+                        task.id,
+                    ));
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn.id, "could not read the chat's bound task");
+                }
+            }
+        }
         Some(subject_system_prompt(plan.id, &plan.title, task.as_ref()))
     }
 
@@ -1337,6 +1361,19 @@ impl ChatRunner {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
     ) {
+        self.settle_with_reply(turn, status, outcome, cost_usd, None)
+            .await;
+    }
+
+    /// [`Self::settle`] for a turn that ended with `reply`: a bound task is settled from it.
+    async fn settle_with_reply(
+        &self,
+        turn: &ChatTurn,
+        status: TurnStatus,
+        outcome: Option<&str>,
+        cost_usd: Option<f64>,
+        reply: Option<&str>,
+    ) {
         // Every repository is snapshotted again as the turn settles, before the queue's next turn
         // can start (OT plan a2a61f62); a failure there never fails the turn.
         crate::snapshots::snapshot_turn_end(
@@ -1346,7 +1383,7 @@ impl ChatRunner {
             &CancellationToken::new(),
         )
         .await;
-        self.settle_without_end_snapshot(turn, status, outcome, cost_usd)
+        self.settle_without_end_snapshot(turn, status, outcome, cost_usd, reply)
             .await;
     }
 
@@ -1358,6 +1395,7 @@ impl ChatRunner {
         status: TurnStatus,
         outcome: Option<&str>,
         cost_usd: Option<f64>,
+        reply: Option<&str>,
     ) {
         match self
             .store
@@ -1366,10 +1404,11 @@ impl ChatRunner {
         {
             Ok(_) => {
                 if status == TurnStatus::Completed {
-                    // A chat delegated for an OT task completes it on a clean finish (plan
-                    // 01a25266, decision 7); a failure here never fails the turn.
-                    if let Err(err) = self.store.complete_chat_task(turn.chat_id).await {
-                        tracing::warn!(%err, chat = %turn.chat_id, "could not complete the chat's task");
+                    // A chat delegated for an OT task settles it from the final reply on a clean
+                    // finish: `BLOCKED:` blocks it, anything else completes it (plan 01a25266,
+                    // decision 7, changed); a failure here never fails the turn.
+                    if let Err(err) = self.store.settle_chat_task(turn.chat_id, reply).await {
+                        tracing::warn!(%err, chat = %turn.chat_id, "could not settle the chat's task");
                     }
                     self.start_next(turn.chat_id).await;
                 }

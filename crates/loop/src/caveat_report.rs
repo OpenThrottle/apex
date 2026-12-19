@@ -1,5 +1,5 @@
 //! What a run's tasks reported at its end (OT plan 01a26736): one plan-output block listing each
-//! task's `Not verified` and `Decided without the user` items, and the trust calls among them that
+//! task's `Not verified`, `Decided without the user` and `Obstacles` items, and the trust calls among them that
 //! tag the plan `needs-review` and notify. Unverified items never fail a run; the draft pull
 //! request is where they are reviewed.
 
@@ -41,6 +41,13 @@ pub(crate) fn block(tasks: &[BodyTask]) -> Option<String> {
                 }
             },
         );
+        // Information, not a review item: listed only when the task hit something.
+        if let Some(Reported::Items(items)) = caveats.map(|c| &c.obstacles) {
+            let _ = write!(out, "\n  Obstacles:");
+            for item in items {
+                let _ = write!(out, "\n    - {}", item.trim());
+            }
+        }
     }
     Some(out)
 }
@@ -115,6 +122,7 @@ mod tests {
                         decision("one JSON column", false),
                         decision("otd copies images only", true),
                     ]),
+                    obstacles: Reported::NotReported,
                 }),
             ),
             task(
@@ -122,6 +130,7 @@ mod tests {
                 Some(TaskCaveats {
                     not_verified: Reported::Nothing,
                     decided: Reported::NotReported,
+                    obstacles: Reported::NotReported,
                 }),
             ),
             task("Quiet", None),
@@ -153,6 +162,7 @@ mod tests {
                         decision("named by task id", false),
                         decision(" agents' paths are read by otd ", true),
                     ]),
+                    obstacles: Reported::NotReported,
                 }),
             ),
             task("Quiet", None),

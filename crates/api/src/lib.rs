@@ -2315,8 +2315,11 @@ pub trait OtApi {
     /// parent's transcript gets a `childStarted` event (under its running turn, if any). A
     /// deleted parent is refused. With `taskId` (plan 01a25266, the `delegate_task` tool; the
     /// free-form call is `delegate_chat`), the child is bound to that OT task: it is named after
-    /// the task, its turn's subject is the task, the task goes `IN_PROGRESS` as it starts, and `COMPLETED` once one of the
-    /// child's turns finishes cleanly. A task that does not exist is `NOT_FOUND`, and a `subject`
+    /// the task, its turn's subject is the task, the task goes `IN_PROGRESS` as it starts. When one of the child's turns
+    /// finishes cleanly its final reply settles the task: a first line `BLOCKED: <reason>` makes it
+    /// `BLOCKED`, anything else `COMPLETED`, the reply (cut to 4000 characters) being its summary
+    /// either way (this changes plan 01a25266, decision 7). A failed or stopped turn leaves it
+    /// `IN_PROGRESS`; a task already resolved, or waiting for its reviewer, is left alone. A task that does not exist is `NOT_FOUND`, and a `subject`
     /// naming another task or plan is refused.
     #[method(name = "chat.delegate", param_kind = map)]
     async fn chat_delegate(

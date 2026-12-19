@@ -1,24 +1,44 @@
 //! The agent's blocked reply: a final reply whose first line is `BLOCKED: <reason>` says the task
 //! cannot be done. Plain text, so it works on every driver; an exact prefix, so a summary that
-//! merely mentions "blocked" is still a summary.
+//! merely mentions "blocked" is still a summary. The rule texts that ask for it live here too, so
+//! the loop and chat delegation brief an agent in the same words.
+
+/// How a turn reports a task that cannot be done; read back with [`blocked_reply`].
+pub const BLOCKED_RULE: &str = "If the task cannot be done, make the first line of your final reply \
+    `BLOCKED: <reason>`, with the reason on that one line and any detail below it. The runner then \
+    blocks the task instead of completing it. Use it when the task itself says to block, or when \
+    something you cannot change stops you (a missing precondition, a decision only the user can \
+    make). Do not use it for a hard task or a failing test you can fix.";
+
+/// How a turn reports what it left unchecked and what it settled on its own. Asked of every final
+/// reply, a blocked one too.
+pub const CAVEATS_RULE: &str = "End every final reply, a `BLOCKED` one too, with three headings, each \
+    on its own line and followed by `-` bullets, or by `None` when there is nothing: \
+    `Not verified:` lists what you did not check (a live run, a screenshot, a platform you could \
+    not build), and `Decided without the user:` lists what you settled that the user might have \
+    wanted to. Start a decision with `[trust]` when it is about network hosts, where data goes, \
+    sandboxing, credentials or permissions. `Obstacles:` lists what you had to work around, so the \
+    next task does not hit it again: setup or environment problems, workarounds you found, \
+    commands that needed a particular flag or configuration, and dependencies or imports that \
+    caused trouble.";
 
 /// The word the reply starts with, before its colon.
 const WORD: &str = "BLOCKED";
 
 /// A reply that reported its task blocked.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BlockedReply {
+pub struct BlockedReply {
     /// Why, in one line.
-    pub(crate) reason: String,
+    pub reason: String,
     /// The task's summary: the reason, then the rest of the reply.
-    pub(crate) summary: String,
+    pub summary: String,
 }
 
 impl BlockedReply {
     /// What the blocked task keeps as its summary: [`Self::summary`] under the `BLOCKED:` marker,
     /// so a later read (a resumed attempt, see `ReportedBlock::interrupted` in the runner) can
     /// tell the agent reported the block from the runner deciding it.
-    pub(crate) fn marked_summary(&self) -> String {
+    pub fn marked_summary(&self) -> String {
         if blocked_reply(&self.summary).is_some() {
             self.summary.clone()
         } else {
@@ -30,7 +50,7 @@ impl BlockedReply {
 /// The block `reply` reports, if its first non-blank line starts with `BLOCKED:` in any case, with
 /// or without Markdown around it (see [`reason_of`]). With no reason on that line, the summary
 /// is the whole reply.
-pub(crate) fn blocked_reply(reply: &str) -> Option<BlockedReply> {
+pub fn blocked_reply(reply: &str) -> Option<BlockedReply> {
     let reply = reply.trim();
     let (first, rest) = reply.split_once('\n').unwrap_or((reply, ""));
     let rest = rest.trim();

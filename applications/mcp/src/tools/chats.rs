@@ -278,13 +278,7 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_default(),
-            reply: turn
-                .events
-                .iter()
-                .filter(|event| event.kind == "text")
-                .filter_map(|event| event.payload.get("text").and_then(|t| t.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n\n"),
+            reply: ot_client::reply_text(turn),
         })
         .collect();
     let chat = &item.chat;

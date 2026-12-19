@@ -465,9 +465,37 @@ async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyh
 
 #[tokio::test]
 async fn a_child_bound_to_a_task_completes_it_on_a_clean_finish() -> anyhow::Result<()> {
+    let (task, summary) = delegate_with_reply("pong", WorkStatus::Completed).await?;
+    assert_eq!(task.summary.as_deref(), Some(summary.as_str()));
+    assert!(summary.contains("pong"), "{summary}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_child_that_replies_blocked_leaves_its_task_blocked() -> anyhow::Result<()> {
+    let (_, summary) = delegate_with_reply(
+        "BLOCKED: no access to the staging database",
+        WorkStatus::Blocked,
+    )
+    .await?;
+    assert!(
+        summary.starts_with("BLOCKED: no access to the staging database"),
+        "{summary}"
+    );
+    Ok(())
+}
+
+/// Delegate a task to a child whose recorded reply says `reply`; the task's end state and summary.
+async fn delegate_with_reply(
+    reply: &str,
+    want: WorkStatus,
+) -> anyhow::Result<(ot_client::domain::Task, String)> {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("plain.out"), simple_turn_stdout()?)?;
+    std::fs::write(
+        dir.path().join("plain.out"),
+        simple_turn_stdout()?.replace("pong", reply),
+    )?;
     let fake = dir.path().join("fake-claude");
     std::fs::write(
         &fake,
@@ -503,6 +531,11 @@ async fn a_child_bound_to_a_task_completes_it_on_a_clean_finish() -> anyhow::Res
         )
         .await?;
     wait_status(&client, child.chat.id, TurnStatus::Completed).await?;
-    wait_task(&client, tasks[0].id, WorkStatus::Completed).await?;
-    Ok(())
+    wait_task(&client, tasks[0].id, want).await?;
+    let task = client
+        .task_get(tasks[0].id)
+        .await?
+        .expect("the task exists");
+    let summary = task.summary.clone().unwrap_or_default();
+    Ok((task, summary))
 }

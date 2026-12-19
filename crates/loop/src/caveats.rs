@@ -1,5 +1,5 @@
-//! The caveats at the end of a task's final reply: two fixed headings, `Not verified:` and
-//! `Decided without the user:`, each followed by bullets or `None` (OT plan 01a26736). Plain text,
+//! The caveats at the end of a task's final reply: three fixed headings, `Not verified:`,
+//! `Decided without the user:` and `Obstacles:`, each followed by bullets or `None` (OT plan 01a26736). Plain text,
 //! like the blocked reply (see [`crate::blocked`]), so it works on every driver. A decision whose
 //! text starts `[trust]` is a trust call.
 
@@ -12,6 +12,8 @@ pub(crate) const NO_SCREENSHOT: &str = "no screenshot was recorded";
 const NOT_VERIFIED: &str = "Not verified";
 /// The `Decided without the user:` heading's label.
 const DECIDED: &str = "Decided without the user";
+/// The `Obstacles:` heading's label.
+const OBSTACLES: &str = "Obstacles";
 /// The prefix that marks a decision as a trust call.
 const TRUST: &str = "[trust]";
 
@@ -20,6 +22,7 @@ const TRUST: &str = "[trust]";
 enum Heading {
     NotVerified,
     Decided,
+    Obstacles,
 }
 
 /// The caveats `reply` reports. A heading that is missing is [`Reported::NotReported`]; when one
@@ -27,6 +30,7 @@ enum Heading {
 pub(crate) fn caveats(reply: &str) -> TaskCaveats {
     let mut not_verified = Reported::NotReported;
     let mut decided = Reported::NotReported;
+    let mut obstacles = Reported::NotReported;
     let lines: Vec<&str> = reply.lines().collect();
     let mut at = 0;
     while at < lines.len() {
@@ -38,6 +42,7 @@ pub(crate) fn caveats(reply: &str) -> TaskCaveats {
         at += 1 + next;
         match heading {
             Heading::NotVerified => not_verified = items,
+            Heading::Obstacles => obstacles = items,
             Heading::Decided => {
                 decided = match items {
                     Reported::Items(items) => {
@@ -52,6 +57,7 @@ pub(crate) fn caveats(reply: &str) -> TaskCaveats {
     TaskCaveats {
         not_verified,
         decided,
+        obstacles,
     }
 }
 
@@ -64,6 +70,7 @@ pub(crate) fn merged(latest: TaskCaveats, earlier: Option<TaskCaveats>) -> TaskC
     TaskCaveats {
         not_verified: or(latest.not_verified, earlier.not_verified),
         decided: or(latest.decided, earlier.decided),
+        obstacles: or(latest.obstacles, earlier.obstacles),
     }
 }
 
@@ -86,6 +93,7 @@ pub(crate) fn screenshot_caveat(
     let mut caveats = reported.cloned().unwrap_or(TaskCaveats {
         not_verified: Reported::NotReported,
         decided: Reported::NotReported,
+        obstacles: Reported::NotReported,
     });
     let mut items = caveats.not_verified.items().to_vec();
     if items.iter().any(|item| item == NO_SCREENSHOT) {
@@ -114,6 +122,7 @@ fn heading_of(line: &str) -> Option<(Heading, &str)> {
     let (heading, after) = [
         (Heading::NotVerified, NOT_VERIFIED),
         (Heading::Decided, DECIDED),
+        (Heading::Obstacles, OBSTACLES),
     ]
     .into_iter()
     .find_map(|(heading, label)| {
@@ -303,6 +312,7 @@ mod tests {
         let expected = TaskCaveats {
             not_verified: items(&["iOS", NO_SCREENSHOT]),
             decided: Reported::Nothing,
+            obstacles: Reported::NotReported,
         };
         assert_eq!(added.as_ref(), Some(&expected));
         // Once listed it is not listed again.
@@ -351,6 +361,7 @@ mod tests {
             TaskCaveats {
                 not_verified: items(&["the live run", "a screenshot on iOS"]),
                 decided: decided(&[("named the column `caveats`", false)]),
+                obstacles: Reported::NotReported,
             }
         );
     }
@@ -458,7 +469,7 @@ mod tests {
         let reply = "**BLOCKED:** PR 12 is not merged\n\nMerge it first.\n\n\
                      **Not verified:**\n- anything: nothing was built\n\n\
                      **Decided without the user:**\nNone";
-        assert!(crate::blocked::blocked_reply(reply).is_some());
+        assert!(ot_store::domain::blocked_reply(reply).is_some());
         let parsed = caveats(reply);
         assert_eq!(parsed.not_verified, items(&["anything: nothing was built"]));
         assert_eq!(parsed.decided, Reported::Nothing);
@@ -473,6 +484,43 @@ mod tests {
         assert_eq!(both.decided, decided(&[("allowed a host", true)]));
         let alone = merged(caveats("Fixed."), None);
         assert_eq!(alone.not_verified, Reported::NotReported);
+    }
+
+    #[test]
+    fn obstacles_are_items_none_or_missing() {
+        let with = caveats(
+            "Done.\n\nObstacles:\n- `cargo test` needs `--workspace`\n- mold is missing\n\nNot verified:\nNone",
+        );
+        assert_eq!(
+            with.obstacles,
+            items(&["`cargo test` needs `--workspace`", "mold is missing"])
+        );
+        assert_eq!(with.not_verified, Reported::Nothing);
+        assert_eq!(caveats("**Obstacles:** None").obstacles, Reported::Nothing);
+        assert_eq!(caveats("Obstacles:\n- None").obstacles, Reported::Nothing);
+        assert_eq!(
+            caveats("Not verified:\nNone").obstacles,
+            Reported::NotReported
+        );
+    }
+
+    #[test]
+    fn a_fix_turn_keeps_the_obstacles_the_task_turn_reported() {
+        let first = caveats("Obstacles:\n- needs a flag");
+        let fix = caveats("Fixed.\n\nNot verified:\nNone");
+        assert_eq!(
+            merged(fix, Some(first.clone())).obstacles,
+            items(&["needs a flag"])
+        );
+        let fix = caveats("Fixed.\n\nObstacles:\nNone");
+        assert_eq!(merged(fix, Some(first)).obstacles, Reported::Nothing);
+    }
+
+    #[test]
+    fn a_task_row_stored_before_obstacles_still_loads() {
+        let old = r#"{"notVerified":{"state":"nothing"},"decided":{"state":"notReported"}}"#;
+        let loaded: TaskCaveats = serde_json::from_str(old).expect("an old row loads");
+        assert_eq!(loaded.obstacles, Reported::NotReported);
     }
 
     /// The `result` of a recorded Claude stream: the final reply the runner reads.
@@ -502,6 +550,7 @@ mod tests {
                     ("the greeting is fetched from example.com", true),
                     ("named the file `hello.txt`", false),
                 ]),
+                obstacles: Reported::NotReported,
             }
         );
         let json = serde_json::to_string(&parsed).expect("serializes");
@@ -526,6 +575,7 @@ mod tests {
                     {"text": "a host", "trust": true},
                     {"text": "a name"},
                 ]},
+                "obstacles": {"state": "notReported"},
             })
         );
         let missing = serde_json::to_value(caveats("Done.")).expect("serializes");

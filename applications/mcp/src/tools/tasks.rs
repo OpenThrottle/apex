@@ -23,7 +23,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<CreateTask, _, _>(
             "create_task",
             format!(
-                "Create a new task in OpenThrottle. Requires planId and title; optional \
+                "Create a new task in OpenThrottle. A headless loop builds the agent's prompt from \
+                 `description` and `requirements` alone: the description says what to change and \
+                 where (files, lines); each requirement is one checkable acceptance criterion \
+                 (the exact item `screenshot` asks for a check in the running app). Requires planId and title; optional \
                  description, category, status (one of: {statuses}; uppercase; default: PENDING), \
                  requirements (a list of strings or any JSON values, kept as given; or a JSON string holding one), summary, assignee \
                  (e.g. GitHub username), sortOrder (execution order within plan; auto-assigned \
@@ -36,7 +39,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<CreateTasks, _, _>(
             "create_tasks",
             format!(
-                "Create multiple tasks for a plan in one call. Requires planId and tasks (array of \
+                "Create multiple tasks for a plan in one call. Each task's `description` and \
+                 `requirements` become the agent's prompt in a headless loop: the description says \
+                 what to change and where (files, lines); each requirement is one checkable \
+                 acceptance criterion (the exact item `screenshot` asks for a check in the \
+                 running app). Requires planId and tasks (array of \
                  objects with title; optional description, category, status (one of: {statuses}; \
                  uppercase), requirements, summary, assignee, sortOrder, wave). When sortOrder is \
                  omitted per item, tasks append after the plan max sortOrder (1000, 2000, ...) \

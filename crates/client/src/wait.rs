@@ -109,15 +109,17 @@ pub async fn wait_for_chat(
     }
 }
 
-/// A turn's reply: its `text` events, joined by blank lines.
+/// A turn's reply: its last `text` event. The text events before it are the agent narrating
+/// between tool calls; the loop likewise reads only a turn's final result.
 #[must_use]
 pub fn reply_text(turn: &ChatTurnEvents) -> String {
     turn.events
         .iter()
+        .rev()
         .filter(|event| event.kind == "text")
-        .filter_map(|event| event.payload.get("text").and_then(|t| t.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n\n")
+        .find_map(|event| event.payload.get("text").and_then(|t| t.as_str()))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The newest request of `turn` that nothing has answered yet.
@@ -220,5 +222,18 @@ mod tests {
         assert_eq!(pending.as_ref().map(|p| p.kind), Some(InputKind::Question));
         assert_eq!(pending.map(|p| p.request_id), Some("q".to_owned()));
         assert_eq!(reply_text(&waiting), "hi");
+    }
+
+    #[test]
+    fn the_reply_is_the_last_text_of_the_turn_not_its_narration() {
+        let narrated = turn(vec![
+            json!({"kind": "text", "text": "Let me look at the code."}),
+            json!({"kind": "toolCall", "name": "Read"}),
+            json!({"kind": "text", "text": "Now the tests."}),
+            json!({"kind": "toolCall", "name": "Bash"}),
+            json!({"kind": "text", "text": "Done: fixed it."}),
+        ]);
+        assert_eq!(reply_text(&narrated), "Done: fixed it.");
+        assert_eq!(reply_text(&turn(Vec::new())), "");
     }
 }
