@@ -849,13 +849,17 @@ fn check_screen_recording(helper: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     bail!(
-        "Screen Recording is not allowed for {}: a capture would be a blank image. Switch it on in \
-         System Settings > Privacy & Security > Screen & System Audio Recording (entry: \
-         OpenThrottle), then start the command again. If OpenThrottle is already switched on in \
-         Screen Recording, its entry is from an earlier signing certificate. Use Reset and ask in \
-         OpenThrottle > Settings > Permissions (or run `tccutil reset ScreenCapture \
-         ai.openthrottle.apex.dioxus`)",
-        grant_process()
+        "Screen Recording is not allowed for {process}: a capture would be a blank image. Grant it, \
+         then start the command again: use Reset and ask in OpenThrottle > Settings > Permissions \
+         and approve the macOS prompt, or switch on OpenThrottle in System Settings > Privacy & \
+         Security > Screen & System Audio Recording (a stale entry from an earlier signing \
+         certificate needs Reset and ask). `tccutil reset ScreenCapture ai.openthrottle.apex.dioxus` \
+         only clears the old entry: the permission must still be granted afterwards. If {process} is \
+         otd and it still reports the permission as missing, restart it, because quitting the app \
+         does not stop it: `launchctl kickstart -k gui/$(id -u)/{label}` (this interrupts running \
+         loops and chats).",
+        process = grant_process(),
+        label = crate::package::AGENT_LABEL,
     );
 }
 

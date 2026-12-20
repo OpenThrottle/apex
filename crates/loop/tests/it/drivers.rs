@@ -3117,7 +3117,10 @@ async fn a_screenshot_task_without_screen_recording_fails_before_a_worktree() ->
     assert!(
         reason.contains("Screen & System Audio Recording")
             && reason.contains("earlier signing certificate")
-            && reason.contains("tccutil reset ScreenCapture ai.openthrottle.apex.dioxus"),
+            && reason.contains("tccutil reset ScreenCapture ai.openthrottle.apex.dioxus")
+            && reason.contains("launchctl kickstart -k gui/$(id -u)/ai.openthrottle.otd")
+            && reason.contains("interrupts running loops and chats")
+            && reason.contains("Then run the plan again."),
         "{reason}"
     );
     assert!(fake.requests().is_empty(), "no agent turn");
