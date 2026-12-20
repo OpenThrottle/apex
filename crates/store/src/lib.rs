@@ -17,6 +17,7 @@ mod chat_file_marks;
 mod chat_groups;
 mod chat_hub;
 mod chat_issue_links;
+mod chat_mcp_toolsets;
 mod chat_pending_repositories;
 mod chat_permissions;
 mod chat_pull_requests;

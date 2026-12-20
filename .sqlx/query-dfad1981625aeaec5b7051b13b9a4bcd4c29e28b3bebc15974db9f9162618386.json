@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT toolsets FROM chat_mcp_toolsets WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "toolsets",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_mcp_toolsets",
+            "name": "toolsets"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dfad1981625aeaec5b7051b13b9a4bcd4c29e28b3bebc15974db9f9162618386"
+}

@@ -61,19 +61,20 @@ use std::time::{Duration, Instant};
 
 use ot_agents::browser_grant::BrowserGrant;
 use ot_agents::mcp::{BROWSER_MCP_NAME, McpContext, PreparedMcp, run_browser_system_prompt};
+use ot_agents::process::Input;
 use ot_agents::{
-    AccountResolver, AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session,
-    child_env,
+    AccountResolver, AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, PermissionDecision,
+    PermissionMode, RunRequest, Session, child_env,
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     ArtifactKind, AttemptEnding, BranchNaming, CheckoutId, CheckoutKind, ContextSource,
-    DriverCapabilities, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, NewTaskAttempt,
-    NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
-    RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind, TaskCaveats, TaskCheckOutcome,
-    TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, TaskTurnKind, TurnCheck,
-    TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings,
-    parse_commit_footers, unhideable_skills_warning,
+    DriverCapabilities, McpToolsets, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask,
+    NewTaskAttempt, NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
+    RepositoryId, RunId, RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind,
+    TaskCaveats, TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState,
+    TaskTurnKind, TurnCheck, TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind,
+    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -98,6 +99,7 @@ use crate::context::{
 };
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest, PullRequestState};
 use crate::gate::GateLog;
+use crate::guard::{self, RefusalWatch, TurnGuard};
 use crate::hooks::{self, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, shell_quote};
 use crate::output::{self, Lines, PlanOutput};
 use crate::pr_body::{self, BodyTask};
@@ -627,6 +629,23 @@ enum ListEnd {
     Failed(String),
     /// The run was asked to cancel while a command ran; the command was killed.
     Cancelled,
+}
+
+/// The output line that says which of the built-in `ot-mcp`'s toolsets a run's agents get, and
+/// how a plan adds more (plan 01a28f12).
+fn toolsets_line(toolsets: McpToolsets) -> String {
+    let on: Vec<&str> = toolsets.on().map(|set| set.name()).collect();
+    if on.is_empty() {
+        "[mcp] OpenThrottle tools: the core set only (--toolsets none); a plan adds sets with \
+         run.mcpToolsets in its run config"
+            .to_owned()
+    } else {
+        format!(
+            "[mcp] OpenThrottle tools: the core set and {} (--toolsets {toolsets}, from \
+             run.mcpToolsets)",
+            on.join(", ")
+        )
+    }
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -1449,8 +1468,33 @@ impl Inner {
             ),
         )
         .await;
+        // What the guard covers on this driver, before any turn (plan 01a28f12, D4): a driver
+        // that enforces nothing still runs, and says so here.
+        let guard_line = if config.guard {
+            TurnGuard::new(
+                driver.as_ref(),
+                &ws.path,
+                None,
+                vec![ws.primary.clone()],
+                self.config
+                    .hooks
+                    .as_ref()
+                    .map(|hooks| hooks.ot_bin.as_path()),
+            )
+            .notice(driver.as_ref(), &run.driver)
+        } else {
+            guard::OFF_NOTICE.to_owned()
+        };
+        out.line(None, &guard_line).await;
         let (mcp, browser) = self
-            .mcp(&run, &plan, &driver.capabilities(), browser_sites, &out)
+            .mcp(
+                &run,
+                &plan,
+                &driver.capabilities(),
+                browser_sites,
+                config.mcp_toolsets,
+                &out,
+            )
             .await?;
         let hidden_skills = self
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
@@ -2220,7 +2264,7 @@ impl Inner {
             self.store.set_run_branch(run.id, &branch).await?;
         }
         if let Some(hooks) = &self.config.hooks
-            && let Err(err) = hooks::write_settings(&path, &hooks.ot_bin)
+            && let Err(err) = hooks::write_settings(&path, &hooks.ot_bin, None)
         {
             tracing::warn!(run_id = %run.id, %err, "could not register the agent hooks");
         }
@@ -2947,12 +2991,16 @@ impl Inner {
     ///
     /// With approved `browser_sites` the browser server joins them, held to those sites. The run
     /// never waits on it: when it cannot be had, the output says why and the run goes on.
+    ///
+    /// The built-in `ot-mcp` serves only `toolsets` (plan 01a28f12): the core tools, plus what the
+    /// plan's `run.mcpToolsets` adds. The output says which, so a run's tools can be read back.
     async fn mcp(
         &self,
         run: &PlanRun,
         plan: &Plan,
         capabilities: &DriverCapabilities,
         browser_sites: LoopBrowserSites,
+        toolsets: McpToolsets,
         out: &PlanOutput,
     ) -> Result<(PreparedMcp, Option<RunBrowser>), Stop> {
         let (repository, _) = self.repository(plan).await?;
@@ -2998,9 +3046,12 @@ impl Inner {
             out.line(None, &format!("[loop] browser left out: {why}"))
                 .await;
         }
-        let prepared = self.config.mcp.prepare(&instances).await;
+        let prepared = self.config.mcp.prepare_with(&instances, toolsets).await;
         for warning in prepared.warnings() {
             out.line(None, &format!("[mcp] {warning}")).await;
+        }
+        if instances.iter().any(|instance| instance.builtin) {
+            out.line(None, &toolsets_line(toolsets)).await;
         }
         // A server `prepare` skipped has its `[mcp]` warning above.
         let included = prepared
@@ -4321,6 +4372,58 @@ impl Inner {
         }
     }
 
+    /// Put the guard's hook or extension form in place for a turn of `spec`: the hook file in
+    /// the worktree, the driver's flags and the run's context in the agent's environment.
+    /// Whether the form runs in the agent, so its refusals are read from the stream. A form that
+    /// cannot be put in place says why in the plan output, and the turn goes on without it.
+    async fn apply_guard(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: TaskId,
+        guard: &TurnGuard,
+        spec: &mut ot_agents::CommandSpec,
+    ) -> bool {
+        let (Some(hooks), Some(command), Some(form), Some(context)) = (
+            &self.config.hooks,
+            guard.hook_command.as_deref(),
+            guard.form.as_ref(),
+            guard.context_env(),
+        ) else {
+            return false;
+        };
+        if let Some((file, body)) = form.mechanism.hook_file(command) {
+            let why = match hooks::write_guard_file(&ctx.ws.path, &hooks.ot_bin, file, &body) {
+                Ok(true) => None,
+                Ok(false) => Some(format!(
+                    "the worktree's {file} is the repository's own, so the guard's hook is not \
+                     added to it"
+                )),
+                Err(err) => Some(format!("could not write {file}: {err}")),
+            };
+            if let Some(why) = why {
+                ctx.out
+                    .line(
+                        Some(task_id),
+                        &format!("[guard] not applied to this turn: {why}"),
+                    )
+                    .await;
+                return false;
+            }
+        }
+        if let Err(why) = ctx.driver.apply_guard(spec, command) {
+            ctx.out
+                .line(
+                    Some(task_id),
+                    &format!("[guard] not applied to this turn: {why}"),
+                )
+                .await;
+            return false;
+        }
+        spec.env
+            .push((ot_guard::CONTEXT_ENV.into(), context.into()));
+        true
+    }
+
     async fn run_turn(
         &self,
         ctx: &Ctx<'_>,
@@ -4330,17 +4433,42 @@ impl Inner {
         ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
         ctx.session_folders.note(&session);
+        let screenshot_folder = ctx
+            .verify
+            .is_some()
+            .then(|| screenshots::task_folder(&ctx.ws.path, task_id))
+            .filter(|folder| folder.is_dir());
+        let guard = ctx.config.guard.then(|| {
+            TurnGuard::new(
+                ctx.driver.as_ref(),
+                &ctx.ws.path,
+                screenshot_folder.clone(),
+                vec![ctx.ws.primary.clone()],
+                self.config
+                    .hooks
+                    .as_ref()
+                    .map(|hooks| hooks.ot_bin.as_path()),
+            )
+        });
+        // A driver whose form asks the app runs supervised, and the runner answers it.
+        let asks = guard
+            .as_ref()
+            .is_some_and(|guard| guard.asks(ctx.driver.as_ref()));
         let request = RunRequest {
             prompt,
             session,
             model: ask.model.map(str::to_owned),
-            permission: ctx.config.permission,
+            permission: if asks {
+                PermissionMode::Default
+            } else {
+                ctx.config.permission
+            },
             effort: ask.effort.map(str::to_owned),
             append_system_prompt: ctx.browser.as_ref().map(|browser| browser.prompt.clone()),
             cwd: Some(ctx.ws.path.clone()),
             add_dirs: Vec::new(),
             partial: true,
-            permission_prompts: false,
+            permission_prompts: asks,
             // Only a driver that takes MCP servers is handed them (the rest would ignore them).
             mcp: ctx
                 .driver
@@ -4376,27 +4504,70 @@ impl Inner {
         spec.env
             .extend(self.run_env(ctx, Some(task_id), false).await);
         spec.env.extend(ctx.mcp.env_extras());
-        if ctx.verify.is_some() {
-            let folder = screenshots::task_folder(&ctx.ws.path, task_id);
-            if folder.is_dir() {
-                spec.env
-                    .push((SCREENSHOT_DIR_ENV.into(), folder.into_os_string()));
-            }
+        if let Some(folder) = screenshot_folder {
+            spec.env
+                .push((SCREENSHOT_DIR_ENV.into(), folder.into_os_string()));
         }
+        let in_agent = match &guard {
+            Some(guard) => self.apply_guard(ctx, task_id, guard, &mut spec).await,
+            None => false,
+        };
 
         let (tx, mut rx) = mpsc::unbounded_channel();
+        // Held for the whole turn: dropping it would close an asking agent's stdin.
+        let (answers, later) = mpsc::unbounded_channel();
+        let input = if asks {
+            let initial = ctx.driver.stdin_prelude(&request);
+            (!initial.is_empty()).then_some(Input { initial, later })
+        } else {
+            None
+        };
         let driver = Arc::clone(&ctx.driver);
         let process = async move {
-            ot_agents::process::run_request(driver.as_ref(), &request, spec, tx, None).await
+            ot_agents::process::run_request(driver.as_ref(), &request, spec, tx, input).await
         };
         let consume = async {
             let mut lines = Lines::default();
             let mut finished = None;
             let mut session_id = None;
             let mut reported_model = None;
+            let mut refusals = RefusalWatch::default();
             while let Some(event) = rx.recv().await {
                 ctx.out.lines(Some(task_id), lines.push(&event)).await;
+                if in_agent && let Some(line) = refusals.observe(&event) {
+                    ctx.out.line(Some(task_id), &line).await;
+                }
                 match event {
+                    // Only the guard is asked: no card, no person, no wait (plan 01a28f12, D4).
+                    AgentEvent::PermissionRequested {
+                        request_id,
+                        tool,
+                        input,
+                        ..
+                    } if asks => {
+                        let decision = match &guard {
+                            Some(guard) => {
+                                let (decision, line) = guard.answer(&tool, &input);
+                                if let Some(line) = line {
+                                    ctx.out.line(Some(task_id), &line).await;
+                                }
+                                decision
+                            }
+                            None => PermissionDecision::Allow { input },
+                        };
+                        if let Some(reply) = ctx.driver.permission_response(&request_id, &decision)
+                        {
+                            let _ = answers.send(reply);
+                        }
+                    }
+                    AgentEvent::QuestionAsked { request_id, .. } if asks => {
+                        let decline = PermissionDecision::Deny {
+                            message: Some(guard::NO_ONE_WATCHING.to_owned()),
+                        };
+                        if let Some(reply) = ctx.driver.permission_response(&request_id, &decline) {
+                            let _ = answers.send(reply);
+                        }
+                    }
                     AgentEvent::SessionStarted {
                         session_id: id,
                         model,
@@ -6134,7 +6305,7 @@ impl Inner {
             )),
         };
         if let Some(hooks) = &self.config.hooks
-            && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin)
+            && let Err(err) = hooks::write_settings(&cctx.ws.path, &hooks.ot_bin, None)
         {
             tracing::warn!(%err, "could not register the agent hooks in a race worktree");
         }

@@ -22,9 +22,10 @@ use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, AgentSessionEnd, Attachment, AttachmentId, AttachmentMime,
     Chat, ChatAccess, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind, CredentialKind,
-    Issue, IssueState, IssueSummary, IssueTrackerKind, NewChat, NewChatTurn, NewCheckout, NewPlan,
-    NewRepository, NewTask, PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers,
-    QuestionOption, TurnStatus, UnattributedReason, UnixMillis,
+    Issue, IssueState, IssueSummary, IssueTrackerKind, McpToolset, McpToolsets, NewChat,
+    NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask, PermissionAnswer,
+    PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
+    UnattributedReason, UnixMillis,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -479,6 +480,8 @@ struct Harness {
     textgen: TextGen,
     /// How the browser server runs, when the daemon offers it; none by default.
     browser: Option<ot_agents::mcp::BrowserMcp>,
+    /// How the built-in ot-mcp runs; `ot-mcp` off `PATH` by default.
+    builtin: Option<ot_agents::mcp::BuiltinMcp>,
 }
 
 impl Harness {
@@ -499,6 +502,7 @@ impl Harness {
             issues: None,
             textgen: TextGen::disabled(),
             browser: None,
+            builtin: None,
         })
     }
 
@@ -515,6 +519,7 @@ impl Harness {
                 textgen: self.textgen.clone(),
                 mcp: ot_agents::mcp::McpContext {
                     browser: self.browser.clone(),
+                    builtin: self.builtin.clone(),
                     ..ot_agents::mcp::McpContext::default()
                 },
                 ..ChatConfig::default()
@@ -2225,6 +2230,67 @@ async fn a_delegated_turn_runs_under_its_parents_access() -> anyhow::Result<()> 
     assert_eq!(
         requests[0].permission,
         PermissionMode::from(ChatAccess::Supervised)
+    );
+    h.stop(worker).await
+}
+
+/// The built-in ot-mcp serves every toolset in a thread, the core only in a delegated chat, and
+/// what the delegation gave a child besides (plan 01a28f12): `--toolsets` in its arguments.
+#[tokio::test]
+async fn a_delegated_chat_gets_the_core_ot_tools_and_a_thread_gets_every_one() -> anyhow::Result<()>
+{
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.builtin = Some(ot_agents::mcp::BuiltinMcp {
+        command: "/bin/sh".into(),
+        socket: h.dir.path().join("otd.sock"),
+    });
+    let worker = h.start_worker();
+    let parent = h.stub_chat().await?;
+    let child = |title: &str| NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: true,
+        driver: "stub".to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+    };
+    let core = h.store.create_child_chat(child("core"), parent.id).await?;
+    let given = h.store.create_child_chat(child("given"), parent.id).await?;
+    let issues = McpToolsets::none().with(McpToolset::Issues);
+    h.store.set_chat_mcp_toolsets(given.id, issues).await?;
+    assert_eq!(
+        h.store.chat_mcp_toolsets(&parent).await?,
+        McpToolsets::all()
+    );
+    assert_eq!(h.store.chat_mcp_toolsets(&core).await?, McpToolsets::none());
+    assert_eq!(h.store.chat_mcp_toolsets(&given).await?, issues);
+
+    for chat in [&parent, &core, &given] {
+        let turn = h.send(chat, "go").await?;
+        h.wait_status(turn.id, TurnStatus::Completed).await?;
+    }
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    let args: Vec<Option<Vec<String>>> = requests
+        .iter()
+        .map(|request| {
+            let server = request
+                .mcp
+                .as_ref()?
+                .included
+                .iter()
+                .find(|server| server.name.as_str() == ot_store::domain::BUILTIN_MCP_NAME)?;
+            match &server.transport {
+                ot_store::domain::McpResolvedTransport::Stdio { args, .. } => Some(args.clone()),
+                ot_store::domain::McpResolvedTransport::Http { .. } => None,
+            }
+        })
+        .collect();
+    let toolsets = |list: &str| Some(vec!["--toolsets".to_owned(), list.to_owned()]);
+    assert_eq!(
+        args,
+        [Some(Vec::new()), toolsets("none"), toolsets("none,issues")]
     );
     h.stop(worker).await
 }

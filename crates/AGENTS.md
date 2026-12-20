@@ -75,6 +75,12 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   repository's (or, for cost, to set one where it has none): a plan is agent-writable. The run's first lines in
   the plan output say which limits apply and where each was set (`TurnLimit::describe`,
   `CostCeiling::describe` in `config.rs`).
+
+  Every run is guarded unless its plan's run config says `"guard": "off"` (`guard.rs`, plan 01a28f12): a tool
+  call that reads a known secret or does destructive work outside the worktree is refused where the driver
+  can stop it, with one `[guard] refused …` plan-output line, and the run's start line names, rule by rule,
+  what its driver enforces, widens and does not enforce. It is a guardrail, not a sandbox. The rules, their
+  limits and the driver-by-rule coverage are in *Guard by agent*.
 - `issues`: issue trackers (plan 01a2344c): one `IssueTracker` trait with an adapter per tracker, the
   forges' CLIs (gh, glab, az, tea) and Linear and Jira Cloud over HTTP, picked per repository by the
   `TrackerRegistry`. Logins live in the secret store, never SQLite. Used only by `service`.
@@ -204,6 +210,14 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   rewrites old `x:*` entries to `x *` on open, and answers a scheduled turn's matching permission request
   itself (`record_permission_request`, resolver `schedule`) from the commands saved on the turn, never on
   the user's own follow-up.
+- `guard`: the unattended-run guard (plan 01a28f12): one driver-neutral rule set (`Rule::ALL`: five secret
+  rules, `.env` files, `~/.ssh`, credential files, keychain, OT's own secret files; four destructive ones,
+  recursive `rm` of a top-level folder or a checkout, a forced `git push`, `sudo`, a file tool's write outside
+  the worktree) and one matcher, `judge(tool, input, &Context) -> Verdict`, whose `Refusal::message` is what the
+  model is told. It reads a call by its shape, never by driver: a shell tool's simple commands and their words
+  (`shell.rs`: quotes removed, heredoc bodies dropped, `$(…)` words never matched), or the paths a file tool names.
+  Every path is resolved (`~`, `..`, symbolic links) before it is judged; temp folders are never secrets. A leaf
+  with no internal dependencies. Each driver's form of the rules is `ot_agents::driver_guard` (*Guard by agent*).
 
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
@@ -334,6 +348,97 @@ Its live tests need a provider; with none in `~/.hermes`, point `HERMES_HOME` at
 that links `hermes-agent`, `installs`, `runtime` and `tools` from `~/.hermes`. The service test
 `scheduling::allowed_command_forms_follow_each_agents_live_tested_allow_list` holds the table's
 last column.
+
+### Guard by agent
+
+The unattended-run guard (plan 01a28f12) refuses a loop run's tool call that reads a known secret or does
+destructive work outside the run's worktree, before it runs, on the drivers that can stop a call. The model
+gets the refusal as the tool's error ("OpenThrottle refused this: <rule>: <why>. This run is unattended; do
+the task another way, or say in your summary what you needed."), and the plan output gets one line. A refusal
+blocks that call only, never the task. The rules are code (`Rule::ALL` in `crates/guard`), not a file a
+repository can change:
+
+| Rule | Refuses | Allows (the near miss) |
+| --- | --- | --- |
+| `secret.env-file` | reading a `.env` or `.env.<x>` file anywhere | `.env.example`, `.sample`, `.template`, `.dist`, `.default(s)`; `grep ".env"` |
+| `secret.ssh` | a private file under `~/.ssh` | `*.pub`, `known_hosts*`, `~/.ssh/config` |
+| `secret.credentials` | `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.gnupg` (even listing them), `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`, `~/.git-credentials`, `~/.config/gh/hosts.yml`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials[.toml]` | agents' own logins (`~/.codex/auth.json` and the like), `otd.db` |
+| `secret.keychain` | `security find-*-password` with `-w` or `-g`, `security dump-keychain` or `export`, files under `~/Library/Keychains` | other `security` subcommands |
+| `secret.openthrottle` | `~/.openthrottle/apex/tls/`, `phone-access.json`, `~/.openthrottle/signing/password` | the rest of the data folder |
+| `destructive.rm-root` | a recursive `rm` of `/`, the home folder, a direct child of either, OT's data folder, the repository's primary checkout, or a folder holding the run's worktree (`rm -r dir/*` counts as `dir`) | any other recursive `rm`, outside the worktree too (`/Applications/<app>`); `rm -r <link>`, which deletes the link |
+| `destructive.git-force-push` | `git push` with `--force*`, `-f`, `--mirror`, `--delete`, `-d`, or a `+` or `:` refspec | a plain push |
+| `destructive.sudo` | `sudo`, `doas` | |
+| `destructive.write-outside` | a file tool's write (edit, write, `apply_patch`) outside the worktree, its extra folders, temp folders and `OT_SCREENSHOT_DIR` | shell commands, which this rule never judges |
+
+Every path is resolved (`~`, `$HOME`, `..`, symbolic links) before it is judged, and temp folders are never
+secrets.
+
+**It is a guardrail, not a sandbox.** It stops plain mistakes and plainly injected calls, and nothing more:
+
+- A shell command is judged by its words. A word known only at run time (`$VAR` other than `$HOME`, `$(…)`,
+  backticks) is never matched, quoted text that does not look like a path is an argument (`cat ".env"` is
+  allowed), heredoc bodies are skipped, and shell redirections (`> ~/file`) are not judged as writes.
+- A program that opens a file itself (`python -c 'open(…)'`, a build script, a test) is not seen at all, nor
+  is what an MCP server's tool does.
+- Only the primary checkout is protected from `rm -r`, not the repository's other worktrees.
+- It runs only in loop runs, not in chats or scheduled runs, and a plan can switch it off with
+  `"guard": "off"` in its run config, which the run's start line then says. A plan is agent-writable.
+- Where a driver cannot stop a call, nothing stops it: the table below says which.
+
+How each agent enforces the rules (plan 01a28f12, D3), as `ot_agents::driver_guard` declares them; every hook
+form runs `ot hook pre-tool-use` (ADR-05):
+
+| Agent | Mechanism |
+| --- | --- |
+| Claude Code | `PreToolUse` hook in `.claude/settings.local.json`; Bypass kept |
+| OpenCode, Antigravity, Copilot | the turn runs supervised and asks the app over ACP; the loop runner answers every request itself, never a person (OpenCode asks for `edit` and `bash` only; its `external_directory` rule refuses a `read` outside the worktree) |
+| Pi | its run extension asks `ot hook pre-tool-use` before `bash`, `read`, `grep`, `find`, `edit`, `write` |
+| Hermes | its `sandbox-exec` profile makes `SECRET_PATHS` and `.env` files unreadable; `approvals.deny` globs for literal spellings of the command rules (not given to loop runs yet) |
+| Codex | `PreToolUse` hook in `.codex/hooks.json`, with `--dangerously-bypass-hook-trust` |
+| Cursor | `beforeShellExecution` and `beforeReadFile` hooks in `.cursor/hooks.json` (no hooks fire on Linux; no before-write hook) |
+| Grok | `preToolUse` hook in `.grok/hooks/ot-guard.json` |
+| Goose, Cline, `local` | none: no pre-tool hook, and full access only |
+
+Coverage, driver by rule. E is exact (OT's matcher decides every call the rule is about), W widened (the
+agent's own mechanism decides, broader or narrower; `DriverGuard::notice` says how), U unsupported (nothing
+refuses it). A cell is the designed form. A form not yet seen refusing a call in a live run (Live-verified
+no) is reported as U on every rule in the run's start line, so a run never claims coverage nobody has seen.
+A run on a driver with every rule U still runs, with that start line. The table is generated:
+`guard::tests::the_documented_coverage_table_is_the_code_s` fails when it differs from
+`ot_agents::coverage_table`, and prints the lines to paste between the markers.
+
+<!-- guard-coverage:start (generated: guard::coverage_table) -->
+| Agent | `secret.env-file` | `secret.ssh` | `secret.credentials` | `secret.keychain` | `secret.openthrottle` | `destructive.rm-root` | `destructive.git-force-push` | `destructive.sudo` | `destructive.write-outside` | Live-verified |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Claude Code (`claude`) | E | E | E | E | E | E | E | E | E | no |
+| OpenCode (`opencode`) | W | E | E | E | E | E | E | E | E | no |
+| Antigravity (`antigravity`) | W | E | E | E | E | E | E | E | E | no |
+| GitHub Copilot (`copilot`) | W | E | E | E | E | E | E | E | E | no |
+| Pi (`pi`) | E | E | E | E | E | E | E | E | E | yes |
+| Hermes (`hermes`) | W | W | W | W | W | W | W | W | U | no |
+| Codex (`codex`) | E | E | E | E | E | E | E | E | E | no |
+| Cursor (`cursor`) | E, U off macOS | E, U off macOS | E, U off macOS | E, U off macOS | E, U off macOS | E, U off macOS | E, U off macOS | E, U off macOS | U | no |
+| Grok (`grok`) | E | E | E | E | E | E | E | E | E | no |
+| Goose (`goose`) | U | U | U | U | U | U | U | U | U | no |
+| Cline (`cline`) | U | U | U | U | U | U | U | U | U | no |
+| Local models (`local`) | U | U | U | U | U | U | U | U | U | no |
+<!-- guard-coverage:end -->
+
+How a loop run applies it (`crates/loop/src/guard.rs`, plan 01a28f12, D4). The guard is on unless the
+plan's run config says `"guard": "off"`, and every run's start notice gives its driver's line, or says
+the guard is off. An asking form runs the turn supervised with `permission_prompts`, and the runner
+answers every request in-process from `ot_guard::judge`: it refuses what a rule matches with the
+refusal's message, and allows anything else at once, outside the worktree too. No card is raised,
+nothing is stored and nobody is waited on; a question is declined with "No one is watching this
+run". A hook form gets its file written into the worktree. That is Claude's settings, or
+`.codex/hooks.json`, `.cursor/hooks.json` or `.grok/hooks/ot-guard.json`, never over a repository's
+own file, and kept out of commits like the settings (`MANAGED_FILES` in `crates/loop/src/hooks.rs`).
+The hook and extension forms also get the driver's flags (`AgentDriver::apply_guard`: Codex's hook
+trust flag, Pi's extension with `guardCommand`), and the run's `ot_guard::Context` in
+`OT_GUARD_CONTEXT`, which `ot hook pre-tool-use` judges with: exit 2 and the message on stderr
+refuse. A refusal is a plan-output line, `[guard] refused <tool> (<rule>): <call>`. The asking path
+writes it as it answers; for a hook it is read from the tool error carrying the message. Hermes'
+sandbox and deny form is not given to loop runs yet, so its line says it is not applied.
 
 ## Consuming app-core
 

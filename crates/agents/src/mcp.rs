@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use ot_api::domain::{
     McpField, McpInstance, McpOAuthSecret, McpResolution, McpRuntime, McpSkipReason, McpSkipped,
-    McpTransport, McpValue, TransportText, map_transport_texts, mcp_preset, oauth_secret_ref,
-    resolve_instance, rewrite_env_refs, secret_var,
+    McpToolsets, McpTransport, McpValue, TransportText, map_transport_texts, mcp_preset,
+    oauth_secret_ref, resolve_instance, rewrite_env_refs, secret_var,
 };
 
 use crate::browser_grant::{BrowserGrant, BrowserGrants, GrantSecrets};
@@ -379,17 +379,35 @@ pub const BUILTIN_SOCKET_ENV: &str = "OTD_SOCKET";
 
 impl BuiltinMcp {
     /// The built-in instance's transport: whatever the database row says is replaced, so the
-    /// binary and socket always match this daemon.
+    /// binary and socket always match this daemon. Every toolset is on.
     #[must_use]
     pub fn transport(&self) -> McpTransport {
+        self.transport_with(McpToolsets::all())
+    }
+
+    /// [`Self::transport`] serving only `toolsets` (plan 01a28f12), passed as `--toolsets`: the
+    /// server's environment never carries an `OPENTHROTTLE_` variable ([`NEVER_PASSED`]).
+    #[must_use]
+    pub fn transport_with(&self, toolsets: McpToolsets) -> McpTransport {
         McpTransport::Stdio {
             command: self.command.to_string_lossy().into_owned(),
-            args: Vec::new(),
+            args: builtin_args(toolsets),
             env: std::collections::BTreeMap::from([(
                 BUILTIN_SOCKET_ENV.to_owned(),
                 McpValue::plain(self.socket.to_string_lossy()),
             )]),
         }
+    }
+}
+
+/// The arguments the built-in `ot-mcp` gets for `toolsets`: none when every set is on (its own
+/// default), else `--toolsets <list>`.
+#[must_use]
+pub fn builtin_args(toolsets: McpToolsets) -> Vec<String> {
+    if toolsets.is_all() {
+        Vec::new()
+    } else {
+        vec!["--toolsets".to_owned(), toolsets.to_string()]
     }
 }
 
@@ -533,13 +551,23 @@ impl Default for McpContext {
 
 impl McpContext {
     /// Refresh the OAuth tokens of `instances` that need it, then [`prepare`] them with this
-    /// context's secrets, built-in and the real `PATH`.
+    /// context's secrets, built-in and the real `PATH`. The built-in serves every toolset.
     pub async fn prepare(&self, instances: &[McpInstance]) -> PreparedMcp {
+        self.prepare_with(instances, McpToolsets::all()).await
+    }
+
+    /// [`Self::prepare`] with the built-in instance serving only `toolsets` (plan 01a28f12): the
+    /// runners pass [`McpToolsets::none`] for loop runs and delegated chats.
+    pub async fn prepare_with(
+        &self,
+        instances: &[McpInstance],
+        toolsets: McpToolsets,
+    ) -> PreparedMcp {
         let instances = match &self.oauth {
             Some(refresher) => refresher.refresh(instances.to_vec()).await,
             None => instances.to_vec(),
         };
-        let instances = self.with_builtin(&instances);
+        let instances = self.with_builtin_toolsets(&instances, toolsets);
         let secrets = GrantSecrets {
             grants: &self.browser_grants,
             inner: self.secrets.as_ref(),
@@ -587,17 +615,27 @@ impl McpContext {
     /// `instances` with the built-in one's transport set to how it runs here.
     #[must_use]
     pub fn with_builtin(&self, instances: &[McpInstance]) -> Vec<McpInstance> {
+        self.with_builtin_toolsets(instances, McpToolsets::all())
+    }
+
+    /// [`Self::with_builtin`], the built-in serving only `toolsets`.
+    #[must_use]
+    pub fn with_builtin_toolsets(
+        &self,
+        instances: &[McpInstance],
+        toolsets: McpToolsets,
+    ) -> Vec<McpInstance> {
         instances
             .iter()
             .cloned()
             .map(|mut instance| {
                 if instance.builtin {
                     instance.transport = match &self.builtin {
-                        Some(builtin) => builtin.transport(),
+                        Some(builtin) => builtin.transport_with(toolsets),
                         // `ot-mcp` off PATH, on its default socket; skipped when it is not there.
                         None => McpTransport::Stdio {
                             command: "ot-mcp".to_owned(),
-                            args: Vec::new(),
+                            args: builtin_args(toolsets),
                             env: std::collections::BTreeMap::new(),
                         },
                     };
@@ -805,6 +843,45 @@ mod tests {
             none.resolution.included.len() + none.resolution.skipped.len(),
             1
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_builtin_gets_toolsets_as_an_argument_never_in_its_environment()
+    -> anyhow::Result<()> {
+        let mut builtin = instance("openthrottle", "github")?;
+        builtin.builtin = true;
+        let context = McpContext {
+            builtin: Some(BuiltinMcp {
+                command: PathBuf::from("/bin/sh"),
+                socket: PathBuf::from("/data/otd.sock"),
+            }),
+            ..McpContext::default()
+        };
+        let core = McpToolsets::none();
+        let more = core.with(ot_api::domain::McpToolset::Issues);
+        for (toolsets, want) in [
+            (McpToolsets::all(), Vec::<&str>::new()),
+            (core, vec!["--toolsets", "none"]),
+            (more, vec!["--toolsets", "none,issues"]),
+        ] {
+            let prepared = context
+                .prepare_with(std::slice::from_ref(&builtin), toolsets)
+                .await;
+            let ot_api::domain::McpResolvedTransport::Stdio { args, env, .. } =
+                &prepared.resolution.included[0].transport
+            else {
+                anyhow::bail!("stdio");
+            };
+            assert_eq!(args, &want, "{toolsets:?}");
+            assert_eq!(env.keys().collect::<Vec<_>>(), [BUILTIN_SOCKET_ENV]);
+        }
+        // `prepare` is every set, as ot-mcp's own default.
+        assert_eq!(builtin_args(McpToolsets::all()), Vec::<String>::new());
+        // Only the built-in is narrowed: another server's arguments are its own.
+        let other = instance("github", "github")?;
+        let prepared = context.with_builtin_toolsets(std::slice::from_ref(&other), core);
+        assert_eq!(prepared[0].transport, other.transport);
         Ok(())
     }
 

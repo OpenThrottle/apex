@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use uuid::Uuid;
 
 use super::*;
@@ -296,6 +297,87 @@ fn accept_edits_confines_edits_to_the_runs_folders() -> anyhow::Result<()> {
         assert_eq!(reason.is_none(), *allowed, "{tool} {path}: {reason:?}");
         assert!(reason.as_ref().is_none_or(|r| is_denial(tool, r)));
     }
+    Ok(())
+}
+
+#[test]
+fn the_guard_form_loads_the_extension_with_the_hook_command() -> anyhow::Result<()> {
+    let driver = PiDriver::default();
+    let request = RunRequest::new("hi", Uuid::nil());
+    let mut spec = driver.command(&request).map_err(anyhow::Error::msg)?;
+    assert!(!spec.args.iter().any(|arg| arg == "--extension"));
+    driver
+        .apply_guard(&mut spec, "'/opt/ot' hook pre-tool-use")
+        .map_err(anyhow::Error::msg)?;
+    let at = spec
+        .args
+        .iter()
+        .position(|arg| arg == "--extension")
+        .context("no --extension")?;
+    let dash = spec
+        .args
+        .iter()
+        .position(|arg| arg == "--")
+        .context("no --")?;
+    assert!(at < dash, "{:?}", spec.args);
+    let (_, config) = spec
+        .env
+        .iter()
+        .find(|(key, _)| key == RUN_ENV)
+        .context("no run config")?;
+    let config: Value = serde_json::from_str(&config.to_string_lossy())?;
+    assert_eq!(config["guardCommand"], "'/opt/ot' hook pre-tool-use");
+    assert_eq!(config["guardTools"][0], "bash");
+    Ok(())
+}
+
+/// The extension's guard, run with `node` when there is one: what the hook command refuses (exit
+/// 2) is blocked with its stderr, what it allows runs, and a hook that fails refuses.
+#[test]
+fn the_extension_puts_each_guarded_call_to_the_hook() -> anyhow::Result<()> {
+    let node = std::process::Command::new("node").arg("--version").output();
+    if !node.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: no node");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("ext.mjs"), EXTENSION)?;
+    let hook = "payload=$(cat); case \"$payload\" in *id_ed25519*) echo 'OpenThrottle refused \
+                this: secret.ssh: no' >&2; exit 2;; *broken*) exit 7;; esac";
+    let calls = json!([
+        {"toolName": "bash", "input": {"command": "cat ~/.ssh/id_ed25519"}},
+        {"toolName": "bash", "input": {"command": "ls"}},
+        {"toolName": "read", "input": {"path": "broken"}},
+        {"toolName": "other", "input": {"path": "id_ed25519"}},
+    ]);
+    let script = "const { default: load } = await import('./ext.mjs');\n\
+        const guards = []; load({ on: (_, f) => { guards.push(f); }, registerMcpServer() {} });\n\
+        const calls = JSON.parse(process.env.CALLS);\n\
+        console.log(JSON.stringify(calls.map((c) => guards[0](c)?.reason ?? null)));";
+    std::fs::write(dir.path().join("check.mjs"), script)?;
+    let out = std::process::Command::new("node")
+        .arg("check.mjs")
+        .current_dir(dir.path())
+        .env("CALLS", calls.to_string())
+        .env(
+            RUN_ENV,
+            json!({"guardCommand": hook, "guardTools": ["bash", "read"]}).to_string(),
+        )
+        .output()?;
+    let reasons: Vec<Option<String>> = serde_json::from_slice(&out.stdout)
+        .map_err(|err| anyhow::anyhow!("{err}: {}", String::from_utf8_lossy(&out.stderr)))?;
+    assert_eq!(
+        reasons[0].as_deref(),
+        Some("OpenThrottle refused this: secret.ssh: no")
+    );
+    assert_eq!(reasons[1], None);
+    assert!(
+        reasons[2]
+            .as_deref()
+            .is_some_and(|r| r.contains("could not judge")),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[3], None, "not a guarded tool");
     Ok(())
 }
 

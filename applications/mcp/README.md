@@ -152,12 +152,39 @@ subdomains.
 
 ## Toolsets
 
-The core tools are always on. `scheduling` is on by default, since the guardrails below are `otd`'s, not
-this binary's. Turn it off with `--toolsets none` or `OPENTHROTTLE_MCP_TOOLSETS=none` (or `-scheduling`).
-The value is a comma-separated list applied to the defaults, left to right: a name or `all` turns a toolset
-on, `-name` turns it off, `none` turns every one off. An unknown name fails the start.
+The tools are grouped into a core that is always on and eight optional toolsets (plan 01a28f12). Every
+optional set is on by default, so a client that starts `ot-mcp` with no `--toolsets` sees every tool. The
+value of `--toolsets` (or `OPENTHROTTLE_MCP_TOOLSETS`) is a comma-separated list applied to the defaults,
+left to right: a name or `all` turns a toolset on, `-name` turns it off, `none` turns every optional set off
+and leaves the core (`none,issues` is the core and the issue tools). An unknown name fails the start and
+lists the valid ones. When a set is off, the server's instructions name it and say how to turn it on.
 
-**`scheduling`** (on by default; plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
+| Toolset | Tools |
+| --- | --- |
+| core (always on, 42) | plans: `create_plan`, `create_plans`, `get_plan`, `update_plan`, `delete_plan`, `list_plans_by_status`, `link_plan_issue`; tasks: `create_task`, `create_tasks`, `get_task`, `update_task`, `delete_task`, `get_tasks_by_plan_id`, `get_remaining_tasks_for_plan`, `get_next_task`, `list_tasks_by_category`, `reorder_plan_tasks`; plan output and messages: `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`, `claim_plan_messages`; plan runs: `register_plan_run`, `register_plan_run_worktree_checkout`, `settle_plan_run`, `get_plan_runs`, `get_loop_commands`; the work ledger: `begin_task_session`, `attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`; context: `get_plan_context`, `list_project_context`, `get_project_context_item`, `add_project_context_item`, `promote_plan_context_item`; `semantic_search`, `health`, `auth_status`, `show_visual`, `check_visual` |
+| `issues` (12) | `create_issue`, `get_issue`, `update_issue`, `set_issue_labels`, `set_issue_assignees`, `list_issue_labels`, `list_issue_assignees`, `list_issue_transitions`, `transition_issue`, `close_issue`, `reopen_issue`, `comment_on_issue` |
+| `projects` (16) | `list_projects`, `get_project`, `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`, `add_project_folder`, `list_project_folders`, `import_project_workspace`, `rescan_project_folders`, `list_repositories`, `list_host_directories`, `add_repository_folder`, `clone_repository`, `create_repository` |
+| `chats` (7) | `list_chats`, `get_chat`, `get_chat_changes`, `rewind_chat_preview`, `rewind_chat`, `send_chat_message`, `wait_for_chat` |
+| `delegation` (4) | `delegate_chat`, `delegate_task`, `delegate_plan`, `delegate_chain` |
+| `scheduling` (5) | `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`, `delete_scheduled_job`, `run_scheduled_job_now` |
+| `notes` (5) | `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note` |
+| `terminals` (2) | `list_terminals`, `read_terminal` |
+| `activity` (5) | `get_activity_by_date`, `get_last_activity`, `get_events`, `get_task_outcomes`, `get_skill_usage` |
+
+The groups are `MODULES` in `src/tools/mod.rs`; `tests/it/toolsets.rs` pins each one's tools. The sets and
+their grammar are `McpToolsets` in `ot-domain`, which otd reads too.
+
+What otd passes to the built-in server (always as `--toolsets`, since it never hands a server an
+`OPENTHROTTLE_` variable): nothing for a thread or a scheduled run's chat, so every set; `none` for a loop run,
+widened by the plan's `run.mcpToolsets` (`"issues,activity"`, applied after `none`); and `none` for a
+delegated chat, widened by the `toolsets` argument of `delegate_chat` / `delegate_task`, which may only name
+sets the parent has. A loop run's output says which it got (`[mcp] OpenThrottle tools: …`).
+
+An interactive session is not started by otd: its registration (`openthrottle-apex` at user scope) passes no
+`--toolsets`, so it keeps every tool. Add `"args": ["--toolsets", "-issues,-terminals"]` (or any list above)
+to that registration to show it fewer.
+
+**`scheduling`** (plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
 `delete_scheduled_job`, `run_scheduled_job_now`, each a call on `scheduling.*`. The guardrails are `otd`'s, not
 this binary's: `ot-mcp` connects on the daemon's agent path (`/agent` on the Unix socket), and `otd` then
 

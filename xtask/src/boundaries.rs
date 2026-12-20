@@ -39,6 +39,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-commander", &["ot-domain"]),
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
     ("ot-schedule", &["ot-domain"]),
+    // The unattended-run guard (plan 01a28f12): one driver-neutral rule set and matcher for secret
+    // reads and destructive commands. A leaf; each driver's form of it lives in ot-agents.
+    ("ot-guard", &[]),
     // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
     // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-schedule` for
     // the allowed-command rules a verify command is checked by (plan 01a26879).
@@ -72,7 +75,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ),
     // `ot-schedule` for the allowed-command rules a driver's widened native form must pass too
     // (plan 01a2804e).
-    ("ot-agents", &["ot-api", "ot-schedule"]),
+    // `ot-guard` for each driver's form of the guard's rules (plan 01a28f12).
+    ("ot-agents", &["ot-api", "ot-schedule", "ot-guard"]),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),
     // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.
@@ -84,6 +88,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-jobs",
             "ot-search",
             "ot-agents",
+            // The guard's matcher, which answers an asking driver's requests (plan 01a28f12).
+            "ot-guard",
             "ot-git",
             "ot-textgen",
             // The Screen Recording fix text its refusal shares with `ot doctor` (plan 01a26879).
@@ -149,7 +155,10 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // `check_visual` renders a visual in app-core's sandbox document, as the apps show it (plan 01a2344c).
     ("ot-mcp", &["ot-client", "ot-browser", "ot-app-core"]),
     // `ot doctor` names the same Screen Recording fix as the loop's refusal (plan 01a26879).
-    ("ot", &["ot-client", "ot-import", "ot-permissions"]),
+    (
+        "ot",
+        &["ot-client", "ot-import", "ot-permissions", "ot-guard"],
+    ),
     ("xtask", &["ot-design-tokens"]),
 ];
 

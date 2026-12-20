@@ -2368,6 +2368,10 @@ pub trait OtApi {
     /// either way (this changes plan 01a25266, decision 7). A failed or stopped turn leaves it
     /// `IN_PROGRESS`; a task already resolved, or waiting for its reviewer, is left alone. A task that does not exist is `NOT_FOUND`, and a `subject`
     /// naming another task or plan is refused.
+    /// The child's built-in `ot-mcp` serves its core tools only (plan 01a28f12); `toolsets`, in
+    /// the `--toolsets` grammar ([`McpToolsets::apply`](crate::domain::McpToolsets::apply)),
+    /// adds sets after `none` (`issues,activity`). An unknown name, or a set the parent does not
+    /// have itself, is `INVALID_PARAMS` and nothing is created.
     #[method(name = "chat.delegate", param_kind = map)]
     async fn chat_delegate(
         &self,
@@ -2377,6 +2381,7 @@ pub trait OtApi {
         settings: Option<TurnSettings>,
         target: Option<DelegateTarget>,
         task_id: Option<TaskId>,
+        toolsets: Option<String>,
     ) -> RpcResult<ChatSent>;
 
     /// What the session drawer shows for a chat (OT plan 180bae08): its targets with their

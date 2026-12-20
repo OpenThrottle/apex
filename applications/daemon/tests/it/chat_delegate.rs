@@ -105,6 +105,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             None,
             None,
             None,
+            None,
         )
         .await?;
     assert_eq!(child.chat.parent_chat_id, Some(parent.chat.id));
@@ -145,6 +146,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             settings(Some(ChatAccess::FullAccess), None),
             None,
             None,
+            None,
         )
         .await;
     assert!(is_code(&above, codes::INVALID), "{above:?}");
@@ -154,6 +156,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             "Read the docs".to_owned(),
             None,
             settings(Some(ChatAccess::Supervised), None),
+            None,
             None,
             None,
         )
@@ -179,6 +182,7 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
             settings(None, Some(vec![target])),
             None,
             None,
+            None,
         )
         .await;
     assert!(is_code(&targets, codes::INVALID));
@@ -192,13 +196,76 @@ async fn a_delegated_child_inherits_its_parent_and_never_exceeds_it() -> anyhow:
                 machine: "studio".to_owned(),
             }),
             None,
+            None,
         )
         .await;
     assert!(is_code(&machine, codes::INVALID));
     let unknown = client
-        .chat_delegate(ChatId::new_v7(), "x".to_owned(), None, None, None, None)
+        .chat_delegate(
+            ChatId::new_v7(),
+            "x".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .await;
     assert!(is_code(&unknown, codes::NOT_FOUND));
+    Ok(())
+}
+
+/// A child's OpenThrottle toolsets (plan 01a28f12): the core only unless `toolsets` adds sets,
+/// and never a set its parent does not have. A thread has every set, so it can give any.
+#[tokio::test]
+async fn a_delegated_childs_toolsets_never_exceed_its_parents() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let (_, target) = checkout(&client, dir.path()).await?;
+    let parent = client
+        .chat_send(
+            None,
+            "Coordinate the release".to_owned(),
+            None,
+            settings(Some(ChatAccess::AutoAcceptEdits), Some(vec![target])),
+            None,
+        )
+        .await?;
+    let delegate = |parent: ChatId, toolsets: Option<&str>| {
+        let client = &client;
+        let toolsets = toolsets.map(str::to_owned);
+        async move {
+            client
+                .chat_delegate(
+                    parent,
+                    "Triage the issues".to_owned(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    toolsets,
+                )
+                .await
+        }
+    };
+
+    let unknown = delegate(parent.chat.id, Some("blog")).await;
+    assert!(is_code(&unknown, codes::INVALID), "{unknown:?}");
+    let given = delegate(parent.chat.id, Some("issues")).await?;
+    let core = delegate(parent.chat.id, None).await?;
+    // A grandchild gets only what its parent was given.
+    assert!(delegate(given.chat.id, Some("issues")).await.is_ok());
+    let notes = delegate(given.chat.id, Some("issues,notes")).await;
+    assert!(is_code(&notes, codes::INVALID), "{notes:?}");
+    let beyond = delegate(core.chat.id, Some("issues")).await;
+    assert!(is_code(&beyond, codes::INVALID), "{beyond:?}");
+    assert!(delegate(core.chat.id, Some("none")).await.is_ok());
+    let message = format!("{beyond:?}");
+    assert!(
+        message.contains("the parent chat does not have issues itself"),
+        "{message}"
+    );
     Ok(())
 }
 
@@ -277,6 +344,7 @@ async fn a_new_chat_or_a_child_can_start_in_a_new_worktree() -> anyhow::Result<(
                 branch: Some("try/it".to_owned()),
             }),
             None,
+            None,
         )
         .await?;
     assert!(child.chat.targets.is_empty());
@@ -316,10 +384,26 @@ async fn stopping_a_parent_stops_its_children_and_a_busy_parent_is_not_archived(
         )
         .await?;
     let child = client
-        .chat_delegate(parent.chat.id, "Work".to_owned(), None, None, None, None)
+        .chat_delegate(
+            parent.chat.id,
+            "Work".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .await?;
     let grandchild = client
-        .chat_delegate(child.chat.id, "Help".to_owned(), None, None, None, None)
+        .chat_delegate(
+            child.chat.id,
+            "Help".to_owned(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .await?;
     wait_status(&client, grandchild.chat.id, TurnStatus::Running).await?;
 
@@ -416,6 +500,7 @@ async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyh
             None,
             None,
             Some(tasks[0].id),
+            None,
         )
         .await?;
     assert_eq!(
@@ -444,6 +529,7 @@ async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyh
             }),
             None,
             Some(tasks[0].id),
+            None,
         )
         .await;
     assert!(is_code(&other, codes::INVALID), "{other:?}");
@@ -455,6 +541,7 @@ async fn a_child_bound_to_a_task_starts_it_and_its_subject_is_the_task() -> anyh
             None,
             None,
             Some(ot_client::domain::TaskId::new_v7()),
+            None,
         )
         .await;
     assert!(is_code(&missing, codes::NOT_FOUND), "{missing:?}");
@@ -528,6 +615,7 @@ async fn delegate_with_reply(
             None,
             None,
             Some(tasks[0].id),
+            None,
         )
         .await?;
     wait_status(&client, child.chat.id, TurnStatus::Completed).await?;

@@ -17,7 +17,7 @@ use crate::feed::{self, FEED_URI, FeedStart};
 use crate::state::Shared;
 use crate::support::ToolDef;
 use crate::tools;
-use crate::toolsets::Toolsets;
+use crate::toolsets::{self, Toolset, Toolsets};
 
 /// The tool server: a registry of tools and the state they share.
 #[derive(Debug, Clone)]
@@ -37,11 +37,7 @@ impl Server {
             .into_iter()
             .map(|def| (def.name, def))
             .collect();
-        let mut instructions = INSTRUCTIONS.to_owned();
-        if toolsets.scheduling {
-            instructions.push('\n');
-            instructions.push_str(SCHEDULING_INSTRUCTIONS);
-        }
+        let instructions = instructions(toolsets);
         Self {
             shared,
             tools: Arc::new(tools),
@@ -246,6 +242,39 @@ create stays disabled and \"pending\" until the user approves it in the OpenThro
 cannot approve, enable or run it before, so tell the user to approve it there. You may change, delete or run now only schedules you \
 created (createdVia \"mcp\"), and a change needs approval again.";
 
+/// The server's instructions for these toolsets: the rules, scheduling's when it is on, and the
+/// optional toolsets that are not loaded with how to turn them on.
+fn instructions(toolsets: Toolsets) -> String {
+    let mut text = INSTRUCTIONS.to_owned();
+    if toolsets.has(Toolset::Scheduling) {
+        text.push('\n');
+        text.push_str(SCHEDULING_INSTRUCTIONS);
+    }
+    let off: Vec<Toolset> = toolsets.off().collect();
+    if !off.is_empty() {
+        text.push_str("\n\nToolsets not loaded in this session (their tools do not exist here):");
+        for set in &off {
+            text.push_str(&format!("\n- {}: {}", set.name(), set.about()));
+        }
+        let names = off
+            .iter()
+            .map(|set| set.name())
+            .collect::<Vec<_>>()
+            .join(",");
+        text.push_str(&format!(
+            "\nThey are turned on where ot-mcp is started, with `--toolsets` (or \
+             OPENTHROTTLE_MCP_TOOLSETS): `all`, or the wanted names after `none` \
+             (`none,{names}`). Known: {}. In a run OpenThrottle started, a plan adds them to its \
+             loop runs with `mcpToolsets` in its run config (`\"run\": {{\"mcpToolsets\": \
+             \"issues\"}}`), and `delegate_chat` / `delegate_task` give a child chat sets with \
+             `toolsets`. You cannot turn one on for this session yourself: if the job needs one, \
+             say so in your reply and do the rest without it.",
+            toolsets::known()
+        ));
+    }
+    text
+}
+
 /// The server behind `ot-mcp --browser`: the browser tools and nothing else (no OT tools, no
 /// resources).
 #[derive(Debug, Clone)]
@@ -314,3 +343,41 @@ selector.
 - A page that shows a bot check or a sign-in wall is reported as it is; do not try to get around \
 it. Tell the user, who can sign in to the profile from OpenThrottle's Settings.
 - If no browser is installed the tools say what to install.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_set_on_names_none_as_missing() {
+        let text = instructions(Toolsets::all());
+        assert!(text.contains("Scheduling: create_scheduled_job"));
+        assert!(!text.contains("not loaded"));
+    }
+
+    #[test]
+    fn core_only_names_every_set_and_how_to_turn_it_on() {
+        let text = instructions(Toolsets::none());
+        assert!(!text.contains("Scheduling: create_scheduled_job"));
+        assert!(text.contains("Toolsets not loaded in this session"));
+        for set in Toolset::ALL {
+            assert!(
+                text.contains(&format!("\n- {}: ", set.name())),
+                "{set:?} in {text}"
+            );
+        }
+        assert!(text.contains(
+            "`none,issues,projects,chats,delegation,scheduling,notes,terminals,activity`"
+        ));
+        assert!(text.contains("`mcpToolsets` in its run config"));
+        assert!(text.contains("give a child chat sets with `toolsets`"));
+    }
+
+    #[test]
+    fn only_the_sets_that_are_off_are_named() {
+        let text = instructions(Toolsets::all().without(Toolset::Issues));
+        assert!(text.contains("\n- issues: "));
+        assert!(!text.contains("\n- notes: "));
+        assert!(text.contains("`none,issues`"));
+    }
+}

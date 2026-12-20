@@ -527,6 +527,15 @@ pub trait AgentDriver: Send + Sync {
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 
+    /// Give the run `spec` starts the flags or settings this driver's guard form needs
+    /// ([`crate::driver_guard`], plan 01a28f12), with `hook_command` the shell command its hook
+    /// or extension runs ([`ot_guard::HOOK_COMMAND`], quoted). Only called for a guarded loop
+    /// run, after [`Self::command`]; a hook file in the worktree is the runner's to write.
+    /// Nothing to do by default.
+    fn apply_guard(&self, _spec: &mut CommandSpec, _hook_command: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Put [`RunRequest::images`] where the CLI may read them, before [`Self::command`], rewriting
     /// the paths to the staged files. The returned guard removes what was staged when it is
     /// dropped: keep it until the run ends. Nothing to do, and `None`, by default.

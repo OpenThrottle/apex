@@ -14,12 +14,19 @@
 //! after each task that committed something until the user approves it. `turnTimeoutMinutes`
 //! may only lower the repository's limit on one agent turn (plan 01a28f12): a plan is
 //! agent-writable, so it must never lift its own bound. `maxRunCostUsd` may likewise only lower
-//! the repository's ceiling on what the run spends (or set one where it has none).
+//! the repository's ceiling on what the run spends (or set one where it has none). `guard` is
+//! `"on"` (the default) or `"off"`: the unattended-run guard (plan 01a28f12, D4), which refuses
+//! a tool call that reads a known secret or does destructive work outside the worktree.
+//! `mcpToolsets` widens the built-in `ot-mcp` the run's agents get (plan 01a28f12): a run is given
+//! its core tools only (`--toolsets none`), and this list, in the `--toolsets` grammar, is applied
+//! after that (`"issues,activity"` adds those two sets).
 
 use std::time::Duration;
 
 use ot_agents::PermissionMode;
-use ot_store::domain::{ChatAccess, DEFAULT_TURN_TIMEOUT_MINUTES, MAX_TURN_TIMEOUT_MINUTES};
+use ot_store::domain::{
+    ChatAccess, DEFAULT_TURN_TIMEOUT_MINUTES, MAX_TURN_TIMEOUT_MINUTES, McpToolsets,
+};
 
 use crate::race::{RaceConfig, RaceSection};
 use serde::Deserialize;
@@ -275,6 +282,12 @@ pub struct RunConfig {
     /// What the run may spend before it starts no other turn; `None`, no ceiling. Set by the
     /// runner from the resolved commands, like [`Self::turn_limit`].
     pub cost_ceiling: Option<CostCeiling>,
+    /// Whether the unattended-run guard is on (plan 01a28f12): the plan's `run.guard`, `"on"`
+    /// unless it says `"off"`.
+    pub guard: bool,
+    /// The built-in `ot-mcp`'s toolsets for the run's agents (plan 01a28f12): the core only,
+    /// unless the plan's `run.mcpToolsets` adds sets.
+    pub mcp_toolsets: McpToolsets,
 }
 
 impl Default for RunConfig {
@@ -294,6 +307,8 @@ impl Default for RunConfig {
             turn_limit: TurnLimit::default(),
             plan_max_run_cost_micros: None,
             cost_ceiling: None,
+            guard: true,
+            mcp_toolsets: McpToolsets::none(),
         }
     }
 }
@@ -334,6 +349,10 @@ struct Section {
     turn_timeout_minutes: Option<u32>,
     #[serde(default)]
     max_run_cost_usd: Option<f64>,
+    #[serde(default)]
+    guard: Option<String>,
+    #[serde(default)]
+    mcp_toolsets: Option<String>,
 }
 
 /// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
@@ -453,6 +472,22 @@ impl RunConfig {
             config.plan_max_run_cost_micros = Some(micros);
             config.cost_ceiling = CostCeiling::resolve(None, Some(micros));
         }
+        if let Some(guard) = section.guard {
+            config.guard = match guard.trim() {
+                "on" => true,
+                "off" => false,
+                other => {
+                    return Err(RunConfigError(format!(
+                        "guard must be \"on\" or \"off\", not {other:?}"
+                    )));
+                }
+            };
+        }
+        if let Some(toolsets) = section.mcp_toolsets {
+            config.mcp_toolsets = McpToolsets::none()
+                .apply(&toolsets)
+                .map_err(|err| RunConfigError(format!("mcpToolsets: {err}")))?;
+        }
         Ok(config)
     }
 }
@@ -462,6 +497,45 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_run_gets_the_core_tools_unless_the_plan_adds_sets() -> Result<(), RunConfigError> {
+        use ot_store::domain::McpToolset;
+        assert_eq!(RunConfig::default().mcp_toolsets, McpToolsets::none());
+        assert_eq!(
+            RunConfig::from_plan(None)?.mcp_toolsets,
+            McpToolsets::none()
+        );
+        let config =
+            RunConfig::from_plan(Some(&json!({"run": {"mcpToolsets": "issues, Activity"}})))?;
+        assert_eq!(
+            config.mcp_toolsets,
+            McpToolsets::none()
+                .with(McpToolset::Issues)
+                .with(McpToolset::Activity)
+        );
+        let all = RunConfig::from_plan(Some(&json!({"run": {"mcpToolsets": "all"}})))?;
+        assert_eq!(all.mcp_toolsets, McpToolsets::all());
+        let err = RunConfig::from_plan(Some(&json!({"run": {"mcpToolsets": "blog"}})))
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(
+            err.contains("mcpToolsets: unknown toolset \"blog\""),
+            "{err}"
+        );
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"mcpToolsets": 3}}))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_guard_is_on_unless_the_plan_turns_it_off() -> Result<(), RunConfigError> {
+        assert!(RunConfig::from_plan(None)?.guard);
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"guard": "on"}})))?.guard);
+        assert!(!RunConfig::from_plan(Some(&json!({"run": {"guard": "off"}})))?.guard);
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"guard": "maybe"}}))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_plan_only_ever_lowers_the_turn_limit() -> Result<(), RunConfigError> {

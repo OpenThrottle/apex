@@ -24,6 +24,7 @@ mod driver;
 mod drivers;
 pub mod goose;
 pub mod grok;
+mod guard;
 pub mod hermes;
 pub mod local;
 pub mod mcp;
@@ -46,6 +47,10 @@ pub use driver::{
     SystemPrompt, UsageLimit, prefixed_prompt,
 };
 pub use drivers::Drivers;
+pub use guard::{
+    DriverGuard, GuardMechanism, HERMES_DENY_COMMANDS, HERMES_ENV_FILE_REGEX, coverage_table,
+    driver_guard,
+};
 pub use open::Open;
 pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 pub use resolver::AccountResolver;

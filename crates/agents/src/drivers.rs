@@ -188,6 +188,14 @@ impl Drivers {
         ))
     }
 
+    /// The guard's form on the driver named `id` ([`crate::driver_guard`]); `None` when there is
+    /// no such driver, or it declares no form.
+    #[must_use]
+    pub fn guard(&self, id: &str) -> Option<crate::DriverGuard> {
+        self.drivers.get(id)?;
+        crate::driver_guard(id)
+    }
+
     /// Where the CLI of the driver named `id` is, looked up now unless already found; `None` when
     /// there is no such driver, it runs no installed CLI, or its CLI is not installed.
     #[must_use]
