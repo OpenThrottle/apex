@@ -1,111 +1,143 @@
-# apex
+# OpenThrottle
 
-OpenThrottle, rebuilt Rust-native: a local daemon (`otd`) that owns your plans, tasks and agent runs in
-one SQLite file, with native macOS and iOS apps, a CLI (`ot`) and an MCP server (`ot-mcp`) as thin
-clients over a typed JSON-RPC API.
+A local home for your coding agents. OpenThrottle keeps your plans, tasks, chats and agent runs in one
+SQLite file on your own machine, and drives the agent CLIs you already use (Claude Code, Codex and nine
+others) through them: one task at a time, each in its own git worktree, until there is a pull request
+to review.
 
-**Status:** skeleton. The workspace, guardrails and CI exist; features arrive through OT plan
-`9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`. The foundational decisions are in
-[docs/decisions/](docs/decisions/README.md); later ones live in the OT plans they were made for.
+This repository, `apex`, is OpenThrottle rebuilt in Rust: a daemon (`otd`) that owns the data and the
+runs, with a desktop and phone app, a CLI (`ot`) and an MCP server (`ot-mcp`) as thin clients of it.
+There is no account, no hosted service and no Node on your machine.
 
-## Getting started
+**Status: pre-release.** It is used every day to build itself, but there is no published download yet,
+so for now you build it from source. macOS is where it is developed and released; the app also builds
+for iOS and Linux, and compiles on Windows. Expect things to move.
+
+## What it does
+
+- **Plans and tasks.** Write a plan, break it into tasks, and keep the decisions behind it beside it.
+  Agents read and update the same plans through the MCP server.
+- **Loops.** Start a plan and OpenThrottle works through its tasks with the agent you chose, in an
+  isolated worktree, running your validation commands as it goes and opening a pull request at the
+  end. Runs can be queued, chained, and bounded by time and cost.
+- **Threads.** Chat with any installed agent in a repository or worktree, see what it changed, and
+  rewind it. Permission requests from every run land in one place.
+- **Scheduled runs.** Run a prompt on a schedule, with a list of the commands it may use. An agent
+  can propose a schedule; only you can approve one.
+- **Search.** Semantic search over plans, tasks, notes and chats, with an embedding model that runs
+  locally.
+- **Issues.** Read and update issues on GitHub and other forges, Linear and Jira Cloud, and link them
+  to plans.
+- **A browser for agents.** A separate browser profile lets an agent read pages you are signed in to,
+  for the sites you allow ([docs/browser.md](docs/browser.md)).
+- **Your phone.** Pair an iPhone or iPad with your Mac over your local network or Tailscale. No relay
+  and no open router port ([docs/remote-access.md](docs/remote-access.md)).
+
+## How it fits together
+
+| Binary | What it is |
+| --- | --- |
+| `otd` | The daemon. Owns the SQLite file, the job runner and every agent run, and serves a typed JSON-RPC API over a Unix socket. |
+| `ot-app` | The app (Dioxus): macOS, iOS, Linux and Windows. |
+| `ot` | The CLI: `ot doctor`, `ot loop`, `ot thread`, `ot pair`, `ot import` and more (`ot --help`). |
+| `ot-mcp` | The MCP server, over stdio, that gives agents the plans and tasks. |
+
+Every client talks to `otd` and none of them opens the database. The layout of the workspace is in
+[AGENTS.md](AGENTS.md), and the decisions it rests on are in [docs/decisions/](docs/decisions/README.md).
+
+## Requirements
+
+- [rustup](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` and installs itself.
+- **macOS:** Xcode's command-line tools.
+- **Linux:** `clang`, `mold`, and the WebKitGTK packages listed in
+  [applications/AGENTS.md](applications/AGENTS.md).
+- At least one agent CLI, installed and logged in (see [Agents](#agents)).
+- To package an app bundle: the `dioxus-cli` version pinned in
+  [applications/AGENTS.md](applications/AGENTS.md).
+
+## Quick start
 
 ```bash
-cargo xtask install-hooks
-bash skills/ot-skill-sync/scripts/sync.sh
-cargo check --workspace
-cargo xtask ci        # the whole local gate
+git clone https://github.com/OpenThrottle/apex.git && cd apex
+
+cargo run -p ot -- daemon start       # start otd in the background
+cargo run -p ot -- doctor             # check the daemon and your agent CLIs
+OT_SOURCE=daemon cargo run -p ot-app  # open the app against that daemon
 ```
 
-CI is paused while the workspace is brought up locally, so `cargo xtask ci` is the only gate for now.
+Without `OT_SOURCE` the app opens on demo data, which is a quick way to look around with no daemon
+running.
 
-## Running the applications
-
-Every client talks to `otd`, so start the daemon first. By default it keeps its data in
-`~/.openthrottle/apex/` (`otd.db`, `otd.sock`, `logs/`); `--db` and `--socket` (or `OTD_DB` and
-`OTD_SOCKET`) point it elsewhere. `otd --help` lists the rest.
+On macOS, the packaged app is the better way to use it day to day. It carries `otd`, `ot` and `ot-mcp`
+inside the bundle and runs the daemon as a login item:
 
 ```bash
-cargo run -p otd                      # the daemon, in the foreground
-cargo run -p ot -- daemon start       # or in the background; `daemon stop` / `daemon status`
+cargo xtask package-dioxus            # OpenThrottle.app and a DMG, in target.noindex/package/dioxus-macos/
+```
+
+A locally packaged build is signed ad hoc, which is fine on the Mac that built it and not
+distributable. Signing, notarization and TestFlight are covered in [docs/release.md](docs/release.md).
+
+## The daemon
+
+`otd` keeps its data in `~/.openthrottle/apex/` (`otd.db`, `otd.sock`, `logs/`). `--db` and `--socket`,
+or `OTD_DB` and `OTD_SOCKET`, point it elsewhere; `otd --help` lists the rest.
+
+```bash
+cargo run -p otd                      # in the foreground
+cargo run -p ot -- daemon start       # in the background; also `daemon stop` and `daemon status`
 cargo run -p ot -- doctor             # daemon health, schema, model cache, logs, agent CLIs and logins
 ```
 
-`ot doctor` ends with an `agents:` section, one line per agent CLI the daemon can run (`claude`, `codex`,
-`antigravity`, `cursor`, `grok`, `opencode`, `copilot`, `pi`, `goose`, `cline`, `hermes`): the version and the login a run would bill, such as `codex  codex-cli 0.172.0  logged in
-(subscription)`, or, for a CLI that is not installed or logged out, the command that fixes it. A failed
-probe reads `login status unknown` and never fails the check; `--json` carries the same list as `agents`.
-The CLIs are found on `PATH`, or by `OT_CLAUDE_BIN`, `OT_CODEX_BIN`, `OT_AGY_BIN`, `OT_CURSOR_BIN`, `OT_GROK_BIN`, `OT_OPENCODE_BIN`, `OT_COPILOT_BIN`, `OT_PI_BIN`, `OT_GOOSE_BIN`, `OT_CLINE_BIN` and `OT_HERMES_BIN`.
+## Agents
 
-`ot` (the CLI) also handles agent hooks (`ot hook <event>`), phone pairing (`ot phone-access on`,
-`ot pair`) and the v1 import (`ot import v1`). `ot-mcp` is the MCP server over stdio: build it with
-`cargo build --release -p ot-mcp` and register `target.noindex/release/ot-mcp` with your agent, as
-[applications/mcp/README.md](applications/mcp/README.md) describes.
+OpenThrottle runs the agent CLIs installed on your machine, with the logins they already have. It
+finds each one on `PATH`, or where its variable points:
 
-Coming from another tool? Two imports run only when you run them, never on their own:
-`ot import vibe-kanban <export.zip>` turns a Vibe Kanban export into projects, plans and tasks, and
-`ot import claude-history` reads `~/.claude/projects` (read-only) into chats, so past Claude Code
-sessions are searchable. Both skip what they already imported and print counts; `--help` has the rules.
+| Agent | Variable |
+| --- | --- |
+| `claude` | `OT_CLAUDE_BIN` |
+| `codex` | `OT_CODEX_BIN` |
+| `antigravity` | `OT_AGY_BIN` |
+| `cursor` | `OT_CURSOR_BIN` |
+| `grok` | `OT_GROK_BIN` |
+| `opencode` | `OT_OPENCODE_BIN` |
+| `copilot` | `OT_COPILOT_BIN` |
+| `pi` | `OT_PI_BIN` |
+| `goose` | `OT_GOOSE_BIN` |
+| `cline` | `OT_CLINE_BIN` |
+| `hermes` | `OT_HERMES_BIN` |
 
-### The apps
+`ot doctor` ends with an `agents:` section, one line per CLI: its version and the login a run would
+bill, such as `codex  codex-cli 0.172.0  logged in (subscription)`. For a CLI that is missing or logged
+out, it prints the command that fixes it. A probe that fails reads `login status unknown` and never
+fails the check. `ot doctor --json` carries the same list as `agents`.
 
-The apps show demo data unless `OT_SOURCE` says otherwise: `daemon` for the local `otd`, `remote` for a
-paired daemon over TCP+TLS ([docs/remote-access.md](docs/remote-access.md)).
+## The MCP server
 
-An agent can read pages you are signed in to through a browser profile of its own, turned on per
-thread, or for a repository's loop runs with `.openthrottle/browser.json`
-([docs/browser.md](docs/browser.md)).
-
-**OpenThrottle (Dioxus, `ot-app`): macOS, iOS, Linux and Windows.** The app being built. Linux needs
-the WebKitGTK packages listed in [applications/AGENTS.md](applications/AGENTS.md); bundles and
-`dx serve` need the `dioxus-cli` version pinned there.
+`ot-mcp` gives an agent your plans and tasks. With the packaged app installed, register it with:
 
 ```bash
-OT_SOURCE=daemon cargo run -p ot-app               # a dev build against the local daemon
-cargo xtask package-dioxus                         # macOS: OpenThrottle.app (+ otd, ot, ot-mcp) and a DMG
-cargo xtask package-dioxus-mobile --simulator      # iPhone/iPad simulator, reads this Mac's daemon
+ot mcp install                        # Claude Code and Codex, whichever are installed
+```
+
+To register a build of your own (`cargo build --release -p ot-mcp`, which lands in
+`target.noindex/release/ot-mcp`) or another client, see
+[applications/mcp/README.md](applications/mcp/README.md).
+
+## iPhone and iPad
+
+The simulator build reads this Mac's daemon directly:
+
+```bash
+cargo xtask package-dioxus-mobile --simulator
 xcrun simctl install booted target.noindex/package/dioxus-ios-sim/OpenThrottle.app
-cargo xtask package-dioxus-mobile                  # iPhone/iPad device; pairs with the Mac at first launch
 ```
 
-Packaged builds use the real daemon, not demo data. A phone pairs by pasting the code from
-`ot pair --payload-only` (phone access must be on: `ot phone-access on`).
+To see the pairing flow in the simulator, launch the app with `OT_SOURCE=remote`, which overrides the
+source baked into the build.
 
-**OpenThrottle Beta (SwiftUI, `native/apple`), frozen.** Kept but no longer updated. Built with plain
-`swiftc`, no Xcode project; needs Xcode's command-line tools.
-
-```bash
-cargo xtask apple-app                          # macOS → target.noindex/apple/macos/OpenThrottle Beta.app
-OT_SOURCE=daemon "target.noindex/apple/macos/OpenThrottle Beta.app/Contents/MacOS/OpenThrottle"
-
-rustup target add aarch64-apple-ios-sim        # once
-cargo xtask apple-app --platform ios-sim       # → target.noindex/apple/iossim/OpenThrottle Beta.app
-xcrun simctl install booted "target.noindex/apple/iossim/OpenThrottle Beta.app"
-xcrun simctl launch booted ai.openthrottle.apex.swiftui
-```
-
-Add `--release` for an optimised build.
-
-## Building releases
-
-```bash
-cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target.noindex/release/
-cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (+ daemon) and DMG in target.noindex/package/dioxus-macos/
-cargo xtask package-dioxus-mobile              # iPhone/iPad app in target.noindex/package/dioxus-ios/
-cargo xtask package-dioxus-mobile --simulator  # the same for the iOS simulator, in target.noindex/package/dioxus-ios-sim/
-cargo xtask package-macos --version 0.1.0      # OpenThrottle Beta.app (SwiftUI, window only) + DMG
-cargo xtask package-ios                        # OpenThrottle Beta for iOS in target.noindex/package/ios/
-```
-
-Packaging signs ad hoc unless signing credentials are set, which is fine locally but not
-distributable. `package-ios` needs `rustup target add aarch64-apple-ios`. Signing, notarization,
-TestFlight and tagging a release are in [docs/release.md](docs/release.md).
-
-Contributor and agent guidance: [AGENTS.md](AGENTS.md).
-
-## Mobile app
-
-Build, sign and install the app on an iPhone or iPad:
+A device build needs a signing identity and a provisioning profile:
 
 ```bash
 IOS_SIGNING_IDENTITY="Apple Development: Your Name (XXXXXXXXXX)" \
@@ -116,9 +148,58 @@ xcrun devicectl list devices
 xcrun devicectl device install app --device <device-id> target.noindex/package/dioxus-ios/OpenThrottle.app
 ```
 
-The simulator build reads this Mac's daemon directly. To see the pairing flow there, launch the app
-with `OT_SOURCE=remote` set, which overrides the source baked into the build.
+A phone pairs with the Mac at first launch. Turn phone access on, then scan or paste the code:
+
+```bash
+ot phone-access on
+ot pair                               # a one-time code, as a QR code and as text
+```
+
+How the connection is secured is in [docs/remote-access.md](docs/remote-access.md).
+
+## Bringing your history
+
+Two imports run only when you run them, skip what they already imported, and print what they did:
+
+```bash
+ot import vibe-kanban <export.zip>    # a Vibe Kanban export, as projects, plans and tasks
+ot import claude-history              # ~/.claude/projects (read-only), as searchable chats
+```
+
+The rules are in [docs/openthrottle/first-time-onboarding.md](docs/openthrottle/first-time-onboarding.md).
+
+## Building releases
+
+```bash
+cargo build --release -p otd -p ot -p ot-mcp   # the binaries, into target.noindex/release/
+cargo xtask package-dioxus --version 0.1.0     # OpenThrottle.app (with the daemon) and a DMG
+cargo xtask package-dioxus-mobile              # the iPhone and iPad app
+```
+
+Tagging a release, signing and notarization are in [docs/release.md](docs/release.md).
+
+### OpenThrottle Beta (SwiftUI)
+
+An earlier SwiftUI app lives in `native/apple`. It is frozen: kept, but no longer updated or released.
+`cargo xtask apple-app` still builds it, as [native/README.md](native/README.md) describes.
+
+## Contributing
+
+```bash
+cargo xtask install-hooks                    # once per clone: commit lint and the attribution guard
+bash skills/ot-skill-sync/scripts/sync.sh    # once per clone: link the agent skills
+cargo check --workspace                      # the fast check
+cargo xtask ci --base origin/main            # the gate for a branch, scoped to what it changed
+```
+
+The gate needs `cargo-nextest` and `cargo-deny` (`cargo install --locked cargo-nextest cargo-deny`). CI on pull
+requests is paused for now, so run the gate before you push and say in the pull request that it
+passed.
+
+[AGENTS.md](AGENTS.md) is the guide for contributors and for the agents working here: the layout, the
+conventions, and how commits and pull requests are shaped. Bugs and ideas are welcome as
+[issues](https://github.com/OpenThrottle/apex/issues).
 
 ## Licence
 
-Apache-2.0 ([LICENSE.md](LICENSE.md)) plus the [EULA](LICENSE-EULA.md).
+OpenThrottle is open source under the [Apache-2.0 licence](LICENSE.md).
