@@ -61,16 +61,17 @@ jobs:
       - name: Package OpenThrottle.app and its DMG
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: cargo xtask package-dioxus
+        # Fails before anything is uploaded when the DMG would not be notarized.
+        run: cargo xtask package-dioxus --require-notarized
 
-      - name: Upload the DMG to the GitHub release
+      - name: Upload the DMG and its checksum to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" "$dmg" --clobber
+          gh release upload "$GITHUB_REF_NAME" "$dmg" "$dmg.sha256" --clobber
 
       - name: Package the iOS app and upload it to TestFlight
         # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning

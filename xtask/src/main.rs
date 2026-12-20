@@ -148,7 +148,7 @@ enum Command {
     /// Bundle the Dioxus app (`ot-app`) for this platform with `dx bundle`, into
     /// target.noindex/package/dioxus-<os>/. On macOS: `OpenThrottle.app` with `otd`, `ot` and `ot-mcp` and
     /// the login item, signed (with APPLE_SIGNING_IDENTITY, else the `local-signing` identity, else
-    /// ad hoc), plus a DMG.
+    /// ad hoc), plus a DMG and its SHA-256 in `<dmg>.sha256`.
     PackageDioxus {
         /// A Rust target triple, e.g. x86_64-pc-windows-msvc; default: this machine's.
         #[arg(long)]
@@ -156,6 +156,10 @@ enum Command {
         /// The release version; default: OT_VERSION, the tag in GITHUB_REF_NAME, else 0.0.0.
         #[arg(long)]
         version: Option<String>,
+        /// macOS: fail, before building, unless the DMG will be signed with a Developer ID and
+        /// notarized; then check that Gatekeeper accepts it. The release workflow sets it.
+        #[arg(long)]
+        require_notarized: bool,
     },
     /// Bundle the Dioxus app for iPhone and iPad into target.noindex/package/dioxus-ios/: signed into an
     /// IPA with IOS_SIGNING_IDENTITY and IOS_PROVISIONING_PROFILE, ad hoc otherwise.
@@ -344,7 +348,11 @@ fn main() -> anyhow::Result<()> {
         Command::LocalSigning => local_signing::run(),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
-        Command::PackageDioxus { target, version } => package_dioxus::run(&root, target, version),
+        Command::PackageDioxus {
+            target,
+            version,
+            require_notarized,
+        } => package_dioxus::run(&root, target, version, require_notarized),
         Command::PackageDioxusMobile {
             simulator,
             upload,
