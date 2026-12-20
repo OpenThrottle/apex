@@ -56,7 +56,14 @@ pub(crate) fn run(
     root: &Path,
     target: Option<String>,
     version: Option<String>,
+    require_notarized: bool,
 ) -> anyhow::Result<()> {
+    if require_notarized {
+        if !cfg!(target_os = "macos") {
+            bail!("--require-notarized is for macOS packages");
+        }
+        package::check_can_notarize(&Signer::from_env()?)?;
+    }
     check_dx_version(root)?;
     let out = package::package_dir(root, &format!("dioxus-{}", std::env::consts::OS))?;
     let mut dx = dx_bundle(root, &out)?;
@@ -75,7 +82,7 @@ pub(crate) fn run(
     workspace::run(&mut dx)?;
 
     if cfg!(target_os = "macos") {
-        return finish_macos(root, &out, version, target.as_deref());
+        return finish_macos(root, &out, version, target.as_deref(), require_notarized);
     }
     for bundle in listing(&out)? {
         println!("{}", bundle.display());
@@ -89,6 +96,7 @@ fn finish_macos(
     out: &Path,
     version: Option<String>,
     target: Option<&str>,
+    require_notarized: bool,
 ) -> anyhow::Result<()> {
     let release = package::packaged(version);
     let signer = Signer::from_env()?;
@@ -118,7 +126,12 @@ fn finish_macos(
         release.version,
         dmg_arch()
     ));
-    package::seal_macos(root, &signer, &app, &bundle_id, &dmg, NAME)
+    package::seal_macos(root, &signer, &app, &bundle_id, &dmg, NAME)?;
+    if require_notarized {
+        package::verify_notarized(&dmg)?;
+    }
+    println!("{}", package::write_checksum(&dmg)?.display());
+    Ok(())
 }
 
 /// Declare http and https ([`apple::WEB_URL_TYPES`]), so the app can be the default browser.

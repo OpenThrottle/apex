@@ -119,11 +119,17 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 `.github/workflows/release.yml` runs on `v*` tags only. It imports the certificate into a temporary
-keychain, installs `dx` at the `dioxus` version in `Cargo.lock`, runs `cargo xtask package-dioxus`
-(bundle, add the daemon, sign with the hardened runtime, DMG, notarize, staple), uploads the DMG to the
+keychain, installs `dx` at the `dioxus` version in `Cargo.lock`, runs
+`cargo xtask package-dioxus --require-notarized` (bundle, add the daemon, sign with the hardened
+runtime, DMG, notarize, staple, SHA-256), uploads the DMG and its `.sha256` to the
 GitHub release (created as a draft if missing), and, when the iOS profile secret exists, runs
 `cargo xtask package-dioxus-mobile --upload`, which signs the IPA and uploads it to TestFlight. The tag becomes the
 bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run number becomes the build number.
+
+`--require-notarized` fails before the build when `APPLE_SIGNING_IDENTITY` or a notary credential is
+missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a DMG that is not
+notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
+the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-arm64.dmg.sha256`.
 
 ## Secrets (repository settings, Actions)
 

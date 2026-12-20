@@ -362,6 +362,57 @@ pub(crate) fn seal_macos(
     Ok(())
 }
 
+/// Fail unless a build signed by `signer` will be notarized: a Developer ID identity and notary
+/// credentials. Asked before the build, which takes minutes, for `--require-notarized`.
+pub(crate) fn check_can_notarize(signer: &Signer) -> anyhow::Result<()> {
+    can_notarize(signer, Notary::from_env().is_some())
+}
+
+fn can_notarize(signer: &Signer, has_notary: bool) -> anyhow::Result<()> {
+    if !signer.is_developer_id() {
+        bail!(
+            "--require-notarized needs a Developer ID: set APPLE_SIGNING_IDENTITY (signing as {})",
+            signer.describe()
+        );
+    }
+    if !has_notary {
+        bail!(
+            "--require-notarized needs notary credentials: set APPLE_API_KEY_ID, APPLE_API_ISSUER and APPLE_API_KEY_P8"
+        );
+    }
+    Ok(())
+}
+
+/// Fail unless `dmg` carries a notarization ticket and Gatekeeper would open it on another Mac.
+pub(crate) fn verify_notarized(dmg: &Path) -> anyhow::Result<()> {
+    workspace::run(Command::new("xcrun").args(["stapler", "validate"]).arg(dmg))?;
+    workspace::run(
+        Command::new("spctl")
+            .args(["--assess", "--type", "open"])
+            .args(["--context", "context:primary-signature", "--verbose"])
+            .arg(dmg),
+    )
+}
+
+/// Write `<file>.sha256` beside `file`, in the form `shasum -a 256 -c` reads, and return its path.
+/// Call it last: signing and stapling change the file.
+pub(crate) fn write_checksum(file: &Path) -> anyhow::Result<PathBuf> {
+    let dir = file.parent().context("the file has no folder")?;
+    let name = file.file_name().context("the file has no name")?;
+    // Run in the folder, so the line names the file alone and checks wherever it is downloaded.
+    let line = workspace::output(
+        Command::new("shasum")
+            .current_dir(dir)
+            .args(["-a", "256"])
+            .arg(name),
+    )?;
+    let mut sum = file.as_os_str().to_owned();
+    sum.push(".sha256");
+    let sum = PathBuf::from(sum);
+    fs::write(&sum, line).with_context(|| format!("writing {}", sum.display()))?;
+    Ok(sum)
+}
+
 /// The SHA-1 of `app`'s leaf signing certificate, `None` when it is missing, unsigned or ad hoc
 /// (an ad-hoc signature has no certificate).
 fn leaf_certificate(app: &Path) -> Option<String> {
@@ -664,6 +715,40 @@ mod tests {
             Some("ba5537d93563957706dc2614cbbc679e0e30c85c")
         );
         assert_eq!(parse_shasum("shasum: /tmp/cert0: No such file\n"), None);
+    }
+
+    #[test]
+    fn only_a_developer_id_with_notary_credentials_can_be_notarized() {
+        let developer_id = Signer::DeveloperId("Developer ID Application: Someone (TEAM1)".into());
+        assert!(can_notarize(&developer_id, true).is_ok());
+        let no_notary = can_notarize(&developer_id, false).unwrap_err().to_string();
+        assert!(no_notary.contains("APPLE_API_KEY_P8"), "{no_notary}");
+
+        let development = Signer::Development(DevelopmentIdentity {
+            hash: "F05A7F1509AF76885ADB57979B431287FE8ADABC".to_owned(),
+            name: "Apple Development: Someone (JRZ8SEUQKY)".to_owned(),
+        });
+        for signer in [Signer::AdHoc, Signer::Local("keychain".into()), development] {
+            let refused = can_notarize(&signer, true).unwrap_err().to_string();
+            assert!(refused.contains("APPLE_SIGNING_IDENTITY"), "{refused}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_checksum_names_the_file_without_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let dmg = dir.path().join("OpenThrottle-0.1.0-macos-arm64.dmg");
+        fs::write(&dmg, "abc").unwrap();
+        let sum = write_checksum(&dmg).unwrap();
+        assert_eq!(
+            sum,
+            dir.path().join("OpenThrottle-0.1.0-macos-arm64.dmg.sha256")
+        );
+        assert_eq!(
+            fs::read_to_string(sum).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  OpenThrottle-0.1.0-macos-arm64.dmg\n"
+        );
     }
 
     #[test]
