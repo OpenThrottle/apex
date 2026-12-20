@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -93,6 +93,7 @@ app-core ← mcp                     (check_visual renders in the apps' sandbox 
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
           schedule ← chat           (the `schedule/` worktree branch prefix, plan 9be2c046)
           schedule ← agents         (a driver's native form of an allowed command is checked too, plan 01a2804e)
+guard ← {agents, loop, cli}        (the unattended-run guard's rules; each driver's form, the loop's answers, `ot hook pre-tool-use`, plan 01a28f12)
 ```
 
 A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08, kept by ADR-22).
@@ -170,11 +171,10 @@ already apply, since `core.hooksPath` is shared by every worktree of a clone. ot
 approved in the app) and the `ot-worktree` skill run it when they create a worktree and again when
 they reuse or heal one, so every command in it must be safe to repeat. `.openthrottle/ot-loop.json`
 holds what only a loop needs: its `setup` runs after the worktree's. Its per-task `validation` is
-`cargo fmt --all` then `cargo xtask validate-task --base {taskStartSha}` (30 min), so a task that does
-not compile, fails clippy or fails its crates' tests is refused on that task, in the session that
-wrote it; `skipBeforeFinal` skips it on the last task, where `cargo xtask ci --base origin/main`
-(the `finalValidation`, 45 min) runs next. `{taskStartSha}` is the commit the task began from, and
-`validate-task` also counts uncommitted and untracked files. Two optional top-level keys bound a
+`cargo fmt --all` only (5 min), so a task is not built, linked or tested on its own: a task that does
+not compile or fails a test is caught by `cargo xtask ci --base origin/main` (the `finalValidation`,
+45 min), which runs once on the whole plan. `cargo xtask validate-task --base <sha>` is still the
+per-task check to run by hand, and it counts uncommitted and untracked files. Two optional top-level keys bound a
 loop run: `turnTimeoutMinutes` (one agent turn's wall-clock limit, 1 to 1440, default 300) and
 `maxRunCostUsd` (the run's cost ceiling, none by default); a plan's run config may only lower either.
 What each does is in [crates/AGENTS.md](crates/AGENTS.md) (`loop`).

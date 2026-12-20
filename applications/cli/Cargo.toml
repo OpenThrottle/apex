@@ -18,6 +18,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ot-client.workspace = true
+ot-guard.workspace = true
 ot-import.workspace = true
 ot-permissions.workspace = true
 qrcode.workspace = true

@@ -542,6 +542,42 @@ impl AgentDriver for PiDriver {
         })
     }
 
+    /// The extension form: the run loads [`EXTENSION`] (if it did not already) and its
+    /// [`RUN_ENV`] gains `guardCommand` and the tools to put to it.
+    fn apply_guard(&self, spec: &mut CommandSpec, hook_command: &str) -> Result<(), String> {
+        let Some(crate::GuardMechanism::Extension { tools, .. }) =
+            crate::driver_guard(ID).map(|guard| guard.mechanism)
+        else {
+            return Ok(());
+        };
+        if !spec.args.iter().any(|arg| arg == "--extension") {
+            let extension = self
+                .extension
+                .path()
+                .map_err(|err| format!("could not write Pi's extension: {err}"))?;
+            // Before `--`, which the prompt follows.
+            let at = spec
+                .args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(spec.args.len());
+            spec.args.insert(at, "--extension".into());
+            spec.args.insert(at + 1, extension.into_os_string());
+        }
+        let slot = spec.env.iter().position(|(key, _)| key == RUN_ENV);
+        let mut config = slot
+            .and_then(|at| serde_json::from_str::<Value>(&spec.env[at].1.to_string_lossy()).ok())
+            .unwrap_or_else(|| json!({}));
+        config["guardCommand"] = json!(hook_command);
+        config["guardTools"] = json!(tools);
+        let value = (RUN_ENV.into(), config.to_string().into());
+        match slot {
+            Some(at) => spec.env[at] = value,
+            None => spec.env.push(value),
+        }
+        Ok(())
+    }
+
     /// Another Pi home; a login is found through `HOME` (`~/.pi/agent`). Provider keys come only
     /// from the operator's passthrough.
     fn host_env(&self) -> HostEnv {

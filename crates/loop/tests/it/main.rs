@@ -2,6 +2,7 @@
 
 mod commit_styles;
 mod drivers;
+mod guard;
 mod harvest;
 mod lease;
 mod pr_watch;

@@ -57,9 +57,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Handle an agent hook event, e.g. `ot hook pre-tool-use`. Reads the hook payload on stdin.
+    /// Handle an agent hook event an OT Loop run registered, reading its payload on stdin:
+    /// `session-start` and `stop` are reported to otd as plan output; `pre-tool-use` is the
+    /// unattended-run guard's verdict on one tool call (exit 2 refuses it). Any other event is
+    /// reported as it is named.
     Hook {
-        /// The hook event name, as the agent's hook config passes it.
+        /// The hook event name: `session-start`, `stop` or `pre-tool-use`.
         event: String,
     },
     /// Report daemon health, schema version, model cache, paired devices, log location and the agent
@@ -460,13 +463,20 @@ fn import_vibe_kanban(args: &VibeKanbanArgs) -> anyhow::Result<()> {
 
 /// Report the event to `otd` (`run.hookEvent`) when the agent runs inside an OT Loop run, which
 /// sets [`RUN_ID_ENV`]; outside one, do nothing. Always allows the event: a hook that cannot reach
-/// the daemon says so on stderr and exits 0, so it never blocks the agent.
+/// the daemon says so on stderr and exits 0, so it never blocks the agent. `pre-tool-use` is the
+/// exception: it is the guard's verdict ([`pre_tool_use`]), never reported.
 ///
 /// A hook prints nothing on stdout; agents treat stdout as feedback.
 fn hook(event: &str) -> anyhow::Result<()> {
     // Drain the payload first so the agent never blocks on a full pipe.
     let mut payload = Vec::new();
     std::io::stdin().read_to_end(&mut payload)?;
+    if event == "pre-tool-use" {
+        // Judged here, with no round trip to otd: it runs before every tool call. The runner
+        // reads a refusal back from the tool's error, so nothing is reported.
+        pre_tool_use(&payload);
+        return Ok(());
+    }
     let Some(run_id) = std::env::var(RUN_ID_ENV)
         .ok()
         .filter(|id| !id.trim().is_empty())
@@ -477,6 +487,52 @@ fn hook(event: &str) -> anyhow::Result<()> {
         eprintln!("ot hook {event}: not reported to otd: {err:#}");
     }
     Ok(())
+}
+
+/// The guard's verdict on one tool call (plan 01a28f12): in a guarded run, whose agent has
+/// [`ot_guard::CONTEXT_ENV`], a call the rules match is refused. A refusal exits 2 with its
+/// message on stderr, which Claude Code, Codex, Cursor and Grok all take as "block, and tell the
+/// model this", and also prints it on stdout as the JSON their structured forms read. Anything
+/// else, and every call outside a guarded run, exits 0 and prints nothing. A context that cannot
+/// be read refuses: the run asked for the guard, so it fails closed.
+fn pre_tool_use(payload: &[u8]) {
+    let Some(context) = std::env::var_os(ot_guard::CONTEXT_ENV).filter(|text| !text.is_empty())
+    else {
+        return;
+    };
+    let message = match serde_json::from_str::<ot_guard::Context>(&context.to_string_lossy()) {
+        Err(err) => format!(
+            "{}the guard could not read this run's context ({err}), so it refuses every call",
+            ot_guard::REFUSAL_PREFIX
+        ),
+        Ok(context) => {
+            let payload = serde_json::from_slice::<Value>(payload).unwrap_or(Value::Null);
+            match ot_guard::hook_verdict(&payload, &context) {
+                ot_guard::Verdict::Allow => return,
+                ot_guard::Verdict::Refuse(refusal) => refusal.message(),
+            }
+        }
+    };
+    println!("{}", deny_json(&message));
+    eprintln!("{message}");
+    std::process::exit(2);
+}
+
+/// A refusal in each hook form's structured shape at once: Claude Code's and Codex's
+/// `hookSpecificOutput`, Cursor's `permission` and Grok's `agent_message`.
+fn deny_json(message: &str) -> Value {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": message,
+        },
+        "decision": "block",
+        "reason": message,
+        "permission": "deny",
+        "agent_message": message,
+        "user_message": message,
+    })
 }
 
 fn report_hook(event: &str, run_id: &str, payload: &[u8]) -> anyhow::Result<()> {

@@ -8,7 +8,9 @@ use ot_store::domain::{Submodules, TaskId, TaskReviewId, parse_commit_footers};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::ResolvedForge;
-use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
+use crate::hooks::MANAGED_FILES;
+#[cfg(test)]
+use crate::hooks::SETTINGS_FILE;
 use ot_git::custom_worktree::{
     CommandContext, CommandError, CommandRunner, clean_failed_create, verify_worktree,
 };
@@ -51,9 +53,9 @@ pub(crate) struct Workspace {
     pub(crate) default_branch: Option<String>,
     /// The forge the run's pull request goes to, and the settings it is opened under.
     pub(crate) forge: ResolvedForge,
-    /// Whether a gitignore already ignores the runner's settings file. Then the exclude pathspec
-    /// must not be used: git refuses a pathspec naming an ignored file.
-    pub(crate) managed_ignored: bool,
+    /// Which of the runner's own files a gitignore already ignores, so which exclude pathspecs
+    /// are used: git refuses a pathspec naming an ignored file.
+    pub(crate) managed_ignored: ManagedScope,
 }
 
 /// The earlier loop's branch a stacked run started from.
@@ -139,19 +141,48 @@ pub(crate) enum Refreshed {
 }
 
 /// The pathspecs every status, add and stash is limited to: the whole tree but the runner's own
-/// settings file.
-const SCOPE: &[&str] = &[".", MANAGED_EXCLUDE];
+/// files ([`MANAGED_FILES`]), each left out by an exclude pathspec unless a gitignore already
+/// ignores it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ManagedScope {
+    /// The managed files a gitignore ignores.
+    ignored: Vec<&'static str>,
+}
 
-/// Whether a gitignore ignores the runner's settings file in `worktree`.
+impl ManagedScope {
+    /// `.` and an exclude for each managed file no gitignore hides.
+    pub(crate) fn pathspecs(&self) -> Vec<&'static str> {
+        let mut specs = vec!["."];
+        specs.extend(
+            MANAGED_FILES
+                .iter()
+                .filter(|(file, _)| !self.ignored.contains(file))
+                .map(|(_, exclude)| *exclude),
+        );
+        specs
+    }
+
+    /// Only the excludes ([`Self::pathspecs`] without `.`).
+    pub(crate) fn excludes(&self) -> Vec<&'static str> {
+        self.pathspecs().split_off(1)
+    }
+}
+
+/// Which of the runner's own files a gitignore ignores in `worktree`.
 pub(crate) async fn managed_ignored(
     git: &Git,
     worktree: &Path,
     cancel: &CancellationToken,
-) -> Result<bool, GitError> {
-    Ok(git
-        .output(worktree, &["check-ignore", "-q", SETTINGS_FILE], cancel)
-        .await?
-        .success)
+) -> Result<ManagedScope, GitError> {
+    let mut args = vec!["check-ignore", "--"];
+    args.extend(MANAGED_FILES.iter().map(|(file, _)| *file));
+    let out = git.output(worktree, &args, cancel).await?;
+    let ignored = MANAGED_FILES
+        .iter()
+        .map(|(file, _)| *file)
+        .filter(|file| out.stdout.lines().any(|line| line.trim() == *file))
+        .collect();
+    Ok(ManagedScope { ignored })
 }
 
 /// One commit on the run's branch.
@@ -504,13 +535,9 @@ pub(crate) async fn take_over(
     if was == takeover.branch {
         return Ok(Err("it is already on the run's branch".to_owned()));
     }
-    let scope = if managed_ignored(git, path, cancel).await? {
-        &SCOPE[..1]
-    } else {
-        SCOPE
-    };
+    let scope = managed_ignored(git, path, cancel).await?.pathspecs();
     let mut status = vec!["status", "--porcelain", "--untracked-files=all", "--"];
-    status.extend_from_slice(scope);
+    status.extend_from_slice(&scope);
     if !git.run(path, &status, cancel).await?.trim().is_empty() {
         return Ok(Err("it has uncommitted or untracked changes".to_owned()));
     }
@@ -723,14 +750,9 @@ async fn init_submodules(
 impl Workspace {
     /// `args`, then `--` and the pathspecs that keep the runner's own files out.
     fn scoped<'a>(&self, args: &[&'a str]) -> Vec<&'a str> {
-        let scope = if self.managed_ignored {
-            &SCOPE[..1]
-        } else {
-            SCOPE
-        };
         let mut all = args.to_vec();
         all.push("--");
-        all.extend_from_slice(scope);
+        all.extend(self.managed_ignored.pathspecs());
         all
     }
 
@@ -1877,7 +1899,7 @@ mod tests {
                 base: None,
                 forge: Arc::new(crate::forge::FakeForge::new(None)),
             },
-            managed_ignored: false,
+            managed_ignored: ManagedScope::default(),
         }
     }
 

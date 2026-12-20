@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 ot-agents.workspace = true
 ot-git.workspace = true
+ot-guard.workspace = true
 ot-jobs.workspace = true
 ot-permissions.workspace = true
 ot-search.workspace = true

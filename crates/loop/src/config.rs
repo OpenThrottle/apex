@@ -14,7 +14,9 @@
 //! after each task that committed something until the user approves it. `turnTimeoutMinutes`
 //! may only lower the repository's limit on one agent turn (plan 01a28f12): a plan is
 //! agent-writable, so it must never lift its own bound. `maxRunCostUsd` may likewise only lower
-//! the repository's ceiling on what the run spends (or set one where it has none).
+//! the repository's ceiling on what the run spends (or set one where it has none). `guard` is
+//! `"on"` (the default) or `"off"`: the unattended-run guard (plan 01a28f12, D4), which refuses
+//! a tool call that reads a known secret or does destructive work outside the worktree.
 
 use std::time::Duration;
 
@@ -275,6 +277,9 @@ pub struct RunConfig {
     /// What the run may spend before it starts no other turn; `None`, no ceiling. Set by the
     /// runner from the resolved commands, like [`Self::turn_limit`].
     pub cost_ceiling: Option<CostCeiling>,
+    /// Whether the unattended-run guard is on (plan 01a28f12): the plan's `run.guard`, `"on"`
+    /// unless it says `"off"`.
+    pub guard: bool,
 }
 
 impl Default for RunConfig {
@@ -294,6 +299,7 @@ impl Default for RunConfig {
             turn_limit: TurnLimit::default(),
             plan_max_run_cost_micros: None,
             cost_ceiling: None,
+            guard: true,
         }
     }
 }
@@ -334,6 +340,8 @@ struct Section {
     turn_timeout_minutes: Option<u32>,
     #[serde(default)]
     max_run_cost_usd: Option<f64>,
+    #[serde(default)]
+    guard: Option<String>,
 }
 
 /// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
@@ -453,6 +461,17 @@ impl RunConfig {
             config.plan_max_run_cost_micros = Some(micros);
             config.cost_ceiling = CostCeiling::resolve(None, Some(micros));
         }
+        if let Some(guard) = section.guard {
+            config.guard = match guard.trim() {
+                "on" => true,
+                "off" => false,
+                other => {
+                    return Err(RunConfigError(format!(
+                        "guard must be \"on\" or \"off\", not {other:?}"
+                    )));
+                }
+            };
+        }
         Ok(config)
     }
 }
@@ -462,6 +481,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_guard_is_on_unless_the_plan_turns_it_off() -> Result<(), RunConfigError> {
+        assert!(RunConfig::from_plan(None)?.guard);
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"guard": "on"}})))?.guard);
+        assert!(!RunConfig::from_plan(Some(&json!({"run": {"guard": "off"}})))?.guard);
+        assert!(RunConfig::from_plan(Some(&json!({"run": {"guard": "maybe"}}))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_plan_only_ever_lowers_the_turn_limit() -> Result<(), RunConfigError> {

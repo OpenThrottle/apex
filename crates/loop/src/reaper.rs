@@ -40,7 +40,6 @@ use ot_store::{
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestState};
-use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
 use ot_git::custom_worktree::{CommandRunner, RemoveTarget, remove_with_custom, tear_down};
 use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty};
@@ -1144,8 +1143,8 @@ impl Reaper {
             Err(GitError::Cancelled) => return Err(ReapError::Cancelled),
             Err(err) => return Ok(Some(format!("could not read its git status: {err}"))),
         };
-        let exclude: &[&str] = if ignored { &[] } else { &[MANAGED_EXCLUDE] };
-        match is_dirty(&self.git, folder, exclude, cancel).await {
+        let exclude = ignored.excludes();
+        match is_dirty(&self.git, folder, &exclude, cancel).await {
             Ok(false) => Ok(None),
             Ok(true) => Ok(Some("it has uncommitted changes".to_owned())),
             Err(GitError::Cancelled) => Err(ReapError::Cancelled),

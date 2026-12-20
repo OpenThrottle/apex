@@ -17,6 +17,7 @@ mod context;
 mod context_file;
 mod forge;
 mod gate;
+mod guard;
 mod harvest;
 mod hooks;
 mod output;
