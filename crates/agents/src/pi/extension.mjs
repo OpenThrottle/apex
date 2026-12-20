@@ -3,7 +3,11 @@
 //   mcpServers  the run's MCP servers, as entries of Pi's mcp.json, secrets as ${VAR} references
 //   roots       when set, `edit` and `write` work only inside these folders and the cwd
 //   allowedCommands  when set, `bash` runs only a command these entries allow, by OT's own matcher
+//   guardCommand when set, each of guardTools is first put to this command (`ot hook
+//                pre-tool-use`, the unattended-run guard's hook form, plan 01a28f12): exit 2 refuses
+//                the call with its stderr as the reason
 // Anything thrown while it loads makes Pi exit, so a run never goes on without it.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -147,10 +151,28 @@ function refuse(reason) {
   return { block: true, reason: `OpenThrottle refused this call: ${reason}` };
 }
 
+// The guard's verdict on one call: undefined to let it run, or Pi's refusal. Anything but a clean
+// allow (exit 0) or refusal (exit 2) refuses too: the run asked for the guard.
+export function guardVerdict(command, toolName, input, cwd) {
+  const payload = JSON.stringify({ tool_name: toolName, tool_input: input ?? {}, cwd });
+  const out = spawnSync("/bin/sh", ["-c", command], { input: payload, encoding: "utf8" });
+  if (out.status === 0) return undefined;
+  const said = (out.stderr ?? "").trim();
+  if (out.status === 2 && said !== "") return { block: true, reason: said };
+  return refuse(`the guard could not judge this call (${out.error?.message ?? `exit ${out.status}`})`);
+}
+
 export default function (pi) {
   const run = JSON.parse(process.env.OT_PI_RUN);
   for (const [name, config] of Object.entries(run.mcpServers ?? {})) {
     pi.registerMcpServer(name, config);
+  }
+  if (typeof run.guardCommand === "string") {
+    const tools = new Set(run.guardTools ?? []);
+    pi.on("tool_call", (event) => {
+      if (!tools.has(event.toolName)) return undefined;
+      return guardVerdict(run.guardCommand, event.toolName, event.input, process.cwd());
+    });
   }
   const allowed = run.allowedCommands;
   if (Array.isArray(allowed)) {

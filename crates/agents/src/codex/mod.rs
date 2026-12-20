@@ -361,6 +361,27 @@ impl AgentDriver for CodexDriver {
         }
     }
 
+    /// The hook form's flags (`--dangerously-bypass-hook-trust`), right after `exec [resume]`'s
+    /// own: the hook itself is the worktree's `.codex/hooks.json`, which the runner writes.
+    fn apply_guard(&self, spec: &mut CommandSpec, _hook_command: &str) -> Result<(), String> {
+        let Some(crate::GuardMechanism::Hook { args, .. }) =
+            crate::driver_guard(self.id()).map(|guard| guard.mechanism)
+        else {
+            return Ok(());
+        };
+        let at = spec
+            .args
+            .iter()
+            .position(|arg| arg == "--skip-git-repo-check")
+            .ok_or("codex's arguments have no --skip-git-repo-check to follow")?;
+        for (offset, arg) in args.iter().enumerate() {
+            if !spec.args.iter().any(|given| given == *arg) {
+                spec.args.insert(at + 1 + offset, (*arg).into());
+            }
+        }
+        Ok(())
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         let request = &request.adapted(&self.traits());
         if let Some(effort) = &request.effort
@@ -727,6 +748,31 @@ mod tests {
             session: Session::Resume("thread-1".to_owned()),
             ..request()
         }
+    }
+
+    #[test]
+    fn the_guard_trusts_the_worktrees_hook_and_keeps_the_prompt_last() -> Result<(), String> {
+        let driver = CodexDriver::default();
+        for request in [request(), resumed()] {
+            let mut spec = driver.command(&request)?;
+            let before = spec.args.clone();
+            driver.apply_guard(&mut spec, "'/opt/ot' hook pre-tool-use")?;
+            driver.apply_guard(&mut spec, "'/opt/ot' hook pre-tool-use")?;
+            let at = spec
+                .args
+                .iter()
+                .position(|arg| arg == "--skip-git-repo-check")
+                .ok_or("no --skip-git-repo-check")?;
+            assert_eq!(
+                spec.args
+                    .get(at + 1)
+                    .map(|arg| arg.to_string_lossy().into_owned()),
+                Some("--dangerously-bypass-hook-trust".to_owned())
+            );
+            assert_eq!(spec.args.len(), before.len() + 1, "added once");
+            assert_eq!(spec.args.last(), before.last());
+        }
+        Ok(())
     }
 
     #[test]
