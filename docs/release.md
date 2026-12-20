@@ -143,9 +143,22 @@ the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<ve
 | `APPLE_API_KEY_P8` | yes | The full text of `AuthKey_<id>.p8` (downloadable once). Used for notarization and the TestFlight upload |
 | `IOS_PROVISIONING_PROFILE_BASE64` | yes | `base64 -i profile.mobileprovision`, an App Store distribution profile for `ai.openthrottle.apex.dioxus`. The iOS step is skipped while this is unset |
 | `IOS_SIGNING_IDENTITY` | yes | e.g. `Apple Distribution: Name (TEAMID)` |
+| `HOMEBREW_TAP_TOKEN` | no | A fine-grained GitHub token for `OpenThrottle/homebrew-tap` only, with Contents read and write. It expires: renew it, or cask updates stop |
 
 The API key needs the App Manager role or higher for TestFlight uploads. Register the bundle id
 `ai.openthrottle.apex.dioxus` and create the app record in App Store Connect once, by hand.
+
+## Homebrew
+
+The cask lives in [OpenThrottle/homebrew-tap](https://github.com/OpenThrottle/homebrew-tap). Publishing
+a GitHub release runs `.github/workflows/homebrew.yml`, which downloads the DMG, checks its SHA-256,
+its notarization ticket and that Gatekeeper accepts it, then pushes the new version and checksum to
+`Casks/openthrottle.rb`. Creating the draft does nothing, since a draft cannot be downloaded.
+
+- A release marked as a prerelease is skipped. Any other tag must be exactly `v<major>.<minor>.<patch>`.
+- A cask that already has a newer version is left alone, so an old release published late is harmless.
+- While the tap has no cask, the run ends with a warning that gives the version and checksum to add.
+- If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat.
 
 ## Running the steps locally
 

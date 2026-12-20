@@ -1,0 +1,74 @@
+# Homebrew (OT plan e3392854): when a release is published, set its version and sha256 in the cask of
+# OpenThrottle/homebrew-tap, so `brew upgrade` finds it. Publishing is the trigger, not the tag: the
+# DMG of a draft cannot be downloaded. The secret HOMEBREW_TAP_TOKEN is a fine-grained token that can
+# write to the tap repository only. Setup: docs/release.md.
+
+name: Homebrew
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew
+  cancel-in-progress: false
+
+jobs:
+  cask:
+    if: ${{ !github.event.release.prerelease }}
+    # macOS, for `stapler` and `spctl`.
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the published DMG and check it is notarized
+        id: dmg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The cask builds its URL from the version, so the tag must be exactly v<version>.
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not v<major>.<minor>.<patch>; publish it as a prerelease"; exit 1; }
+          version="${TAG#v}"
+          dmg="OpenThrottle-$version-macos-arm64.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$dmg" --pattern "$dmg.sha256" --dir "$RUNNER_TEMP/dmg"
+          cd "$RUNNER_TEMP/dmg"
+          shasum -a 256 -c "$dmg.sha256"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(shasum -a 256 "$dmg" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          repository: OpenThrottle/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update the cask
+        env:
+          VERSION: ${{ steps.dmg.outputs.version }}
+          SHA256: ${{ steps.dmg.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          cask=Casks/openthrottle.rb
+          if [ ! -f "homebrew-tap/$cask" ]; then
+            echo "::warning::homebrew-tap has no $cask yet. Add it with version $VERSION and sha256 $SHA256."
+            exit 0
+          fi
+          .github/scripts/bump-cask.sh "homebrew-tap/$cask" "$VERSION" "$SHA256"
+          cd homebrew-tap
+          if git diff --quiet; then
+            echo "nothing to change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update openthrottle to $VERSION" -- "$cask"
+          git push
