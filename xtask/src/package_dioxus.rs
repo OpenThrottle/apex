@@ -109,6 +109,7 @@ fn finish_macos(
     let app = take_bundle(out)?;
     let plist = app.join("Contents/Info.plist");
     name_bundle(&plist, &release)?;
+    set_min_macos(&plist)?;
     for (key, text) in DICTATION_USAGE {
         plist_set(&plist, key, text)?;
     }
@@ -335,6 +336,12 @@ fn name_bundle(plist: &Path, release: &apple::Packaged) -> anyhow::Result<()> {
     plist_set(plist, "CFBundleVersion", &release.build)
 }
 
+/// The macOS the binaries are built for. `dx` writes 10.13 whatever the deployment target, and then an
+/// older Mac tries to open the app instead of saying which macOS it needs.
+fn set_min_macos(plist: &Path) -> anyhow::Result<()> {
+    plist_set(plist, "LSMinimumSystemVersion", apple::MACOS_MIN)
+}
+
 fn listing(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -418,5 +425,23 @@ mod tests {
     #[test]
     fn quote_escapes_quotes_and_backslashes() {
         assert_eq!(quote("a \"b\" \\c"), "\"a \\\"b\\\" \\\\c\"");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bundle_names_the_macos_its_binaries_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("Info.plist");
+        // What `dx` writes.
+        fs::write(
+            &plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n<key>LSMinimumSystemVersion</key><string>10.13</string>\n</dict>\n</plist>\n",
+        )
+        .unwrap();
+        set_min_macos(&plist).unwrap();
+        assert_eq!(
+            plist_get(&plist, "LSMinimumSystemVersion").unwrap(),
+            apple::MACOS_MIN
+        );
     }
 }
