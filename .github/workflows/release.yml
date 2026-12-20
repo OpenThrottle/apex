@@ -72,7 +72,11 @@ jobs:
           set -euo pipefail
           dmg="$(ls target.noindex/package/dioxus-macos/*.dmg)"
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" "$dmg" "$dmg.sha256" --clobber
+          # An unversioned copy, so releases/latest/download/OpenThrottle-macos-arm64.dmg resolves for the
+          # website. The Homebrew cask reads the versioned asset.
+          latest="$RUNNER_TEMP/OpenThrottle-macos-arm64.dmg"
+          cp "$dmg" "$latest"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" "$dmg.sha256" "$latest" --clobber
 
       - name: Package the iOS app and upload it to TestFlight
         # Needs the Apple Distribution certificate in the same .p12 and an App Store provisioning

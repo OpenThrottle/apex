@@ -131,6 +131,11 @@ missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a 
 notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
 the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-arm64.dmg.sha256`.
 
+The release also carries the same DMG as `OpenThrottle-macos-arm64.dmg`. The website links to it through
+`https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
+name. The Homebrew cask uses the versioned file. Published releases are immutable: check that the draft
+has all three files before you publish it, because none can be added afterwards.
+
 ## Secrets (repository settings, Actions)
 
 | Secret | Needs membership | What |
