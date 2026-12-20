@@ -159,6 +159,37 @@ and `target.noindex/package/dioxus-ios/`. `dx` must match the `dioxus` version i
 `IOS_SIGNING_IDENTITY` and `IOS_PROVISIONING_PROFILE` (a path). Notarization needs a real identity.
 A Developer ID build uses `native/apple/OpenThrottle.entitlements`: hardened runtime, no exceptions.
 
+### A Developer ID build on this Mac
+
+The packaging commands never pick a Developer ID identity on their own: set the variable for the
+build (or export it from the shell profile) once the certificate is in the login keychain.
+
+```bash
+security find-identity -v -p codesigning     # the "Developer ID Application: Name (TEAMID)" line
+APPLE_SIGNING_IDENTITY="Developer ID Application: Name (TEAMID)" cargo xtask package-dioxus --version 0.1.0
+```
+
+Every Mach-O in the bundle (`ot-app`, `otd`, `ot`, `ot-mcp`) is signed with the hardened runtime and
+a secure timestamp, and the DMG is signed too. Check it with:
+
+```bash
+codesign -dvvv target.noindex/package/dioxus-macos/OpenThrottle.app 2>&1 | grep -E 'flags|TeamIdentifier'
+codesign -dvvv target.noindex/package/dioxus-macos/OpenThrottle.app/Contents/MacOS/otd 2>&1 | grep -E 'flags|TeamIdentifier'
+spctl -a -vv -t exec target.noindex/package/dioxus-macos/OpenThrottle.app   # accepted, source=Developer ID
+```
+
+Each should show `flags=0x10000(runtime)` and `TeamIdentifier=<TEAMID>`. Only the app carries an
+entitlement (`com.apple.security.device.audio-input`, for dictation). `otd` needs none under the
+hardened runtime: its PTY shells and agent CLIs are programs of their own, it loads no
+library of its own, and it needs no JIT. With a team id, the login item's launch constraint (`LWCR`
+in `launchctl print gui/$(id -u)/ai.openthrottle.otd`) is the team and signing identifier, so an
+update's `otd` starts at once. `cargo xtask daemon-repro` checks that against a copy of the app with
+its own login item; it signs with the same variable. Without `APPLE_API_KEY_*` the DMG is signed but
+not notarized, which is fine on the Mac that built it.
+
+Do not run the bundle's `ot-app` outside the bundle: its signature binds the bundle's `Info.plist`,
+and under the hardened runtime a copy elsewhere is killed at launch (`SIGKILL`, exit 137).
+
 ### Keeping privacy grants across local builds
 
 macOS ties a privacy grant (Screen Recording, Accessibility, Microphone) to an app's signature. An
