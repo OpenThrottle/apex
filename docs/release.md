@@ -234,5 +234,6 @@ The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
-- The release workflow has never run: it needs the secrets above and a pushed tag.
+- The release workflow has run only from a test tag (2026-12-19: signed, notarized and stapled DMG).
+  Its iOS and TestFlight step has never run: the iOS secrets are not set.
 - No in-app updates (ADR-19: after the first release).
