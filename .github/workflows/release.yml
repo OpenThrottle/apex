@@ -15,7 +15,8 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15
+    # The dictation engine needs the macOS 26 SDK (SpeechTranscriber); macos-15 defaults to Xcode 16.4.
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       OT_VERSION: ${{ github.ref_name }}
