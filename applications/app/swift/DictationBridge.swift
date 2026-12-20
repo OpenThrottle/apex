@@ -94,23 +94,24 @@ public func otDictationInit(_ callback: DictationReport, _ modelCallback: ModelR
 
 @_cdecl("ot_dictation_check_model")
 public func otDictationCheckModel(_ request: UInt64) {
-    let (engine, modelReport) = lock.withLock { (engine, modelReport) }
-    guard let engine, let modelReport else { return }
-    engine.checkModel(sink: ModelSink(request: request, report: modelReport))
+    let (current, callback) = lock.withLock { (engine, modelReport) }
+    guard let current, let callback else { return }
+    current.checkModel(sink: ModelSink(request: request, report: callback))
 }
 
 @_cdecl("ot_dictation_install_model")
 public func otDictationInstallModel(_ request: UInt64) {
-    let (engine, modelReport) = lock.withLock { (engine, modelReport) }
-    guard let engine, let modelReport else { return }
-    engine.installModel(sink: ModelSink(request: request, report: modelReport))
+    let (current, callback) = lock.withLock { (engine, modelReport) }
+    guard let current, let callback else { return }
+    current.installModel(sink: ModelSink(request: request, report: callback))
 }
 
 @_cdecl("ot_dictation_start")
 public func otDictationStart(_ session: UInt64) {
-    let (engine, report) = lock.withLock { (engine, report) }
-    guard let engine, let report else { return }
-    engine.start(session: session, sink: DictationSink(session: session, report: report))
+    // Locals named apart from the globals: Swift before 6.4 cannot type-check the shadowed form.
+    let (current, callback) = lock.withLock { (engine, report) }
+    guard let current, let callback else { return }
+    current.start(session: session, sink: DictationSink(session: session, report: callback))
 }
 
 @_cdecl("ot_dictation_stop")
