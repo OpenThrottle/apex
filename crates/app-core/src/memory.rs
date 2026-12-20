@@ -49,6 +49,7 @@ use crate::client::{
     EntityStream, FailureKind, Fallible, ModelFetchStream, PublishTarget, ScheduleListStream,
     StatusStream, TerminalEventStream, TerminalOutputStream,
 };
+use crate::offline_queue::RestAction;
 
 mod actions;
 mod chat;
@@ -221,6 +222,11 @@ struct Inner {
     resolves: AtomicUsize,
     /// How long the simulated chat turn waits between steps, in milliseconds.
     chat_step_ms: AtomicU64,
+    /// The next settle, reactivate, snooze or wake is done, but its answer is lost with the
+    /// connection ([`MemoryDaemon::lose_next_rest_answer`]).
+    lose_rest_answer: AtomicBool,
+    /// Every settle, reactivate, snooze and wake that arrived, refused ones too.
+    rests: Mutex<Vec<(ChatId, RestAction)>>,
     /// The paths `files.search` serves, per checkout (a trailing `/` marks a folder).
     files: Mutex<HashMap<CheckoutId, Vec<String>>>,
     /// Every `files.search` answered: the checkouts and the query.
@@ -508,6 +514,8 @@ impl MemoryDaemon {
                 plan_pages: AtomicUsize::new(0),
                 resolves: AtomicUsize::new(0),
                 chat_step_ms: AtomicU64::new(40),
+                lose_rest_answer: AtomicBool::new(false),
+                rests: Mutex::new(Vec::new()),
                 files: Mutex::new(HashMap::new()),
                 file_searches: Mutex::new(Vec::new()),
                 skills: Mutex::new(Vec::new()),
@@ -567,6 +575,47 @@ impl MemoryDaemon {
         } else {
             Err(ClientFailure::unreachable("the daemon is not reachable"))
         }
+    }
+
+    /// Lose the connection inside the next settle, reactivate, snooze or wake: it is done, and
+    /// its caller never hears so.
+    pub fn lose_next_rest_answer(&self) {
+        self.inner.lose_rest_answer.store(true, Ordering::SeqCst);
+    }
+
+    /// A turn of the chat `id` just ended, as from another client. Works while unreachable.
+    pub fn touch_chat(&self, id: ChatId) {
+        self.touch_chat_now(id);
+    }
+
+    /// Every settle, reactivate, snooze and wake that arrived, in order, refused ones too.
+    #[must_use]
+    pub fn rests(&self) -> Vec<(ChatId, RestAction)> {
+        self.inner
+            .rests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn chat_rest(
+        &self,
+        id: ChatId,
+        action: RestAction,
+        since: Option<UnixMillis>,
+    ) -> Fallible<Chat> {
+        self.reach()?;
+        self.inner
+            .rests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, action));
+        let answer = self.chat_rest_since_now(id, action, since);
+        if self.inner.lose_rest_answer.swap(false, Ordering::SeqCst) {
+            self.set_reachable(false);
+            self.reach()?;
+        }
+        answer
     }
 
     /// The plan the demo's simulated run belongs to.
@@ -4535,13 +4584,22 @@ impl AppClient for MemoryDaemon {
         self.chat_archive_now(id)
     }
 
-    async fn chat_settle(&self, id: ChatId) -> Fallible<Chat> {
-        self.reach()?;
-        self.chat_settle_now(id)
+    async fn chat_settle(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        self.chat_rest(id, RestAction::Settle, since)
     }
-    async fn chat_unsettle(&self, id: ChatId) -> Fallible<Chat> {
-        self.reach()?;
-        self.chat_unsettle_now(id)
+    async fn chat_unsettle(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        self.chat_rest(id, RestAction::Reactivate, since)
+    }
+    async fn chat_snooze(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+        since: Option<UnixMillis>,
+    ) -> Fallible<Chat> {
+        self.chat_rest(id, RestAction::Snooze { until }, since)
+    }
+    async fn chat_wake(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        self.chat_rest(id, RestAction::Wake, since)
     }
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> Fallible<Chat> {
         self.reach()?;
@@ -4578,6 +4636,7 @@ impl AppClient for MemoryDaemon {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        until: Option<UnixMillis>,
     ) -> Fallible<ChatBulkResult> {
         self.reach()?;
         let mut seen = std::collections::HashSet::new();
@@ -4589,6 +4648,9 @@ impl AppClient for MemoryDaemon {
             let outcome = match action {
                 ChatBulkAction::Archive => self.chat_archive_now(id),
                 ChatBulkAction::Settle => self.chat_settle_now(id),
+                ChatBulkAction::Unsettle => self.chat_unsettle_now(id),
+                ChatBulkAction::Snooze => self.chat_snooze_now(id, until),
+                ChatBulkAction::Wake => self.chat_wake_now(id),
                 ChatBulkAction::SetGroup => self.chat_set_group_now(id, group_id),
                 ChatBulkAction::MarkRead => self.chat_set_unread_now(id, false),
                 ChatBulkAction::Delete => self.chat_delete_now(id),

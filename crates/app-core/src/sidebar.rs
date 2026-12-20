@@ -311,10 +311,14 @@ pub enum ThreadEvent {
 }
 
 /// Whether a thread belongs in the live list: it needs the user or is working, and is not
-/// deleted, archived or settled.
+/// deleted, archived, settled or snoozed.
 fn live_state(item: &ChatListItem) -> Option<ChatRowState> {
     let chat = &item.chat;
-    if chat.deleted_at.is_some() || chat.archived_at.is_some() || chat.settled_at.is_some() {
+    if chat.deleted_at.is_some()
+        || chat.archived_at.is_some()
+        || chat.settled_at.is_some()
+        || chat.snoozed_at.is_some()
+    {
         return None;
     }
     match row_state(item) {
@@ -343,6 +347,8 @@ pub struct LiveThreads {
     dirty: bool,
     online: bool,
     clock: Clock,
+    /// Settled or snoozed while the daemon is away: not shown, though it still lists them.
+    resting: Vec<ChatId>,
 }
 
 impl LiveThreads {
@@ -354,6 +360,7 @@ impl LiveThreads {
             dirty: false,
             online: false,
             clock,
+            resting: Vec::new(),
         }
     }
 
@@ -364,6 +371,10 @@ impl LiveThreads {
             self.loading = false;
             self.dirty = false;
         }
+    }
+
+    pub(crate) fn set_resting(&mut self, resting: Vec<ChatId>) {
+        self.resting = resting;
     }
 
     fn request(&mut self) -> Vec<Effect> {
@@ -439,7 +450,9 @@ impl LiveThreads {
         let n = self
             .rows
             .iter()
-            .filter(|r| live_state(r) == Some(ChatRowState::NeedsYou))
+            .filter(|r| {
+                live_state(r) == Some(ChatRowState::NeedsYou) && !self.resting.contains(&r.chat.id)
+            })
             .count();
         (n > 0).then(|| format!("{n} need you"))
     }
@@ -452,6 +465,7 @@ impl LiveThreads {
         let mut live: Vec<_> = self
             .rows
             .iter()
+            .filter(|row| !self.resting.contains(&row.chat.id))
             .filter_map(|row| live_state(row).map(|state| (row, state)))
             .collect();
         live.sort_by_key(|(row, state)| {
@@ -938,6 +952,19 @@ mod tests {
             a.chat.archived_at = Some(UnixMillis(1));
             live.update(ThreadEvent::Changed(Box::new(a)));
             assert!(live.view(None).is_empty());
+        }
+
+        #[test]
+        fn a_snoozed_thread_leaves_until_it_wakes() {
+            let mut live = threads();
+            let mut a = working("a", 1);
+            load_threads(&mut live, vec![a.clone()]);
+            a.chat.snoozed_at = Some(UnixMillis(1));
+            live.update(ThreadEvent::Changed(Box::new(a.clone())));
+            assert!(live.view(None).is_empty(), "its turn still runs");
+            a.chat.snoozed_at = None;
+            live.update(ThreadEvent::Changed(Box::new(a)));
+            assert_eq!(live.view(None).len(), 1);
         }
 
         #[test]

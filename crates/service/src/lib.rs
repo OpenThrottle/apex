@@ -61,6 +61,7 @@ mod settings_file;
 mod sign_in;
 mod skill_copies;
 mod skills;
+mod snooze_wake;
 mod task_review;
 mod textgen;
 mod tls;
@@ -472,6 +473,9 @@ pub struct Service {
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
     /// looks again at once.
     schedule_changed: Arc<Notify>,
+    /// Notified after every `chat.snooze` and `chat.wake`, so the wake timer (which sleeps until
+    /// the next wake time) looks again at once.
+    snooze_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
     /// The daemon-wide keep-awake hold while any loop is active or any chain runs (decision 6);
@@ -643,6 +647,7 @@ impl Service {
             revoked: broadcast::channel(64).0,
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
+            snooze_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
             loops_awake: Arc::default(),
             loop_slots: Arc::new(
@@ -1124,6 +1129,8 @@ impl Service {
         let pr_watch_service = self.clone();
         let settle_shutdown = shutdown.clone();
         let settle_service = self.clone();
+        let snooze_shutdown = shutdown.clone();
+        let snooze_service = self.clone();
         let review_shutdown = shutdown.clone();
         let review_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
@@ -1160,6 +1167,7 @@ impl Service {
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
+                snooze_service.snooze_wake_loop(snooze_shutdown),
                 review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 chain_service.chain_loop(chain_shutdown),

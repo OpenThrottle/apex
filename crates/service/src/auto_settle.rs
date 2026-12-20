@@ -5,14 +5,16 @@
 //! `auto_settle_pr_every`; both also run once at startup):
 //!
 //! - **Idle**: an active, unpinned chat with `auto_settle` on, no turn running and `updated_at`
-//!   (and `unsettled_at`, when the user brought it back) older than `Config::auto_settle_idle_after`
+//!   (and `unsettled_at`, when it was brought back, and `woke_at`, when its snooze ran out) older than `Config::auto_settle_idle_after`
 //!   settles as `idle`, so a reactivated chat gets a fresh idle period.
 //! - **Pull request**: an active, unpinned chat with `auto_settle` on and no turn running whose
 //!   *latest-linked* pull request (the last row of `chat_pull_requests`, so the newest one a
 //!   multi-repository chat opened) reads `MERGED` from its forge settles as `pr_merged`. A chat
-//!   the user brought back (`unsettled_at`) after that pull request was linked is skipped. Earlier
+//!   brought back (`unsettled_at`, `woke_at`) after that pull request was linked is skipped. Earlier
 //!   pull requests are not asked: the latest one is the chat's current work. A forge error, a
 //!   missing checkout or an unreadable pull request is logged and skipped, never a settle.
+//!
+//! A snoozed chat is not active, so neither pass touches it.
 //!
 //! Each pass takes `now` as an argument, so a test calls one with a chosen time instead of
 //! sleeping. Both settle through `Store::auto_settle_chat`, one conditional UPDATE that re-tests the

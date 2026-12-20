@@ -438,7 +438,7 @@ impl Store {
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
-        // A chat that needs the user is no longer settled, and neither is any chat above it.
+        // A chat that needs the user is no longer settled or snoozed, nor is any chat above it.
         crate::chats::reactivate_in(&mut tx, turn.chat_id).await?;
         for ancestor in &ancestors {
             crate::chats::reactivate_in(&mut tx, *ancestor).await?;
@@ -619,7 +619,7 @@ impl Store {
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
-        // A chat that needs the user is no longer settled, and neither is any chat above it.
+        // A chat that needs the user is no longer settled or snoozed, nor is any chat above it.
         crate::chats::reactivate_in(&mut tx, turn.chat_id).await?;
         for ancestor in &ancestors {
             crate::chats::reactivate_in(&mut tx, *ancestor).await?;

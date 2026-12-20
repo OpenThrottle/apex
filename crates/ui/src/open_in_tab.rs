@@ -86,7 +86,7 @@ await new Promise(() => {});
 "#;
 
 /// Keeps a menu that was opened at the pointer inside the window, and gives its first item the
-/// keyboard.
+/// keyboard. An item that opens a submenu inside it makes it taller, so it moves up again then.
 const FIT_MENU: &str = r"
 requestAnimationFrame(() => {
   const menu = document.querySelector('.context-menu:not([data-fit])');
@@ -104,6 +104,12 @@ requestAnimationFrame(() => {
     menu.style.top = top + 'px';
   }
   menu.querySelector('[role=menuitem]:not(:disabled)')?.focus();
+  new ResizeObserver(() => {
+    const now = menu.getBoundingClientRect();
+    if (now.bottom > window.innerHeight - margin) {
+      menu.style.top = Math.max(margin, window.innerHeight - margin - now.height) + 'px';
+    }
+  }).observe(menu);
 });
 ";
 

@@ -323,6 +323,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.setGroup",
     "chat.settle",
     "chat.shipAll",
+    // When a thread leaves and comes back to the list is the user's to say.
+    "chat.snooze",
     "chat.subscribe",
     "chat.subscribeList",
     "chat.unarchive",
@@ -330,6 +332,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.unlinkIssue",
     "chat.unsubscribe",
     "chat.unsubscribeList",
+    "chat.wake",
     "checkout.deregister",
     // The composer's `@` mention list (plan b8f7f54e).
     "checkout.listFiles",
@@ -628,6 +631,8 @@ mod tests {
         let agent = service.methods_for(Caller::LEGACY_AGENT)?;
         let got: Vec<&str> = agent.method_names().collect();
         for denied in [
+            "chat.snooze",
+            "chat.wake",
             "pairing.begin",
             "phoneAccess.set",
             "wake.set",

@@ -77,6 +77,7 @@ fn counts(active: u32, needs_you: u32, working: u32, idle: u32, archived: u32) -
         working,
         to_review: 0,
         idle,
+        snoozed: 0,
         archived,
     }
 }

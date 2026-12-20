@@ -55,6 +55,7 @@ use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
 use crate::notifications::NotifyPrefs;
+use crate::offline_queue::{QueuedAction, RestOutcome};
 use crate::page_chips::PageChipInput;
 use crate::plan_context::{self, PlanContextInput};
 use crate::plan_layout::PlanTab;
@@ -808,8 +809,13 @@ pub enum Intent {
     ToggleSettledChats,
     /// Load the next page of the Settled section (`ChatSectionView::can_load_more`).
     LoadMoreSettledChats,
-    /// A chat row was dropped on a section: on Settled it settles the chat; on Active, a group or
-    /// Pinned it reactivates a settled chat, and then groups or pins it.
+    /// Snooze or wake threads, and the snooze dialog and the Snoozed section (plan 01a29436).
+    Snooze {
+        input: crate::snooze::SnoozeInput,
+    },
+    /// A chat row was dropped on a section: on Settled it settles the chat, on Snoozed it opens
+    /// the snooze dialog for it; on Active, a group or Pinned it reactivates a settled chat or
+    /// wakes a snoozed one, and then groups or pins it.
     DropChat {
         chat_id: String,
         target: chat_list::ChatDropTarget,
@@ -827,6 +833,11 @@ pub enum Intent {
     PickChat {
         chat_id: String,
         mode: chat_list::PickMode,
+    },
+    /// A row's quick button pressed, dragged over other rows and released
+    /// (`ChatRowView::quick_action`, `ChatListView::range`).
+    DragChats {
+        input: chat_list::ChatRangeInput,
     },
     /// The bulk bar's "Select all N".
     PickAllChats,
@@ -1768,6 +1779,10 @@ pub enum Event {
 pub struct AppConfig {
     /// Where the daemon is, as settings shows it.
     pub socket_label: String,
+    /// Which daemon this is, so what waits offline for one never goes to another.
+    pub daemon_key: String,
+    /// What waits for the daemon, read by the driver at startup.
+    pub offline_queue: Vec<QueuedAction>,
     /// Where the offline cache lives, as settings shows it.
     pub cache_label: Option<String>,
     /// How often an open run's output is polled.
@@ -1826,6 +1841,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             socket_label: String::new(),
+            daemon_key: String::new(),
+            offline_queue: Vec::new(),
             cache_label: None,
             poll_interval: POLL_INTERVAL,
             debounce: DEBOUNCE,
@@ -2443,6 +2460,8 @@ impl App {
         let live_threads_clock = config.clock.clone();
         let mut chat_list = ChatListScreen::new(config.clock.clone());
         chat_list.restore(cache.chats.clone());
+        chat_list.restore_queue(std::mem::take(&mut config.offline_queue));
+        chat_list.update(chat_list::Event::SetTimezone(config.timezone.clone()));
         let mut composer = ComposerScreen::new(config.chat_prefs.clone());
         composer.set_dictation_available(config.dictation_available);
         composer.set_clock(config.clock.clone());
@@ -3030,7 +3049,13 @@ impl App {
                     chat_list::Event::Archived { chat }
                     | chat_list::Event::Unarchived { chat }
                     | chat_list::Event::ChatSettled { chat }
-                    | chat_list::Event::ChatUnsettled { chat, .. } => Some(chat.clone()),
+                    | chat_list::Event::ChatUnsettled { chat, .. }
+                    | chat_list::Event::ChatSnoozed { chat }
+                    | chat_list::Event::ChatWoken { chat } => Some(chat.clone()),
+                    chat_list::Event::RestSent {
+                        outcome: RestOutcome::Done(chat),
+                        ..
+                    } => Some((**chat).clone()),
                     _ => None,
                 };
                 // The sidebar's live threads follow the same feed.
@@ -3038,6 +3063,10 @@ impl App {
                     chat_list::Event::Changed { item, .. } => self
                         .live_threads
                         .update(sidebar::ThreadEvent::Changed(Box::new(item.clone()))),
+                    // Read before the offline queue was sent, they may list what it put to rest.
+                    chat_list::Event::QueueSent { lost: false, .. } => {
+                        self.live_threads.update(sidebar::ThreadEvent::Refresh)
+                    }
                     _ => Vec::new(),
                 };
                 // So does an open project page's Threads tab.
@@ -3292,7 +3321,9 @@ impl App {
                 self.link.connected();
                 self.avatars_asked.clear();
                 self.set_online(true);
-                let mut effects = vec![Effect::Subscribe { since: self.cursor }];
+                // What waited goes first: the lists are read once it is done.
+                let mut effects = self.chat_list.send_queue();
+                effects.push(Effect::Subscribe { since: self.cursor });
                 effects.extend(self.open_waiting_links());
                 effects
             }
@@ -3323,6 +3354,7 @@ impl App {
         effects.extend(self.arm_run_polls());
         self.resolve_reload_plans(&mut effects);
         effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
+        self.live_threads.set_resting(self.chat_list.resting());
         self.add.set_root(self.settings.repositories_root());
         if self.add.wants_root() {
             effects.push(Effect::LoadWorktreeSettings {
@@ -5301,6 +5333,7 @@ impl App {
             Intent::LoadMoreSettledChats => {
                 self.chat_list.update(chat_list::Event::LoadMoreSettled)
             }
+            Intent::Snooze { input } => self.snooze_intent(input),
             Intent::DropChat { chat_id, target } => match chat_id.parse() {
                 Ok(chat_id) => self
                     .chat_list
@@ -5329,6 +5362,7 @@ impl App {
                     .update(chat_list::Event::PickTapped { chat_id, mode }),
                 Err(_) => Vec::new(),
             },
+            Intent::DragChats { input } => self.chat_list.update(chat_list::Event::Range(input)),
             Intent::PickAllChats => self.chat_list.update(chat_list::Event::PickAll),
             Intent::ClearChatPicks => self.chat_list.update(chat_list::Event::PicksCleared),
             Intent::BulkChats { action } => {
@@ -6622,6 +6656,48 @@ impl App {
         }
     }
 
+    /// `Intent::Snooze`: everything is the thread list's. Waking names the wake time, for its undo,
+    /// from the open thread when the list has not loaded it.
+    fn snooze_intent(&mut self, input: crate::snooze::SnoozeInput) -> Vec<Effect> {
+        use crate::snooze::SnoozeInput as Input;
+        let event = match input {
+            Input::Choose { chat_id, preset } => {
+                let chat_id = match chat_id.map(|id| id.parse()) {
+                    None => None,
+                    Some(Ok(id)) => Some(id),
+                    Some(Err(_)) => return Vec::new(),
+                };
+                chat_list::Event::SnoozeChosen { chat_id, preset }
+            }
+            Input::Wake { chat_id } => {
+                let Ok(chat_id) = chat_id.parse() else {
+                    return Vec::new();
+                };
+                let open = self
+                    .conversation
+                    .as_ref()
+                    .and_then(ConversationScreen::chat)
+                    .filter(|chat| chat.id == chat_id);
+                if let Some(chat) = open {
+                    self.chat_list.knows(chat);
+                }
+                let until = open.and_then(|chat| chat.snoozed_until);
+                chat_list::Event::WakeTapped { chat_id, until }
+            }
+            Input::OpenDialog { chat_id } => match chat_id.parse() {
+                Ok(chat_id) => chat_list::Event::SnoozeDialogOpened { chat_id },
+                Err(_) => return Vec::new(),
+            },
+            Input::SetDate { date } => chat_list::Event::SnoozeDateChanged(date),
+            Input::SetTime { time } => chat_list::Event::SnoozeTimeChanged(time),
+            Input::Save => chat_list::Event::SnoozeSaved,
+            Input::CloseDialog => chat_list::Event::SnoozeDialogClosed,
+            Input::ToggleSection => chat_list::Event::SnoozedToggled,
+            Input::LoadMore => chat_list::Event::LoadMoreSnoozed,
+        };
+        self.chat_list.update(event)
+    }
+
     fn selected_chat(&self) -> Option<ChatId> {
         self.conversation
             .as_ref()
@@ -6707,6 +6783,11 @@ impl App {
         let chat = listed
             .map(|item| &item.chat)
             .or_else(|| conversation.and_then(ConversationScreen::chat));
+        view.snoozed = chat.and_then(|chat| {
+            // Not listed, it may have been woken without the daemon.
+            let chat = &self.chat_list.as_queued(chat);
+            crate::snooze::bar(chat, self.config.clock.now_ms(), self.chat_list.zone())
+        });
         let started = view.chat_id.is_some();
         let worktree_block = if !started {
             Some("Send a message first")

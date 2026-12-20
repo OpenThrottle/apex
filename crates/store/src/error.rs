@@ -72,6 +72,9 @@ pub enum Refusal {
     /// The chat is archived, so no turn may be added to it.
     #[error("chat {chat_id} is archived")]
     ChatArchived { chat_id: ChatId },
+    /// The chat had a turn or changed its resting state after the time the caller acted at.
+    #[error("chat {chat_id} was active or changed since")]
+    ChatActiveSince { chat_id: ChatId },
     /// A rule that keeps agents inside what a person approved (OT plan 9be2c046).
     #[error("{0}")]
     ScheduleGuard(ScheduleGuard),

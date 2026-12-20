@@ -5,7 +5,9 @@ use ot_app_core::client::AppClient;
 use ot_app_core::driver::Demo;
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::row_state;
-use ot_client::domain::{ChatListFilter, ChatListView, ChatSort, ChatState};
+use ot_client::domain::{
+    ChatBulkAction, ChatListFilter, ChatListView, ChatSort, ChatState, UnixMillis,
+};
 
 async fn titles(daemon: &MemoryDaemon, filter: ChatListFilter) -> Vec<String> {
     daemon
@@ -158,4 +160,56 @@ async fn marking_every_file_of_the_demos_to_review_thread_takes_it_out_of_to_rev
             .to_review,
         1
     );
+}
+
+#[tokio::test]
+async fn the_demo_snoozes_and_wakes_as_the_daemon_does() {
+    let daemon = MemoryDaemon::new(Demo::default());
+    let active = daemon
+        .chat_list(
+            None,
+            Some(1),
+            ChatListView::Active,
+            ChatListFilter::default(),
+        )
+        .await
+        .expect("page");
+    let id = active.items[0].chat.id;
+    let snoozed = || async {
+        daemon
+            .chat_list(
+                None,
+                Some(50),
+                ChatListView::Snoozed,
+                ChatListFilter::default(),
+            )
+            .await
+            .expect("page")
+            .items
+            .iter()
+            .any(|item| item.chat.id == id)
+    };
+    let past = Some(UnixMillis(1));
+    assert!(daemon.chat_snooze(id, past, None).await.is_err());
+    let result = daemon
+        .chat_bulk(vec![id], ChatBulkAction::Snooze, None, None)
+        .await
+        .expect("bulk");
+    assert_eq!(result.changed.len(), 1);
+    assert!(snoozed().await);
+    daemon.chat_wake(id, None).await.expect("wake");
+    assert!(!snoozed().await);
+
+    // Settling and archiving end a snooze; an archived thread cannot be snoozed.
+    daemon.chat_snooze(id, None, None).await.expect("snooze");
+    assert!(
+        daemon
+            .chat_settle(id, None)
+            .await
+            .expect("settle")
+            .snoozed_at
+            .is_none()
+    );
+    daemon.chat_archive(id).await.expect("archive");
+    assert!(daemon.chat_snooze(id, None, None).await.is_err());
 }

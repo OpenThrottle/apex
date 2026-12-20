@@ -66,13 +66,15 @@ impl fmt::Display for ChatSettledBy {
     }
 }
 
-/// Which chat list to read: the active one, the settled one or the archived one.
+/// Which chat list to read: the active one, the snoozed one, the settled one or the archived one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatListView {
-    /// Neither settled nor archived.
+    /// Neither snoozed, settled nor archived.
     #[default]
     Active,
+    /// Snoozed: out of the active list until it wakes, soonest wake first.
+    Snoozed,
     /// Settled: out of the active list, still searchable.
     Settled,
     /// Archived: out of every list and out of search.
@@ -385,6 +387,19 @@ pub struct Chat {
     /// Who settled the chat; `None` while it is not settled.
     #[serde(default)]
     pub settled_by: Option<ChatSettledBy>,
+    /// Set while the chat is snoozed: out of the active list, in the snoozed one, still searchable.
+    /// Never set together with `settled_at` or `archived_at`. Keeps `pinned` and the group. Does
+    /// not move `updated_at`; any send clears it.
+    #[serde(default)]
+    pub snoozed_at: Option<UnixMillis>,
+    /// When the snooze ends on its own; `None` on a snoozed chat means not until something else
+    /// wakes it, and always `None` on one that is not snoozed.
+    #[serde(default)]
+    pub snoozed_until: Option<UnixMillis>,
+    /// When a snooze last ended on its wake time. Never moves `updated_at`; see
+    /// [`Self::listed_at`].
+    #[serde(default)]
+    pub woke_at: Option<UnixMillis>,
     /// Whether the auto-settle sweep may settle this chat.
     #[serde(default = "default_auto_settle")]
     pub auto_settle: bool,
@@ -436,6 +451,14 @@ const fn default_auto_settle() -> bool {
 }
 
 impl Chat {
+    /// The time the active list orders the chat by: the later of `updated_at` and `woke_at`, so a
+    /// chat whose snooze just ran out is easy to find.
+    #[must_use]
+    pub fn listed_at(&self) -> UnixMillis {
+        self.woke_at
+            .map_or(self.updated_at, |woke| self.updated_at.max(woke))
+    }
+
     /// The address of the chat's first (oldest) pull request: what the apps show where they have
     /// room for one link, until they list every repository's.
     #[must_use]
@@ -660,12 +683,15 @@ pub struct ChatListFilter {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatCounts {
-    /// Everything not archived: settled chats included.
+    /// Everything not archived: snoozed and settled chats included.
     pub active: u32,
     pub needs_you: u32,
     pub working: u32,
     pub to_review: u32,
     pub idle: u32,
+    /// The snoozed chats, counted in `active` and their state too.
+    #[serde(default)]
+    pub snoozed: u32,
     pub archived: u32,
 }
 
@@ -677,6 +703,12 @@ pub enum ChatBulkAction {
     Archive,
     /// `chat.settle`.
     Settle,
+    /// `chat.unsettle`.
+    Unsettle,
+    /// `chat.snooze` with the call's `until` (null is until something wakes them).
+    Snooze,
+    /// `chat.wake`.
+    Wake,
     /// `chat.setGroup` with the call's `groupId` (null takes the chats out of their group).
     SetGroup,
     /// `chat.markRead`.

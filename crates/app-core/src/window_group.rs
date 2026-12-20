@@ -20,6 +20,8 @@
 //!   handed to every other window, which picks it up. A window's older copy never undoes another's
 //!   change. Each window keeps its own layout (the drawer, the inspector and the dock).
 //!
+//! - **The offline queue** (`offline-queue.json`, [`crate::offline_queue`]) is one for all
+//!   windows: a thread settled in one shows so in the others, and one window at a time sends it.
 //! - **The open windows** (`window-tabs.json`): each window's tabs and sidebar as its driver
 //!   publishes them, and its place and size as the launcher reports them, are written as one
 //!   file, by the primary window's driver, a moment after any of them changes; and once more when
@@ -45,6 +47,7 @@ use crate::app::{Event, TabTarget};
 use crate::chat_prefs::{self, ChatPrefs};
 use crate::commander_prefs::{self, CommanderPrefs};
 use crate::notifications::Notification;
+use crate::offline_queue::{Outbox, QueueChange};
 use crate::toasts::{Toast, ToastLink};
 use crate::window_tabs_file::{self, SavedFrame, SavedRoute, SavedTab, SavedWindow, SavedWindows};
 
@@ -62,6 +65,8 @@ pub enum WindowEvent {
     ChatPrefs(ChatPrefs),
     /// The commander's recents as the group now has them.
     CommanderPrefs(CommanderPrefs),
+    /// Another window changed the offline queue (`crate::offline_queue`), or sending it did.
+    OfflineQueue(QueueChange),
     /// Go to what `link` opens: the tab that shows it, else open it in the active tab.
     Show(ToastLink),
     /// The other open windows and their tabs, by key, whenever one of them changes: for the
@@ -116,6 +121,8 @@ pub struct WindowGroup {
     closer: Mutex<Option<Closer>>,
     chat_writes: Latest<ChatPrefs>,
     commander_writes: Latest<CommanderPrefs>,
+    /// The offline queue of each daemon a window has followed, by its key.
+    outboxes: Mutex<HashMap<String, Arc<Outbox>>>,
     /// Held while the windows file is written, so writes land in order.
     windows_write: Mutex<()>,
 }
@@ -192,6 +199,7 @@ impl WindowGroup {
             closer: Mutex::new(None),
             chat_writes: Latest::default(),
             commander_writes: Latest::default(),
+            outboxes: Mutex::default(),
             windows_write: Mutex::new(()),
         })
     }
@@ -659,6 +667,15 @@ impl WindowSeat {
             }
             _ => {}
         }
+    }
+
+    /// The windows' one offline queue for `daemon`, read from `dir` by the first to ask.
+    pub(crate) fn outbox(&self, dir: Option<PathBuf>, daemon: &str) -> Arc<Outbox> {
+        Arc::clone(
+            lock(&self.group.outboxes)
+                .entry(daemon.to_owned())
+                .or_insert_with(|| Arc::new(Outbox::open(dir, daemon))),
+        )
     }
 
     pub(crate) fn is_primary(&self) -> bool {

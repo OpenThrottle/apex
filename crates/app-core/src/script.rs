@@ -61,6 +61,9 @@
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
 //! `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
 //! (right-click) and `rowmenukey:<n>` (focus and ⇧F10) on the Threads list's nth row;
+//! `rangedrag:<from>-<to>` presses the quick button (Settle, Reactivate, Wake) of the Threads
+//! list's one row and drags to another, `rangeover:<n>` drags on to a row and `rangeout` out of the
+//! list, `rangedrop` releases and `rangeescape` presses Escape; `undo` presses the list's Undo;
 //! `menuitem:<n>` clicks the open row menu's nth item, `menuescape` presses Escape in it and
 //! `menuoutside` clicks outside it; `palettekey:<enter|cmdenter>` presses ↵ or ⌘↵ in the ⌘K
 //! palette. In a narrow window `tabsbutton` taps the header's tabs button, and `tabsrow:<n>` and
@@ -102,7 +105,8 @@
 //! The connection banner (plan 1859ca43): `connwait:<starting|offline|online>` waits for the
 //! connection to be in that state; `conn:<tryagain|copydiagnostics>` presses that banner button
 //! once the banner offers it, with the intent the button sends (Copy Diagnostics as
-//! `Intent::CopyText`). `shot:<name>` does nothing in the app: it
+//! `Intent::CopyText`). `daemon:<stop|start>` asks the caller to stop or start the daemon and waits
+//! until it has, once each in a script. `shot:<name>` does nothing in the app: it
 //! notes `shot <name>` ([`Script::take_notes`]) and waits for the file `<name>.done` in
 //! `OT_APP_SHOT_DIR` (the temp dir without it), so the caller can capture the window there.
 //! `hover:<selector>` moves the pointer onto the first element matching it, as for its tooltip.
@@ -126,6 +130,8 @@ use ot_client::domain::ContextKind;
 
 /// The Threads list's rows, for the row gestures.
 const THREAD_ROW: &str = ".chat-row";
+/// A thread row's quick button (Settle, Reactivate or Wake); every row of the list has one.
+const QUICK_BUTTON: &str = ".chat-row .chat-row-quick";
 /// The Plans list's rows.
 const PLAN_ROW: &str = ".plan-row";
 /// The open row menu's items.
@@ -248,6 +254,13 @@ pub enum Gesture {
     /// The pointer moved onto the element's centre (`hover:<selector>`): `mouseover` and
     /// `mouseenter`, as a real pointer sends them, so its tooltip shows.
     Hover,
+    /// Press the element (a row's quick button) and drag to the middle of the `to`th thread row
+    /// (from 1), over every row between, without releasing (`rangedrag:<from>-<to>`).
+    RangeDrag { to: usize },
+    /// Move the held press to the middle of the element (`rangeover:<n>`, `rangeout`).
+    RangeMove,
+    /// Release the held press where it is (`rangedrop`).
+    RangeDrop,
 }
 
 /// What a UI does next.
@@ -443,6 +456,11 @@ enum Step {
     ConnWait(ConnectionStatus),
     /// Press this banner button, once the banner offers it.
     Conn(ConnectionAction),
+    /// Wait for the caller to stop or start the daemon, which this marker file says it has.
+    Daemon {
+        start: bool,
+        marker: std::path::PathBuf,
+    },
     /// Wait for this marker file; `name` is what the caller captures.
     Shot {
         name: String,
@@ -618,8 +636,13 @@ impl Script {
                 let Some((label, step)) = self.steps.pop_front() else {
                     return Next::Done;
                 };
-                if let Step::Shot { name, .. } = &step {
-                    self.notes.push(format!("shot {name}"));
+                match &step {
+                    Step::Shot { name, .. } => self.notes.push(format!("shot {name}")),
+                    Step::Daemon { start, .. } => {
+                        let what = if *start { "start" } else { "stop" };
+                        self.notes.push(format!("daemon {what}"));
+                    }
+                    _ => {}
                 }
                 self.running = Some(Running {
                     number: self.total - self.steps.len(),
@@ -1014,6 +1037,55 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::Gesture(MENU_ITEM.to_owned(), n, Gesture::Click)),
             _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
         },
+        // The snooze menu of the row whose menu is open: the submenu, then its nth preset.
+        "snoozemenu" => one(Step::Gesture(
+            ".chat-row .menu-snooze".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "snoozepick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".snooze-item".to_owned(), n, Gesture::Click)),
+            _ => Err(format!(
+                "`{raw}`: pick a snooze preset by its number, from 1"
+            )),
+        },
+        "snoozedsection" => one(Step::Gesture(
+            ".chat-snoozed .chat-group-toggle".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "settledsection" => one(Step::Gesture(
+            ".chat-settled:not(.chat-snoozed) .chat-group-toggle".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "rangedrag" => match arg
+            .split_once('-')
+            .and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?)))
+        {
+            Some((from, to)) if from > 0 && to > 0 => one(Step::Gesture(
+                QUICK_BUTTON.to_owned(),
+                from,
+                Gesture::RangeDrag { to },
+            )),
+            _ => Err(format!("`{raw}`: two row numbers from 1, such as 1-4")),
+        },
+        "rangeover" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(THREAD_ROW.to_owned(), n, Gesture::RangeMove)),
+            _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+        },
+        "rangeout" => one(Step::Gesture(
+            ".chat-toolbar".to_owned(),
+            1,
+            Gesture::RangeMove,
+        )),
+        "rangedrop" => one(Step::Gesture(THREAD_ROW.to_owned(), 1, Gesture::RangeDrop)),
+        "rangeescape" => one(Step::Gesture(THREAD_ROW.to_owned(), 1, Gesture::Escape)),
+        "undo" => one(Step::Gesture(
+            ".chat-list .toast-action".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
         "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
@@ -1231,6 +1303,11 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             "copydiagnostics" => ConnectionAction::CopyDiagnostics,
             _ => return Err(format!("`{raw}`: press `tryagain` or `copydiagnostics`")),
         })),
+        "daemon" if matches!(arg, "stop" | "start") => one(Step::Daemon {
+            start: arg == "start",
+            marker: shot_dir.join(format!("daemon-{arg}.done")),
+        }),
+        "daemon" => Err(format!("`{raw}`: `stop` or `start` the daemon")),
         "shot" => {
             let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
             if arg.is_empty() || arg.starts_with('.') || !arg.chars().all(plain) {
@@ -2511,7 +2588,7 @@ impl Step {
                 };
                 Act::Send(vec![intent], None)
             }
-            Self::Shot { marker, .. } => {
+            Self::Shot { marker, .. } | Self::Daemon { marker, .. } => {
                 if marker.exists() {
                     Act::Done
                 } else {
@@ -3046,6 +3123,24 @@ mod tests {
     }
 
     #[test]
+    fn the_range_steps_press_one_row_and_drag_to_another() {
+        let script = Script::parse("rangedrag:2-5,rangeover:3,rangedrop,undo")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::Gesture(QUICK_BUTTON.to_owned(), 2, Gesture::RangeDrag { to: 5 }),
+                &Step::Gesture(THREAD_ROW.to_owned(), 3, Gesture::RangeMove),
+                &Step::Gesture(THREAD_ROW.to_owned(), 1, Gesture::RangeDrop),
+                &Step::Gesture(".chat-list .toast-action".to_owned(), 1, Gesture::Click),
+            ]
+        );
+        assert!(Script::parse("rangedrag:2").is_err());
+        assert!(Script::parse("rangedrag:0-3").is_err());
+    }
+
+    #[test]
     fn the_narrow_tab_list_steps_and_window_take_their_arguments() {
         let script = Script::parse(
             "window:520x760,tabsbutton,tabsrow:2,tabsclose:1,newwindow,inwindow:2,inwindow:1",
@@ -3365,6 +3460,27 @@ mod tests {
                 &Step::Approve,
             ]
         );
+    }
+
+    #[test]
+    fn the_daemon_is_stopped_and_started_by_the_caller() {
+        let dir = std::path::Path::new("/tmp/shots");
+        let script =
+            Script::parse_in("daemon:stop,daemon:start", dir).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Daemon {
+                    start: false,
+                    marker: dir.join("daemon-stop.done"),
+                },
+                &Step::Daemon {
+                    start: true,
+                    marker: dir.join("daemon-start.done"),
+                },
+            ]
+        );
+        assert!(Script::parse_in("daemon:pause", dir).is_err());
     }
 
     #[test]

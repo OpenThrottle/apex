@@ -69,8 +69,8 @@ use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    ChatPageKey, ChatPageQuery, ChatStreamItem, FeedFilter, NewChain, PlanKey, PlanPageQuery,
-    ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
+    ChatPageKey, ChatPageQuery, ChatRest, ChatStreamItem, FeedFilter, NewChain, PlanKey,
+    PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -221,6 +221,9 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
         }),
         StoreRefusal::ChatArchived { chat_id } => {
             ApiError::Conflict(Conflict::ChatArchived { chat_id })
+        }
+        StoreRefusal::ChatActiveSince { chat_id } => {
+            ApiError::Conflict(Conflict::ChatActiveSince { chat_id })
         }
         StoreRefusal::PermissionTurnSettled { turn_id } => {
             ApiError::Conflict(Conflict::PermissionTurnSettled { turn_id })
@@ -881,6 +884,26 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound("chat".to_owned()).into())
+    }
+
+    /// Settle, reactivate, snooze or wake a chat as the user asked at `since`, unless it was active
+    /// or changed after that (`CHAT_ACTIVE_SINCE`).
+    async fn rest_chat_since(
+        &self,
+        id: ChatId,
+        rest: ChatRest,
+        since: UnixMillis,
+    ) -> RpcResult<Chat> {
+        if self.require_chat(id).await?.archived_at.is_some() {
+            return invalid("an archived chat cannot be settled or snoozed; unarchive it first");
+        }
+        let chat = self
+            .store
+            .rest_chat_since(id, rest, since)
+            .await
+            .map_err(store_error)?;
+        self.snooze_changed.notify_one();
+        Ok(chat)
     }
 
     /// A queued turn that a user may still change: not started, and not already given its job.
@@ -3542,7 +3565,14 @@ impl OtApiServer for Service {
         self.store.unarchive_chat(id).await.map_err(store_error)
     }
 
-    async fn chat_settle(&self, id: ChatId) -> RpcResult<Chat> {
+    async fn chat_settle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat> {
+        if let Some(since) = if_not_active_since {
+            return self.rest_chat_since(id, ChatRest::Settle, since).await;
+        }
         let chat = self.require_chat(id).await?;
         if chat.archived_at.is_some() {
             return invalid("an archived chat cannot be settled; unarchive it first");
@@ -3559,6 +3589,7 @@ impl OtApiServer for Service {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        until: Option<UnixMillis>,
     ) -> RpcResult<ChatBulkResult> {
         let mut seen = std::collections::HashSet::new();
         let mut result = ChatBulkResult::default();
@@ -3568,7 +3599,10 @@ impl OtApiServer for Service {
             }
             let outcome = match action {
                 ChatBulkAction::Archive => self.chat_archive(id, None).await,
-                ChatBulkAction::Settle => self.chat_settle(id).await,
+                ChatBulkAction::Settle => self.chat_settle(id, None).await,
+                ChatBulkAction::Unsettle => self.chat_unsettle(id, None).await,
+                ChatBulkAction::Snooze => self.chat_snooze(id, until, None).await,
+                ChatBulkAction::Wake => self.chat_wake(id, None).await,
                 ChatBulkAction::SetGroup => self.chat_set_group(id, group_id).await,
                 ChatBulkAction::MarkRead => self.chat_mark_read(id).await,
                 ChatBulkAction::Delete => self.chat_delete(id).await,
@@ -3584,8 +3618,53 @@ impl OtApiServer for Service {
         Ok(result)
     }
 
-    async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat> {
+    async fn chat_unsettle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat> {
+        if let Some(since) = if_not_active_since {
+            return self.rest_chat_since(id, ChatRest::Unsettle, since).await;
+        }
         self.store.unsettle_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_snooze(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat> {
+        if let Some(since) = if_not_active_since {
+            return self
+                .rest_chat_since(id, ChatRest::Snooze(until), since)
+                .await;
+        }
+        let chat = self.require_chat(id).await?;
+        if chat.archived_at.is_some() {
+            return invalid("an archived chat cannot be snoozed; unarchive it first");
+        }
+        // Snoozing cancels nothing: a running turn or delegated chat carries on.
+        let chat = self
+            .store
+            .snooze_chat(id, until)
+            .await
+            .map_err(store_error)?;
+        self.snooze_changed.notify_one();
+        Ok(chat)
+    }
+
+    async fn chat_wake(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat> {
+        if let Some(since) = if_not_active_since {
+            return self.rest_chat_since(id, ChatRest::Wake, since).await;
+        }
+        let chat = self.store.wake_chat(id).await.map_err(store_error)?;
+        self.snooze_changed.notify_one();
+        Ok(chat)
     }
 
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat> {

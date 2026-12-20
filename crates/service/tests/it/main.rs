@@ -12,6 +12,7 @@ mod chat_rewind;
 mod chat_rules;
 mod chat_session;
 mod chat_settle;
+mod chat_snooze;
 mod chat_stream;
 mod chat_unregistered_driver;
 mod context_summary;

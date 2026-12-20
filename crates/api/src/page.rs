@@ -86,7 +86,9 @@ impl Cursor {
 }
 
 impl Cursor {
-    /// The cursor for the chat list page after the row keyed `(pinned, at, id)`.
+    /// The cursor for the chat list page after the row keyed `(pinned, at, id)`. What `at` is
+    /// depends on the list: the later of `updated_at` and `woke_at` in the active one, the wake
+    /// time in the snoozed one, `settled_at` in the settled one.
     #[must_use]
     pub fn for_chat(pinned: bool, at: UnixMillis, id: impl Display) -> Self {
         Self(to_hex(
@@ -94,7 +96,7 @@ impl Cursor {
         ))
     }
 
-    /// The `(pinned, updated_at, id)` this chat list cursor holds. A cursor no page produced is
+    /// The `(pinned, at, id)` this chat list cursor holds. A cursor no page produced is
     /// [`ApiError::Invalid`].
     pub fn decode_chat<Id: FromStr>(&self) -> Result<(bool, UnixMillis, Id), ApiError> {
         let malformed = || {

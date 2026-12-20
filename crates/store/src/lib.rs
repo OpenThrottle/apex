@@ -85,8 +85,8 @@ pub use chat_hub::{
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{
-    CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatThread, ChatTurnsPageRows,
-    ThreadWorktreeSet,
+    CHAT_TURN_JOB, ChatPageKey, ChatPageQuery, ChatPageRows, ChatRest, ChatThread,
+    ChatTurnsPageRows, ThreadWorktreeSet,
 };
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};

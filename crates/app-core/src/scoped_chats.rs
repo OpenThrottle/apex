@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use ot_client::domain::{
     ChatCounts, ChatId, ChatListFilter, ChatListItem, ChatSort, ProjectId, RepositoryId,
 };
@@ -296,7 +297,7 @@ impl ScopedChats {
     }
 
     /// A thread from the feed: one the list shows is updated in place (or leaves it once it is
-    /// archived, settled or deleted, with a refresh for the count); one never seen refreshes
+    /// archived, settled, snoozed or deleted, with a refresh for the count); one never seen refreshes
     /// after the debounce.
     fn changed(&mut self, item: ChatListItem) -> Vec<Effect> {
         let Some(rows) = self.rows.as_mut() else {
@@ -307,6 +308,7 @@ impl ScopedChats {
         if let Some(at) = rows.iter().position(|r| r.chat.id == id) {
             let gone = item.chat.archived_at.is_some()
                 || item.chat.settled_at.is_some()
+                || item.chat.snoozed_at.is_some()
                 || item.chat.deleted_at.is_some();
             if gone {
                 rows.remove(at);
@@ -316,7 +318,7 @@ impl ScopedChats {
             rows.sort_by_key(|r| {
                 (
                     Reverse(r.chat.pinned),
-                    Reverse(r.chat.updated_at.0),
+                    Reverse(r.chat.listed_at().0),
                     Reverse(r.chat.id),
                 )
             });
@@ -325,6 +327,7 @@ impl ScopedChats {
         if self.outside.contains(&id)
             || item.chat.archived_at.is_some()
             || item.chat.settled_at.is_some()
+            || item.chat.snoozed_at.is_some()
             || item.chat.deleted_at.is_some()
         {
             return Vec::new();
@@ -345,7 +348,8 @@ impl ScopedChats {
             .rows
             .iter()
             .flatten()
-            .map(|item| read_only_row(item, now_ms))
+            // Only active threads are listed, so no wake time is written out: any zone does.
+            .map(|item| read_only_row(item, now_ms, &TimeZone::UTC))
             .collect();
         let loaded = self.rows.is_some();
         let offline_label = (!self.online).then(|| {

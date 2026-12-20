@@ -12,6 +12,15 @@
 //! a row on Settled settles it, and dropping one out of Settled reactivates it ([`Event::ChatDropped`]).
 //! Pinning or grouping a settled chat reactivates it first.
 //!
+//! Snoozed (plan 01a29436) is built the same way, soonest wake first ([`Event::SnoozedToggled`],
+//! [`Event::LoadMoreSnoozed`]), and a snoozed chat keeps its pin and group. The presets and the
+//! dialog are [`crate::snooze`]'s. Dropping a row on Snoozed opens the dialog; dropping one out of
+//! it wakes it first, and pins or groups it once the daemon has answered ([`Then`]).
+//!
+//! A row's quick button ([`RowQuickActionView`]: Settle, Reactivate or Wake) acts on that row, or,
+//! dragged over others, on a range of them ([`range`]). One undo covers however many threads an
+//! action changed ([`Undo`]).
+//!
 //! Both apps render each row's context menu from [`ChatRowView::actions`] (built by
 //! [`ChatListScreen::row_actions`]), and send [`Event::ShortcutPressed`] (through
 //! `Intent::ChatShortcut`) only while the list has focus and no text field is editing.
@@ -48,26 +57,32 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use ot_client::domain::{
     CHAT_GROUP_NAME_MAX, Chat, ChatActivityKind, ChatAttention, ChatBulkAction, ChatBulkResult,
     ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ListKind, ChatRowDetail, ChatSettledBy, ChatSort, ChatState as ChatStateKind,
-    DriverCapabilities, ProjectId, SearchHit, SearchResults, SearchSource, TurnStatus,
+    DriverCapabilities, ProjectId, SearchHit, SearchResults, SearchSource, TurnStatus, UnixMillis,
 };
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
 
 mod bulk;
-pub use bulk::{BulkAction, ChatBulkConfirmView, ChatBulkView, PickMode};
+pub use bulk::{BulkAction, ChatBulkConfirmView, ChatBulkView, ChatRestore, PickMode, RestoreStep};
+mod offline;
+mod range;
+pub use range::{ChatRangeInput, ChatRangeView, RowQuickActionView};
 
 use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::needs_you::{self, NeedsYou, NeedsYouView};
+use crate::offline_queue::{QueueChange, QueuedAction, RestAction, RestOutcome};
 use crate::route_toolbar::UnderlineTabView;
 use crate::scheduled::relative_time;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
+use crate::snooze::{self, SnoozeDialogView, SnoozePreset, SnoozePresetView, is_snoozed};
 use crate::stepper::StepDirection;
 use crate::toasts::Toast;
 
@@ -76,6 +91,10 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
 
 /// How long before the sidebar resubscribes after its stream ended on its own.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
+
+/// The list's note while the daemon is away.
+const OFFLINE_NOTE: &str =
+    "Offline: settling and snoozing sync later, everything else waits for the daemon";
 
 /// How many of the sidebar's rows the offline cache keeps.
 pub const CACHED_ROWS: usize = 100;
@@ -107,6 +126,9 @@ pub enum ChatSectionKind {
     /// The settled chats: collapsed by default, paged on its own (`ChatSectionView::has_more`).
     /// It accepts dropped chats (settling them).
     Settled,
+    /// The snoozed chats, soonest wake first: collapsed by default and paged on its own, like
+    /// [`Self::Settled`]. Dropping a chat on it opens the snooze dialog for it.
+    Snoozed,
     /// The filter's matches, best first, replacing every other section while it has text.
     Matches,
     /// The Status layout's sections: the threads in that [`ChatRowState`].
@@ -131,6 +153,7 @@ impl ChatSectionKind {
             Self::Previous7Days => "Previous 7 days",
             Self::Older => "Older",
             Self::Settled => "Settled",
+            Self::Snoozed => "Snoozed",
             Self::Matches => "Matches",
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
@@ -159,6 +182,11 @@ pub enum RowAction {
     Settle,
     /// Bring a settled chat back to Active (shortcut `S`).
     Reactivate,
+    /// A submenu: [`RowActionView::snooze_presets`] are its entries (shortcut `Z`, which opens the
+    /// snooze dialog). On a snoozed chat it changes the wake time and has no shortcut.
+    Snooze,
+    /// Bring a snoozed chat back to Active (shortcut `Z`).
+    Wake,
     /// The "Auto-settle" toggle (shortcut `T`): [`RowActionView::checked`] says whether it is on.
     /// Off keeps the daemon from settling the chat by itself.
     AutoSettle,
@@ -179,6 +207,7 @@ impl RowAction {
             Self::Fork => 'F',
             Self::AddToContext => 'C',
             Self::Settle | Self::Reactivate => 'S',
+            Self::Snooze | Self::Wake => 'Z',
             Self::AutoSettle => 'T',
             Self::Archive | Self::Unarchive => 'A',
             Self::Delete => 'D',
@@ -198,6 +227,8 @@ impl RowAction {
             Self::AddToContext => "Add to project context…",
             Self::Settle => "Settle",
             Self::Reactivate => "Reactivate",
+            Self::Snooze => "Snooze",
+            Self::Wake => "Wake",
             Self::AutoSettle => "Auto-settle",
             Self::Archive => "Archive",
             Self::Unarchive => "Unarchive",
@@ -381,6 +412,8 @@ pub struct RowActionView {
     /// The submenu of [`RowAction::MoveToGroup`]: each other group, "New group…", and "Remove from
     /// group" when the chat is in one. Empty for every other entry.
     pub group_targets: Vec<GroupTargetView>,
+    /// The submenu of [`RowAction::Snooze`] (`SnoozeInput::Choose`). Empty for every other entry.
+    pub snooze_presets: Vec<SnoozePresetView>,
 }
 
 /// What a [`GroupTargetView`] does when chosen.
@@ -422,6 +455,8 @@ pub enum ChatDropTarget {
     Active,
     /// The Settled section: settles the chat.
     Settled,
+    /// The Snoozed section: opens the snooze dialog for the chat.
+    Snoozed,
 }
 
 /// What can happen to the sidebar.
@@ -484,6 +519,32 @@ pub enum Event {
     SettledToggled,
     /// Load the page of Settled after the last one.
     LoadMoreSettled,
+    /// A snooze preset was chosen, for a chat or (`None`) the picked ones.
+    SnoozeChosen {
+        chat_id: Option<ChatId>,
+        preset: SnoozePreset,
+    },
+    /// Wake a snoozed chat. `until` is its wake time, for the undo: the chat may be open without
+    /// being loaded here.
+    WakeTapped {
+        chat_id: ChatId,
+        until: Option<UnixMillis>,
+    },
+    /// Open the snooze dialog for a chat.
+    SnoozeDialogOpened {
+        chat_id: ChatId,
+    },
+    SnoozeDateChanged(String),
+    SnoozeTimeChanged(String),
+    /// The dialog's Snooze button.
+    SnoozeSaved,
+    SnoozeDialogClosed,
+    /// Open or close the Snoozed section; opening it the first time loads its first page.
+    SnoozedToggled,
+    /// Load the page of Snoozed after the last one.
+    LoadMoreSnoozed,
+    /// The device's time zone, by IANA name.
+    SetTimezone(String),
     UnarchiveTapped {
         chat_id: ChatId,
     },
@@ -510,6 +571,25 @@ pub enum Event {
     /// A chat was reactivated.
     ChatUnsettled {
         chat: Chat,
+    },
+    /// A chat was snoozed, or its wake time changed.
+    ChatSnoozed {
+        chat: Chat,
+    },
+    /// A chat was woken by the user.
+    ChatWoken {
+        chat: Chat,
+    },
+    /// A page of Snoozed arrived, as [`Self::SettledLoaded`].
+    SnoozedLoaded {
+        generation: u64,
+        more: bool,
+        page: Page<ChatListItem>,
+    },
+    SnoozedLoadFailed {
+        generation: u64,
+        more: bool,
+        failure: ClientFailure,
     },
     /// A page of Settled arrived. `generation` and `more` echo [`Effect::LoadChats`].
     SettledLoaded {
@@ -716,6 +796,29 @@ pub enum Event {
         action: ChatBulkAction,
         failure: ClientFailure,
     },
+    /// The undo of a batch is done, from [`Effect::RestoreChats`]; `token` echoes it. The chats
+    /// restored, as they are now, and those that could not be.
+    BulkUndone {
+        token: u64,
+        result: ChatBulkResult,
+    },
+    /// A row's quick button was pressed and dragged: see [`ChatRangeInput`].
+    Range(ChatRangeInput),
+    /// The daemon answered an action that had waited in the offline queue, the one of `at`.
+    RestSent {
+        chat_id: ChatId,
+        title: String,
+        at: UnixMillis,
+        outcome: RestOutcome,
+    },
+    /// Everything that waited was sent, or the connection was `lost`; `token` echoes
+    /// [`Effect::SendOfflineQueue`].
+    QueueSent {
+        token: u64,
+        lost: bool,
+    },
+    /// Another window changed the offline queue.
+    QueueChanged(QueueChange),
 }
 
 /// What undoes an optimistic group change.
@@ -785,13 +888,24 @@ pub struct ChatRowView {
     /// The chat is settled: draw the Settled badge (rows of Settled, and settled chats among the
     /// filter's matches).
     pub settled: bool,
-    /// Why a chat settled when the daemon did it: "Settled · PR merged", "Settled · idle 7 days".
-    /// `None` for a chat the user settled, and for any other.
+    /// The chat is snoozed: its `caption` says so, drawn as a badge outside the Snoozed section.
+    pub snoozed: bool,
+    /// Why a chat settled when the daemon did it ("Settled · PR merged", "Settled · idle 7 days"),
+    /// or its snooze: "Snoozed until Mon 9:00", "Snoozed", and "Snooze over" on one its wake time
+    /// brought back, until it is read. `None` for a chat the user settled, and for any other.
     pub caption: Option<String>,
+    /// "Will sync": the thread was settled, reactivated, snoozed or woken without the daemon, which
+    /// is told on reconnect.
+    pub sync_label: Option<String>,
     /// The conversation open next to the list.
     pub selected: bool,
     /// The row's box is ticked: it is part of the bulk selection.
     pub picked: bool,
+    /// The button shown on hover and keyboard focus, beside the inline action: press it, or drag it
+    /// over other rows (`Intent::DragChats`). `None` in the archived view and read-only lists.
+    pub quick_action: Option<RowQuickActionView>,
+    /// The row is in the range being dragged.
+    pub in_range: bool,
     /// The context menu, in order.
     pub actions: Vec<RowActionView>,
     /// The menu's "Copy …" entries, after `actions`: the UI copies their text itself.
@@ -809,6 +923,8 @@ pub struct ChatSectionView {
     pub kind: ChatSectionKind,
     pub title: String,
     pub rows: Vec<ChatRowView>,
+    /// How many chats the section holds, loaded or not, when the daemon has said (only Snoozed).
+    pub total: Option<u32>,
     /// The group, for [`ChatSectionKind::Group`]; it accepts dropped chats and can be dragged.
     pub group_id: Option<String>,
     /// A group the user collapsed, or Settled until it is opened: draw the header only (`rows`
@@ -828,6 +944,7 @@ impl ChatSectionView {
             kind,
             title,
             rows,
+            total: None,
             group_id: None,
             collapsed: false,
             has_more: false,
@@ -841,6 +958,7 @@ impl ChatSectionView {
 /// The "Deleted … Undo" affordance, shown for [`UNDO_WINDOW`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct UndoView {
+    /// The thread it is about, or the first of them.
     pub chat_id: String,
     pub message: String,
     pub seconds: u32,
@@ -860,6 +978,9 @@ pub struct ChatListView {
     pub loading_more: bool,
     /// New chat, rename, pin and delete work (the daemon is reachable).
     pub can_write: bool,
+    /// Settle, Reactivate, Snooze and Wake work, so a row can be dragged to a section: offline too
+    /// (they wait in the offline queue), but not in the archived view.
+    pub can_rest: bool,
     pub write_disabled_reason: Option<String>,
     pub undo: Option<UndoView>,
     pub selected_id: Option<String>,
@@ -905,6 +1026,10 @@ pub struct ChatListView {
     pub needs_you: Option<NeedsYouView>,
     /// The bulk bar, drawn in the tab strip's place while any listed row is picked.
     pub bulk: Option<ChatBulkView>,
+    /// The snooze dialog, while it is open.
+    pub snooze: Option<SnoozeDialogView>,
+    /// The range being dragged from a row's quick button.
+    pub range: Option<ChatRangeView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,20 +1039,139 @@ enum UndoKind {
     Unarchive,
     Settle,
     Unsettle,
+    Snooze,
+    Wake,
 }
 
-#[derive(Debug)]
-struct Undo {
+/// One chat an undo brings back.
+#[derive(Clone, Debug)]
+struct UndoChat {
     chat_id: ChatId,
     title: String,
+    /// What the chat was before: undoing restores it.
+    prior: Prior,
+    /// The action still waits in the offline queue, where it replaced this one, if any: undoing
+    /// puts that back instead.
+    queued: Option<Option<QueuedAction>>,
+}
+
+/// The undo on offer: for one chat, or for every chat a batch changed.
+#[derive(Debug)]
+struct Undo {
+    /// Never empty.
+    chats: Vec<UndoChat>,
+    /// They changed in one `chat.bulk` call: they are restored together
+    /// ([`Effect::RestoreChats`]) and answered together ([`Event::BulkUndone`]).
+    bulk: bool,
     kind: UndoKind,
     token: u64,
     restoring: bool,
     started_ms: i64,
-    /// A settle's chat was pinned before: undoing it pins it again.
-    was_pinned: bool,
-    /// An archive's chat was settled before: undoing it settles it again.
-    was_settled: bool,
+}
+
+impl Undo {
+    /// Whether this is the undo of the one-chat action on `id`.
+    fn is_of(&self, id: ChatId) -> bool {
+        !self.bulk && self.chats.iter().any(|chat| chat.chat_id == id)
+    }
+}
+
+/// What a chat was before an action, so its undo can restore that.
+#[derive(Clone, Copy, Debug, Default)]
+struct Prior {
+    pinned: bool,
+    settled: bool,
+    /// It was snoozed, until this time or (`None` inside) until something wakes it.
+    snoozed: Option<Option<UnixMillis>>,
+}
+
+impl Prior {
+    fn of(chat: &Chat) -> Self {
+        Self {
+            pinned: chat.pinned,
+            settled: chat.settled_at.is_some(),
+            snoozed: is_snoozed(chat).then_some(chat.snoozed_until),
+        }
+    }
+}
+
+/// A second step to send once the first one's answer is in (the daemon does one thing per call).
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    Settle,
+    Snooze(Option<UnixMillis>),
+    Pin,
+    Group(ChatGroupId),
+}
+
+/// Which section outside the active list, for what both do alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParkedKind {
+    Settled,
+    Snoozed,
+}
+
+/// A section outside the active list (Settled, Snoozed): collapsed by default, loaded when first
+/// opened and paged on its own.
+#[derive(Debug, Default)]
+struct Parked {
+    rows: Vec<ChatListItem>,
+    next: Option<Cursor>,
+    /// Bumped by every first page asked for, so an older answer is dropped.
+    generation: u64,
+    loading: bool,
+    loading_more: bool,
+    loaded: bool,
+    /// The section is open (it starts collapsed).
+    open: bool,
+}
+
+impl Parked {
+    /// Forget every row, as when the list is reloaded in another view. Open stays open.
+    fn reset(&mut self) {
+        self.rows.clear();
+        self.next = None;
+        self.loaded = false;
+        self.loading = false;
+        self.loading_more = false;
+        self.generation += 1;
+    }
+
+    /// Put a chat that belongs here in its place. Not loaded yet, or past the last loaded page:
+    /// left for the page that brings it, unless it is `kept` whatever is loaded.
+    fn upsert<K: Ord>(&mut self, item: ChatListItem, key: fn(&ChatListItem) -> K, kept: bool) {
+        if let Some(row) = self.rows.iter_mut().find(|r| r.chat.id == item.chat.id) {
+            *row = item;
+        } else if kept {
+            self.rows.push(item);
+        } else if !self.loaded {
+            return;
+        } else {
+            let beyond =
+                self.next.is_some() && self.rows.last().is_some_and(|last| key(&item) > key(last));
+            if beyond {
+                return;
+            }
+            self.rows.push(item);
+        }
+        self.rows.sort_by_key(key);
+    }
+
+    fn section(
+        &self,
+        kind: ChatSectionKind,
+        rows: Vec<ChatRowView>,
+        online: bool,
+    ) -> ChatSectionView {
+        let mut section = ChatSectionView::new(kind, kind.title().to_owned(), rows);
+        section.collapsed = !self.open;
+        section.has_more = self.next.is_some();
+        section.can_load_more =
+            self.next.is_some() && online && self.loaded && !self.loading && !self.loading_more;
+        section.loading = self.loading && !self.loaded;
+        section.loading_more = self.loading_more;
+        section
+    }
 }
 
 /// The sidebar's model.
@@ -956,11 +1200,12 @@ pub struct ChatListScreen {
     error: Option<String>,
     undo: Option<Undo>,
     undo_token: u64,
-    /// For a settle or archive in flight, whether the chat was pinned and whether it was settled,
-    /// so its undo can restore that.
-    priors: HashMap<ChatId, (bool, bool)>,
-    /// A chat the archive undo is settling again: its answer offers no undo of its own.
-    resettling: Option<ChatId>,
+    /// For a settle, snooze, wake or archive in flight, what the chat was.
+    priors: HashMap<ChatId, Prior>,
+    /// What follows the answer now awaited for a chat: the rest of an undo, or of a drop.
+    then: HashMap<ChatId, Then>,
+    /// Chats a [`Then`] is settling or snoozing: the answer offers no undo of its own.
+    quiet: HashSet<ChatId>,
     /// Chats deleted from here, each with its row as it was: hidden from the list at once, so no
     /// refresh, live event or other answer that predates the delete brings one back. An entry
     /// ends when the delete fails (the row returns) or is undone.
@@ -969,16 +1214,16 @@ pub struct ChatListScreen {
     clock: Clock,
     /// The archived view is showing.
     archived: bool,
-    /// The settled chats loaded so far, newest settled first. Empty until Settled is opened.
-    settled_rows: Vec<ChatListItem>,
-    settled_next: Option<Cursor>,
-    /// Bumped by every first page of Settled asked for, so an older answer is dropped.
-    settled_generation: u64,
-    settled_loading: bool,
-    settled_loading_more: bool,
-    settled_loaded: bool,
-    /// The Settled section is open (it starts collapsed).
-    settled_open: bool,
+    /// The Settled section: newest settled first.
+    settled: Parked,
+    /// The Snoozed section: soonest wake first.
+    snoozed: Parked,
+    /// The device's time zone: the snooze presets and captions are wall-clock times in it.
+    zone: TimeZone,
+    /// Its IANA name, kept so a new offset can stand in for a zone that is not known.
+    zone_name: String,
+    /// The snooze dialog, while it is open.
+    snooze_dialog: Option<snooze::Dialog>,
     /// What a search found that neither list has loaded: only to say which are settled.
     resolved: HashMap<ChatId, Chat>,
     /// The row being renamed.
@@ -1030,6 +1275,29 @@ pub struct ChatListScreen {
     filter_answer: Option<(String, Vec<SearchHit>)>,
     /// The bulk selection.
     picks: bulk::Picks,
+    /// The range being dragged from a row's quick button.
+    range: Option<range::Range>,
+    /// What waits for the daemon.
+    queue: offline::Queue,
+}
+
+/// `item` from a file: whether its turn still runs is not known any more.
+fn at_rest(item: ChatListItem) -> ChatListItem {
+    ChatListItem {
+        running: false,
+        attention: ChatAttention::Idle,
+        // What the agent was doing is not known any more; how its last turn ended is.
+        detail: ChatRowDetail {
+            activity: item.detail.activity.filter(|a| {
+                matches!(
+                    a.kind,
+                    ChatActivityKind::Outcome | ChatActivityKind::Failure
+                )
+            }),
+            ..item.detail
+        },
+        ..item
+    }
 }
 
 /// Whether a chat sits in Settled: settled and not archived (archiving ends settling).
@@ -1049,10 +1317,23 @@ fn settled_caption(chat: &Chat) -> Option<String> {
     }
 }
 
+/// A row's caption: its snooze, or why it settled.
+fn row_caption(chat: &Chat, now: i64, zone: &TimeZone) -> Option<String> {
+    snooze::caption(chat, now, zone).or_else(|| settled_caption(chat))
+}
+
 /// Settled's order: newest settled first.
 fn settled_key(item: &ChatListItem) -> (Reverse<i64>, Reverse<ChatId>) {
     (
         Reverse(item.chat.settled_at.unwrap_or(item.chat.updated_at).0),
+        Reverse(item.chat.id),
+    )
+}
+
+/// Snoozed's order: soonest wake first, the ones with no wake time last.
+fn snoozed_key(item: &ChatListItem) -> (i64, Reverse<ChatId>) {
+    (
+        item.chat.snoozed_until.map_or(i64::MAX, |until| until.0),
         Reverse(item.chat.id),
     )
 }
@@ -1080,7 +1361,7 @@ fn sort_key(item: &ChatListItem, archived: bool, sort: ChatSort) -> SortKey {
     match sort {
         ChatSort::Updated => (
             pinned,
-            SortColumn::Time(Reverse(item.chat.updated_at.0)),
+            SortColumn::Time(Reverse(item.chat.listed_at().0)),
             SortTie::Newest(Reverse(item.chat.id)),
         ),
         ChatSort::Created => (
@@ -1259,7 +1540,7 @@ pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummar
 
 /// A row as the Threads list draws it, read-only: no menu, copy entries, rename, pin or delete,
 /// and not selected. The list adds those; an embedded list (`crate::scoped_chats`) uses it as is.
-pub(crate) fn read_only_row(item: &ChatListItem, now: i64) -> ChatRowView {
+pub(crate) fn read_only_row(item: &ChatListItem, now: i64, zone: &TimeZone) -> ChatRowView {
     let state = row_state(item);
     let summary = row_summary(item, state);
     ChatRowView {
@@ -1298,9 +1579,13 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64) -> ChatRowView {
         plan_title: None,
         snippet: None,
         settled: is_settled(&item.chat),
-        caption: settled_caption(&item.chat),
+        snoozed: is_snoozed(&item.chat),
+        caption: row_caption(&item.chat, now, zone),
+        sync_label: None,
         selected: false,
         picked: false,
+        quick_action: None,
+        in_range: false,
         actions: Vec::new(),
         copy_actions: Vec::new(),
         can_rename: false,
@@ -1331,18 +1616,17 @@ impl ChatListScreen {
             undo: None,
             undo_token: 0,
             priors: HashMap::new(),
-            resettling: None,
+            then: HashMap::new(),
+            quiet: HashSet::new(),
             deleted: HashMap::new(),
             utc_offset_secs: 0,
             clock,
             archived: false,
-            settled_rows: Vec::new(),
-            settled_next: None,
-            settled_generation: 0,
-            settled_loading: false,
-            settled_loading_more: false,
-            settled_loaded: false,
-            settled_open: false,
+            settled: Parked::default(),
+            snoozed: Parked::default(),
+            zone: TimeZone::UTC,
+            zone_name: "UTC".to_owned(),
+            snooze_dialog: None,
             resolved: HashMap::new(),
             renaming: None,
             fork_drivers: HashSet::new(),
@@ -1373,6 +1657,8 @@ impl ChatListScreen {
             filter_failed: false,
             filter_answer: None,
             picks: bulk::Picks::default(),
+            range: None,
+            queue: offline::Queue::default(),
         }
     }
 
@@ -1421,6 +1707,15 @@ impl ChatListScreen {
     /// no Pin.
     #[must_use]
     pub fn row_actions(&self, item: &ChatListItem) -> Vec<RowActionView> {
+        self.row_actions_with(item, &snooze::presets(self.clock.now_ms(), &self.zone))
+    }
+
+    /// [`Self::row_actions`] with the snooze presets worked out once for the whole list.
+    fn row_actions_with(
+        &self,
+        item: &ChatListItem,
+        presets: &[SnoozePresetView],
+    ) -> Vec<RowActionView> {
         let online = self.online;
         let entry = |id: RowAction, destructive: bool, enabled: bool| RowActionView {
             id,
@@ -1430,6 +1725,7 @@ impl ChatListScreen {
             enabled,
             checked: None,
             group_targets: Vec::new(),
+            snooze_presets: Vec::new(),
         };
         let can_fork =
             self.fork_drivers.contains(&item.chat.driver) && item.chat.resume_session_id.is_some();
@@ -1485,7 +1781,16 @@ impl ChatListScreen {
             } else {
                 RowAction::Settle
             };
-            actions.push(entry(id, false, online));
+            // These four wait in the offline queue without the daemon.
+            actions.push(entry(id, false, true));
+            let mut snooze = entry(RowAction::Snooze, false, true);
+            snooze.snooze_presets = presets.to_vec();
+            if is_snoozed(&item.chat) {
+                actions.push(entry(RowAction::Wake, false, true));
+                snooze.label = "Change wake time".to_owned();
+                snooze.shortcut = String::new();
+            }
+            actions.push(snooze);
             let mut auto = entry(RowAction::AutoSettle, false, online);
             auto.checked = Some(item.chat.auto_settle);
             actions.push(auto);
@@ -1533,6 +1838,12 @@ impl ChatListScreen {
             RowAction::Fork => Event::ForkTapped { chat_id },
             RowAction::Settle => Event::SettleTapped { chat_id },
             RowAction::Reactivate => Event::ReactivateTapped { chat_id },
+            // The submenu's entries are sent as chosen; the shortcut opens them as a dialog.
+            RowAction::Snooze => Event::SnoozeDialogOpened { chat_id },
+            RowAction::Wake => Event::WakeTapped {
+                chat_id,
+                until: row.chat.snoozed_until,
+            },
             RowAction::AutoSettle => Event::AutoSettleTapped {
                 chat_id,
                 auto_settle: !row.chat.auto_settle,
@@ -1546,17 +1857,26 @@ impl ChatListScreen {
 
     fn offer_undo(&mut self, chat: &Chat, kind: UndoKind) -> Vec<Effect> {
         // What the chat was before the action, noted when it was tapped.
-        let (was_pinned, was_settled) = self.priors.remove(&chat.id).unwrap_or_default();
-        self.undo_token += 1;
-        self.undo = Some(Undo {
+        let prior = self.priors.remove(&chat.id).unwrap_or_default();
+        let chat = UndoChat {
             chat_id: chat.id,
             title: chat.title.clone(),
+            prior,
+            queued: None,
+        };
+        self.show_undo(vec![chat], kind, false)
+    }
+
+    /// Offer the undo of `kind` for `chats`, in place of the one on offer.
+    fn show_undo(&mut self, chats: Vec<UndoChat>, kind: UndoKind, bulk: bool) -> Vec<Effect> {
+        self.undo_token += 1;
+        self.undo = Some(Undo {
+            chats,
+            bulk,
             kind,
             token: self.undo_token,
             restoring: false,
             started_ms: self.clock.now_ms(),
-            was_pinned,
-            was_settled,
         });
         vec![Effect::ExpireUndo {
             token: self.undo_token,
@@ -1564,23 +1884,17 @@ impl ChatListScreen {
         }]
     }
 
-    /// An archive, unarchive, settle or reactivation went through: it was the undo of the toast on
-    /// screen, or a new action to offer an undo for.
-    fn archive_settled(&mut self, chat: Chat, kind: UndoKind) -> Vec<Effect> {
+    /// An archive, unarchive, settle, reactivation, snooze or wake went through: it was the undo of
+    /// the toast on screen, a step of something longer ([`Then`]), or a new action to offer an
+    /// undo for.
+    fn chat_moved(&mut self, chat: Chat, kind: UndoKind) -> Vec<Effect> {
         self.error = None;
         let was_undo = self
             .undo
             .as_ref()
-            .is_some_and(|undo| undo.chat_id == chat.id && undo.restoring);
-        // The settle that finishes an archive's undo: no undo of its own.
-        let resettled = kind == UndoKind::Settle && self.resettling.take() == Some(chat.id);
-        // The undo of an archive of a settled chat: it was settled, so settle it again.
-        let resettle = was_undo
-            && kind == UndoKind::Unarchive
-            && self
-                .undo
-                .as_ref()
-                .is_some_and(|undo| undo.kind == UndoKind::Archive && undo.was_settled);
+            .is_some_and(|undo| undo.is_of(chat.id) && undo.restoring);
+        let was_snoozed = self.chat(chat.id).is_some_and(|row| is_snoozed(&row.chat));
+        let quiet = self.quiet.remove(&chat.id);
         let (running, attention, detail) = self.state_of(chat.id);
         self.upsert(ChatListItem {
             chat: chat.clone(),
@@ -1588,24 +1902,221 @@ impl ChatListScreen {
             attention,
             detail,
         });
-        let mut effects = if resettle {
+        let then = self.then.remove(&chat.id);
+        if was_undo {
             self.undo = None;
-            self.resettling = Some(chat.id);
-            vec![Effect::SettleChat { chat_id: chat.id }]
-        } else if was_undo {
-            self.undo = None;
-            Vec::new()
-        } else if resettled {
+        }
+        let mut effects = if let Some(then) = then {
+            self.priors.remove(&chat.id);
+            vec![self.then_effect(chat.id, then)]
+        } else if was_undo || quiet {
             self.priors.remove(&chat.id);
             Vec::new()
         } else {
             self.offer_undo(&chat, kind)
         };
-        // Settled chats are counted too: only an archive or unarchive moves the count.
+        // Settled and snoozed chats are counted too: only an archive or unarchive moves the count.
         if matches!(kind, UndoKind::Archive | UndoKind::Unarchive) {
             effects.extend(self.recount());
         }
+        // The Snoozed header's count: the stream's own event finds the row already moved.
+        if (was_snoozed || matches!(kind, UndoKind::Snooze | UndoKind::Wake))
+            && self.state_counts.is_some()
+        {
+            effects.push(self.state_count_effect());
+        }
         effects
+    }
+
+    /// The second step of an undo or a drop.
+    fn then_effect(&mut self, chat_id: ChatId, then: Then) -> Effect {
+        match then {
+            Then::Settle => {
+                self.quiet.insert(chat_id);
+                Effect::SettleChat { chat_id }
+            }
+            Then::Snooze(until) => {
+                self.quiet.insert(chat_id);
+                Effect::SnoozeChat { chat_id, until }
+            }
+            Then::Pin => Effect::PinChat {
+                chat_id,
+                pinned: true,
+            },
+            Then::Group(group_id) => Effect::SetChatGroup {
+                token: self.next_token(),
+                chat_id,
+                group_id: Some(group_id),
+            },
+        }
+    }
+
+    /// What the toast's Undo sends, with any second step noted in `then`.
+    fn undo_effect(&mut self, chat_id: ChatId, kind: UndoKind, prior: Prior) -> Effect {
+        // A wake time that has passed since would be refused: the chat would be awake by now.
+        let now = self.clock.now_ms();
+        let snoozed = prior
+            .snoozed
+            .filter(|until| until.is_none_or(|until| until.0 > now));
+        match kind {
+            UndoKind::Delete => Effect::RestoreChat { chat_id },
+            UndoKind::Archive => {
+                if prior.settled {
+                    self.then.insert(chat_id, Then::Settle);
+                } else if let Some(until) = snoozed {
+                    self.then.insert(chat_id, Then::Snooze(until));
+                }
+                Effect::UnarchiveChat { chat_id }
+            }
+            UndoKind::Unarchive => Effect::ArchiveChat { chat_id },
+            // One pin call undoes the settle of a pinned chat: the daemon reactivates.
+            UndoKind::Settle if prior.pinned => {
+                if let Some(until) = snoozed {
+                    self.then.insert(chat_id, Then::Snooze(until));
+                }
+                Effect::PinChat {
+                    chat_id,
+                    pinned: true,
+                }
+            }
+            UndoKind::Settle => match snoozed {
+                Some(until) => Effect::SnoozeChat { chat_id, until },
+                None => Effect::UnsettleChat { chat_id },
+            },
+            UndoKind::Unsettle => Effect::SettleChat { chat_id },
+            UndoKind::Snooze if prior.settled => Effect::SettleChat { chat_id },
+            UndoKind::Snooze | UndoKind::Wake => match snoozed {
+                Some(until) => Effect::SnoozeChat { chat_id, until },
+                None => Effect::WakeChat { chat_id },
+            },
+        }
+    }
+
+    /// Snooze a chat until `until`, or with `None` until something wakes it.
+    fn snooze(&mut self, chat_id: ChatId, until: Option<UnixMillis>) -> Vec<Effect> {
+        if self.archived {
+            return Vec::new();
+        }
+        if self.queues(chat_id) {
+            return self.rest(&[chat_id], RestAction::Snooze { until }, false);
+        }
+        let Some(row) = self.chat(chat_id) else {
+            return Vec::new();
+        };
+        let prior = Prior::of(&row.chat);
+        self.priors.insert(chat_id, prior);
+        vec![Effect::SnoozeChat { chat_id, until }]
+    }
+
+    fn open_snooze_dialog(&mut self, target: snooze::Target, picking: bool) {
+        let title = match target {
+            snooze::Target::Chat(id) => match self.chat(id) {
+                Some(row) if row.chat.title.trim().is_empty() => "Snooze the thread".to_owned(),
+                Some(row) => format!("Snooze “{}”", row.chat.title),
+                None => return,
+            },
+            snooze::Target::Picked => match self.picked_label() {
+                Some(label) => format!("Snooze {label}"),
+                None => return,
+            },
+        };
+        if !self.archived {
+            self.snooze_dialog = Some(snooze::Dialog::new(
+                target,
+                title,
+                picking,
+                self.clock.now_ms(),
+                &self.zone,
+            ));
+        }
+    }
+
+    fn handle_snooze(&mut self, event: Event) -> Vec<Effect> {
+        let now = self.clock.now_ms();
+        match event {
+            Event::SnoozeChosen { chat_id, preset } => {
+                if preset == SnoozePreset::PickTime {
+                    match &mut self.snooze_dialog {
+                        Some(dialog) => dialog.pick_time(),
+                        None => self.open_snooze_dialog(
+                            chat_id.map_or(snooze::Target::Picked, snooze::Target::Chat),
+                            true,
+                        ),
+                    }
+                    return Vec::new();
+                }
+                self.snooze_dialog = None;
+                let until = snooze::wake_time(preset, now, &self.zone).map(UnixMillis);
+                if until.is_none() && preset != SnoozePreset::UntilWoken {
+                    return Vec::new();
+                }
+                match chat_id {
+                    Some(chat_id) => self.snooze(chat_id, until),
+                    None => self.bulk_snooze(until),
+                }
+            }
+            Event::SnoozeSaved => {
+                let Some(dialog) = &self.snooze_dialog else {
+                    return Vec::new();
+                };
+                let Ok(until) = dialog.until(now, &self.zone) else {
+                    return Vec::new();
+                };
+                let (target, until) = (dialog.target, Some(UnixMillis(until)));
+                self.snooze_dialog = None;
+                match target {
+                    snooze::Target::Chat(chat_id) => self.snooze(chat_id, until),
+                    snooze::Target::Picked => self.bulk_snooze(until),
+                }
+            }
+            Event::SnoozeDialogOpened { chat_id } => {
+                self.open_snooze_dialog(snooze::Target::Chat(chat_id), false);
+                Vec::new()
+            }
+            Event::SnoozeDateChanged(date) => {
+                if let Some(dialog) = &mut self.snooze_dialog {
+                    dialog.date = date;
+                }
+                Vec::new()
+            }
+            Event::SnoozeTimeChanged(time) => {
+                if let Some(dialog) = &mut self.snooze_dialog {
+                    dialog.time = time;
+                }
+                Vec::new()
+            }
+            Event::SnoozeDialogClosed => {
+                self.snooze_dialog = None;
+                Vec::new()
+            }
+            // Not tied to a loaded row: the bar of an open snoozed chat wakes it too.
+            Event::WakeTapped { chat_id, until } => {
+                let held = self.chat(chat_id);
+                if held.is_some_and(|row| !is_snoozed(&row.chat)) {
+                    return Vec::new();
+                }
+                if self.queues(chat_id) {
+                    return self.rest(&[chat_id], RestAction::Wake, false);
+                }
+                let prior = held.map_or(
+                    Prior {
+                        snoozed: Some(until),
+                        ..Prior::default()
+                    },
+                    |row| Prior::of(&row.chat),
+                );
+                self.priors.insert(chat_id, prior);
+                vec![Effect::WakeChat { chat_id }]
+            }
+            Event::ChatSnoozed { chat } => self.chat_moved(chat, UndoKind::Snooze),
+            Event::ChatWoken { chat } => self.chat_moved(chat, UndoKind::Wake),
+            Event::SetTimezone(name) => {
+                self.zone = snooze::zone(&name, self.utc_offset_secs);
+                self.zone_name = name;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -1614,9 +2125,12 @@ impl ChatListScreen {
             self.filter_searching = false;
             self.loading = false;
             self.loading_more = false;
-            self.settled_loading = false;
-            self.settled_loading_more = false;
+            for parked in [&mut self.settled, &mut self.snoozed] {
+                parked.loading = false;
+                parked.loading_more = false;
+            }
             self.live = false;
+            self.queue_offline();
         }
     }
 
@@ -1626,7 +2140,7 @@ impl ChatListScreen {
     /// view was open) are left out.
     pub(crate) fn restore(&mut self, snapshot: ChatListSnapshot) {
         self.archived = false;
-        self.reset_settled();
+        self.reset_parked();
         self.rows = snapshot
             .rows
             .into_iter()
@@ -1634,22 +2148,9 @@ impl ChatListScreen {
                 item.chat.deleted_at.is_none()
                     && item.chat.archived_at.is_none()
                     && item.chat.settled_at.is_none()
+                    && item.chat.snoozed_at.is_none()
             })
-            .map(|item| ChatListItem {
-                running: false,
-                attention: ChatAttention::Idle,
-                // What the agent was doing is not known any more; how its last turn ended is.
-                detail: ChatRowDetail {
-                    activity: item.detail.activity.filter(|a| {
-                        matches!(
-                            a.kind,
-                            ChatActivityKind::Outcome | ChatActivityKind::Failure
-                        )
-                    }),
-                    ..item.detail
-                },
-                ..item
-            })
+            .map(at_rest)
             .collect();
         self.rows
             .sort_by_key(|row| sort_key(row, false, ChatSort::Updated));
@@ -1658,10 +2159,15 @@ impl ChatListScreen {
         self.groups.sort_by_key(|group| group.sort_order);
     }
 
+    /// The device's time zone.
+    pub(crate) const fn zone(&self) -> &TimeZone {
+        &self.zone
+    }
+
     /// What the offline cache keeps: the first [`CACHED_ROWS`] rows.
     pub(crate) fn snapshot(&self) -> ChatListSnapshot {
         ChatListSnapshot {
-            rows: self.rows.iter().take(CACHED_ROWS).cloned().collect(),
+            rows: self.rows_as_told().into_iter().take(CACHED_ROWS).collect(),
             groups: self.groups.clone(),
         }
     }
@@ -1672,11 +2178,12 @@ impl ChatListScreen {
         &self.rows
     }
 
-    /// The loaded chat with `id`, in the list or in Settled.
+    /// The loaded chat with `id`, in the list, in Settled or in Snoozed.
     pub(crate) fn chat(&self, id: ChatId) -> Option<&ChatListItem> {
         self.rows
             .iter()
-            .chain(&self.settled_rows)
+            .chain(&self.settled.rows)
+            .chain(&self.snoozed.rows)
             .find(|row| row.chat.id == id)
     }
 
@@ -1685,31 +2192,154 @@ impl ChatListScreen {
         if let Some(index) = self.rows.iter().position(|row| row.chat.id == id) {
             return Some(self.rows.remove(index));
         }
-        let index = self.settled_rows.iter().position(|row| row.chat.id == id)?;
-        Some(self.settled_rows.remove(index))
+        [&mut self.settled, &mut self.snoozed]
+            .into_iter()
+            .find_map(|parked| {
+                let index = parked.rows.iter().position(|row| row.chat.id == id)?;
+                Some(parked.rows.remove(index))
+            })
     }
 
-    /// Forget every Settled row, as when the list is reloaded in another view.
-    fn reset_settled(&mut self) {
-        self.settled_rows.clear();
-        self.settled_next = None;
-        self.settled_loaded = false;
-        self.settled_loading = false;
-        self.settled_loading_more = false;
-        self.settled_generation += 1;
+    const fn parked(&mut self, kind: ParkedKind) -> &mut Parked {
+        match kind {
+            ParkedKind::Settled => &mut self.settled,
+            ParkedKind::Snoozed => &mut self.snoozed,
+        }
     }
 
-    /// Ask for Settled's first page.
-    fn load_settled(&mut self) -> Effect {
-        self.settled_generation += 1;
-        self.settled_loading = true;
-        self.settled_loading_more = false;
+    /// The daemon's list behind a parked section, and what narrows it.
+    fn parked_query(&self, kind: ParkedKind) -> (ListKind, ChatListFilter) {
+        match kind {
+            ParkedKind::Settled => (ListKind::Settled, self.settled_filter()),
+            // A snoozed thread keeps its state (its turn may still run), so the tab's holds.
+            ParkedKind::Snoozed => (ListKind::Snoozed, self.list_filter()),
+        }
+    }
+
+    /// Forget every Settled and Snoozed row, as when the list is reloaded in another view.
+    fn reset_parked(&mut self) {
+        self.settled.reset();
+        self.snoozed.reset();
+    }
+
+    /// Ask for a parked section's first page.
+    fn load_parked(&mut self, kind: ParkedKind) -> Effect {
+        let (view, filter) = self.parked_query(kind);
+        let parked = self.parked(kind);
+        parked.generation += 1;
+        parked.loading = true;
+        parked.loading_more = false;
         Effect::LoadChats {
             after: None,
-            generation: self.settled_generation,
-            view: ListKind::Settled,
-            filter: self.settled_filter(),
+            generation: parked.generation,
+            view,
+            filter,
         }
+    }
+
+    /// Load the parked sections that are open and belong to the tab showing.
+    fn load_open_parked(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.settled_shown() {
+            if self.settled.open {
+                effects.push(self.load_parked(ParkedKind::Settled));
+            }
+            if self.snoozed.open {
+                effects.push(self.load_parked(ParkedKind::Snoozed));
+            }
+        }
+        effects
+    }
+
+    fn toggle_parked(&mut self, kind: ParkedKind) -> Vec<Effect> {
+        if self.archived {
+            return Vec::new();
+        }
+        let online = self.online;
+        let parked = self.parked(kind);
+        parked.open = !parked.open;
+        if parked.open && online && !parked.loaded && !parked.loading {
+            vec![self.load_parked(kind)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn load_more_parked(&mut self, kind: ParkedKind) -> Vec<Effect> {
+        let (view, filter) = self.parked_query(kind);
+        let online = self.online;
+        let parked = self.parked(kind);
+        match &parked.next {
+            Some(after) if online && parked.loaded && !parked.loading && !parked.loading_more => {
+                let after = after.clone();
+                parked.loading_more = true;
+                vec![Effect::LoadChats {
+                    after: Some(after),
+                    generation: parked.generation,
+                    view,
+                    filter,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn parked_loaded(
+        &mut self,
+        kind: ParkedKind,
+        generation: u64,
+        more: bool,
+        page: Page<ChatListItem>,
+    ) {
+        self.told_page(&page.items);
+        let parked = match kind {
+            ParkedKind::Settled => &mut self.settled,
+            ParkedKind::Snoozed => &mut self.snoozed,
+        };
+        if generation != parked.generation || (more && !parked.loading_more) {
+            return;
+        }
+        parked.next = page.next;
+        self.error = None;
+        if more {
+            parked.loading_more = false;
+            for item in page.items {
+                if parked.rows.iter().all(|row| row.chat.id != item.chat.id) {
+                    parked.rows.push(item);
+                }
+            }
+        } else {
+            parked.loading = false;
+            parked.loaded = true;
+            parked.rows = page.items;
+        }
+        let deleted = &self.deleted;
+        parked
+            .rows
+            .retain(|row| !deleted.contains_key(&row.chat.id));
+        match kind {
+            ParkedKind::Settled => parked.rows.sort_by_key(settled_key),
+            ParkedKind::Snoozed => parked.rows.sort_by_key(snoozed_key),
+        }
+    }
+
+    fn parked_load_failed(
+        &mut self,
+        kind: ParkedKind,
+        generation: u64,
+        more: bool,
+        failure: &ClientFailure,
+    ) {
+        let parked = self.parked(kind);
+        if generation != parked.generation {
+            return;
+        }
+        if more {
+            parked.loading_more = false;
+        } else {
+            parked.loading = false;
+        }
+        self.error = failure.display();
     }
 
     /// What narrows the Settled list: the title and project filters and the sort. Settled threads
@@ -1733,7 +2363,7 @@ impl ChatListScreen {
         }
     }
 
-    /// Whether the Settled section belongs to the tab showing.
+    /// Whether the Settled and Snoozed sections belong to the tab showing.
     const fn settled_shown(&self) -> bool {
         !self.archived && self.tab.shows_settled()
     }
@@ -1768,10 +2398,15 @@ impl ChatListScreen {
             .into_iter()
             .filter(|item| self.passes_filters(item))
             .collect();
-        let settled = std::mem::take(&mut self.settled_rows);
-        self.settled_rows = settled
+        let settled = std::mem::take(&mut self.settled.rows);
+        self.settled.rows = settled
             .into_iter()
             .filter(|item| self.passes_title(item))
+            .collect();
+        let snoozed = std::mem::take(&mut self.snoozed.rows);
+        self.snoozed.rows = snoozed
+            .into_iter()
+            .filter(|item| self.passes_filters(item))
             .collect();
         self.sort();
     }
@@ -1796,10 +2431,8 @@ impl ChatListScreen {
             view: self.view_kind(),
             filter: self.list_filter(),
         }];
-        self.reset_settled();
-        if self.settled_open && self.settled_shown() {
-            effects.push(self.load_settled());
-        }
+        self.reset_parked();
+        effects.extend(self.load_open_parked());
         if recount {
             effects.push(self.state_count_effect());
         }
@@ -1876,8 +2509,8 @@ impl ChatListScreen {
     }
 
     fn refresh(&mut self, delay: Duration) -> Vec<Effect> {
-        // Opened offline: the reconnect loads it.
-        if !self.online {
+        // Opened offline: the reconnect loads it. What waits is sent first, so no row jumps back.
+        if !self.online || self.refresh_waits() {
             return Vec::new();
         }
         self.generation += 1;
@@ -1901,9 +2534,7 @@ impl ChatListScreen {
             },
             self.state_count_effect(),
         ];
-        if self.settled_open && self.settled_shown() {
-            effects.push(self.load_settled());
-        }
+        effects.extend(self.load_open_parked());
         // The archived view has no groups to show.
         self.groups_loading = !self.archived;
         if !self.archived {
@@ -2022,7 +2653,15 @@ impl ChatListScreen {
         }
     }
 
+    /// A chat as the daemon told it goes to its place.
     fn upsert(&mut self, item: ChatListItem) {
+        let (item, waits) = self.told(item);
+        self.place(item, waits);
+    }
+
+    /// Put a chat in the list it belongs to and out of the others. One past the last loaded page
+    /// is left for its page unless it is `kept`.
+    fn place(&mut self, item: ChatListItem, kept: bool) {
         let id = item.chat.id;
         if !item.chat.unread && self.reading == Some(id) {
             self.reading = None;
@@ -2036,18 +2675,19 @@ impl ChatListScreen {
         let live = chat.deleted_at.is_none();
         let archived = chat.archived_at.is_some();
         let settled = !archived && chat.settled_at.is_some();
-        let held = self.rows.iter().any(|row| row.chat.id == id)
-            || self.settled_rows.iter().any(|row| row.chat.id == id);
+        let snoozed = is_snoozed(chat);
+        let held = self.chat(id).is_some();
         // The stream sends every change; the tab and the title filter keep their own, and under a
         // project filter only the threads already held (a change does not say its project).
         let wanted = self.passes_filters(&item) && (held || self.project.is_none());
-        let in_main = live && wanted && archived == self.archived && (self.archived || !settled);
+        let in_main = live && wanted && archived == self.archived && !settled && !snoozed;
         let in_settled = live
             && !self.archived
             && settled
             && self.settled_shown()
             && self.passes_title(&item)
             && (held || self.project.is_none());
+        let in_snoozed = live && wanted && !self.archived && snoozed && self.settled_shown();
         if let Some(resolved) = self.resolved.get_mut(&id) {
             resolved.clone_from(chat);
         }
@@ -2055,32 +2695,22 @@ impl ChatListScreen {
             self.rows.retain(|row| row.chat.id != id);
         }
         if !in_settled {
-            self.settled_rows.retain(|row| row.chat.id != id);
+            self.settled.rows.retain(|row| row.chat.id != id);
         }
-        if !in_main && !in_settled {
-            // A settled chat stays among the matches; a deleted or archived one leaves them.
+        if !in_snoozed {
+            self.snoozed.rows.retain(|row| row.chat.id != id);
+        }
+        if !in_main && !in_settled && !in_snoozed {
+            // A settled or snoozed chat stays among the matches; a deleted or archived one leaves them.
             self.drop_hit(id);
             return;
         }
         if in_settled {
-            // Settled is not loaded until it is opened: the first page brings the chat then.
-            if !self.settled_loaded {
-                return;
-            }
-            if let Some(row) = self.settled_rows.iter_mut().find(|row| row.chat.id == id) {
-                *row = item;
-            } else {
-                let beyond = self.settled_next.is_some()
-                    && self
-                        .settled_rows
-                        .last()
-                        .is_some_and(|last| settled_key(&item) > settled_key(last));
-                if beyond {
-                    return;
-                }
-                self.settled_rows.push(item);
-            }
-            self.settled_rows.sort_by_key(settled_key);
+            self.settled.upsert(item, settled_key, kept);
+            return;
+        }
+        if in_snoozed {
+            self.snoozed.upsert(item, snoozed_key, kept);
             return;
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == id) {
@@ -2088,7 +2718,8 @@ impl ChatListScreen {
         } else {
             // Past the last loaded page: the next page brings it in its place.
             let (archived, sort) = (self.archived, self.sort);
-            let beyond = self.next.is_some()
+            let beyond = !kept
+                && self.next.is_some()
                 && self.rows.last().is_some_and(|last| {
                     sort_key(&item, archived, sort) > sort_key(last, archived, sort)
                 });
@@ -2107,7 +2738,8 @@ impl ChatListScreen {
 
     fn remove(&mut self, id: ChatId) {
         self.rows.retain(|row| row.chat.id != id);
-        self.settled_rows.retain(|row| row.chat.id != id);
+        self.settled.rows.retain(|row| row.chat.id != id);
+        self.snoozed.rows.retain(|row| row.chat.id != id);
         self.drop_hit(id);
     }
 
@@ -2124,6 +2756,8 @@ impl ChatListScreen {
             self.needs_you.touched(item.chat.id);
         }
         let mut effects = self.handle(event);
+        // Whatever the event did to the rows, a waiting thread stays where its action put it.
+        self.place_waiting();
         effects.extend(self.refetch_unknown_groups());
         effects.extend(self.sync_needs_you());
         effects
@@ -2250,13 +2884,13 @@ impl ChatListScreen {
     }
 
     /// A move from the menu or a drop. The daemon reactivates a settled chat moved into a group,
-    /// so its answer, not an optimistic change, moves the row.
+    /// so its answer, not an optimistic change, moves the row. A snoozed one stays snoozed, in its
+    /// new group.
     fn move_tapped(&mut self, chat_id: ChatId, group_id: Option<ChatGroupId>) -> Vec<Effect> {
-        let settled = self
-            .settled_rows
+        let parked = [&self.settled, &self.snoozed]
             .iter()
-            .any(|row| row.chat.id == chat_id && row.chat.settled_at.is_some());
-        if !settled {
+            .any(|parked| parked.rows.iter().any(|row| row.chat.id == chat_id));
+        if !parked {
             return self.move_chat(chat_id, group_id);
         }
         if !self.online || group_id.is_some_and(|id| self.group(id).is_none()) {
@@ -2272,15 +2906,44 @@ impl ChatListScreen {
 
     /// A row dropped on a section.
     fn drop_chat(&mut self, chat_id: ChatId, target: ChatDropTarget) -> Vec<Effect> {
-        if !self.online || self.archived {
+        if self.archived {
             return Vec::new();
         }
         let Some(row) = self.chat(chat_id) else {
             return Vec::new();
         };
         let settled = row.chat.settled_at.is_some();
+        // Without the daemon a thread only comes to rest or back: pins and groups need it.
+        let rests = match &target {
+            ChatDropTarget::Settled | ChatDropTarget::Snoozed => true,
+            ChatDropTarget::Active => settled || is_snoozed(&row.chat),
+            ChatDropTarget::Pinned | ChatDropTarget::Group { .. } => false,
+        };
+        if self.queues(chat_id) && !rests {
+            return Vec::new();
+        }
         let (pinned, grouped) = (row.chat.pinned, row.chat.group_id.is_some());
+        if is_snoozed(&row.chat) {
+            // Dragged out: it wakes, and then is pinned or grouped (which alone would leave it
+            // snoozed). Active only wakes it, back to where it was.
+            let then = match &target {
+                ChatDropTarget::Snoozed => return Vec::new(),
+                ChatDropTarget::Settled => return self.update(Event::SettleTapped { chat_id }),
+                ChatDropTarget::Active => None,
+                ChatDropTarget::Pinned => Some(Then::Pin),
+                ChatDropTarget::Group { group_id } => match group_id.parse() {
+                    Ok(id) if self.group(id).is_some() => Some(Then::Group(id)),
+                    _ => return Vec::new(),
+                },
+            };
+            let until = row.chat.snoozed_until;
+            if let Some(then) = then {
+                self.then.insert(chat_id, then);
+            }
+            return self.update(Event::WakeTapped { chat_id, until });
+        }
         match target {
+            ChatDropTarget::Snoozed => self.update(Event::SnoozeDialogOpened { chat_id }),
             ChatDropTarget::Settled if settled => Vec::new(),
             ChatDropTarget::Settled => self.update(Event::SettleTapped { chat_id }),
             ChatDropTarget::Pinned => self.update(Event::PinTapped {
@@ -2349,7 +3012,30 @@ impl ChatListScreen {
             | Event::BulkDeleteConfirmed
             | Event::BulkDeleteCancelled
             | Event::BulkDone { .. }
-            | Event::BulkFailed { .. }) => self.handle_bulk(event),
+            | Event::BulkFailed { .. }
+            | Event::BulkUndone { .. }) => self.handle_bulk(event),
+            event @ (Event::SnoozeChosen { .. }
+            | Event::WakeTapped { .. }
+            | Event::SnoozeDialogOpened { .. }
+            | Event::SnoozeDateChanged(_)
+            | Event::SnoozeTimeChanged(_)
+            | Event::SnoozeSaved
+            | Event::SnoozeDialogClosed
+            | Event::ChatSnoozed { .. }
+            | Event::ChatWoken { .. }
+            | Event::SetTimezone(_)) => self.handle_snooze(event),
+            Event::Range(input) => self.handle_range(&input),
+            Event::RestSent {
+                chat_id,
+                title,
+                at,
+                outcome,
+            } => {
+                self.rest_sent(chat_id, title, at, outcome);
+                Vec::new()
+            }
+            Event::QueueSent { token, lost } => self.queue_sent(token, lost),
+            Event::QueueChanged(change) => self.queue_changed(&change),
             Event::NeedsYou(event) => self.needs_you_event(event),
             Event::GroupsLoaded { groups } => {
                 self.groups_loading = false;
@@ -2549,7 +3235,7 @@ impl ChatListScreen {
                 }
                 self.rows.clear();
                 self.next = None;
-                self.reset_settled();
+                self.reset_parked();
                 self.loaded = false;
                 self.error = None;
                 self.renaming = None;
@@ -2598,6 +3284,8 @@ impl ChatListScreen {
     fn handle_chat(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened => {
+                // A drag does not outlive the list it was on.
+                self.range = None;
                 let was_open = self.opened;
                 self.opened = true;
                 if was_open && self.loaded && self.live {
@@ -2621,7 +3309,7 @@ impl ChatListScreen {
                 self.state_counts = None;
                 self.rows.clear();
                 self.next = None;
-                self.reset_settled();
+                self.reset_parked();
                 self.loaded = false;
                 self.error = None;
                 self.renaming = None;
@@ -2668,7 +3356,7 @@ impl ChatListScreen {
                     return Vec::new();
                 }
                 if let Some(row) = self.chat(chat_id) {
-                    let prior = (false, row.chat.settled_at.is_some());
+                    let prior = Prior::of(&row.chat);
                     self.priors.insert(chat_id, prior);
                 }
                 vec![Effect::ArchiveChat { chat_id }]
@@ -2682,18 +3370,25 @@ impl ChatListScreen {
             }
             Event::SettleTapped { chat_id } => {
                 let settled = self.chat(chat_id).map(|row| row.chat.settled_at.is_some());
-                if !self.online || self.archived || settled != Some(false) {
+                if self.archived || settled != Some(false) {
                     return Vec::new();
                 }
+                if self.queues(chat_id) {
+                    return self.rest(&[chat_id], RestAction::Settle, false);
+                }
                 if let Some(row) = self.chat(chat_id) {
-                    self.priors.insert(chat_id, (row.chat.pinned, false));
+                    let prior = Prior::of(&row.chat);
+                    self.priors.insert(chat_id, prior);
                 }
                 vec![Effect::SettleChat { chat_id }]
             }
             Event::ReactivateTapped { chat_id } => {
                 let settled = self.chat(chat_id).map(|row| row.chat.settled_at.is_some());
-                if !self.online || self.archived || settled != Some(true) {
+                if self.archived || settled != Some(true) {
                     return Vec::new();
+                }
+                if self.queues(chat_id) {
+                    return self.rest(&[chat_id], RestAction::Reactivate, false);
                 }
                 vec![Effect::UnsettleChat { chat_id }]
             }
@@ -2710,66 +3405,24 @@ impl ChatListScreen {
                 }]
             }
             Event::ChatDropped { chat_id, target } => self.drop_chat(chat_id, target),
-            Event::SettledToggled => {
-                if self.archived {
-                    return Vec::new();
-                }
-                self.settled_open = !self.settled_open;
-                if self.settled_open && self.online && !self.settled_loaded && !self.settled_loading
-                {
-                    vec![self.load_settled()]
-                } else {
-                    Vec::new()
-                }
-            }
-            Event::LoadMoreSettled => match &self.settled_next {
-                Some(after)
-                    if self.online
-                        && self.settled_loaded
-                        && !self.settled_loading
-                        && !self.settled_loading_more =>
-                {
-                    let after = after.clone();
-                    self.settled_loading_more = true;
-                    vec![Effect::LoadChats {
-                        after: Some(after),
-                        generation: self.settled_generation,
-                        view: ListKind::Settled,
-                        filter: self.settled_filter(),
-                    }]
-                }
-                _ => Vec::new(),
-            },
+            Event::SettledToggled => self.toggle_parked(ParkedKind::Settled),
+            Event::SnoozedToggled => self.toggle_parked(ParkedKind::Snoozed),
+            Event::LoadMoreSettled => self.load_more_parked(ParkedKind::Settled),
+            Event::LoadMoreSnoozed => self.load_more_parked(ParkedKind::Snoozed),
             Event::SettledLoaded {
                 generation,
                 more,
                 page,
             } => {
-                if generation != self.settled_generation || (more && !self.settled_loading_more) {
-                    return Vec::new();
-                }
-                self.settled_next = page.next;
-                self.error = None;
-                if more {
-                    self.settled_loading_more = false;
-                    for item in page.items {
-                        if self
-                            .settled_rows
-                            .iter()
-                            .all(|row| row.chat.id != item.chat.id)
-                        {
-                            self.settled_rows.push(item);
-                        }
-                    }
-                } else {
-                    self.settled_loading = false;
-                    self.settled_loaded = true;
-                    self.settled_rows = page.items;
-                }
-                let deleted = &self.deleted;
-                self.settled_rows
-                    .retain(|row| !deleted.contains_key(&row.chat.id));
-                self.settled_rows.sort_by_key(settled_key);
+                self.parked_loaded(ParkedKind::Settled, generation, more, page);
+                Vec::new()
+            }
+            Event::SnoozedLoaded {
+                generation,
+                more,
+                page,
+            } => {
+                self.parked_loaded(ParkedKind::Snoozed, generation, more, page);
                 Vec::new()
             }
             Event::SettledLoadFailed {
@@ -2777,14 +3430,15 @@ impl ChatListScreen {
                 more,
                 failure,
             } => {
-                if generation == self.settled_generation {
-                    if more {
-                        self.settled_loading_more = false;
-                    } else {
-                        self.settled_loading = false;
-                    }
-                    self.error = failure.display();
-                }
+                self.parked_load_failed(ParkedKind::Settled, generation, more, &failure);
+                Vec::new()
+            }
+            Event::SnoozedLoadFailed {
+                generation,
+                more,
+                failure,
+            } => {
+                self.parked_load_failed(ParkedKind::Snoozed, generation, more, &failure);
                 Vec::new()
             }
             Event::MarkUnreadTapped { chat_id } => {
@@ -2815,10 +3469,10 @@ impl ChatListScreen {
                 }
                 _ => Vec::new(),
             },
-            Event::Archived { chat } => self.archive_settled(chat, UndoKind::Archive),
-            Event::Unarchived { chat } => self.archive_settled(chat, UndoKind::Unarchive),
-            Event::ChatSettled { chat } => self.archive_settled(chat, UndoKind::Settle),
-            Event::ChatUnsettled { chat } => self.archive_settled(chat, UndoKind::Unsettle),
+            Event::Archived { chat } => self.chat_moved(chat, UndoKind::Archive),
+            Event::Unarchived { chat } => self.chat_moved(chat, UndoKind::Unarchive),
+            Event::ChatSettled { chat } => self.chat_moved(chat, UndoKind::Settle),
+            Event::ChatUnsettled { chat } => self.chat_moved(chat, UndoKind::Unsettle),
             Event::Forked { chat } => {
                 self.error = None;
                 self.upsert(ChatListItem {
@@ -2849,6 +3503,7 @@ impl ChatListScreen {
                 if generation != self.generation || (more && !self.loading_more) {
                     return Vec::new();
                 }
+                self.told_page(&page.items);
                 self.next = page.next;
                 self.error = None;
                 if more {
@@ -2922,7 +3577,8 @@ impl ChatListScreen {
                 let was_listed = self.rows.iter().any(|row| row.chat.id == item.chat.id);
                 let belongs = item.chat.deleted_at.is_none()
                     && item.chat.archived_at.is_none()
-                    && item.chat.settled_at.is_none();
+                    && item.chat.settled_at.is_none()
+                    && item.chat.snoozed_at.is_none();
                 // The tabs' counts move when a thread changes state, arrives or goes: a thread
                 // the list holds is compared with what it was, one it does not hold is new to it.
                 let counts_move = self.state_counts.is_some()
@@ -2931,10 +3587,12 @@ impl ChatListScreen {
                             (
                                 row_state(held),
                                 held.chat.settled_at.is_some(),
+                                is_snoozed(&held.chat),
                                 held.chat.deleted_at.is_some(),
                             ) != (
                                 row_state(&item),
                                 item.chat.settled_at.is_some(),
+                                is_snoozed(&item.chat),
                                 item.chat.deleted_at.is_some(),
                             )
                         }
@@ -3014,25 +3672,34 @@ impl ChatListScreen {
                     .chain(self.recount())
                     .collect()
             }
-            Event::UndoTapped => match &mut self.undo {
-                Some(undo) if self.online && !undo.restoring => {
-                    undo.restoring = true;
-                    let chat_id = undo.chat_id;
-                    vec![match undo.kind {
-                        UndoKind::Delete => Effect::RestoreChat { chat_id },
-                        UndoKind::Archive => Effect::UnarchiveChat { chat_id },
-                        UndoKind::Unarchive => Effect::ArchiveChat { chat_id },
-                        // One pin call undoes the settle of a pinned chat: the daemon reactivates.
-                        UndoKind::Settle if undo.was_pinned => Effect::PinChat {
-                            chat_id,
-                            pinned: true,
-                        },
-                        UndoKind::Settle => Effect::UnsettleChat { chat_id },
-                        UndoKind::Unsettle => Effect::SettleChat { chat_id },
-                    }]
+            Event::UndoTapped => {
+                let waiting = self
+                    .undo
+                    .as_ref()
+                    .is_some_and(|undo| undo.chats.iter().any(|chat| chat.queued.is_some()));
+                let mut effects = if waiting {
+                    self.undo_waiting()
+                } else {
+                    Vec::new()
+                };
+                match &mut self.undo {
+                    Some(undo)
+                        if self.online
+                            && !undo.restoring
+                            && undo.chats.iter().all(|chat| chat.queued.is_none()) =>
+                    {
+                        undo.restoring = true;
+                        let kind = undo.kind;
+                        if undo.bulk {
+                            effects.extend(self.restore_effect());
+                        } else if let Some(chat) = undo.chats.first().cloned() {
+                            effects.push(self.undo_effect(chat.chat_id, kind, chat.prior));
+                        }
+                    }
+                    _ => {}
                 }
-                _ => Vec::new(),
-            },
+                effects
+            }
             Event::UndoExpired { token } => {
                 if self.undo.as_ref().is_some_and(|undo| undo.token == token) {
                     self.undo = None;
@@ -3041,6 +3708,7 @@ impl ChatListScreen {
             }
             Event::Updated { chat } => {
                 self.error = None;
+                let id = chat.id;
                 let (running, attention, detail) = self.state_of(chat.id);
                 self.upsert(ChatListItem {
                     chat,
@@ -3048,7 +3716,17 @@ impl ChatListScreen {
                     attention,
                     detail,
                 });
-                self.read_open_chat()
+                // The pin that undid the settle of a pinned, snoozed chat: snooze it again.
+                let then = match self.then.get(&id) {
+                    Some(Then::Snooze(_)) => self.then.remove(&id),
+                    _ => None,
+                };
+                let mut effects: Vec<Effect> = then
+                    .map(|then| self.then_effect(id, then))
+                    .into_iter()
+                    .collect();
+                effects.extend(self.read_open_chat());
+                effects
             }
             Event::Deleted { chat } => {
                 self.error = None;
@@ -3066,11 +3744,7 @@ impl ChatListScreen {
             Event::Restored { chat } => {
                 self.error = None;
                 self.deleted.remove(&chat.id);
-                if self
-                    .undo
-                    .as_ref()
-                    .is_some_and(|undo| undo.chat_id == chat.id)
-                {
+                if self.undo.as_ref().is_some_and(|undo| undo.is_of(chat.id)) {
                     self.undo = None;
                 }
                 self.upsert(ChatListItem {
@@ -3083,7 +3757,11 @@ impl ChatListScreen {
             }
             Event::ActionFailed { message } => {
                 self.reading = None;
-                if let Some(undo) = &mut self.undo {
+                // The answer does not say which chat: no second step runs on a guess.
+                self.then.clear();
+                self.quiet.clear();
+                // A batch's undo answers on its own.
+                if let Some(undo) = self.undo.as_mut().filter(|undo| !undo.bulk) {
                     undo.restoring = false;
                 }
                 message
@@ -3095,10 +3773,21 @@ impl ChatListScreen {
             }
             Event::SetUtcOffset(seconds) => {
                 self.utc_offset_secs = seconds;
+                self.zone = snooze::zone(&self.zone_name, seconds);
                 Vec::new()
             }
             // Handled by `handle`.
-            Event::TabSelected(_)
+            Event::SnoozeChosen { .. }
+            | Event::WakeTapped { .. }
+            | Event::SnoozeDialogOpened { .. }
+            | Event::SnoozeDateChanged(_)
+            | Event::SnoozeTimeChanged(_)
+            | Event::SnoozeSaved
+            | Event::SnoozeDialogClosed
+            | Event::ChatSnoozed { .. }
+            | Event::ChatWoken { .. }
+            | Event::SetTimezone(_)
+            | Event::TabSelected(_)
             | Event::PickTapped { .. }
             | Event::PickAll
             | Event::PicksCleared
@@ -3108,6 +3797,11 @@ impl ChatListScreen {
             | Event::BulkDeleteCancelled
             | Event::BulkDone { .. }
             | Event::BulkFailed { .. }
+            | Event::BulkUndone { .. }
+            | Event::Range(_)
+            | Event::RestSent { .. }
+            | Event::QueueSent { .. }
+            | Event::QueueChanged(_)
             | Event::SortChanged(_)
             | Event::TitleFilterChanged(_)
             | Event::ProjectFilterChanged(_)
@@ -3146,7 +3840,7 @@ impl ChatListScreen {
         }
         let offset = i64::from(self.utc_offset_secs) * 1000;
         let day = |ms: i64| (ms + offset).div_euclid(DAY_MS);
-        match day(now_ms) - day(item.chat.updated_at.0) {
+        match day(now_ms) - day(item.chat.listed_at().0) {
             ..=0 => ChatSectionKind::Today,
             1..=7 => ChatSectionKind::Previous7Days,
             _ => ChatSectionKind::Older,
@@ -3173,6 +3867,7 @@ impl ChatListScreen {
         selected: Option<ChatId>,
         row_view: &dyn Fn(&ChatListItem) -> ChatRowView,
     ) -> (Vec<ChatRowView>, Option<String>) {
+        let now = self.clock.now_ms();
         let from_answer = self.online && !self.filter_failed;
         if let (true, Some((_, hits))) = (from_answer, &self.filter_answer) {
             let rows = hits
@@ -3210,9 +3905,16 @@ impl ChatListScreen {
                             plan_title: None,
                             snippet: None,
                             settled: self.resolved.get(&id).is_some_and(is_settled),
-                            caption: self.resolved.get(&id).and_then(settled_caption),
+                            snoozed: self.resolved.get(&id).is_some_and(is_snoozed),
+                            caption: self
+                                .resolved
+                                .get(&id)
+                                .and_then(|chat| row_caption(chat, now, &self.zone)),
+                            sync_label: None,
                             selected: selected == Some(id),
                             picked: self.is_picked(id),
+                            quick_action: None,
+                            in_range: false,
                             actions: Vec::new(),
                             copy_actions: chat_ref::copy_actions(&id, None),
                             can_rename: false,
@@ -3255,11 +3957,14 @@ impl ChatListScreen {
     #[must_use]
     pub fn view(&self, selected: Option<ChatId>) -> ChatListView {
         let now = self.clock.now_ms();
+        let presets = snooze::presets(now, &self.zone);
         let row_view = |item: &ChatListItem| -> ChatRowView {
             ChatRowView {
+                sync_label: self.sync_label(item.chat.id),
                 selected: selected == Some(item.chat.id),
                 picked: self.is_picked(item.chat.id),
-                actions: self.row_actions(item),
+                quick_action: self.quick_action(&item.chat),
+                actions: self.row_actions_with(item, &presets),
                 copy_actions: chat_ref::copy_actions(
                     &item.chat.id,
                     item.chat.first_pull_request_url(),
@@ -3274,7 +3979,7 @@ impl ChatListScreen {
                 } else {
                     None
                 },
-                ..read_only_row(item, now)
+                ..read_only_row(item, now, &self.zone)
             }
         };
         let mut sections: Vec<ChatSectionView> = Vec::new();
@@ -3366,21 +4071,23 @@ impl ChatListScreen {
             }
         }
         if self.settled_shown() {
-            let kind = ChatSectionKind::Settled;
-            let mut section = ChatSectionView::new(
-                kind,
-                kind.title().to_owned(),
-                self.settled_rows.iter().map(&row_view).collect(),
+            let rows = self.settled.rows.iter().map(&row_view).collect();
+            sections.push(
+                self.settled
+                    .section(ChatSectionKind::Settled, rows, self.online),
             );
-            section.collapsed = !self.settled_open;
-            section.has_more = self.settled_next.is_some();
-            section.can_load_more = self.settled_next.is_some()
-                && self.online
-                && self.settled_loaded
-                && !self.settled_loading
-                && !self.settled_loading_more;
-            section.loading = self.settled_loading && !self.settled_loaded;
-            section.loading_more = self.settled_loading_more;
+            let rows = self.snoozed.rows.iter().map(&row_view).collect();
+            let mut section = self
+                .snoozed
+                .section(ChatSectionKind::Snoozed, rows, self.online);
+            // The daemon's count is over every state: only the Active tab lists them all.
+            section.total = self
+                .state_counts
+                .filter(|_| self.tab == ChatTab::Active)
+                .map(|counts| {
+                    let here = i64::from(counts.snoozed) + self.snoozed_ahead();
+                    u32::try_from(here.max(0)).unwrap_or(u32::MAX)
+                });
             sections.push(section);
         }
         let filtering = self.filtering();
@@ -3407,10 +4114,18 @@ impl ChatListScreen {
                 UndoKind::Unarchive => "Unarchived",
                 UndoKind::Settle => "Settled",
                 UndoKind::Unsettle => "Reactivated",
+                UndoKind::Snooze => "Snoozed",
+                UndoKind::Wake => "Woke",
             };
+            let first = undo.chats.first();
             UndoView {
-                chat_id: undo.chat_id.to_string(),
-                message: format!("{verb} “{}”", undo.title),
+                chat_id: first
+                    .map(|chat| chat.chat_id.to_string())
+                    .unwrap_or_default(),
+                message: match &undo.chats[..] {
+                    [chat] => format!("{verb} “{}”", chat.title),
+                    chats => format!("{verb} {}", bulk::threads(chats.len())),
+                },
                 seconds: u32::try_from((left + 999) / 1000).unwrap_or(0),
                 restoring: undo.restoring,
             }
@@ -3429,7 +4144,8 @@ impl ChatListScreen {
                 && !self.loading_more,
             loading_more: self.loading_more && !filtering,
             can_write: self.online,
-            write_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            can_rest: !self.archived,
+            write_disabled_reason: (!self.online).then(|| OFFLINE_NOTE.to_owned()),
             undo,
             selected_id: selected.map(|id| id.to_string()),
             stale: !self.online,
@@ -3498,8 +4214,14 @@ impl ChatListScreen {
             grouping_active: self.grouping != ChatGrouping::default(),
             needs_you: self.needs_you_view(),
             bulk: None,
+            snooze: self
+                .snooze_dialog
+                .as_ref()
+                .map(|dialog| dialog.view(now, &self.zone)),
+            range: None,
         };
         view.bulk = self.bulk_view(&view);
+        self.draw_range(&mut view);
         view
     }
 
@@ -3541,7 +4263,7 @@ mod needs_you_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use ot_client::domain::{ChatAccess, ChatActivity, ChatPlace, UnixMillis};
+    use ot_client::domain::{ChatAccess, ChatActivity, ChatPlace};
 
     use super::*;
 
@@ -3565,6 +4287,9 @@ pub(crate) mod tests {
             archived_at: None,
             settled_at: None,
             settled_by: None,
+            snoozed_at: None,
+            snoozed_until: None,
+            woke_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -3621,7 +4346,8 @@ pub(crate) mod tests {
             .iter()
             .filter(|s| {
                 s.kind != ChatSectionKind::Active
-                    && !(s.kind == ChatSectionKind::Settled && s.rows.is_empty())
+                    && !(matches!(s.kind, ChatSectionKind::Settled | ChatSectionKind::Snoozed)
+                        && s.rows.is_empty())
             })
             .collect()
     }
@@ -3877,7 +4603,8 @@ pub(crate) mod tests {
                     ChatSectionKind::Today,
                     ChatSectionKind::Previous7Days,
                     ChatSectionKind::Older,
-                    ChatSectionKind::Settled
+                    ChatSectionKind::Settled,
+                    ChatSectionKind::Snoozed
                 ],
                 "at {now} with offset {offset}"
             );
@@ -4094,7 +4821,7 @@ pub(crate) mod tests {
         screen.set_online(false);
         let view = screen.view(None);
         assert!(view.stale && !view.can_write);
-        assert_eq!(view.write_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(view.write_disabled_reason.as_deref(), Some(OFFLINE_NOTE));
         assert_eq!(
             screen.update(Event::PinTapped {
                 chat_id: id,
@@ -4209,16 +4936,17 @@ pub(crate) mod tests {
                 (RowAction::Fork, "F", true),
                 (RowAction::AddToContext, "C", true),
                 (RowAction::Settle, "S", true),
+                (RowAction::Snooze, "Z", true),
                 (RowAction::AutoSettle, "T", true),
                 (RowAction::Archive, "A", true),
                 (RowAction::Delete, "D", false),
             ]
         );
-        assert_eq!(rows[0].actions[9].label, "Delete");
-        assert!(rows[0].actions[9].destructive && !rows[0].actions[0].destructive);
+        assert_eq!(rows[0].actions[10].label, "Delete");
+        assert!(rows[0].actions[10].destructive && !rows[0].actions[0].destructive);
         // The toggle shows its state: on by default.
-        assert_eq!(rows[0].actions[7].label, "Auto-settle");
-        assert_eq!(rows[0].actions[7].checked, Some(true));
+        assert_eq!(rows[0].actions[8].label, "Auto-settle");
+        assert_eq!(rows[0].actions[8].checked, Some(true));
         assert_eq!(rows[0].actions[0].checked, None);
         // Unread flips the label and the id.
         assert!(rows[1].unread);
@@ -4228,10 +4956,16 @@ pub(crate) mod tests {
         // No session yet: Fork is there but disabled.
         assert_eq!(rows[2].actions[4].id, RowAction::Fork);
         assert!(!rows[2].actions[4].enabled);
-        // Offline disables everything.
+        // Offline disables everything but what waits in the offline queue.
         screen.set_online(false);
         let view = screen.view(None);
-        assert!(bare(&view)[0].rows[0].actions.iter().all(|a| !a.enabled));
+        let enabled: Vec<RowAction> = bare(&view)[0].rows[0]
+            .actions
+            .iter()
+            .filter(|action| action.enabled)
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(enabled, [RowAction::Settle, RowAction::Snooze]);
     }
 
     #[test]
@@ -5601,6 +6335,437 @@ pub(crate) mod tests {
         section.rows.iter().map(|r| r.title.as_str()).collect()
     }
 
+    fn snoozed_item(title: &str, until: Option<i64>) -> ChatListItem {
+        let mut row = item(title, NOW - 10 * HOUR, false, false);
+        row.chat.snoozed_at = Some(UnixMillis(NOW - HOUR));
+        row.chat.snoozed_until = until.map(UnixMillis);
+        row
+    }
+
+    /// Open Snoozed and answer its first page.
+    fn open_snoozed(screen: &mut ChatListScreen, items: Vec<ChatListItem>, next: Option<Cursor>) {
+        let effects = screen.update(Event::SnoozedToggled);
+        let [
+            Effect::LoadChats {
+                after: None,
+                generation,
+                view: ListKind::Snoozed,
+                ..
+            },
+        ] = effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::SnoozedLoaded {
+            generation,
+            more: false,
+            page: Page { items, next },
+        });
+    }
+
+    fn snoozed_section(view: &ChatListView) -> &ChatSectionView {
+        view.sections
+            .iter()
+            .find(|s| s.kind == ChatSectionKind::Snoozed)
+            .expect("a Snoozed section")
+    }
+
+    /// The chat as the daemon answers a snooze until `until`.
+    fn snoozed_chat(chat: &Chat, until: Option<i64>) -> Chat {
+        Chat {
+            settled_at: None,
+            settled_by: None,
+            snoozed_at: Some(UnixMillis(NOW)),
+            snoozed_until: until.map(UnixMillis),
+            ..chat.clone()
+        }
+    }
+
+    fn awake(chat: &Chat) -> Chat {
+        Chat {
+            snoozed_at: None,
+            snoozed_until: None,
+            ..chat.clone()
+        }
+    }
+
+    #[test]
+    fn snoozed_is_collapsed_by_default_soonest_first_and_pages_on_its_own() {
+        for grouping in ChatGrouping::ALL {
+            let mut screen = screen();
+            screen.update(Event::GroupingChanged(grouping));
+            let active = item("active", NOW - HOUR, false, false);
+            let main = Cursor::for_chat(false, active.chat.updated_at, active.chat.id);
+            load(&mut screen, vec![active], Some(main.clone()));
+            let view = screen.view(None);
+            let kinds: Vec<_> = view.sections.iter().map(|s| s.kind).collect();
+            assert!(
+                kinds.ends_with(&[ChatSectionKind::Settled, ChatSectionKind::Snoozed]),
+                "{kinds:?}"
+            );
+            assert!(snoozed_section(&view).collapsed && snoozed_section(&view).rows.is_empty());
+
+            let soon = snoozed_item("soon", Some(NOW + HOUR));
+            let cursor = Cursor::for_chat(false, UnixMillis(NOW + 2 * HOUR), soon.chat.id);
+            open_snoozed(
+                &mut screen,
+                vec![snoozed_item("later", Some(NOW + 2 * HOUR)), soon],
+                Some(cursor.clone()),
+            );
+            let view = screen.view(None);
+            assert_eq!(row_titles(snoozed_section(&view)), ["soon", "later"]);
+            assert!(!snoozed_section(&view).collapsed && snoozed_section(&view).can_load_more);
+
+            let generation = screen.snoozed.generation;
+            assert_eq!(
+                screen.update(Event::LoadMoreSnoozed),
+                [Effect::LoadChats {
+                    after: Some(cursor),
+                    generation,
+                    view: ListKind::Snoozed,
+                    filter: ChatListFilter::default(),
+                }]
+            );
+            screen.update(Event::SnoozedLoaded {
+                generation,
+                more: true,
+                page: Page {
+                    items: vec![snoozed_item("never", None)],
+                    next: None,
+                },
+            });
+            let view = screen.view(None);
+            assert_eq!(
+                row_titles(snoozed_section(&view)),
+                ["soon", "later", "never"]
+            );
+            assert!(!snoozed_section(&view).has_more);
+            assert!(view.has_more, "the main list keeps its own page");
+            assert_eq!(screen.next, Some(main));
+            assert!(screen.settled.rows.is_empty() && !screen.settled.open);
+        }
+    }
+
+    #[test]
+    fn the_snoozed_header_counts_what_the_daemon_counts() {
+        let mut screen = screen();
+        load(&mut screen, Vec::new(), None);
+        assert_eq!(snoozed_section(&screen.view(None)).total, None);
+        let token = screen.state_count_token;
+        screen.update(Event::StateCountsLoaded {
+            token,
+            counts: ChatCounts {
+                snoozed: 7,
+                ..ChatCounts::default()
+            },
+        });
+        assert_eq!(snoozed_section(&screen.view(None)).total, Some(7));
+    }
+
+    #[test]
+    fn a_live_wake_moves_the_row_from_snoozed_to_the_top_of_active() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![item("recent", NOW - HOUR, false, false)],
+            None,
+        );
+        let sleeping = snoozed_item("sleeping", Some(NOW));
+        open_snoozed(&mut screen, vec![sleeping.clone()], None);
+        let generation = screen.sub_generation;
+        let mut woken = sleeping;
+        woken.chat = awake(&woken.chat);
+        woken.chat.woke_at = Some(UnixMillis(NOW));
+        woken.chat.unread = true;
+        screen.update(Event::Changed {
+            generation,
+            item: woken.clone(),
+        });
+        let view = screen.view(None);
+        assert!(snoozed_section(&view).rows.is_empty());
+        // Its own last turn is 10 hours old: the wake puts it on top, and it says why.
+        assert_eq!(
+            titles(&view),
+            [(
+                "Today".to_owned(),
+                vec!["sleeping".to_owned(), "recent".to_owned()]
+            )]
+        );
+        let caption =
+            |view: &ChatListView| bare(view)[0].rows[0].caption.as_deref().map(str::to_owned);
+        assert_eq!(caption(&view).as_deref(), Some("Snooze over"));
+        woken.chat.unread = false;
+        screen.update(Event::Changed {
+            generation,
+            item: woken,
+        });
+        assert_eq!(caption(&screen.view(None)), None, "read");
+    }
+
+    #[test]
+    fn snooze_is_a_submenu_and_a_snoozed_row_wakes_or_changes_its_time() {
+        let mut screen = screen();
+        let row = item("a", NOW - HOUR, false, false);
+        let id = row.chat.id;
+        load(&mut screen, vec![row], None);
+        let actions = |screen: &ChatListScreen| {
+            let row = screen.chat(id).cloned().expect("held");
+            screen.row_actions(&row)
+        };
+        let find =
+            |actions: &[RowActionView], id: RowAction| actions.iter().find(|a| a.id == id).cloned();
+        let snooze = find(&actions(&screen), RowAction::Snooze).expect("Snooze");
+        assert_eq!((&*snooze.label, &*snooze.shortcut), ("Snooze", "Z"));
+        assert_eq!(snooze.snooze_presets.len(), SnoozePreset::ALL.len());
+        assert!(find(&actions(&screen), RowAction::Wake).is_none());
+
+        // `Z` opens the presets as a dialog; choosing one sends the time it stands for.
+        let pressed = |screen: &mut ChatListScreen| {
+            screen.update(Event::ShortcutPressed {
+                key: 'z',
+                selected: Some(id),
+            })
+        };
+        assert!(pressed(&mut screen).is_empty());
+        let dialog = screen.view(None).snooze.expect("the dialog");
+        assert_eq!(dialog.title, "Snooze “a”");
+        assert!(dialog.picker.is_none());
+        let until = Some(UnixMillis(NOW + HOUR));
+        assert_eq!(
+            screen.update(Event::SnoozeChosen {
+                chat_id: Some(id),
+                preset: SnoozePreset::InOneHour,
+            }),
+            [Effect::SnoozeChat { chat_id: id, until }]
+        );
+        assert!(screen.view(None).snooze.is_none());
+
+        open_snoozed(&mut screen, Vec::new(), None);
+        let chat = screen.chat(id).expect("held").chat.clone();
+        screen.update(Event::ChatSnoozed {
+            chat: snoozed_chat(&chat, Some(NOW + HOUR)),
+        });
+        let wake = find(&actions(&screen), RowAction::Wake).expect("Wake");
+        assert_eq!(wake.shortcut, "Z");
+        let change = find(&actions(&screen), RowAction::Snooze).expect("the presets");
+        assert_eq!(change.label, "Change wake time");
+        assert!(change.shortcut.is_empty() && !change.snooze_presets.is_empty());
+        assert_eq!(pressed(&mut screen), [Effect::WakeChat { chat_id: id }]);
+    }
+
+    #[test]
+    fn pick_a_time_snoozes_until_the_picked_time_and_not_a_past_one() {
+        let mut screen = screen();
+        let row = item("a", NOW - HOUR, false, false);
+        let id = row.chat.id;
+        load(&mut screen, vec![row], None);
+        screen.update(Event::SnoozeChosen {
+            chat_id: Some(id),
+            preset: SnoozePreset::PickTime,
+        });
+        // NOW is 2027-01-15 08:00 UTC.
+        screen.update(Event::SnoozeDateChanged("2027-01-15".to_owned()));
+        screen.update(Event::SnoozeTimeChanged("07:59".to_owned()));
+        assert!(screen.update(Event::SnoozeSaved).is_empty());
+        assert!(screen.view(None).snooze.is_some(), "still open");
+        screen.update(Event::SnoozeTimeChanged("08:30".to_owned()));
+        assert_eq!(
+            screen.update(Event::SnoozeSaved),
+            [Effect::SnoozeChat {
+                chat_id: id,
+                until: Some(UnixMillis(NOW + HOUR / 2)),
+            }]
+        );
+        assert!(screen.view(None).snooze.is_none());
+    }
+
+    /// Send `event` (answered by `answer`), then Undo: what the undo sends.
+    fn undo_of(screen: &mut ChatListScreen, event: Event, answer: Event) -> Vec<Effect> {
+        assert_eq!(screen.update(event).len(), 1);
+        let effects = screen.update(answer);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::ExpireUndo { delay, .. } if *delay == UNDO_WINDOW)),
+            "{effects:?}"
+        );
+        screen.update(Event::UndoTapped)
+    }
+
+    #[test]
+    fn undoing_a_snooze_or_a_wake_restores_what_the_chat_was() {
+        let mut screen = screen();
+        let active = item("active", NOW - HOUR, false, false);
+        let settled = settled_item("settled", HOUR, ChatSettledBy::User);
+        let snoozed = snoozed_item("snoozed", Some(NOW + 5 * HOUR));
+        load(&mut screen, vec![active.clone()], None);
+        open_settled(&mut screen, vec![settled.clone()], None);
+        open_snoozed(&mut screen, vec![snoozed.clone()], None);
+        let choose = |chat: &Chat| Event::SnoozeChosen {
+            chat_id: Some(chat.id),
+            preset: SnoozePreset::UntilWoken,
+        };
+        let answer = |chat: &Chat| Event::ChatSnoozed {
+            chat: snoozed_chat(chat, None),
+        };
+
+        let chat_id = active.chat.id;
+        let undo = undo_of(&mut screen, choose(&active.chat), answer(&active.chat));
+        assert_eq!(undo, [Effect::WakeChat { chat_id }]);
+        screen.update(Event::ChatWoken { chat: active.chat });
+        assert!(screen.undo.is_none(), "the undo offers no undo");
+
+        // A settled thread is settled again.
+        let chat_id = settled.chat.id;
+        let undo = undo_of(&mut screen, choose(&settled.chat), answer(&settled.chat));
+        assert_eq!(undo, [Effect::SettleChat { chat_id }]);
+        screen.update(Event::ChatSettled { chat: settled.chat });
+        assert!(screen.undo.is_none());
+        assert_eq!(row_titles(settled_section(&screen.view(None))), ["settled"]);
+
+        // A changed wake time and a wake both go back to the old wake time.
+        let chat_id = snoozed.chat.id;
+        let until = snoozed.chat.snoozed_until;
+        let undo = undo_of(&mut screen, choose(&snoozed.chat), answer(&snoozed.chat));
+        assert_eq!(undo, [Effect::SnoozeChat { chat_id, until }]);
+        screen.update(Event::ChatSnoozed {
+            chat: snoozed.chat.clone(),
+        });
+        let undo = undo_of(
+            &mut screen,
+            Event::WakeTapped { chat_id, until },
+            Event::ChatWoken {
+                chat: awake(&snoozed.chat),
+            },
+        );
+        assert_eq!(undo, [Effect::SnoozeChat { chat_id, until }]);
+    }
+
+    #[test]
+    fn undoing_an_archive_or_a_settle_of_a_snoozed_chat_snoozes_it_again() {
+        let mut screen = screen();
+        let mut row = snoozed_item("a", Some(NOW + HOUR));
+        row.chat.pinned = true;
+        let (chat, chat_id, until) = (row.chat.clone(), row.chat.id, row.chat.snoozed_until);
+        load(&mut screen, Vec::new(), None);
+        open_snoozed(&mut screen, vec![row], None);
+        let snooze_again = Effect::SnoozeChat { chat_id, until };
+
+        let mut archived = awake(&chat);
+        archived.archived_at = Some(UnixMillis(NOW));
+        let undo = undo_of(
+            &mut screen,
+            Event::ArchiveTapped { chat_id },
+            Event::Archived { chat: archived },
+        );
+        assert_eq!(undo, [Effect::UnarchiveChat { chat_id }]);
+        let effects = screen.update(Event::Unarchived { chat: awake(&chat) });
+        assert!(effects.contains(&snooze_again), "{effects:?}");
+        screen.update(Event::ChatSnoozed { chat: chat.clone() });
+        assert!(screen.undo.is_none());
+
+        // Settling unpins too: the undo pins it, then snoozes it.
+        let mut settled = awake(&chat);
+        settled.pinned = false;
+        settled.settled_at = Some(UnixMillis(NOW));
+        let undo = undo_of(
+            &mut screen,
+            Event::SettleTapped { chat_id },
+            Event::ChatSettled { chat: settled },
+        );
+        let pinned = true;
+        assert_eq!(undo, [Effect::PinChat { chat_id, pinned }]);
+        let effects = screen.update(Event::Updated { chat: awake(&chat) });
+        assert!(effects.contains(&snooze_again), "{effects:?}");
+    }
+
+    #[test]
+    fn dropping_a_row_on_snoozed_asks_until_when_and_out_of_it_wakes_first() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let active = item("active", NOW - HOUR, false, false);
+        let snoozed = snoozed_item("snoozed", None);
+        let (active_id, chat_id) = (active.chat.id, snoozed.chat.id);
+        load(&mut screen, vec![active], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        open_snoozed(&mut screen, vec![snoozed.clone()], None);
+        let drop_on = |screen: &mut ChatListScreen, chat_id: ChatId, target: ChatDropTarget| {
+            screen.update(Event::ChatDropped { chat_id, target })
+        };
+
+        assert!(drop_on(&mut screen, active_id, ChatDropTarget::Snoozed).is_empty());
+        let dialog = screen.view(None).snooze.expect("the dialog");
+        assert_eq!(dialog.chat_id, Some(active_id.to_string()));
+        screen.update(Event::SnoozeDialogClosed);
+        assert!(drop_on(&mut screen, chat_id, ChatDropTarget::Snoozed).is_empty());
+        assert!(screen.view(None).snooze.is_none(), "already there");
+
+        let wake = [Effect::WakeChat { chat_id }];
+        let woken = || Event::ChatWoken {
+            chat: awake(&snoozed.chat),
+        };
+        let back = |screen: &mut ChatListScreen| {
+            screen.update(Event::Updated {
+                chat: snoozed.chat.clone(),
+            });
+        };
+        // Active: woken, with an undo.
+        assert_eq!(drop_on(&mut screen, chat_id, ChatDropTarget::Active), wake);
+        screen.update(woken());
+        assert!(screen.undo.is_some());
+        back(&mut screen);
+        // Pinned: woken, then pinned.
+        assert_eq!(drop_on(&mut screen, chat_id, ChatDropTarget::Pinned), wake);
+        let effects = screen.update(woken());
+        let pinned = true;
+        assert!(
+            effects.contains(&Effect::PinChat { chat_id, pinned }),
+            "{effects:?}"
+        );
+        back(&mut screen);
+        // A group: woken, then moved into it.
+        let group_id = work.id.to_string();
+        let target = ChatDropTarget::Group { group_id };
+        assert_eq!(drop_on(&mut screen, chat_id, target), wake);
+        let effects = screen.update(woken());
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::SetChatGroup { chat_id: id, group_id: Some(g), .. }
+                    if *id == chat_id && *g == work.id
+            )),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn pinning_or_grouping_a_snoozed_row_from_its_menu_leaves_it_snoozed() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let row = snoozed_item("a", None);
+        let (chat, chat_id) = (row.chat.clone(), row.chat.id);
+        load(&mut screen, Vec::new(), None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        open_snoozed(&mut screen, vec![row], None);
+        let effects = screen.update(Event::ChatMoveTapped {
+            chat_id,
+            group_id: Some(work.id),
+        });
+        let [Effect::SetChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::ChatMoved {
+            token,
+            chat: Chat {
+                group_id: Some(work.id),
+                ..chat
+            },
+        });
+        let view = screen.view(None);
+        assert_eq!(row_titles(snoozed_section(&view)), ["a"]);
+        assert!(bare(&view)[0].rows.is_empty(), "not in the group");
+    }
+
     #[test]
     fn the_sections_are_pinned_groups_active_with_its_buckets_then_collapsed_settled() {
         let mut screen = screen();
@@ -5627,6 +6792,7 @@ pub(crate) mod tests {
                 ChatSectionKind::Today,
                 ChatSectionKind::Older,
                 ChatSectionKind::Settled,
+                ChatSectionKind::Snoozed
             ]
         );
         // The Active header holds no rows itself; Settled starts collapsed and empty.
@@ -5687,13 +6853,7 @@ pub(crate) mod tests {
         else {
             panic!("{effects:?}");
         };
-        assert!(
-            screen
-                .view(None)
-                .sections
-                .last()
-                .is_some_and(|s| s.loading_more)
-        );
+        assert!(settled_section(&screen.view(None)).loading_more);
         assert_eq!(screen.update(Event::LoadMoreSettled), [], "one at a time");
         screen.update(Event::SettledLoaded {
             generation,
@@ -5740,7 +6900,7 @@ pub(crate) mod tests {
             }
         )));
         // An older answer for Settled is dropped.
-        let stale = screen.settled_generation - 1;
+        let stale = screen.settled.generation - 1;
         screen.update(Event::SettledLoaded {
             generation: stale,
             more: false,
@@ -5749,7 +6909,7 @@ pub(crate) mod tests {
                 next: None,
             },
         });
-        assert!(screen.settled_rows.is_empty());
+        assert!(screen.settled.rows.is_empty());
     }
 
     #[test]
@@ -5773,6 +6933,7 @@ pub(crate) mod tests {
             actions[6..],
             [
                 RowAction::Settle,
+                RowAction::Snooze,
                 RowAction::AutoSettle,
                 RowAction::Archive,
                 RowAction::Delete
@@ -6117,11 +7278,12 @@ pub(crate) mod tests {
                 pinned: false
             }]
         );
+        // Offline it waits (`offline/tests.rs`); Pinned needs the daemon.
         screen.set_online(false);
         assert_eq!(
             screen.update(Event::ChatDropped {
                 chat_id: plain_id,
-                target: ChatDropTarget::Settled
+                target: ChatDropTarget::Pinned
             }),
             []
         );
@@ -6193,7 +7355,7 @@ pub(crate) mod tests {
         assert_eq!(screen.view(None).row_count, 1);
         assert_eq!(row_titles(settled_section(&screen.view(None))), ["moving"]);
         // Archived: gone from both lists.
-        let mut archived = screen.settled_rows[0].chat.clone();
+        let mut archived = screen.settled.rows[0].chat.clone();
         archived.archived_at = Some(UnixMillis(NOW));
         screen.update(Event::Changed {
             generation: sub,
@@ -6267,7 +7429,7 @@ pub(crate) mod tests {
         assert!(rows[0].settled && rows[1].settled);
         assert_eq!(rows[1].caption.as_deref(), Some("Settled · idle 7 days"));
         // A settled chat stays among the matches when it changes; an archived one leaves.
-        let mut archived = screen.settled_rows[0].chat.clone();
+        let mut archived = screen.settled.rows[0].chat.clone();
         archived.archived_at = Some(UnixMillis(NOW));
         screen.upsert(ChatListItem {
             detail: Default::default(),
@@ -6639,6 +7801,7 @@ pub(crate) mod tests {
             working: 1,
             to_review: 2,
             idle: 4,
+            snoozed: 0,
             archived: 3,
         };
         screen.update(Event::StateCountsLoaded {

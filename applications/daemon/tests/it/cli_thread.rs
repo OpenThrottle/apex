@@ -164,6 +164,17 @@ async fn start_send_wait_read_and_list_with_their_exit_codes() -> anyhow::Result
     assert_eq!(code(&waited), Some(1));
     assert_eq!(json(&waited)?["turnId"], turn.as_str());
 
+    let client = otd.unix().await?;
+    client.chat_snooze(chat.parse()?, None, None).await?;
+    let snoozed = ot(&otd, &work, &["list", "--snoozed", "--json"]).await?;
+    assert_eq!(code(&snoozed), Some(0));
+    let snoozed = json(&snoozed)?;
+    assert_eq!(snoozed["chats"][0]["id"], chat.as_str());
+    assert_eq!(snoozed["chats"][0]["snoozed"], true);
+    let active = json(&ot(&otd, &work, &["list", "--json"]).await?)?;
+    assert_eq!(active["chats"].as_array().map(Vec::len), Some(0));
+    client.chat_wake(chat.parse()?, None).await?;
+
     // Usage errors are clap's: exit 2.
     let usage = ot(&otd, &work, &["wait"]).await?;
     assert_eq!(code(&usage), Some(2));

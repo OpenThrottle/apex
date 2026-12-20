@@ -393,6 +393,26 @@ fn page_code(step: &PageStep) -> String {
                      for (let n = el; n && n.nodeType === 1; n = n.parentElement) entered.unshift(n);
                      for (const n of entered) n.dispatchEvent(new MouseEvent('mouseenter', { ...at, bubbles: false }));"
                 }
+                Gesture::RangeDrag { to } => &format!(
+                    "const rows = [...document.querySelectorAll('.chat-row')];
+                     const from = rows.indexOf(el.closest('.chat-row')), to = {to} - 1;
+                     if (!rows[to]) {{ dioxus.send('no thread row {to} on the page'); return; }}
+                     const held = {{ bubbles: true, cancelable: true, view: window, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1 }};
+                     el.dispatchEvent(new PointerEvent('pointerdown', {{ ...held, clientX: at.clientX, clientY: at.clientY }}));
+                     for (let i = from; ; i += Math.sign(to - from)) {{
+                       const b = rows[i].getBoundingClientRect();
+                       window.otHeldAt = {{ clientX: at.clientX, clientY: b.top + b.height / 2 }};
+                       document.dispatchEvent(new PointerEvent('pointermove', {{ ...held, ...window.otHeldAt }}));
+                       if (i === to) break;
+                     }}"
+                ),
+                Gesture::RangeMove => {
+                    "window.otHeldAt = { clientX: at.clientX, clientY: at.clientY };
+                     document.dispatchEvent(new PointerEvent('pointermove', { ...at, pointerId: 1, pointerType: 'mouse', buttons: 1 }));"
+                }
+                Gesture::RangeDrop => {
+                    "document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, view: window, pointerId: 1, pointerType: 'mouse', button: 0, ...window.otHeldAt }));"
+                }
                 Gesture::Enter { new_tab: true } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', metaKey: mac, ctrlKey: !mac }));"
                 }

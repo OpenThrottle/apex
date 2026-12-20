@@ -560,7 +560,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .submenu { display: flex; flex-direction: column; padding-left: var(--ot-space-md); }
 .chat-rows { list-style: none; margin: 0; padding: 0; }
 /* One line per thread: the title over its repository and plan, the status (a dot and its label) in the row's tone, last activity, then the inline action and the menu. */
-.chat-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(72px * var(--ot-text-scale)) calc(132px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
+.chat-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(72px * var(--ot-text-scale)) calc(168px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
 .chat-row:hover { background: color-mix(in srgb, var(--ot-color-border) 40%, transparent); }
 .chat-row:hover .chat-row-title { color: var(--ot-color-tone-active); }
 .chat-row.selected { background: color-mix(in srgb, var(--ot-color-border) 60%, transparent); }
@@ -581,9 +581,16 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-row-time { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); text-align: right; white-space: nowrap; }
 .chat-row-action { display: flex; align-items: center; justify-content: flex-end; gap: var(--ot-space-xs); }
 .settled-badge { flex: none; padding: 0 var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); line-height: var(--ot-line-height-body); }
+/* Settled or snoozed without the daemon, which has yet to hear of it. */
+.chat-row-sync { flex: none; color: var(--ot-color-tone-active); }
 .chat-row-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.chat-row-more { flex: none; width: calc(26px * var(--ot-text-scale)); height: calc(26px * var(--ot-text-scale)); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); opacity: 0; }
-.chat-row:hover .chat-row-more, .chat-row-more:focus-visible { opacity: 1; }
+.chat-row-more, .chat-row-quick { flex: none; width: calc(26px * var(--ot-text-scale)); height: calc(26px * var(--ot-text-scale)); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); opacity: 0; }
+.chat-row:hover .chat-row-more, .chat-row-more:focus-visible, .chat-row:hover .chat-row-quick, .chat-row:focus-within .chat-row-quick, .chat-row.in-range .chat-row-quick { opacity: 1; }
+/* A press on it can become a drag over more rows: the page must not scroll instead. */
+.chat-row-quick { touch-action: none; }
+.chat-row-quick:hover:not(:disabled), .chat-row.in-range .chat-row-quick { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-text); }
+.chat-row.in-range { background: color-mix(in srgb, var(--ot-color-tone-active) 10%, transparent); }
+.chat-range { pointer-events: none; }
 /* A chip of its own on hover: the text colour mixed in reads on a plain, hovered or selected row. */
 .chat-row-more:hover, .chat-row.menu-open .chat-row-more { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-text); }
 .chat-row.selected .chat-row-more, .chat-row.menu-open .chat-row-more { opacity: 1; }
@@ -619,10 +626,10 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .menu-shortcut { flex: none; min-width: 1.5em; margin-left: auto; text-align: center; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; }
 .menu-shortcut.chevron { display: inline-flex; justify-content: center; }
 .rename-input { margin: var(--ot-space-xs) var(--ot-space-xs); }
-@media (hover: none) { .chat-row-more { opacity: 1; } }
+@media (hover: none) { .chat-row-more { opacity: 1; } .chat-row-quick { display: none; } }
 /* Bulk select (board 1): a box leads every row of the threads list. Its column is always there, so
    ticking one never moves a row; the box shows on hover, when ticked, and on every row while any is. */
-.chat-row.pickable { grid-template-columns: calc(16px * var(--ot-text-scale)) minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(72px * var(--ot-text-scale)) calc(132px * var(--ot-text-scale)); user-select: none; -webkit-user-select: none; }
+.chat-row.pickable { grid-template-columns: calc(16px * var(--ot-text-scale)) minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(72px * var(--ot-text-scale)) calc(168px * var(--ot-text-scale)); user-select: none; -webkit-user-select: none; }
 .chat-row-pick { display: inline-flex; align-items: center; justify-content: center; width: calc(16px * var(--ot-text-scale)); height: calc(16px * var(--ot-text-scale)); padding: 0; border: 1.5px solid var(--ot-color-text-muted); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface); color: var(--ot-color-surface); cursor: pointer; opacity: 0; }
 .chat-row-pick .icon { width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); stroke-width: 3; }
 .chat-row:hover .chat-row-pick, .chat-row-pick:focus-visible, .chat-list.picking .chat-row-pick, .chat-row.picked .chat-row-pick { opacity: 1; }
@@ -646,6 +653,10 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-bulk-close { flex: none; border: 0; background: none; padding: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
 .chat-bulk-close:hover { color: var(--ot-color-text); }
 .chat-bulk-close .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
+.snooze-time { flex: none; margin-left: auto; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.snooze-menu { display: flex; flex-direction: column; }
+.snooze-menu .snooze-item { display: flex; align-items: center; gap: var(--ot-space-md); padding: var(--ot-space-sm); border: 0; border-radius: var(--ot-radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.snooze-menu .snooze-item:hover, .snooze-menu .snooze-item:focus-visible { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); }
 .menu .menu-sep-above { border-top: 1px solid var(--ot-color-border); }
 @container chats (max-width: 640px) {
   .chat-bulk-label { display: none; }
@@ -662,7 +673,8 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .menu button.danger { color: var(--ot-color-tone-danger); }
 .menu hr { border: 0; border-top: 1px solid var(--ot-color-border); margin: var(--ot-space-xs) 0; width: 100%; }
 /* A row's right-click menu (plan 01a2785b): at the pointer, kept in the window by `open_in_tab.rs`. */
-.menu.context-menu { position: fixed; right: auto; bottom: auto; z-index: 21; }
+.menu.context-menu { position: fixed; right: auto; bottom: auto; z-index: 21; box-sizing: border-box; max-height: calc(100vh - 2 * var(--ot-space-sm)); overflow-y: auto; }
+.menu.context-menu > * { flex-shrink: 0; }
 .menu-backdrop:has(+ .context-menu) { z-index: 20; }
 .context-menu button:focus { outline: none; background: var(--ot-color-border); }
 
@@ -894,6 +906,7 @@ details > summary::-webkit-details-marker { display: none; }
 /* An archived chat's composer, replaced by why it cannot send and the way back. */
 .archived-bar { width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; padding: var(--ot-space-md); display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); border-top: 1px solid var(--ot-color-border); }
 .archived-bar-text { min-width: 0; color: var(--ot-color-text-muted); }
+.snoozed-bar { width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; padding: var(--ot-space-xs) var(--ot-space-md); display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); }
 .chat > .archived-bar { border-top: 0; }
 .composer-box { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-md); background: var(--ot-color-input-background); }
 .composer-box:focus-within { border-color: var(--ot-color-input-border-focus); }

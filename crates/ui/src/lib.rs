@@ -395,6 +395,13 @@ pub fn App(launch: Launch) -> Element {
             if let Ok(seconds) = offset.recv::<i32>().await {
                 for_offset.intent(Intent::SetUtcOffset { seconds });
             }
+            // Its name too: a snooze until "tomorrow 9:00" has to know when the clocks change.
+            let mut zone = document::eval(
+                "dioxus.send(Intl.DateTimeFormat().resolvedOptions().timeZone || '');",
+            );
+            if let Ok(timezone) = zone.recv::<String>().await {
+                for_offset.intent(Intent::SetDeviceTimezone { timezone });
+            }
         });
         // The clipboard and the browser are reached through the page, which only this thread can
         // talk to: the driver's calls arrive here.

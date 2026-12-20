@@ -894,7 +894,8 @@ pub enum Effect {
         after: Option<Cursor>,
         generation: u64,
         /// The list to read: the chat list, the settled chats or the archived ones. A settled
-        /// page is answered as `chat_list::Event::SettledLoaded`, the others as `Loaded`.
+        /// page is answered as `chat_list::Event::SettledLoaded`, a snoozed one as
+        /// `SnoozedLoaded`, the others as `Loaded`.
         view: ot_client::domain::ChatListView,
         /// The tab's state, the title and project filters and the sort: the daemon applies them
         /// (`chat.list`), so a page of a filtered list is the filtered page.
@@ -978,6 +979,16 @@ pub enum Effect {
     UnsettleChat {
         chat_id: ChatId,
     },
+    /// Snooze a chat until a time, or with none until something wakes it (`chat.snooze`): answered
+    /// as `chat_list::Event::ChatSnoozed`.
+    SnoozeChat {
+        chat_id: ChatId,
+        until: Option<ot_client::domain::UnixMillis>,
+    },
+    /// Wake a snoozed chat (`chat.wake`): answered as `chat_list::Event::ChatWoken`.
+    WakeChat {
+        chat_id: ChatId,
+    },
     /// Turn auto-settle on or off for a chat (`chat.setAutoSettle`): answered as
     /// `chat_list::Event::Updated`.
     SetAutoSettle {
@@ -1010,6 +1021,14 @@ pub enum Effect {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        /// The wake time of a bulk snooze.
+        until: Option<ot_client::domain::UnixMillis>,
+    },
+    /// Undo a batch: each chat's steps in order, one chat after another. Answered once, as
+    /// `chat_list::Event::BulkUndone` with `token`.
+    RestoreChats {
+        token: u64,
+        chats: Vec<crate::chat_list::ChatRestore>,
     },
     MarkChatUnread {
         chat_id: ChatId,
@@ -1023,6 +1042,13 @@ pub enum Effect {
     RunSessionCommand {
         chat_id: ChatId,
         command: SessionCommand,
+    },
+    /// Change the offline queue: the file, and the other windows (`crate::offline_queue`).
+    ChangeOfflineQueue(crate::offline_queue::QueueChange),
+    /// Send the offline queue. Each answer comes back as `chat_list::Event::RestSent`, the end as
+    /// `chat_list::Event::QueueSent` with `token`.
+    SendOfflineQueue {
+        token: u64,
     },
     /// After `delay`, report that the undo window `token` is over.
     ExpireUndo {
