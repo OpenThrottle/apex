@@ -34,15 +34,29 @@ pub const SCREEN_CAPTURE_SERVICE: &str = "ScreenCapture";
 pub const SCREEN_RECORDING_PANE: &str =
     "System Settings > Privacy & Security > Screen & System Audio Recording";
 
-/// How to give `otd` Screen Recording: the exact entry to switch on, and the fix for a stale one.
-/// Shared by the loop's refusal and `ot doctor`, so both name the same entry and commands.
+/// The launchd label of `otd`'s login item, for `launchctl kickstart`.
+pub const OTD_LAUNCH_LABEL: &str = "ai.openthrottle.otd";
+
+/// The command that restarts `otd`.
+#[must_use]
+pub fn restart_otd_command() -> String {
+    format!("launchctl kickstart -k gui/$(id -u)/{OTD_LAUNCH_LABEL}")
+}
+
+/// How to give `otd` Screen Recording, as ordered steps: grant it, then restart `otd` if it still
+/// reports the permission missing. Shared by the loop's refusal and `ot doctor`, so both name the
+/// same entry and commands.
 #[must_use]
 pub fn screen_recording_fix() -> String {
     format!(
-        "switch on OpenThrottle in {SCREEN_RECORDING_PANE}. If OpenThrottle is already switched on \
-         there, its entry is from an earlier signing certificate: use Reset and ask in \
-         OpenThrottle > Settings > Permissions (or run `tccutil reset {SCREEN_CAPTURE_SERVICE} \
-         {BUNDLE_ID}`)."
+        "(1) grant it: use Reset and ask in OpenThrottle > Settings > Permissions and approve the \
+         macOS prompt, or switch on OpenThrottle in {SCREEN_RECORDING_PANE}. If OpenThrottle is \
+         already switched on there, its entry is from an earlier signing certificate, so use Reset \
+         and ask. `tccutil reset {SCREEN_CAPTURE_SERVICE} {BUNDLE_ID}` only clears the old entry: \
+         the permission must still be granted afterwards. (2) If otd still reports it as missing, \
+         restart otd, because quitting the app does not stop it: `{}`. This interrupts running \
+         loops and chats.",
+        restart_otd_command()
     )
 }
 
@@ -168,6 +182,17 @@ mod tests {
         assert_eq!(fake.reset_and_ask_screen_recording(), Ok(Status::Granted));
         assert_eq!(fake.screen_recording(), Status::Granted);
         assert_eq!(fake.asks(), 1);
+    }
+
+    #[test]
+    fn the_fix_grants_first_then_restarts_otd() {
+        let fix = screen_recording_fix();
+        let grant = fix.find("Reset and ask").unwrap_or(usize::MAX);
+        let restart = fix.find(&restart_otd_command()).unwrap_or(0);
+        assert!(grant < restart, "{fix}");
+        assert!(fix.contains("interrupts running loops and chats"), "{fix}");
+        assert!(fix.contains("only clears the old entry"), "{fix}");
+        assert!(fix.contains("launchctl kickstart -k gui/$(id -u)/ai.openthrottle.otd"));
     }
 
     #[test]

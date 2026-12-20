@@ -789,7 +789,6 @@ pub struct SettingsScreen {
     permission_busy: bool,
     permission_error: Option<String>,
     /// Asked, and the re-check still said not granted.
-    permission_restart: bool,
     /// This device's notification setting; `None` when the app has no notifications.
     notify: Option<NotifyPrefs>,
     /// Notifications are written to the log, not posted to the system.
@@ -856,7 +855,6 @@ impl SettingsScreen {
             screen_recording: None,
             permission_busy: false,
             permission_error: None,
-            permission_restart: false,
             wake_error: None,
             notify: None,
             notify_log_only: false,
@@ -1253,9 +1251,6 @@ impl SettingsScreen {
                     .iter()
                     .find(|status| status.permission == Permission::ScreenRecording)
                     .map(|status| status.state);
-                if self.screen_recording == Some(PermissionState::Granted) {
-                    self.permission_restart = false;
-                }
                 Vec::new()
             }
             Event::PermissionsFailed { message } => {
@@ -1268,13 +1263,11 @@ impl SettingsScreen {
                 }
                 self.permission_busy = true;
                 self.permission_error = None;
-                self.permission_restart = false;
                 vec![Effect::RequestScreenRecording]
             }
             Event::ScreenRecordingAsked(status) => {
                 self.permission_busy = false;
                 self.screen_recording = Some(status.state);
-                self.permission_restart = status.state == PermissionState::NotGranted;
                 Vec::new()
             }
             Event::ScreenRecordingAskFailed { message } => {
@@ -1595,7 +1588,7 @@ impl SettingsScreen {
                 can_ask: self.can_ask_screen_recording(),
                 ask_disabled_reason,
                 busy: self.permission_busy,
-                offer_restart: self.permission_restart
+                offer_restart: !self.permission_busy
                     && self.screen_recording == Some(PermissionState::NotGranted),
                 error: self.permission_error.clone(),
                 explanation: SCREEN_RECORDING_EXPLANATION.to_owned(),
@@ -2118,21 +2111,33 @@ mod tests {
             PermissionState::NotGranted,
         )]));
         let denied = view(&screen).permissions.expect("shown").screen_recording;
-        assert!(denied.can_ask && !denied.offer_restart && denied.status == "Not granted");
+        assert!(denied.can_ask && denied.offer_restart && denied.status == "Not granted");
     }
 
     #[test]
-    fn restart_is_offered_only_when_the_recheck_after_asking_is_still_not_granted() {
+    fn restart_is_offered_whenever_the_loaded_status_is_not_granted() {
+        let offered = |screen: &SettingsScreen| {
+            view(screen)
+                .permissions
+                .expect("shown")
+                .screen_recording
+                .offer_restart
+        };
         let mut screen = online();
+        assert!(!offered(&screen), "not loaded yet");
+
         screen.update(Event::PermissionsLoaded(vec![screen_recording(
             PermissionState::NotGranted,
         )]));
+        assert!(offered(&screen), "without Reset and ask having been used");
+
+        // Not offered while a request is in progress.
         assert_eq!(
             screen.update(Event::ScreenRecordingAskTapped),
             [Effect::RequestScreenRecording]
         );
         let busy = view(&screen).permissions.expect("shown").screen_recording;
-        assert!(busy.busy && !busy.can_ask);
+        assert!(busy.busy && !busy.can_ask && !busy.offer_restart);
 
         screen.update(Event::ScreenRecordingAsked(screen_recording(
             PermissionState::NotGranted,
@@ -2140,20 +2145,15 @@ mod tests {
         let still = view(&screen).permissions.expect("shown").screen_recording;
         assert!(still.offer_restart && still.can_ask && !still.busy);
 
-        // Asking again clears the offer until the next answer.
-        screen.update(Event::ScreenRecordingAskTapped);
-        assert!(
-            !view(&screen)
-                .permissions
-                .expect("shown")
-                .screen_recording
-                .offer_restart
-        );
-        screen.update(Event::ScreenRecordingAsked(screen_recording(
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
             PermissionState::Granted,
-        )));
-        let granted = view(&screen).permissions.expect("shown").screen_recording;
-        assert!(granted.granted && !granted.offer_restart);
+        )]));
+        assert!(!offered(&screen));
+
+        screen.update(Event::PermissionsLoaded(vec![screen_recording(
+            PermissionState::NotApplicable,
+        )]));
+        assert!(!offered(&screen));
     }
 
     #[test]

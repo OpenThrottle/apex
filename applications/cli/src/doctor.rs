@@ -399,7 +399,7 @@ fn screen_recording_finding(state: PermissionState, approved_verify: bool) -> Op
     (state == PermissionState::NotGranted && approved_verify).then(|| {
         format!(
             "Screen Recording is not granted to otd, and a repository has approved verify \
-             commands, so a loop run cannot take its screenshots: {}",
+             commands, so a loop run cannot take its screenshots. To fix it: {}",
             ot_permissions::screen_recording_fix()
         )
     })
@@ -941,6 +941,15 @@ mod tests {
             "{warning}"
         );
         assert!(warning.contains("Reset and ask"), "{warning}");
+        assert!(
+            warning.contains(&ot_permissions::restart_otd_command()),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("interrupts running loops and chats"),
+            "{warning}"
+        );
+        assert!(warning.contains("must still be granted"), "{warning}");
         assert!(
             warning.contains(&format!(
                 "tccutil reset ScreenCapture {}",

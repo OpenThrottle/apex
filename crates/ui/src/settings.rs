@@ -300,7 +300,7 @@ fn WakeSection(view: WakeView) -> Element {
 }
 
 /// otd's macOS permissions: Screen Recording's live status, **Reset and ask** when it is not
-/// granted, and **Restart otd** once asking did not fix it. app-core's view decides every word.
+/// granted, and **Restart otd** whenever it is not granted. app-core's view decides every word.
 #[component]
 fn PermissionsSection(view: PermissionsView) -> Element {
     let row = view.screen_recording;
@@ -336,7 +336,7 @@ fn PermissionsSection(view: PermissionsView) -> Element {
             }
             if row.offer_restart {
                 Banner {
-                    text: "Still not granted. If you allowed OpenThrottle in the prompt, restart otd so it sees the grant.".to_owned(),
+                    text: "Not granted. After you allow OpenThrottle in the macOS prompt or in System Settings, restart otd if this still says Not granted: otd only sees a new grant once it restarts. A restart interrupts running loops and chats, and happens only when you press Restart otd.".to_owned(),
                     tone: Tone::Warning,
                 }
             }

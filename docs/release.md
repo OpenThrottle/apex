@@ -243,6 +243,16 @@ once:
 tccutil reset ScreenCapture ai.openthrottle.apex.dioxus
 ```
 
+`tccutil reset` only deletes the entry; it neither prompts nor grants. Grant afterwards with Reset and
+ask in OpenThrottle > Settings > Permissions (approve the macOS prompt), or switch OpenThrottle on in
+System Settings > Privacy & Security > Screen & System Audio Recording. Then, if `ot doctor` still
+warns, restart otd: quitting the app does not stop it, and it may keep its earlier answer until it
+restarts. This interrupts running loops and chats.
+
+```bash
+launchctl kickstart -k gui/$(id -u)/ai.openthrottle.otd
+```
+
 A locally signed build is no more distributable than an ad-hoc one: no hardened runtime, no
 notarization. `APPLE_SIGNING_IDENTITY=-` forces an ad-hoc build. Deleting `~/.openthrottle/signing/`
 and running the command again makes a new certificate, which resets every grant.

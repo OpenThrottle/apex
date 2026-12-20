@@ -68,7 +68,7 @@ impl PermissionCheck for AssumeGranted {
 #[must_use]
 pub fn screen_recording_refusal() -> String {
     format!(
-        "a task of this plan needs a screenshot, and Screen Recording is not granted to otd: {} \
+        "a task of this plan needs a screenshot, and Screen Recording is not granted to otd. To fix it: {} \
          Then run the plan again.",
         ot_permissions::screen_recording_fix()
     )

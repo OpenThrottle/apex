@@ -18,7 +18,7 @@ use crate::apple::{self, BUNDLE_ID, DISPLAY_NAME, Packaged, Platform};
 use crate::codegen::target_dir;
 use crate::{local_signing, workspace};
 
-const AGENT_LABEL: &str = "ai.openthrottle.otd";
+pub(crate) const AGENT_LABEL: &str = "ai.openthrottle.otd";
 /// Helper binaries copied next to the app executable. `otd` finds `ot` beside itself.
 const HELPERS: &[&str] = &["otd", "ot", "ot-mcp"];
 const ENTITLEMENTS: &str = "native/apple/OpenThrottle.entitlements";
