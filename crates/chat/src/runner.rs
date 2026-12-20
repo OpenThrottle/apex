@@ -14,8 +14,8 @@ use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    DriverCapabilities, PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, TaskId,
-    TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
+    DriverCapabilities, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId,
+    TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
@@ -439,7 +439,7 @@ impl ChatRunner {
         let mut browser_grant = None;
         let mcp = if driver.capabilities().mcp {
             let mcp = self
-                .mcp(&started, repository_id, chat.browser, &mut browser_grant)
+                .mcp(&started, &chat, repository_id, &mut browser_grant)
                 .await;
             request.mcp = Some(mcp.resolution.clone());
             mcp
@@ -957,14 +957,30 @@ impl ChatRunner {
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
     /// the global set when the target is not a registered repository's. A server that cannot be
     /// set up is left out with a warning in the chat; the turn goes on. The browser server is added
-    /// when the chat has the browser on (`browser`), and only then.
+    /// when the chat has the browser on, and only then.
+    ///
+    /// The built-in `ot-mcp` serves the chat's toolsets (plan 01a28f12): every set in a thread or
+    /// a scheduled run's chat, the core only in a delegated chat unless its parent gave it more.
     async fn mcp(
         &self,
         turn: &ChatTurn,
+        chat: &Chat,
         repository_id: Option<RepositoryId>,
-        browser: bool,
         browser_grant: &mut Option<ot_agents::browser_grant::BrowserGrant>,
     ) -> PreparedMcp {
+        let browser = chat.browser;
+        let toolsets = match self.store.chat_mcp_toolsets(chat).await {
+            Ok(toolsets) => toolsets,
+            Err(err) => {
+                // Never wider than it should be: a delegated chat falls back to the core.
+                tracing::warn!(%err, turn = %turn.id, "could not read the chat's MCP toolsets");
+                if chat.parent_chat_id.is_some() {
+                    McpToolsets::none()
+                } else {
+                    McpToolsets::all()
+                }
+            }
+        };
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
             Ok(mut instances) => {
                 // A turn about a plan is told to use the OpenThrottle tools, so it gets the
@@ -1001,7 +1017,7 @@ impl ChatRunner {
                 return PreparedMcp::default();
             }
         };
-        let prepared = self.config.mcp.prepare(&instances).await;
+        let prepared = self.config.mcp.prepare_with(&instances, toolsets).await;
         for warning in prepared.warnings() {
             self.warn(turn, &warning).await;
         }

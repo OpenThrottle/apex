@@ -17,22 +17,22 @@ use ot_api::domain::{
     IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
     LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
-    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote,
-    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
-    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone,
+    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets, McpTransport, MessageKind,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
+    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
+    ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
+    SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -4028,10 +4028,18 @@ impl OtApiServer for Service {
         settings: Option<TurnSettings>,
         target: Option<DelegateTarget>,
         task_id: Option<TaskId>,
+        toolsets: Option<String>,
     ) -> RpcResult<ChatSent> {
         if task_id.is_none() && derive_title(&prompt).is_empty() {
             return invalid("a prompt needs words");
         }
+        // The child's ot-mcp serves the core tools plus what the caller names (plan 01a28f12).
+        let toolsets = match toolsets.as_deref() {
+            Some(text) => McpToolsets::none()
+                .apply(text)
+                .map_err(|err| ApiError::Invalid(format!("toolsets: {err}")))?,
+            None => McpToolsets::none(),
+        };
         let TurnSettings {
             model,
             effort,
@@ -4102,6 +4110,24 @@ impl OtApiServer for Service {
         let parent = self.require_chat(parent_chat_id).await?;
         if parent.deleted_at.is_some() {
             return invalid("the parent chat is deleted; restore it first");
+        }
+        // Like its access, a child's toolsets never exceed its parent's.
+        let parent_toolsets = self
+            .store
+            .chat_mcp_toolsets(&parent)
+            .await
+            .map_err(store_error)?;
+        let beyond: Vec<&str> = toolsets
+            .on()
+            .filter(|set| !parent_toolsets.has(*set))
+            .map(|set| set.name())
+            .collect();
+        if !beyond.is_empty() {
+            return Err(ApiError::Invalid(format!(
+                "toolsets: the parent chat does not have {} itself, so it cannot give it",
+                beyond.join(", ")
+            ))
+            .into());
         }
         let driver = driver.unwrap_or_else(|| parent.driver.clone());
         let caps = self.driver_caps(&driver).await?;
@@ -4182,9 +4208,16 @@ impl OtApiServer for Service {
             )
             .await
             .map_err(store_error)?;
-        // Bound before its turn can start, so a fast clean finish still completes the task.
-        if let Some(task) = &task {
+        // Bound before its turn can start, so a fast clean finish still completes the task, and
+        // its toolsets set before that turn prepares its MCP servers.
+        {
             let bound = async {
+                if toolsets != McpToolsets::none() {
+                    self.store.set_chat_mcp_toolsets(child.id, toolsets).await?;
+                }
+                let Some(task) = &task else {
+                    return Ok(());
+                };
                 self.store.bind_chat_task(child.id, task.id).await?;
                 if task.status != WorkStatus::InProgress {
                     let patch = TaskPatch {

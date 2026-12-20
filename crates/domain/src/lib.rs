@@ -27,6 +27,7 @@ mod loop_commands;
 mod loops;
 mod mcp;
 mod mcp_import;
+mod mcp_toolsets;
 mod message;
 mod note;
 mod output;
@@ -160,6 +161,7 @@ pub use mcp_import::{
     has_env_ref, looks_like_token, map_transport_texts, parse_mcp_file, rewrite_env_refs,
     same_server, slug_name, transport_env_refs, transport_required_env, unique_name,
 };
+pub use mcp_toolsets::{McpToolset, McpToolsets, known_mcp_toolsets};
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;

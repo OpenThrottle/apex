@@ -44,7 +44,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          over an OT task, use delegate_task; for a whole plan, delegate_plan. The child sees none of \
          your conversation: `prompt` must name the files or area, what done looks like, what is \
          out of scope, and the reply you want (what changed, what was not verified, obstacles \
-         hit). Pass `access: \"supervised\"` for review or research that should not change \
+         hit). The child has OpenThrottle's core tools only; `toolsets` adds sets you have \
+         (`\"issues\"`, `\"delegation\"`, …). Pass `access: \"supervised\"` for review or research that should not change \
          files; Goose, Cline and Hermes run only with `fullAccess`, so a lower mode is refused \
          on them. A linked machine's reply comes back only to a `wait: true` call.",
             delegate_chat,
@@ -64,8 +65,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
              model and effort, with access capped at this chat's. Returns the child's chat id; \
              with `wait: true` it waits (up to `timeoutMinutes`, default 30, at most 120) and \
              also returns the child's reply and the task's status. The parent is this chat (from \
-             OT_CHAT_ID) unless `parentChatId` names one. For work that is not an OT task, or a \
-             linked machine, use delegate_chat.",
+             OT_CHAT_ID) unless `parentChatId` names one. The child has OpenThrottle's core \
+             tools only; `toolsets` adds sets you have (`\"issues\"`, …). For work that is not \
+             an OT task, or a linked machine, use delegate_chat.",
             delegate_task,
         ),
     ]
@@ -141,6 +143,12 @@ struct Delegate {
     /// The parent chat; defaults to the chat this agent runs in.
     #[serde(default)]
     parent_chat_id: Option<String>,
+    /// OpenThrottle toolsets the child gets besides its core tools (plans, tasks, output, runs,
+    /// context, search, visuals), comma-separated: issues, projects, chats, delegation,
+    /// scheduling, notes, terminals, activity. Only sets this session has; none by default, so
+    /// a child cannot delegate further unless given `delegation`.
+    #[serde(default)]
+    toolsets: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -184,6 +192,12 @@ struct DelegateTask {
     /// The parent chat; defaults to the chat this agent runs in.
     #[serde(default)]
     parent_chat_id: Option<String>,
+    /// OpenThrottle toolsets the child gets besides its core tools (plans, tasks, output, runs,
+    /// context, search, visuals), comma-separated: issues, projects, chats, delegation,
+    /// scheduling, notes, terminals, activity. Only sets this session has; none by default, so
+    /// a child cannot delegate further unless given `delegation`.
+    #[serde(default)]
+    toolsets: Option<String>,
 }
 
 /// The task a delegate_task call names, and the chat arguments it becomes.
@@ -225,6 +239,7 @@ fn task_call(args: DelegateTask) -> Result<(TaskId, Delegate), ToolError> {
             wait: args.wait,
             timeout_minutes: args.timeout_minutes,
             parent_chat_id: args.parent_chat_id,
+            toolsets: args.toolsets,
         },
     ))
 }
@@ -312,6 +327,12 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
         std::env::var(CHAT_ID_ENV).ok(),
     )?;
     let target = target(&args)?;
+    if matches!(target, DelegateTarget::Machine { .. }) && args.toolsets.is_some() {
+        return Err(ToolError::new(
+            "`toolsets` applies to a child on this machine; a linked machine's child gets its \
+             own daemon's defaults",
+        ));
+    }
     // A linked machine is reached from here; every other target is the local daemon's.
     let (client, sent, machine): (Arc<Client>, ChatSent, Option<String>) = match &target {
         DelegateTarget::Machine { machine } => {
@@ -354,6 +375,7 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
                     }),
                     Some(target.clone()),
                     task,
+                    args.toolsets.clone(),
                 )
                 .await?;
             (client, sent, None)

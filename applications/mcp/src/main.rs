@@ -32,7 +32,8 @@ struct Args {
     #[arg(long, env = "OTD_SOCKET")]
     socket: Option<PathBuf>,
     /// Toolsets to turn on or off: a comma-separated list of names or `all`, `-name` to turn one
-    /// off, or `none`. Known: `scheduling` (on by default).
+    /// off, or `none` (the core only). Known: `issues`, `projects`, `chats`, `delegation`,
+    /// `scheduling`, `notes`, `terminals`, `activity`; every one is on by default.
     #[arg(long, env = "OPENTHROTTLE_MCP_TOOLSETS", default_value = "")]
     toolsets: toolsets::Toolsets,
     /// The outside-agent client's token, which otd limits to that client's access tier. `ot mcp

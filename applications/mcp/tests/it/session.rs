@@ -33,8 +33,9 @@ const FEED_URI: &str = "openthrottle://events";
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
-/// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
-const EXPECTED_TOOLS: &[&str] = &[
+/// The tools the surface must offer with every toolset on (the default): v1's core-loop tools
+/// (ADR-06), under v1's names.
+pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "add_plan_to_project",
     "add_project_context_item",
     "add_project_folder",

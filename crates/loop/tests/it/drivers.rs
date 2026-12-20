@@ -1986,6 +1986,23 @@ impl Fixture {
         driver: Arc<Fake>,
         browser: bool,
     ) -> anyhow::Result<ot_store::domain::PlanRun> {
+        let socket = self.root.join("otd.sock");
+        self.run_configured(plan, driver, |config| {
+            config.mcp.browser = browser.then(|| BrowserMcp {
+                command: "/bin/sh".into(),
+                socket,
+            });
+        })
+        .await
+    }
+
+    /// Run the plan on `driver`, with `configure` applied to the runner's config.
+    async fn run_configured(
+        &self,
+        plan: PlanId,
+        driver: Arc<Fake>,
+        configure: impl FnOnce(&mut RunnerConfig),
+    ) -> anyhow::Result<ot_store::domain::PlanRun> {
         let run = PlanRuns::new(self.store.clone(), self.jobs.clone())
             .start(
                 plan,
@@ -1997,10 +2014,7 @@ impl Fixture {
             .await?;
         let lease = self.jobs.claim("test").await?.context("nothing to claim")?;
         let mut config = RunnerConfig::new(self.worktrees());
-        config.mcp.browser = browser.then(|| BrowserMcp {
-            command: "/bin/sh".into(),
-            socket: self.root.join("otd.sock"),
-        });
+        configure(&mut config);
         PlanRunner::new(
             self.store.clone(),
             config,
@@ -2034,6 +2048,92 @@ fn has_browser_server(request: &RunRequest) -> bool {
             .iter()
             .any(|server| server.name.as_str() == "browser")
     })
+}
+
+/// The arguments the turn's built-in `ot-mcp` was started with, or `None` when it had none.
+fn builtin_args(request: &RunRequest) -> Option<Vec<String>> {
+    request.mcp.as_ref().and_then(|mcp| {
+        mcp.included
+            .iter()
+            .find(|server| server.name.as_str() == ot_store::domain::BUILTIN_MCP_NAME)
+            .and_then(|server| match &server.transport {
+                ot_store::domain::McpResolvedTransport::Stdio { args, .. } => Some(args.clone()),
+                _ => None,
+            })
+    })
+}
+
+#[tokio::test]
+async fn a_loop_run_gets_the_core_ot_tools_unless_its_plan_adds_sets() -> anyhow::Result<()> {
+    for (run_config, want, line) in [
+        (
+            None,
+            "none",
+            "[mcp] OpenThrottle tools: the core set only (--toolsets none)",
+        ),
+        (
+            Some(json!({ "run": { "mcpToolsets": "activity,issues" } })),
+            "none,issues,activity",
+            "[mcp] OpenThrottle tools: the core set and issues, activity (--toolsets none,issues,activity",
+        ),
+        (
+            Some(json!({ "run": { "mcpToolsets": "all" } })),
+            "all",
+            "[mcp] OpenThrottle tools: the core set and issues, projects,",
+        ),
+    ] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan("implementation", run_config).await?;
+        let driver = Fake::with_mcp("");
+        let socket = fx.root.join("otd.sock");
+        let run = fx
+            .run_configured(plan, Arc::clone(&driver), |config| {
+                config.mcp.builtin = Some(ot_agents::mcp::BuiltinMcp {
+                    command: "/bin/sh".into(),
+                    socket,
+                });
+            })
+            .await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        let requests = driver.requests();
+        assert!(!requests.is_empty());
+        // Every set on is ot-mcp's own default: no argument at all.
+        let expected: Vec<String> = if want == "all" {
+            Vec::new()
+        } else {
+            vec!["--toolsets".to_owned(), want.to_owned()]
+        };
+        for request in &requests {
+            assert_eq!(builtin_args(request), Some(expected.clone()), "{want}");
+        }
+        let output = fx.output_text(plan).await?;
+        assert!(output.contains(line), "{output}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_naming_an_unknown_toolset_fails_before_any_turn() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    let plan = fx
+        .plan(
+            "implementation",
+            Some(json!({ "run": { "mcpToolsets": "blog" } })),
+        )
+        .await?;
+    let driver = Fake::with_mcp("");
+    let err = fx
+        .run_configured(plan, Arc::clone(&driver), |_| {})
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(
+        err.contains("mcpToolsets: unknown toolset \"blog\"; known: issues,"),
+        "{err}"
+    );
+    assert!(driver.requests().is_empty());
+    Ok(())
 }
 
 #[tokio::test]

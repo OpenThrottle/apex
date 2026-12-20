@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_mcp_toolsets (chat_id, toolsets) VALUES (?1, ?2)\n             ON CONFLICT (chat_id) DO UPDATE SET toolsets = excluded.toolsets",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "50b439603d7ddde9439a95c7a21dd05b718132e463cf7f057ebb56590db8dfca"
+}

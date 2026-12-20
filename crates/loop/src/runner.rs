@@ -69,12 +69,12 @@ use ot_agents::{
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     ArtifactKind, AttemptEnding, BranchNaming, CheckoutId, CheckoutKind, ContextSource,
-    DriverCapabilities, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask, NewTaskAttempt,
-    NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
-    RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind, TaskCaveats, TaskCheckOutcome,
-    TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState, TaskTurnKind, TurnCheck,
-    TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind, WorktreeSettings,
-    parse_commit_footers, unhideable_skills_warning,
+    DriverCapabilities, McpToolsets, NEEDS_REVIEW_TAG, NewArtifact, NewCheckout, NewTask,
+    NewTaskAttempt, NewTaskTurn, OpenTaskReview, Patch, Plan, PlanPatch, PlanRun, Repository,
+    RepositoryId, RunId, RunStatus, SessionId, Task, TaskAttemptFinish, TaskAttemptKind,
+    TaskCaveats, TaskCheckOutcome, TaskDraft, TaskId, TaskPatch, TaskReviewId, TaskReviewState,
+    TaskTurnKind, TurnCheck, TurnTokens, UnixMillis, WorkStatus, WorktreeCommandKind,
+    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -629,6 +629,23 @@ enum ListEnd {
     Failed(String),
     /// The run was asked to cancel while a command ran; the command was killed.
     Cancelled,
+}
+
+/// The output line that says which of the built-in `ot-mcp`'s toolsets a run's agents get, and
+/// how a plan adds more (plan 01a28f12).
+fn toolsets_line(toolsets: McpToolsets) -> String {
+    let on: Vec<&str> = toolsets.on().map(|set| set.name()).collect();
+    if on.is_empty() {
+        "[mcp] OpenThrottle tools: the core set only (--toolsets none); a plan adds sets with \
+         run.mcpToolsets in its run config"
+            .to_owned()
+    } else {
+        format!(
+            "[mcp] OpenThrottle tools: the core set and {} (--toolsets {toolsets}, from \
+             run.mcpToolsets)",
+            on.join(", ")
+        )
+    }
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -1470,7 +1487,14 @@ impl Inner {
         };
         out.line(None, &guard_line).await;
         let (mcp, browser) = self
-            .mcp(&run, &plan, &driver.capabilities(), browser_sites, &out)
+            .mcp(
+                &run,
+                &plan,
+                &driver.capabilities(),
+                browser_sites,
+                config.mcp_toolsets,
+                &out,
+            )
             .await?;
         let hidden_skills = self
             .hidden_skills(&run, &plan, &driver.capabilities(), &out)
@@ -2967,12 +2991,16 @@ impl Inner {
     ///
     /// With approved `browser_sites` the browser server joins them, held to those sites. The run
     /// never waits on it: when it cannot be had, the output says why and the run goes on.
+    ///
+    /// The built-in `ot-mcp` serves only `toolsets` (plan 01a28f12): the core tools, plus what the
+    /// plan's `run.mcpToolsets` adds. The output says which, so a run's tools can be read back.
     async fn mcp(
         &self,
         run: &PlanRun,
         plan: &Plan,
         capabilities: &DriverCapabilities,
         browser_sites: LoopBrowserSites,
+        toolsets: McpToolsets,
         out: &PlanOutput,
     ) -> Result<(PreparedMcp, Option<RunBrowser>), Stop> {
         let (repository, _) = self.repository(plan).await?;
@@ -3018,9 +3046,12 @@ impl Inner {
             out.line(None, &format!("[loop] browser left out: {why}"))
                 .await;
         }
-        let prepared = self.config.mcp.prepare(&instances).await;
+        let prepared = self.config.mcp.prepare_with(&instances, toolsets).await;
         for warning in prepared.warnings() {
             out.line(None, &format!("[mcp] {warning}")).await;
+        }
+        if instances.iter().any(|instance| instance.builtin) {
+            out.line(None, &toolsets_line(toolsets)).await;
         }
         // A server `prepare` skipped has its `[mcp]` warning above.
         let included = prepared

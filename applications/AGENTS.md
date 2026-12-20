@@ -8,7 +8,7 @@ a crate.
 | --- | --- | --- |
 | `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket and TCP+TLS (ADR-09, ADR-12) |
 | `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health, with one line per forge (CLI, sign-in, repositories using it; ADR-21) |
-| `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03) |
+| `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03). Its tools are a core plus eight optional toolsets picked with `--toolsets` (all on by default; otd gives loop runs and delegated chats `none`, the core only): see its [README](mcp/README.md#toolsets) |
 | `app/` | `ot-app` | The Dioxus app shell over `ot-ui`: the only UI being built, for macOS, iOS, Linux and Windows. The SwiftUI app in `native/apple` is frozen (plan `9be2c046`, overriding ADR-22). `dx build --ios --no-default-features --features mobile` builds it for the iOS simulator. `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
 
 Only `otd` may depend on `ot-service` and the backend crates; every other binary reaches the daemon

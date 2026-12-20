@@ -31,43 +31,47 @@ mod visuals;
 pub(crate) use visuals::render_html_to_stdout;
 
 use crate::support::ToolDef;
-use crate::toolsets::Toolsets;
+use crate::toolsets::{Toolset, Toolsets};
 
-/// Every core tool, and those of the opt-in `toolsets` that are on, in no particular order.
+/// One module's tools.
+type Module = fn() -> Vec<ToolDef>;
+
+/// Each module's tools and the optional toolset they belong to; `None` is the core, always on.
+const MODULES: &[(Option<Toolset>, Module)] = &[
+    // Core: what a worker on a plan calls.
+    (None, plans::tools),
+    (None, tasks::tools),
+    (None, output::tools),
+    (None, messages::tools),
+    (None, runs::tools),
+    (None, sessions::tools),
+    (None, project_context::tools),
+    (None, search::tools),
+    (None, system::tools),
+    (None, visuals::tools),
+    (Some(Toolset::Issues), issues::tools),
+    (Some(Toolset::Projects), projects::tools),
+    (Some(Toolset::Projects), project_folders::tools),
+    (Some(Toolset::Projects), repositories::tools),
+    (Some(Toolset::Chats), chats::tools),
+    (Some(Toolset::Chats), chat_changes::tools),
+    (Some(Toolset::Chats), threads::tools),
+    (Some(Toolset::Delegation), delegate::tools),
+    (Some(Toolset::Delegation), delegate_loops::tools),
+    (Some(Toolset::Scheduling), scheduling::tools),
+    (Some(Toolset::Notes), notes::tools),
+    (Some(Toolset::Terminals), terminals::tools),
+    (Some(Toolset::Activity), activity::tools),
+    (Some(Toolset::Activity), events::tools),
+    (Some(Toolset::Activity), task_outcomes::tools),
+    (Some(Toolset::Activity), skill_usage::tools),
+];
+
+/// Every core tool, and those of the optional `toolsets` that are on, in no particular order.
 pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
-    [
-        if toolsets.scheduling {
-            scheduling::tools()
-        } else {
-            Vec::new()
-        },
-        activity::tools(),
-        chat_changes::tools(),
-        chats::tools(),
-        delegate::tools(),
-        delegate_loops::tools(),
-        events::tools(),
-        issues::tools(),
-        plans::tools(),
-        project_context::tools(),
-        project_folders::tools(),
-        projects::tools(),
-        repositories::tools(),
-        tasks::tools(),
-        threads::tools(),
-        runs::tools(),
-        sessions::tools(),
-        skill_usage::tools(),
-        task_outcomes::tools(),
-        output::tools(),
-        messages::tools(),
-        notes::tools(),
-        search::tools(),
-        system::tools(),
-        terminals::tools(),
-        visuals::tools(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    MODULES
+        .iter()
+        .filter(|(set, _)| set.is_none_or(|set| toolsets.has(set)))
+        .flat_map(|(_, tools)| tools())
+        .collect()
 }
