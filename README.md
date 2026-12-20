@@ -11,7 +11,7 @@ There is no account, no hosted service and no Node on your machine.
 
 **Status: pre-release.** It is used every day to build itself, but there is no published download yet,
 so for now you build it from source. macOS is where it is developed and released; the app also builds
-for iOS and Linux, and compiles on Windows. Expect things to move.
+for iOS and Linux, and Windows support is coming soon. Expect things to move.
 
 ## What it does
 
@@ -38,7 +38,7 @@ for iOS and Linux, and compiles on Windows. Expect things to move.
 | Binary | What it is |
 | --- | --- |
 | `otd` | The daemon. Owns the SQLite file, the job runner and every agent run, and serves a typed JSON-RPC API over a Unix socket. |
-| `ot-app` | The app (Dioxus): macOS, iOS, Linux and Windows. |
+| `ot-app` | The app (Dioxus): macOS, iOS and Linux, with Windows coming soon. |
 | `ot` | The CLI: `ot doctor`, `ot loop`, `ot thread`, `ot pair`, `ot import` and more (`ot --help`). |
 | `ot-mcp` | The MCP server, over stdio, that gives agents the plans and tasks. |
 
