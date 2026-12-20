@@ -151,9 +151,8 @@ The file's top-level `turnTimeoutMinutes` (default 300) and `maxRunCostUsd` (no 
 plan's lower `run.` values, bound the headless runner's agent turns and run cost; it blocks the task
 that hits one. This skill has no turn clock or cost meter to apply them with: ignore them here.
 
-apex's committed per-task list is `cargo fmt --all` then
-`cargo xtask validate-task --base {taskStartSha}` (30 min each): it builds, lints and tests the
-crates the task touched, uncommitted and untracked files included, so it can run before the commit.
+apex's committed per-task list is only `cargo fmt --all` (5 min): it does not build, lint or test.
+The final list, `cargo xtask ci --base origin/main` (45 min), does that after the last task.
 
 **A list with no commands** (`source: none`) runs nothing: nothing is invented in its place. If the
 per-task list is empty, say once in the plan output that tasks are not validated.
