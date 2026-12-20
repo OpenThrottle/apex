@@ -41,6 +41,7 @@ mod project_action;
 mod project_context;
 mod project_folder;
 mod remote_repository;
+mod reply;
 mod repositories_layout;
 mod repository;
 mod run;
@@ -201,6 +202,7 @@ pub use remote_repository::{
     CreatedRepository, NewProjectRemote, NewRemoteRepository, OwnerKind, PublishStep,
     PublishedRepository, RemoteOwner, RemoteRepository,
 };
+pub use reply::{BLOCKED_RULE, BlockedReply, CAVEATS_RULE, blocked_reply};
 pub use repositories_layout::{LayoutError, RepositoriesLayout, expand_home};
 pub use repository::{
     AddedFolder, Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository,

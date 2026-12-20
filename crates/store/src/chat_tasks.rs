@@ -1,9 +1,17 @@
 //! The OT task a delegated chat works (`chat_tasks`, migration 0074; OT plan 01a25266, decision 7).
 //!
 //! `delegate_task` binds the child chat it starts to a task: the task goes `IN_PROGRESS` as the
-//! child starts and `COMPLETED` once one of the child's turns finishes cleanly.
+//! child starts. When one of the child's turns finishes cleanly its final reply settles the task:
+//! a reply whose first line is `BLOCKED: <reason>` makes it `BLOCKED`, any other `COMPLETED`, the
+//! reply being the summary either way (this changes plan 01a25266, decision 7). A failed or
+//! stopped turn leaves it `IN_PROGRESS`.
 
-use ot_api::domain::{ChatId, Task, TaskId, TaskPatch, UnixMillis, WorkStatus};
+use ot_api::domain::{
+    ChatId, Patch, Task, TaskId, TaskPatch, UnixMillis, WorkStatus, blocked_reply,
+};
+
+/// The longest summary a settled task keeps, in characters (the loop's limit too).
+const MAX_SUMMARY: usize = 4000;
 
 use crate::{Store, StoreError};
 
@@ -35,9 +43,15 @@ impl Store {
             .transpose()
     }
 
-    /// After one of `chat`'s turns finished cleanly: its bound task becomes `COMPLETED`, unless it
-    /// already is, was canceled or skipped meanwhile, or waits for its reviewer. Returns the task when it changed.
-    pub async fn complete_chat_task(&self, chat: ChatId) -> Result<Option<Task>, StoreError> {
+    /// After one of `chat`'s turns finished cleanly with `reply`: its bound task becomes `BLOCKED`
+    /// when the reply's first line is `BLOCKED: <reason>`, else `COMPLETED`, with the reply as its
+    /// summary. A task that already is `COMPLETED`, was canceled or skipped meanwhile, or waits for
+    /// its reviewer is left alone. Returns the task when it changed.
+    pub async fn settle_chat_task(
+        &self,
+        chat: ChatId,
+        reply: Option<&str>,
+    ) -> Result<Option<Task>, StoreError> {
         let Some(task_id) = self.chat_task(chat).await? else {
             return Ok(None);
         };
@@ -51,10 +65,25 @@ impl Store {
         {
             return Ok(None);
         }
-        let patch = TaskPatch {
-            status: Some(WorkStatus::Completed),
-            ..TaskPatch::default()
-        };
+        let reply = reply.map(str::trim).filter(|reply| !reply.is_empty());
+        let mut patch = TaskPatch::default();
+        match reply.and_then(blocked_reply) {
+            Some(blocked) => {
+                patch.status = Some(WorkStatus::Blocked);
+                patch.summary = Patch::Set(cut(&blocked.marked_summary()));
+            }
+            None => {
+                patch.status = Some(WorkStatus::Completed);
+                if let Some(reply) = reply {
+                    patch.summary = Patch::Set(cut(reply));
+                }
+            }
+        }
         self.update_task(task_id, patch).await.map(Some)
     }
+}
+
+/// `text` cut to [`MAX_SUMMARY`] characters.
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_SUMMARY).collect()
 }

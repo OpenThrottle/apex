@@ -5,8 +5,9 @@
 use std::fmt::Write as _;
 
 use ot_store::domain::{
-    CONTEXT_NAME_MAX, ContextFit, MessageKind, Plan, PlanMessage, Task, context_cut_marker,
-    context_fence, context_heading, context_name, fit_context, requirement_text,
+    BLOCKED_RULE, CAVEATS_RULE, CONTEXT_NAME_MAX, ContextFit, MessageKind, Plan, PlanMessage,
+    Reported, Task, context_cut_marker, context_fence, context_heading, context_name, fit_context,
+    requirement_text,
 };
 
 use crate::context::PromptContext;
@@ -70,22 +71,6 @@ pub struct PromptVerify<'a> {
     pub about: &'a str,
 }
 
-/// How a turn reports a task that cannot be done; the runner reads it with `blocked_reply`.
-const BLOCKED_RULE: &str = "If the task cannot be done, make the first line of your final reply \
-    `BLOCKED: <reason>`, with the reason on that one line and any detail below it. The runner then \
-    blocks the task instead of completing it. Use it when the task itself says to block, or when \
-    something you cannot change stops you (a missing precondition, a decision only the user can \
-    make). Do not use it for a hard task or a failing test you can fix.";
-
-/// How a turn reports what it left unchecked and what it settled on its own; the runner reads it
-/// with `caveats`. Asked of every final reply, a blocked one too.
-const CAVEATS_RULE: &str = "End every final reply, a `BLOCKED` one too, with two headings, each \
-    on its own line and followed by `-` bullets, or by `None` when there is nothing: \
-    `Not verified:` lists what you did not check (a live run, a screenshot, a platform you could \
-    not build), and `Decided without the user:` lists what you settled that the user might have \
-    wanted to. Start a decision with `[trust]` when it is about network hosts, where data goes, \
-    sandboxing, credentials or permissions.";
-
 /// What a task whose requirements ask for a screenshot is told (plan 01a26736).
 const SCREENSHOT_RULE: &str = "This task's acceptance criteria include `screenshot`: check the \
     change in the running app, save a screenshot of it (PNG, JPEG, GIF or WebP, at most 10 MiB) \
@@ -139,6 +124,19 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
                 earlier.title.trim(),
                 one_paragraph(summary)
             );
+            if let Some(caveats) = &earlier.caveats
+                && let Reported::Items(items) = &caveats.obstacles
+            {
+                let _ = writeln!(
+                    prompt,
+                    "  Obstacles it hit: {}",
+                    items
+                        .iter()
+                        .map(|item| one_paragraph(item))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+            }
         }
     }
     if answers_review {
@@ -719,6 +717,33 @@ mod tests {
     }
 
     #[test]
+    fn a_later_task_sees_the_obstacles_of_an_earlier_one() {
+        use ot_store::domain::TaskCaveats;
+        let plan = plan();
+        let mut first = task(&plan, "Create", Some("Made it."));
+        first.caveats = Some(TaskCaveats {
+            not_verified: Reported::Nothing,
+            decided: Reported::Nothing,
+            obstacles: Reported::Items(vec!["tests need --workspace".to_owned()]),
+        });
+        let second = task(&plan, "Next", None);
+        let prompt = build_prompt(PromptInput {
+            plan: &plan,
+            context: &[],
+            task: &second,
+            done: std::slice::from_ref(&first),
+            messages: &[],
+            validation: &[],
+            final_validation: &[],
+            answers_review: false,
+            verify: None,
+        });
+        assert!(
+            prompt.contains("- Create: Made it.\n  Obstacles it hit: tests need --workspace\n")
+        );
+    }
+
+    #[test]
     fn the_task_and_its_fix_prompts_say_how_to_report_a_block_and_caveats() {
         let plan = plan();
         let only = task(&plan, "Only", None);
@@ -742,9 +767,10 @@ mod tests {
                 "make the first line of your final reply `BLOCKED: <reason>`",
                 "Use it when the task itself says to block",
                 "Do not use it for a hard task or a failing test you can fix.",
-                "a `BLOCKED` one too, with two headings",
+                "a `BLOCKED` one too, with three headings",
                 "`Not verified:`",
                 "`Decided without the user:`",
+                "`Obstacles:`",
                 "Start a decision with `[trust]` when it is about network hosts",
             ] {
                 assert!(
@@ -863,11 +889,14 @@ reason on that one line and any detail below it. The runner then blocks the task
 completing it. Use it when the task itself says to block, or when something you cannot change stops \
 you (a missing precondition, a decision only the user can make). Do not use it for a hard task or a \
 failing test you can fix.
-- End every final reply, a `BLOCKED` one too, with two headings, each on its own line and followed by \
+- End every final reply, a `BLOCKED` one too, with three headings, each on its own line and followed by \
 `-` bullets, or by `None` when there is nothing: `Not verified:` lists what you did not check (a live \
 run, a screenshot, a platform you could not build), and `Decided without the user:` lists what you \
 settled that the user might have wanted to. Start a decision with `[trust]` when it is about network \
-hosts, where data goes, sandboxing, credentials or permissions.
+hosts, where data goes, sandboxing, credentials or permissions. `Obstacles:` lists what you had to \
+work around, so the next task does not hit it again: setup or environment problems, workarounds you \
+found, commands that needed a particular flag or configuration, and dependencies or imports that \
+caused trouble.
 ";
         assert_eq!(prompt_with(&[]), expected);
     }

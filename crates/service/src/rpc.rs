@@ -3950,7 +3950,7 @@ impl OtApiServer for Service {
         target: Option<DelegateTarget>,
         task_id: Option<TaskId>,
     ) -> RpcResult<ChatSent> {
-        if derive_title(&prompt).is_empty() {
+        if task_id.is_none() && derive_title(&prompt).is_empty() {
             return invalid("a prompt needs words");
         }
         let TurnSettings {
@@ -3989,6 +3989,19 @@ impl OtApiServer for Service {
                 task_id: Some(task.id),
             }),
             (None, subject) => subject,
+        };
+        // A task-bound child is briefed with the task itself; the caller's prompt only adds to it.
+        let prompt = match &task {
+            Some(task) => {
+                let plan = self
+                    .store
+                    .get_plan(task.plan_id)
+                    .await
+                    .map_err(store_error)?
+                    .ok_or_else(|| ApiError::NotFound("plan".to_owned()))?;
+                ot_chat::task_brief(&plan.title, task, &prompt)
+            }
+            None => prompt,
         };
         let title = match &task {
             Some(task) => derive_title(&task.title),

@@ -348,6 +348,7 @@ mod tests {
         TaskCaveats {
             not_verified: Reported::Nothing,
             decided: Reported::Nothing,
+            obstacles: Reported::NotReported,
         }
     }
 
@@ -467,6 +468,7 @@ mod tests {
         let half = TaskCaveats {
             not_verified: Reported::Items(vec!["no screenshot was recorded".to_owned()]),
             decided: Reported::NotReported,
+            obstacles: Reported::NotReported,
         };
         let tasks = vec![task("Quiet", None), task("Half", Some(half))];
         let body = body("S", &GateRecord::default(), "abc", &tasks);
@@ -501,6 +503,7 @@ mod tests {
                     trust: true,
                 },
             ]),
+            obstacles: Reported::NotReported,
         };
         let tasks = vec![task("Fetch", Some(caveats))];
         assert_eq!(

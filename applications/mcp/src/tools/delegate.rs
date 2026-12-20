@@ -1,7 +1,8 @@
 //! delegate_chat (plan 01a2344c): hand free-form work to a child chat on any driver, model,
 //! worktree or linked machine, and optionally wait for its reply. delegate_task (plan 01a25266,
-//! decision 7): the same, bound to one OT task, which goes IN_PROGRESS as the child starts and
-//! COMPLETED once one of its turns finishes cleanly.
+//! decision 7): the same, bound to one OT task, which goes IN_PROGRESS as the child starts; once one of
+//! its turns finishes cleanly its reply settles the task: BLOCKED when it starts `BLOCKED:`, else
+//! COMPLETED, with the reply as the summary.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,16 +41,25 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          chat stops it. Returns the child's chat id; with `wait: true` it waits (up to \
          `timeoutMinutes`, default 30, at most 120) and also returns the child's final reply. \
          The parent is this chat (from OT_CHAT_ID) unless `parentChatId` names one. To hand \
-         over an OT task, use delegate_task; for a whole plan, delegate_plan.",
+         over an OT task, use delegate_task; for a whole plan, delegate_plan. The child sees none of \
+         your conversation: `prompt` must name the files or area, what done looks like, what is \
+         out of scope, and the reply you want (what changed, what was not verified, obstacles \
+         hit). Pass `access: \"supervised\"` for review or research that should not change \
+         files; Goose, Cline and Hermes run only with `fullAccess`, so a lower mode is refused \
+         on them. A linked machine's reply comes back only to a `wait: true` call.",
             delegate_chat,
         ),
         tool::<DelegateTask, _, _>(
             "delegate_task",
             "Delegate one OpenThrottle task (`taskId`, required) to a child chat bound to it: the \
-             task goes IN_PROGRESS as the child starts and COMPLETED once the child's turn \
-             finishes cleanly (a failed or stopped turn leaves it IN_PROGRESS). The child is told \
-             the task and its plan; `prompt` adds instructions (default: work the task to \
-             completion). It works in this chat's checkout (`target: \"same\"`, the default) or \
+             task goes IN_PROGRESS as the child starts; once the child's turn finishes cleanly \
+             its final reply settles it: a first line `BLOCKED: <reason>` makes the task BLOCKED, \
+             anything else COMPLETED, the reply being the task's summary (a failed or stopped \
+             turn leaves it IN_PROGRESS). The child is told \
+             the task (title, description, acceptance criteria) and its plan, and how to reply; \
+             `prompt` adds instructions to that, and a `BLOCKED:` reply blocks the task. Pass `access: \"supervised\"` \
+             for review or research that should not change files; Goose, Cline and Hermes run \
+             only with `fullAccess`, so a lower mode is refused on them. It works in this chat's checkout (`target: \"same\"`, the default) or \
              a fresh git worktree (`\"worktree\"`, optional `base` and `branch`), on any driver, \
              model and effort, with access capped at this chat's. Returns the child's chat id; \
              with `wait: true` it waits (up to `timeoutMinutes`, default 30, at most 120) and \
@@ -92,7 +102,9 @@ impl From<Mode> for ChatAccess {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Delegate {
-    /// What the child should do: its first prompt, which also names it.
+    /// What the child should do: its first prompt, which also names it. The child sees none of
+    /// your conversation: name the files or area, what done looks like, what is out of scope,
+    /// and the reply wanted (what changed, what was not verified, obstacles hit).
     prompt: String,
     /// The agent driver; defaults to the parent's.
     #[serde(default)]
@@ -104,6 +116,8 @@ struct Delegate {
     #[serde(default)]
     effort: Option<String>,
     /// supervised, autoAcceptEdits or fullAccess; defaults to the parent's and is capped at it.
+    /// Use supervised for review or research that should not change files; goose, cline and
+    /// hermes run only with fullAccess.
     #[serde(default)]
     access: Option<Mode>,
     /// same (default), worktree or machine.
@@ -148,6 +162,8 @@ struct DelegateTask {
     #[serde(default)]
     effort: Option<String>,
     /// supervised, autoAcceptEdits or fullAccess; defaults to the parent's and is capped at it.
+    /// Use supervised for review or research that should not change files; goose, cline and
+    /// hermes run only with fullAccess.
     #[serde(default)]
     access: Option<Mode>,
     /// same (default) or worktree.
@@ -211,20 +227,6 @@ fn task_call(args: DelegateTask) -> Result<(TaskId, Delegate), ToolError> {
             parent_chat_id: args.parent_chat_id,
         },
     ))
-}
-
-/// A task-bound child's first prompt: the task's title (otd names the chat after the task), then
-/// the caller's instructions, else the default.
-fn task_prompt(title: &str, task: TaskId, extra: &str) -> String {
-    let extra = extra.trim();
-    if extra.is_empty() {
-        format!(
-            "{title}\n\nWork OpenThrottle task {task} to completion, then reply with a short \
-             summary of what you changed."
-        )
-    } else {
-        format!("{title}\n\nOpenThrottle task {task}.\n\n{extra}")
-    }
 }
 
 /// The target the daemon gets from the tool's flat arguments.
@@ -293,13 +295,13 @@ async fn delegate_chat(shared: Arc<Shared>, args: Delegate) -> ToolResult {
 }
 
 async fn delegate_task(shared: Arc<Shared>, args: DelegateTask) -> ToolResult {
-    let (task_id, mut args) = task_call(args)?;
+    let (task_id, args) = task_call(args)?;
     let client = shared.client().await?;
-    let task = client
+    // otd briefs the child with the task itself; `prompt` only adds to it.
+    client
         .task_get(task_id)
         .await?
         .ok_or_else(|| ToolError::new(format!("no OT task {task_id}")))?;
-    args.prompt = task_prompt(&task.title, task_id, &args.prompt);
     delegate(shared, args, Some(task_id)).await
 }
 
@@ -378,8 +380,8 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
     }
     if !args.wait {
         text.push_str(if machine.is_some() {
-            "It runs in the background; call delegate_chat with `wait: true` next time to get its \
-             reply here."
+            "It runs in the background. A machine child's reply is returned only to a waiting call \
+             (`wait: true`), so it cannot be read here later."
         } else {
             "It runs in the background; call get_chat with its id to read its reply."
         });
@@ -477,13 +479,7 @@ async fn settled_turn(
     if !found.turn.status.is_settled() {
         return Ok(None);
     }
-    let reply = found
-        .events
-        .iter()
-        .filter(|event| event.kind == "text")
-        .filter_map(|event| event.payload.get("text").and_then(|t| t.as_str()))
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let reply = ot_client::reply_text(found);
     Ok(Some((found.turn.status, found.turn.outcome.clone(), reply)))
 }
 
@@ -575,19 +571,6 @@ mod tests {
                 branch: None
             })
         );
-    }
-
-    #[test]
-    fn a_task_prompt_starts_with_its_title() {
-        let id: TaskId = "01a25266-9c46-7d8e-8b63-3a266532109f"
-            .parse()
-            .unwrap_or_else(|err| panic!("{err:?}"));
-        let plain = task_prompt("Fix the flake", id, " ");
-        assert!(plain.starts_with("Fix the flake\n"));
-        assert!(plain.contains("to completion"));
-        let told = task_prompt("Fix the flake", id, "Only the test file.");
-        assert!(told.starts_with("Fix the flake\n"));
-        assert!(told.ends_with("Only the test file."));
     }
 
     #[test]
