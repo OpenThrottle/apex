@@ -233,6 +233,43 @@ async fn the_sidebar_stream_carries_each_change() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_pin_reorder_reaches_the_sidebar_stream_of_another_client() -> anyhow::Result<()> {
+    use ot_api::domain::{Chat, ChatId, ChatListItem};
+
+    let rig = Rig::start().await?;
+    let mut ids = Vec::new();
+    for prompt in ["first", "second"] {
+        let sent: ChatSent = rig
+            .call(
+                "chat.send",
+                json!({"prompt": prompt, "settings": {"targets": [rig.checkout]}}),
+            )
+            .await?;
+        let _: Chat = rig
+            .call("chat.pin", json!({"id": sent.chat.id, "pinned": true}))
+            .await?;
+        ids.push(sent.chat.id);
+    }
+    // The newest pin leads; an unknown id is skipped.
+    let mut sub = rig.subscribe("chat.subscribeList", json!({})).await?;
+    let order: Vec<ChatId> = rig
+        .call(
+            "chat.pinReorder",
+            json!({"ids": [ids[0], ChatId::new_v7(), ids[1]]}),
+        )
+        .await?;
+    assert_eq!(order, [ids[0], ids[1]]);
+    let mut seen = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let item: ChatListItem = next(&mut sub).await?;
+        seen.insert(item.chat.id, item.chat.pin_order);
+    }
+    assert_eq!(seen[&ids[0]], Some(1000));
+    assert_eq!(seen[&ids[1]], Some(2000));
+    Ok(())
+}
+
+#[tokio::test]
 async fn groups_are_managed_over_rpc_and_reach_the_sidebar_stream() -> anyhow::Result<()> {
     use ot_api::domain::{Chat, ChatGroup, ChatListItem};
 

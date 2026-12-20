@@ -76,6 +76,7 @@ mod settings_nav;
 mod settings_rows;
 mod shell;
 mod shortcuts;
+mod sidebar_resize;
 mod sign_in_import;
 mod skill_detail;
 mod skill_library;

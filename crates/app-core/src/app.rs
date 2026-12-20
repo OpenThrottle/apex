@@ -452,6 +452,10 @@ pub enum Intent {
     SetProjectAbbreviation {
         abbreviation: String,
     },
+    /// In the project editor: how generated titles of the project's threads read.
+    SetProjectTitleStyle {
+        style: String,
+    },
     /// A swatch's hex, or a custom one as typed.
     SetProjectColor {
         hex: String,
@@ -805,6 +809,13 @@ pub enum Intent {
     SetChatGrouping {
         grouping: chat_list::ChatGrouping,
     },
+    /// Turn one detail of the thread rows on or off (`ChatListView::row_details`).
+    SetRowDetail {
+        detail: chat_list::RowDetail,
+        on: bool,
+    },
+    /// Show the default details on the thread rows again.
+    ResetRowDetails,
     /// Open or close the Settled section; opening it loads its first page.
     ToggleSettledChats,
     /// Load the next page of the Settled section (`ChatSectionView::can_load_more`).
@@ -820,6 +831,15 @@ pub enum Intent {
         chat_id: String,
         target: chat_list::ChatDropTarget,
     },
+    /// A chat row was dropped on a pinned row: a pinned chat takes that row's place and any other
+    /// is pinned just before it.
+    PlaceChat {
+        chat_id: String,
+        target_id: String,
+    },
+    /// Throw away the open draft, text and attachments both; a toast offers to put it back for
+    /// five seconds.
+    DiscardDraft,
     /// The archived chat bar's Unarchive.
     UnarchiveChat {
         chat_id: String,
@@ -918,6 +938,11 @@ pub enum Intent {
         name: String,
     },
     /// Collapse or expand a group's section.
+    /// Collapse or expand a project's section of the thread list (the Project grouping); the
+    /// device remembers which are collapsed.
+    ToggleChatProject {
+        project_id: String,
+    },
     ToggleChatGroup {
         group_id: String,
     },
@@ -933,6 +958,18 @@ pub enum Intent {
     DeleteChatGroup {
         group_id: String,
     },
+    /// Pin a group, or unpin it: pinned groups come first.
+    PinChatGroup {
+        group_id: String,
+    },
+    /// A group menu's Mark all read, Settle all or Archive all, on every thread showing in the
+    /// group; Archive all asks first (`ChatListView::group_confirm`).
+    ChatGroupAction {
+        group_id: String,
+        action: chat_list::GroupBulkAction,
+    },
+    ConfirmGroupArchive,
+    CancelGroupArchive,
     /// Drag a group onto another: it takes that group's place in the order.
     MoveChatGroup {
         group_id: String,
@@ -1021,6 +1058,14 @@ pub enum Intent {
     AttachChatFiles {
         files: Vec<FileInput>,
         paste_has_text: bool,
+    },
+    /// Files dropped on a thread's row: open the thread as a click does, then attach them to its
+    /// draft, unsent, with the checks of `AttachChatFiles`. They join what the draft already
+    /// holds, and wait for the thread to finish loading. Ignored for an archived thread, an
+    /// unknown one, and while offline.
+    AttachFilesToChat {
+        chat_id: String,
+        files: Vec<FileInput>,
     },
     /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
     /// chip in the composer's draft, sent as untrusted page content with its crop.
@@ -1298,6 +1343,13 @@ pub enum Intent {
     /// than once per click while the view is still on its way), where a toggle would flip twice.
     SetSidebarHidden {
         hidden: bool,
+    },
+    /// Set the navigation sidebar's width, in unscaled points (it follows the text size like the
+    /// `--ot-layout-sidebar` token), kept within [`SIDEBAR_MIN`] and [`SIDEBAR_MAX`]; `None` goes
+    /// back to the default (fit the content, at least the least width). Saved per window. A
+    /// drag sends only its final width.
+    SetSidebarWidth {
+        width: Option<u32>,
     },
     /// The window's width class. The UI sends it at startup and again whenever the window crosses
     /// its wide/narrow breakpoint (macOS is always wide, iOS narrow); until then the app assumes
@@ -2181,6 +2233,9 @@ pub struct AppView {
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
+    /// The sidebar's chosen width in unscaled points, within [`SIDEBAR_MIN`] and
+    /// [`SIDEBAR_MAX`]; `None`: the default width.
+    pub sidebar_width: Option<u32>,
     /// The window's title: the active tab's title, after what the chat in focus needs
     /// (`Needs approval · Fix flaky test`), and how many other chats wait on the user (see
     /// [`crate::window_title`]). It tells the windows apart in the Window menu and Mission
@@ -2311,6 +2366,9 @@ pub struct App {
     chat_list: ChatListScreen,
     conversation: Option<ConversationScreen>,
     composer: ComposerScreen,
+    /// The draft last discarded, with the token its toast's Undo carries.
+    discarded_draft: Option<(u64, crate::composer::DiscardedDraft)>,
+    discard_token: u64,
     /// The plan chat dock of the plan on screen, or last on screen (see [`crate::dock`]).
     dock: Option<Dock>,
     /// The plan whose dock the conversation and composer belong to now; `None` while they are
@@ -2339,6 +2397,8 @@ pub struct App {
     inspector_folded: bool,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
     sidebar_hidden: bool,
+    /// The sidebar's chosen width (`Intent::SetSidebarWidth`), unscaled.
+    sidebar_width: Option<u32>,
     /// Bumped each time a new thread is asked for; see `ChatView::focus_composer`.
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
@@ -2462,6 +2522,14 @@ impl App {
         chat_list.restore(cache.chats.clone());
         chat_list.restore_queue(std::mem::take(&mut config.offline_queue));
         chat_list.update(chat_list::Event::SetTimezone(config.timezone.clone()));
+        chat_list.restore_view_prefs(
+            config
+                .chat_prefs
+                .chat_grouping
+                .as_deref()
+                .and_then(chat_list::ChatGrouping::from_key),
+            &config.chat_prefs.collapsed_projects,
+        );
         let mut composer = ComposerScreen::new(config.chat_prefs.clone());
         composer.set_dictation_available(config.dictation_available);
         composer.set_clock(config.clock.clone());
@@ -2497,6 +2565,8 @@ impl App {
             chat_list,
             conversation: None,
             composer,
+            discarded_draft: None,
+            discard_token: 0,
             dock: None,
             conversation_plan: None,
             parked_chat: ParkedChat::Nothing,
@@ -2522,6 +2592,7 @@ impl App {
             width: WidthClass::default(),
             inspector_folded: false,
             sidebar_hidden: false,
+            sidebar_width: None,
             composer_focus: 0,
             composer_focus_epoch: 0,
             thread_panes: std::collections::HashMap::new(),
@@ -4303,7 +4374,7 @@ impl App {
             project_editor::Event::Saved {
                 summary,
                 avatar_failure,
-            } => Some((summary.clone(), avatar_failure.is_none())),
+            } => Some(((**summary).clone(), avatar_failure.is_none())),
             _ => None,
         };
         let created = self
@@ -5086,6 +5157,9 @@ impl App {
             Intent::SetProjectDescription { description } => {
                 self.editor_intent(project_editor::Event::DescriptionChanged(description))
             }
+            Intent::SetProjectTitleStyle { style } => {
+                self.editor_intent(project_editor::Event::TitleStyleChanged(style))
+            }
             Intent::SetProjectAbbreviation { abbreviation } => {
                 self.editor_intent(project_editor::Event::AbbreviationChanged(abbreviation))
             }
@@ -5326,9 +5400,31 @@ impl App {
                     Some(Err(_)) => Vec::new(),
                 }
             }
-            Intent::SetChatGrouping { grouping } => self
-                .chat_list
-                .update(chat_list::Event::GroupingChanged(grouping)),
+            Intent::SetChatGrouping { grouping } => {
+                let mut effects = self
+                    .chat_list
+                    .update(chat_list::Event::GroupingChanged(grouping));
+                effects.extend(self.remember_chat_list_view());
+                effects
+            }
+            Intent::SetRowDetail { detail, on } => {
+                let mut details = self.composer.row_details();
+                details.set(detail, on);
+                self.composer.remember_row_details(details)
+            }
+            Intent::ResetRowDetails => self
+                .composer
+                .remember_row_details(chat_list::RowDetails::default()),
+            Intent::ToggleChatProject { project_id } => match project_id.parse() {
+                Ok(project_id) => {
+                    let mut effects = self
+                        .chat_list
+                        .update(chat_list::Event::ProjectToggled { project_id });
+                    effects.extend(self.remember_chat_list_view());
+                    effects
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::ToggleSettledChats => self.chat_list.update(chat_list::Event::SettledToggled),
             Intent::LoadMoreSettledChats => {
                 self.chat_list.update(chat_list::Event::LoadMoreSettled)
@@ -5340,6 +5436,15 @@ impl App {
                     .update(chat_list::Event::ChatDropped { chat_id, target }),
                 Err(_) => Vec::new(),
             },
+            Intent::DiscardDraft => self.discard_draft(),
+            Intent::PlaceChat { chat_id, target_id } => {
+                match (chat_id.parse(), target_id.parse()) {
+                    (Ok(chat_id), Ok(target_id)) => self
+                        .chat_list
+                        .update(chat_list::Event::PinPlaced { chat_id, target_id }),
+                    _ => Vec::new(),
+                }
+            }
             Intent::UnarchiveChat { chat_id } => match chat_id.parse() {
                 Ok(chat_id) => self
                     .chat_list
@@ -5497,6 +5602,24 @@ impl App {
                     .update(chat_list::Event::GroupDeleteTapped { group_id }),
                 Err(_) => Vec::new(),
             },
+            Intent::PinChatGroup { group_id } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupPinTapped { group_id }),
+                Err(_) => Vec::new(),
+            },
+            Intent::ChatGroupAction { group_id, action } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupActionTapped { group_id, action }),
+                Err(_) => Vec::new(),
+            },
+            Intent::ConfirmGroupArchive => self
+                .chat_list
+                .update(chat_list::Event::GroupArchiveConfirmed),
+            Intent::CancelGroupArchive => self
+                .chat_list
+                .update(chat_list::Event::GroupArchiveCancelled),
             Intent::MoveChatGroup {
                 group_id,
                 target_id,
@@ -5639,6 +5762,24 @@ impl App {
                 files,
                 paste_has_text,
             }),
+            Intent::AttachFilesToChat { chat_id, files } => {
+                let archived = chat_id.parse::<ChatId>().is_ok_and(|id| {
+                    self.chat_list
+                        .chat(id)
+                        .is_some_and(|item| item.chat.archived_at.is_some())
+                });
+                if files.is_empty() || !self.online() || archived {
+                    return Vec::new();
+                }
+                let mut effects = self.open_chat_focused(Some(chat_id.clone()), true);
+                if chat_id.parse::<ChatId>().is_ok() {
+                    effects.extend(
+                        self.composer
+                            .update(composer::Event::FilesDropped { files }),
+                    );
+                }
+                effects
+            }
             Intent::AttachPageChip { chip } => {
                 self.composer.update(composer::Event::PageChipAdded(chip))
             }
@@ -5950,6 +6091,10 @@ impl App {
             }
             Intent::SetSidebarHidden { hidden } => {
                 self.sidebar_hidden = hidden;
+                Vec::new()
+            }
+            Intent::SetSidebarWidth { width } => {
+                self.sidebar_width = width.map(clamp_sidebar_width);
                 Vec::new()
             }
             Intent::SetWidthClass { width } => {
@@ -6816,6 +6961,11 @@ impl App {
         }
         view.strip_visible =
             thread_chrome::strip_visible(&view.thread_repositories, view.linked_issues.len());
+        let (can_regenerate_title, regenerating_title) = view
+            .chat_id
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .map_or((false, false), |id| self.chat_list.title_regeneration(id));
         view.toolbar = thread_chrome::toolbar(&thread_chrome::ToolbarInput {
             title: &view.title,
             chat_id: view.chat_id.as_deref(),
@@ -6830,6 +6980,8 @@ impl App {
             session_actions: &view.session_actions,
             repositories: &view.thread_repositories,
             archived: view.archived.is_some(),
+            can_regenerate_title,
+            regenerating_title,
         });
         let (Some(drawer), true) = (view.drawer.as_mut(), started) else {
             return;
@@ -6912,6 +7064,13 @@ impl App {
         self.composer_focus += 1;
         self.composer_focus_epoch = self.conversation_epoch;
         effects
+    }
+
+    /// Save the thread list's grouping and collapsed projects with the composer's preferences
+    /// (this device's, plan 01a29439).
+    fn remember_chat_list_view(&mut self) -> Vec<Effect> {
+        let (grouping, collapsed) = self.chat_list.view_prefs();
+        self.composer.remember_chat_list(grouping.key(), collapsed)
     }
 
     /// `Intent::NewThreadIn`: open a new thread as `OpenChat { chat_id: None }` does, then seed
@@ -7141,6 +7300,7 @@ impl App {
             problem,
             commander,
             sidebar_hidden: self.sidebar_hidden,
+            sidebar_width: self.sidebar_width,
             window_title,
             terminal_panel: self.terminal_panel_view(),
             action_chords: self.action_chords(),
@@ -7172,6 +7332,7 @@ impl App {
         view.actions = self.actions_settings_view(id);
         view.loop_validation = self.loop_validation_view(id);
         view.browser_sites = self.repository_browser_view(id);
+        self.apply_row_details(&mut view.threads.rows);
         self.fill_skills(&mut view, id);
         view
     }
@@ -7370,6 +7531,9 @@ impl App {
                     ),
                 };
                 let mut view = view;
+                if let Some(threads) = view.threads.as_mut() {
+                    self.apply_row_details(&mut threads.rows);
+                }
                 self.loops.decorate_project(&mut view);
                 let title = view.name.clone();
                 (ScreenView::ProjectDetail { view }, title)
@@ -7682,6 +7846,18 @@ impl History {
             list.dedup_by(|a, b| a.stack == b.stack && a.plan_tab == b.plan_tab);
         }
     }
+}
+
+/// The least sidebar width, in unscaled points: the `--ot-layout-sidebar` token.
+pub const SIDEBAR_MIN: u32 = 188;
+/// The greatest sidebar width, in unscaled points: the `--ot-layout-sidebar-max` token.
+pub const SIDEBAR_MAX: u32 = 420;
+/// Dragging the sidebar's edge below this width (unscaled points) hides it, as ⌘B does.
+pub const SIDEBAR_HIDE_BELOW: u32 = 120;
+
+/// A width kept within [`SIDEBAR_MIN`] and [`SIDEBAR_MAX`].
+fn clamp_sidebar_width(width: u32) -> u32 {
+    width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
 }
 
 #[cfg(test)]
@@ -10511,12 +10687,12 @@ mod tests {
         app.update(Event::Conversation(conversation::Event::Loaded {
             generation,
             before: None,
-            chat: Some(ot_client::domain::ChatListItem {
+            chat: Some(Box::new(ot_client::domain::ChatListItem {
                 detail: Default::default(),
                 chat: chat.clone(),
                 running: false,
                 attention: ot_client::domain::ChatAttention::Idle,
-            }),
+            })),
             page: ot_client::ChatTurnsPage {
                 turns: vec![ot_client::ChatTurnEvents {
                     turn,
@@ -10889,6 +11065,24 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_width_stays_within_its_limits_and_resets() {
+        let mut app = app();
+        assert_eq!(app.view().sidebar_width, None);
+        intent(&mut app, Intent::SetSidebarWidth { width: Some(260) });
+        assert_eq!(app.view().sidebar_width, Some(260));
+        intent(&mut app, Intent::SetSidebarWidth { width: Some(5) });
+        assert_eq!(app.view().sidebar_width, Some(SIDEBAR_MIN));
+        intent(&mut app, Intent::SetSidebarWidth { width: Some(9000) });
+        assert_eq!(app.view().sidebar_width, Some(SIDEBAR_MAX));
+        // Hiding keeps the width, so showing again returns it.
+        intent(&mut app, Intent::ToggleSidebar);
+        intent(&mut app, Intent::ToggleSidebar);
+        assert_eq!(app.view().sidebar_width, Some(SIDEBAR_MAX));
+        intent(&mut app, Intent::SetSidebarWidth { width: None });
+        assert_eq!(app.view().sidebar_width, None);
+    }
+
+    #[test]
     fn setting_the_sidebar_hidden_twice_hides_it_once() {
         let mut app = app();
         // A split view writes its visibility back again before the new view arrives: the
@@ -11250,6 +11444,7 @@ mod tests {
                 abbreviation: None,
                 color: ot_client::domain::project_color_for("x"),
                 avatar_version: version,
+                title_style: None,
                 created_at: ot_client::domain::UnixMillis(0),
                 updated_at: ot_client::domain::UnixMillis(0),
             },

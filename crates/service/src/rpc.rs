@@ -3493,12 +3493,23 @@ impl OtApiServer for Service {
         self.store.rename_chat(id, title).await.map_err(store_error)
     }
 
+    async fn chat_regenerate_title(&self, id: ChatId) -> RpcResult<Chat> {
+        Ok(self.regenerate_title(id).await?)
+    }
+
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat> {
         self.store.pin_chat(id, pinned).await.map_err(store_error)
     }
 
     async fn chat_groups(&self) -> RpcResult<Vec<ChatGroup>> {
         self.store.list_chat_groups().await.map_err(store_error)
+    }
+
+    async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> RpcResult<Vec<ChatId>> {
+        self.store
+            .reorder_pinned_chats(&ids)
+            .await
+            .map_err(store_error)
     }
 
     async fn chat_group_create(&self, name: String) -> RpcResult<ChatGroup> {
@@ -3522,6 +3533,13 @@ impl OtApiServer for Service {
     async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> RpcResult<Vec<ChatGroup>> {
         self.store
             .reorder_chat_groups(&ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_group_pin(&self, id: ChatGroupId, pinned: bool) -> RpcResult<ChatGroup> {
+        self.store
+            .pin_chat_group(id, pinned)
             .await
             .map_err(store_error)
     }
@@ -3590,7 +3608,21 @@ impl OtApiServer for Service {
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
         until: Option<UnixMillis>,
+        from_group_id: Option<ChatGroupId>,
     ) -> RpcResult<ChatBulkResult> {
+        let ids = match from_group_id {
+            Some(from) => {
+                let known = self.store.list_chat_groups().await.map_err(store_error)?;
+                if !known.iter().any(|group| group.id == from) {
+                    return Err(store_error(ot_store::StoreError::NotFound("chat group")));
+                }
+                self.store
+                    .chat_group_member_ids(from)
+                    .await
+                    .map_err(store_error)?
+            }
+            None => ids,
+        };
         let mut seen = std::collections::HashSet::new();
         let mut result = ChatBulkResult::default();
         for id in ids {

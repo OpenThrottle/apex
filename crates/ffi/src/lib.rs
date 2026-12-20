@@ -67,67 +67,67 @@ use ot_app_core::{
     DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
     DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
     FileInput, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
-    InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView,
-    LiveThreadView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView,
-    LocalModelsTestView, LoopActionOptionView, LoopActionView, LoopFileView, LoopListView,
-    LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView, LoopSettingView,
-    LoopStateView, LoopStopConfirmView, LoopValidationInput, LoopValidationLabelsView,
-    LoopValidationView, LoopVerifyView, LoopsFilterView, LoopsInput, LoopsScopeGroupView,
-    LoopsView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelChipView, ModelDownloadState,
-    ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView,
-    NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
-    NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, NewGroupView, NewProjectView,
-    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
-    PageChipInput, PageChipKind, PageChipView, PageContext, PageRect, PairView, PairingView,
-    PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
-    PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
-    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanSelectionView,
-    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
-    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
-    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
-    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
-    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
-    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
-    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView,
-    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
-    ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
-    QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
-    QueueChipView, QueueHeaderView, QueuedTurnView, RecentThreadView, RecentThreadsView,
-    RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy,
-    RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView,
-    RepositoriesTab, RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView,
-    RepositoryBrowserInput, RepositoryBrowserListView, RepositoryBrowserSiteView,
-    RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
-    RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
-    RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
-    RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
-    RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
-    RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RuleScopeView,
-    RunBannerView, RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView,
-    ScheduleAdditionalRepositoryView, ScheduleChoiceView, ScheduleDeleteConfirmView,
-    ScheduleDestinationChoiceView, ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView,
-    ScheduleEditorView, ScheduleExample, ScheduleExampleView, ScheduleGrantedView,
-    ScheduleGroupView, ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind,
-    ScheduleKindChoiceView, ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView,
-    ScheduleRowView, ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView,
-    ScheduleScopeView, ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView,
-    ScheduleWorktreeRowView, ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView,
-    ScheduledFilterChoiceView, ScheduledFilterKind, ScheduledFilterView, ScheduledGroup,
-    ScheduledGroupBy, ScheduledGroupChoiceView, ScheduledInput, ScheduledSort,
-    ScheduledSortChoiceView, ScheduledTab, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScopedChatsView,
-    ScreenProblem, ScreenView, SearchGroupView, SearchHitView, SearchView, SegmentView,
-    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SessionView,
-    SettingsGroup, SettingsGroupEntry, SettingsPage, SettingsPageEntry, SettingsReveal,
-    SettingsView, SetupCell, SetupCellView, SkillActivityView, SkillAgentBadgeView,
-    SkillAgentCountView, SkillAgentUsageView, SkillAttentionView, SkillCallRowView,
-    SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip, SkillChipChoiceView,
-    SkillChipView, SkillChoiceBlockView, SkillCompareView, SkillComparedFileView, SkillContentKind,
-    SkillContentView, SkillCopyDifferenceView, SkillCountView, SkillDayBarView,
-    SkillDaySegmentView, SkillFieldView, SkillFileRowView, SkillFileView, SkillFlagView,
-    SkillGroupKind, SkillGroupView, SkillLegendView, SkillLibraryGroupBy,
-    SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
+    FolderEntryView, ForgeTabView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
+    LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
+    LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
+    LoopValidationLabelsView, LoopValidationView, LoopVerifyView, LoopsFilterView, LoopsInput,
+    LoopsScopeGroupView, LoopsView, McpAddByUrlView, MentionKey, MisfireChoiceView, ModelChipView,
+    ModelDownloadState, ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView,
+    ModelRowView, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView,
+    NeedsYouReplyView, NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, NewGroupView,
+    NewProjectView, NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView,
+    OwnerChoiceView, PageChipInput, PageChipKind, PageChipView, PageContext, PageRect, PairView,
+    PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView,
+    PermissionsView, PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup,
+    PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind, PlanRowActionView,
+    PlanRowView, PlanSelectionView, PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView,
+    PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView,
+    ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput,
+    ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
+    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
+    ProjectsTabView, ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput,
+    PublishView, PullRequestView, QuestionCardView, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView, RecentThreadView,
+    RecentThreadsView, RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView,
+    RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort,
+    RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView, RepositoriesView,
+    RepositoryAddToProjectView, RepositoryBrowserInput, RepositoryBrowserListView,
+    RepositoryBrowserSiteView, RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView,
+    RepositoryCompactRowView, RepositoryDeleteConfirmView, RepositoryDetailInput,
+    RepositoryDetailLabelsView, RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView,
+    RepositoryMetaItemView, RepositoryOpenWorkView, RepositoryProjectChoiceView,
+    RepositoryPropertiesView, RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput,
+    RepositorySkillsView, RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction,
+    RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView,
+    ScheduleChoiceView, ScheduleDeleteConfirmView, ScheduleDestinationChoiceView,
+    ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView,
+    ScheduleExample, ScheduleExampleView, ScheduleGrantedView, ScheduleGroupView,
+    ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
+    ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleScopeView,
+    ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView, ScheduleWorktreeRowView,
+    ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView,
+    ScheduledFilterKind, ScheduledFilterView, ScheduledGroup, ScheduledGroupBy,
+    ScheduledGroupChoiceView, ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab,
+    ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
+    ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
+    SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
+    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
+    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
+    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
+    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
+    SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
+    SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
+    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillLegendView,
+    SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
     SkillOutcomeRowView, SkillPageInspectorView, SkillPageMetaView, SkillPageTab, SkillPageTabView,
@@ -1526,6 +1526,9 @@ pub enum Intent {
     SetProjectAbbreviation {
         abbreviation: String,
     },
+    SetProjectTitleStyle {
+        style: String,
+    },
     SetProjectColor {
         hex: String,
     },
@@ -1769,6 +1772,11 @@ pub enum Intent {
         chat_id: String,
         target: ChatDropTarget,
     },
+    PlaceChat {
+        chat_id: String,
+        target_id: String,
+    },
+    DiscardDraft,
     UnarchiveChat {
         chat_id: String,
     },
@@ -1834,6 +1842,14 @@ pub enum Intent {
     CreateChatGroup {
         name: String,
     },
+    ToggleChatProject {
+        project_id: String,
+    },
+    SetRowDetail {
+        detail: RowDetail,
+        on: bool,
+    },
+    ResetRowDetails,
     ToggleChatGroup {
         group_id: String,
     },
@@ -1848,6 +1864,15 @@ pub enum Intent {
     DeleteChatGroup {
         group_id: String,
     },
+    PinChatGroup {
+        group_id: String,
+    },
+    ChatGroupAction {
+        group_id: String,
+        action: GroupBulkAction,
+    },
+    ConfirmGroupArchive,
+    CancelGroupArchive,
     MoveChatGroup {
         group_id: String,
         target_id: String,
@@ -1911,6 +1936,10 @@ pub enum Intent {
     AttachChatFiles {
         files: Vec<FileInput>,
         paste_has_text: bool,
+    },
+    AttachFilesToChat {
+        chat_id: String,
+        files: Vec<FileInput>,
     },
     AttachPageChip {
         chip: PageChipInput,
@@ -2023,6 +2052,9 @@ pub enum Intent {
     LeaveSettings,
     SetSidebarHidden {
         hidden: bool,
+    },
+    SetSidebarWidth {
+        width: Option<u32>,
     },
     SetWidthClass {
         width: WidthClass,
@@ -2811,6 +2843,8 @@ pub struct ScheduleEditorView {
 pub enum ChatSectionKind {
     Pinned,
     Group,
+    Project,
+    NoProject,
     Active,
     Today,
     Previous7Days,
@@ -2845,9 +2879,47 @@ pub enum ChatTab {
 }
 
 #[uniffi::remote(Enum)]
+pub enum RowDetail {
+    Project,
+    Plan,
+    Schedule,
+    Status,
+    LastActivity,
+    Branch,
+    Agent,
+    PullRequest,
+    Activity,
+}
+
+#[uniffi::remote(Record)]
+pub struct RowDetailOptionView {
+    pub detail: RowDetail,
+    pub label: String,
+    pub on: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestView {
+    pub label: String,
+    pub merged: bool,
+    pub url: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RowDetailsView {
+    pub branch: Option<String>,
+    pub agent: Option<String>,
+    pub pull_request: Option<PullRequestView>,
+    pub activity: Option<String>,
+    pub show_status: bool,
+    pub show_time: bool,
+}
+
+#[uniffi::remote(Enum)]
 pub enum ChatGrouping {
     Status,
     YourGroups,
+    Project,
 }
 
 #[uniffi::remote(Enum)]
@@ -2915,6 +2987,20 @@ pub enum BulkAction {
     Delete,
 }
 
+#[uniffi::remote(Enum)]
+pub enum GroupBulkAction {
+    MarkRead,
+    Settle,
+    Archive,
+}
+
+#[uniffi::remote(Record)]
+pub struct GroupActionsView {
+    pub note: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct ChatBulkConfirmView {
     pub title: String,
@@ -2971,6 +3057,7 @@ pub enum RowAction {
     MarkUnread,
     MarkRead,
     Rename,
+    RegenerateTitle,
     Fork,
     AddToContext,
     Settle,
@@ -3095,6 +3182,10 @@ pub struct ChatRowView {
     pub line: String,
     pub project: Option<String>,
     pub branch: Option<String>,
+    pub driver: String,
+    pub model: Option<String>,
+    pub pull_request: Option<PullRequestView>,
+    pub details: RowDetailsView,
     pub inline_action: Option<ChatInlineActionView>,
     pub unread: bool,
     pub scheduled: bool,
@@ -3126,6 +3217,10 @@ pub struct ChatSectionView {
     pub rows: Vec<ChatRowView>,
     pub total: Option<u32>,
     pub group_id: Option<String>,
+    pub project_id: Option<String>,
+    pub badge: Option<ProjectBadge>,
+    pub pinned: bool,
+    pub actions: Option<GroupActionsView>,
     pub collapsed: bool,
     pub has_more: bool,
     pub can_load_more: bool,
@@ -3177,10 +3272,13 @@ pub struct ChatListView {
     pub grouping: ChatGrouping,
     pub grouping_options: Vec<ChatGroupingOptionView>,
     pub grouping_active: bool,
+    pub row_details: Vec<RowDetailOptionView>,
+    pub row_details_active: bool,
     pub needs_you: Option<NeedsYouView>,
     pub bulk: Option<ChatBulkView>,
     pub snooze: Option<SnoozeDialogView>,
     pub range: Option<ChatRangeView>,
+    pub group_confirm: Option<ChatBulkConfirmView>,
 }
 
 #[uniffi::remote(Record)]
@@ -4063,6 +4161,7 @@ pub struct ComposerView {
     pub setup_error: Option<String>,
     pub can_edit: bool,
     pub can_send: bool,
+    pub can_discard_draft: bool,
     pub send_disabled_reason: Option<String>,
     pub send_label: String,
     pub send_hint: String,
@@ -6050,6 +6149,9 @@ pub struct ProjectEditorView {
     pub is_new: bool,
     pub name: String,
     pub description: String,
+    pub title_style: String,
+    pub title_style_max: u32,
+    pub show_title_style: bool,
     pub abbreviation: String,
     pub abbreviation_placeholder: String,
     pub color_hex: String,
@@ -10003,6 +10105,7 @@ pub enum TextGenInput {
     SetProvider { provider: String },
     SetBaseUrl { text: String },
     SetModel { text: String },
+    SetTitleStyle { text: String },
     SetKey { text: String },
     Save,
     Revert,
@@ -10050,6 +10153,8 @@ pub struct TextGenSettingsView {
     pub show_model: bool,
     pub model: String,
     pub model_placeholder: String,
+    pub title_style: String,
+    pub title_style_max: u32,
     pub key: String,
     pub key_status: String,
     pub can_save_key: bool,
@@ -11277,6 +11382,7 @@ pub struct AppView {
     pub problem: Option<ScreenProblem>,
     pub commander: Option<CommanderView>,
     pub sidebar_hidden: bool,
+    pub sidebar_width: Option<u32>,
     pub window_title: String,
     pub terminal_panel: TerminalPanelView,
     pub action_chords: Vec<String>,

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.title_style AS \"title_style?: String\"\n               FROM chats c\n               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')\n               JOIN project_repositories pr ON pr.repository_id = k.repository_id\n               JOIN projects p ON p.id = pr.project_id\n               WHERE c.id = ?1\n               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "title_style?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "title_style"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "27c015f50c1f05e8470d255d01a6b2bd047b16d92aef73c9cc935d6be9879d60"
+}

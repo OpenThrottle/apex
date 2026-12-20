@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0, pin_order = NULL\n             WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n               AND snoozed_at IS NULL\n               AND pinned = 0 AND auto_settle = 1\n               AND NOT EXISTS (SELECT 1 FROM chat_turns\n                               WHERE chat_id = chats.id\n                                 AND (status = 'RUNNING'\n                                      OR (status = 'QUEUED' AND job_id IS NOT NULL)))\n               AND NOT EXISTS (WITH RECURSIVE below (id, depth) AS (\n                                   SELECT k.id, 1 FROM chats k WHERE k.parent_chat_id = chats.id\n                                   UNION\n                                   SELECT k.id, below.depth + 1 FROM chats k\n                                   JOIN below ON k.parent_chat_id = below.id\n                                   WHERE below.depth < 32\n                               )\n                               SELECT 1 FROM below\n                               JOIN chat_turns d ON d.chat_id = below.id\n                                AND (d.status = 'RUNNING'\n                                     OR (d.status = 'QUEUED' AND d.job_id IS NOT NULL)))\n               AND CASE WHEN ?4 IS NOT NULL\n                        THEN max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?4\n                        ELSE max(coalesce(unsettled_at, 0), coalesce(woke_at, 0))\n                             <= coalesce((SELECT max(created_at)\n                                          FROM chat_pull_requests\n                                          WHERE chat_id = chats.id), 0)\n                   END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "519fe32bfab9f3dbcedb971c525968936571253a777caddad29f3c7b0c186ee2"
+}

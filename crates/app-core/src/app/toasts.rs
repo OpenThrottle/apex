@@ -194,6 +194,7 @@ impl App {
                 vec![Effect::OpenLink(link)]
             }
             ToastAction::Navigate(link) => self.intent(link.intent()),
+            ToastAction::RestoreDraft { token } => self.restore_discarded_draft(token),
             ToastAction::Retry { intent, target } => {
                 if self.retry_target_open(&target) {
                     self.intent(*intent)
@@ -212,6 +213,43 @@ impl App {
             self.toasts.queue.dismiss(id);
         }
         effects
+    }
+
+    /// The Discard draft action: throw the open draft away and offer to put it back.
+    pub(super) fn discard_draft(&mut self) -> Vec<Effect> {
+        let Some(draft) = self.composer.discard_draft() else {
+            return Vec::new();
+        };
+        self.discard_token += 1;
+        let token = self.discard_token;
+        self.discarded_draft = Some((token, draft));
+        vec![Effect::Toast(
+            Toast::info("Draft discarded")
+                .with_action("Undo", ToastAction::RestoreDraft { token }, true)
+                .with_duration(ToastDuration::After(crate::chat_list::UNDO_WINDOW))
+                .with_key("draft-discarded"),
+        )]
+    }
+
+    /// The Undo of the discard numbered `token`, while it is still the last one.
+    pub(super) fn restore_discarded_draft(&mut self, token: u64) -> Vec<Effect> {
+        match self.discarded_draft.take() {
+            Some((held, draft)) if held == token => {
+                if self.composer.restore_draft(draft) {
+                    Vec::new()
+                } else {
+                    vec![Effect::Toast(
+                        Toast::info("Draft not restored")
+                            .with_body("Something new was typed or attached since.")
+                            .with_key("draft-not-restored"),
+                    )]
+                }
+            }
+            other => {
+                self.discarded_draft = other;
+                Vec::new()
+            }
+        }
     }
 
     /// What the other windows of the group send (plan 01a2785b).
@@ -279,6 +317,7 @@ impl App {
                 matches!(top, Some(Route::ProjectEditor))
                     && self.editor.as_ref().is_some_and(|e| e.token() == token)
             }
+            RetryTarget::Chat(_) => true,
             RetryTarget::Issues(id) => {
                 matches!(top, Some(Route::Issues)) && self.issues.repository_id() == Some(id)
             }

@@ -13,6 +13,7 @@ use crate::common::{
     Banner, Dot, ICON_CHEVRON_DOWN, ICON_REFRESH, Icon, Pill, Wide, control_tip, send,
 };
 use crate::drawer::{Drawer, DrawerSheet};
+use crate::drop_zone::{attach_to_chat, use_drop_zone};
 use crate::open_in_tab::tab_attr;
 use crate::scheduled::ScheduledLayout;
 use crate::stepper::Stepper;
@@ -769,14 +770,31 @@ pub fn Shell(view: AppView) -> Element {
     // In Settings, a wide window swaps the app sidebar for Settings' own (`settings_nav`); a
     // narrow one keeps its bottom tab bar and the page picker.
     let on_settings = matches!(view.screen, ScreenView::Settings { .. });
-    let app_class = match (view.sidebar_hidden, on_settings) {
-        (true, true) => "app sidebar-hidden in-settings",
-        (true, false) => "app sidebar-hidden",
-        (false, true) => "app in-settings",
-        (false, false) => "app",
+    let app_class = match (
+        view.sidebar_hidden,
+        on_settings,
+        view.sidebar_width.is_some(),
+    ) {
+        (true, true, false) => "app sidebar-hidden in-settings",
+        (true, false, false) => "app sidebar-hidden",
+        (false, true, false) => "app in-settings",
+        (false, false, false) => "app",
+        (true, true, true) => "app sidebar-hidden in-settings sized",
+        (true, false, true) => "app sidebar-hidden sized",
+        (false, true, true) => "app in-settings sized",
+        (false, false, true) => "app sized",
     };
+    // Stored unscaled; the token scale makes it follow the text size.
+    let app_style = view
+        .sidebar_width
+        .map(|width| format!("--sidebar-width: calc({width}px * var(--ot-text-scale));"))
+        .unwrap_or_default();
     rsx! {
-        div { class: "{app_class}",
+        div { class: "{app_class}", style: "{app_style}",
+            crate::sidebar_resize::SidebarResizeHost {}
+            if view.sidebar_hidden {
+                crate::sidebar_resize::SidebarRestore {}
+            }
             commander::CommanderHotkey {}
             crate::shortcuts::ShortcutKeys { chords: view.action_chords.clone() }
             crate::page_scroll::PageScroll { request: view.page_scroll }
@@ -798,9 +816,13 @@ pub fn Shell(view: AppView) -> Element {
                 live_plans: view.live_plans.clone(),
                 live_threads: view.live_threads.clone(),
                 connection: view.connection.clone(),
+                sidebar_width: view.sidebar_width,
             }
             if let ScreenView::Settings { view: settings } = &view.screen {
-                crate::settings_nav::SettingsSidebar { groups: settings.groups.clone() }
+                crate::settings_nav::SettingsSidebar {
+                    groups: settings.groups.clone(),
+                    sidebar_width: view.sidebar_width,
+                }
             }
             div { class: "main",
                 crate::window_tabs::WindowTabStrip { view: view.open_tabs.clone() }
@@ -1268,6 +1290,7 @@ fn TabBar(
     live_plans: Vec<LivePlanView>,
     live_threads: Vec<LiveThreadView>,
     connection: ConnectionView,
+    sidebar_width: Option<u32>,
 ) -> Element {
     let button = |tab: Tab| {
         let entry = tabs.iter().find(|e| e.tab == tab);
@@ -1287,6 +1310,7 @@ fn TabBar(
     };
     rsx! {
         nav { class: "tabs", aria_label: "Primary",
+            crate::sidebar_resize::SidebarGrip { width: sidebar_width }
             div { class: "brand",
                 // Decorative: the wordmark beside it names the app.
                 img { class: "brand-logo", src: crate::logo_src(), alt: "" }
@@ -1328,7 +1352,7 @@ fn TabBar(
                         if tab == Tab::Chats && !live_threads.is_empty() {
                             div { class: "live-plans", role: "group", aria_label: "Live threads",
                                 for thread in live_threads.clone() {
-                                    LiveThreadButton { key: "{thread.id}", thread }
+                                    LiveThreadButton { key: "{thread.id}", thread, online: connection.online }
                                 }
                             }
                         }
@@ -1571,21 +1595,32 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
 
 /// One live thread under Threads: a tone dot, the title and a short note. It opens the thread.
 #[component]
-fn LiveThreadButton(thread: LiveThreadView) -> Element {
+fn LiveThreadButton(thread: LiveThreadView, online: bool) -> Element {
+    let zone = use_drop_zone();
     let note_class = if thread.needs_you {
         "live-note needs-you"
     } else {
         "live-note"
     };
-    let class = if thread.selected {
+    let class = zone.class(if thread.selected {
         "live-plan selected"
     } else {
         "live-plan"
-    };
+    });
     let id = thread.id.clone();
     rsx! {
         button {
             class: "{class}",
+            ondragover: move |event| zone.over(&event, online),
+            ondragleave: move |_| zone.leave(),
+            ondrop: {
+                let id = id.clone();
+                move |event| {
+                    if let Some(files) = zone.dropped(&event, online) {
+                        attach_to_chat(id.clone(), files);
+                    }
+                }
+            },
             "data-tip": "{thread.title}: {thread.detail}",
             "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(id.clone()) }),
             aria_current: if thread.selected { "page" } else { "false" },

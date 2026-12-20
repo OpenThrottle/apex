@@ -4,10 +4,10 @@
 //! [`crate::schedule_detail`] and [`crate::schedule_editor`].
 
 use ot_client::ScheduleListItem;
-use ot_client::domain::{PlanId, ScheduleId};
+use ot_client::domain::{PlanId, ProjectId, ScheduleId};
 
 use super::{App, Intent, Route};
-use crate::chat_list::ChatListView;
+use crate::chat_list::{ChatListView, ChatRowView, RowDetails};
 use crate::client::ClientFailure;
 use crate::effect::Effect;
 use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
@@ -29,6 +29,14 @@ impl App {
     /// chat's plan titled, when the app knows the plan.
     pub(super) fn chat_list_view(&self) -> ChatListView {
         let mut view = self.chat_list.view(self.selected_chat());
+        for section in &mut view.sections {
+            section.badge = section
+                .project_id
+                .as_deref()
+                .and_then(|id| id.parse::<ProjectId>().ok())
+                .and_then(|id| self.catalog.project(id))
+                .map(|summary| crate::badge::badge_of(&summary.project));
+        }
         for row in view.sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
             row.schedule_name = row
                 .schedule_id
@@ -42,7 +50,20 @@ impl App {
                 .and_then(|id| id.parse::<PlanId>().ok())
                 .and_then(|id| self.known_plan_title(id));
         }
+        view.row_details = self.composer.row_details().options();
+        view.row_details_active = self.composer.row_details() != RowDetails::default();
+        for section in &mut view.sections {
+            self.apply_row_details(&mut section.rows);
+        }
         view
+    }
+
+    /// Show on `rows` what this device's Row details choice asks for.
+    pub(super) fn apply_row_details(&self, rows: &mut [ChatRowView]) {
+        let details = self.composer.row_details();
+        for row in rows {
+            crate::chat_list::apply_details(row, &details, self.composer.capabilities());
+        }
     }
 
     /// A schedule's detail as drawn: the open screen's, or an empty one while it loads.

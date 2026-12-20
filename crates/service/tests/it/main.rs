@@ -8,6 +8,7 @@ mod chat_browser;
 mod chat_forget_sessions;
 mod chat_fork;
 mod chat_permission;
+mod chat_regenerate_title;
 mod chat_rewind;
 mod chat_rules;
 mod chat_session;

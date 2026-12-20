@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!\", k.branch,\n                      COALESCE((SELECT p.name FROM project_repositories pr\n                                JOIN projects p ON p.id = pr.project_id\n                                WHERE pr.repository_id = k.repository_id\n                                ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1), r.name) AS \"project?: String\",\n                      (SELECT p.id FROM project_repositories pr\n                       JOIN projects p ON p.id = pr.project_id\n                       WHERE pr.repository_id = k.repository_id\n                       ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1) AS \"project_id?: String\"\n               FROM chats c\n               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')\n               JOIN repositories r ON r.id = k.repository_id\n               WHERE c.id IN (SELECT value FROM json_each(?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "branch",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "project?: String",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "project_id?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "a0a03eab1110302e9e309488d19ed66bf1ec1019b23a2e79b32fb48611f31600"
+}

@@ -36,6 +36,10 @@ pub struct TextGenConfig {
     pub base_url: Option<String>,
     /// The model; empty is the driver's fast model or the provider's default.
     pub model: Option<String>,
+    /// A short instruction for how generated thread titles read, such as "start with the ticket
+    /// number" (at most `MAX_TITLE_STYLE` characters). A project's own style replaces
+    /// it for that project's threads.
+    pub title_style: Option<String>,
 }
 
 /// One HTTP provider, as settings lists it.

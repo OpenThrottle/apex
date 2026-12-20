@@ -110,6 +110,8 @@ pub enum RetryTarget {
     ScheduleEditor(u64),
     /// The Issues list of a repository: a change made from one of its rows.
     Issues(RepositoryId),
+    /// A thread: the intent names it, so a retry is right from any screen.
+    Chat(ChatId),
 }
 
 impl RetryTarget {
@@ -125,6 +127,7 @@ impl RetryTarget {
             Self::ProjectEditor(_) => "the project editor",
             Self::ScheduleEditor(_) => "the schedule editor",
             Self::Issues(_) => "the Issues list",
+            Self::Chat(_) => "the thread",
         }
     }
 }
@@ -161,6 +164,8 @@ pub enum ToastAction {
         intent: Box<Intent>,
         target: RetryTarget,
     },
+    /// Put back the draft that was discarded with this token ([`Intent::DiscardDraft`]).
+    RestoreDraft { token: u64 },
 }
 
 /// A toast to show: build it, return it as `Effect::Toast`.

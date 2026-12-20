@@ -18,6 +18,22 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `changes-tab`: the seeded task's Changes tab and its first file's diff.
 - `model-picker`: the Threads tab's composer with its model picker open (the `modelpicker` step).
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
+- `threads-groups`: two groups made (`newgroup:<name>`) and filled (`rowgroup:<row>:<group>`), the
+  second pinned (`pingroup:2`) so it comes first, the other's header menu (`groupmenu:2`) with its
+  note and Mark all read, Settle all and Archive all, then Archive all asking with the count
+  (`groupmenuitem:3`) and confirmed (`grouparchiveconfirm`).
+- `threads-regenerate-title`: a thread with a finished turn, its row menu with Regenerate title (`E`), chosen with no generator signed in: the failure toast with its reason and Retry.
+- `title-style`: Settings › Models, Background text with its Title style field.
+- `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
+  with its badge, thread count and New thread button, then collapsed (`projecttoggle:1`).
+- `threads-row-details`: the Threads list's Row details checklist (`rowdetails`), then Branch, Agent and
+  model, Pull request and Activity turned on and Status off (`rowdetailitem:<n>`, the tenth is Reset to
+  default), in a 1000 px window.
+- `threads-drop-files`: a .md, a .rs and a PNG dropped on the first thread row (`dropfiles:1`): the
+  thread opens with the three chips in its composer, unsent.
+- `threads-pin-order`: three threads pinned (`pinrow:3` three times), the first dropped on the third
+  (`placerow:1:3`, as a drag does) so it takes that place, then one unpinned (`unpinrow:2`) with the
+  Unpinned toast and its Undo.
 - `threads-bulk`: the Threads list with three rows picked (`pick:1,pickrange:3`), the bulk bar in the
   tab strip's place.
 - `threads-snoozed`: a thread row's menu with the snooze presets open (`rowmenu:1,snoozemenu`),
@@ -114,6 +130,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `browser-tunnel`: the app as a paired client of the sandbox daemon, as a phone is (it pairs with
   `ot pair` and reaches otd over TCP+TLS only): a local page in the fixture thread's Browser pane,
   drawn by the app's own webview through otd's preview tunnel, alone and beside the chat.
+- `sidebar-resize`: the nav sidebar at its default width, set to 320 (`sidebarwidth:<points>` or
+  `default`), hidden (`sidebar:hide`, `sidebar:show`) and brought back by its edge handle
+  (`sidebarrestore`) at the same width, then a 520 px window with no handles.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 
@@ -131,7 +150,7 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
-`modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
+`modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
 `snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
 `rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a
 thread row's quick button and drag to another row, on to a row or out of the list, release, Esc),

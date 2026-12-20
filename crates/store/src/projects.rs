@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectId, ProjectPatch, RepositoryId,
-    UnixMillis, project_color_for,
+    AvatarMime, MAX_AVATAR_BYTES, MAX_TITLE_STYLE, NewProject, Project, ProjectId, ProjectPatch,
+    RepositoryId, UnixMillis, project_color_for,
 };
 use ot_api::{PlanActivity, ProjectSummary};
 use sqlx::SqliteConnection;
@@ -31,6 +31,7 @@ struct ProjectRow {
     color: String,
     /// NULL when the project has no avatar row.
     avatar_version: Option<i64>,
+    title_style: Option<String>,
     created_at: i64,
     updated_at: i64,
     plan_count: i64,
@@ -65,6 +66,7 @@ impl ProjectRow {
                     .map(u32::try_from)
                     .transpose()
                     .map_err(StoreError::corrupt)?,
+                title_style: self.title_style,
                 created_at: UnixMillis(self.created_at),
                 updated_at: UnixMillis(self.updated_at),
             },
@@ -73,6 +75,17 @@ impl ProjectRow {
             activity,
         })
     }
+}
+
+/// A title style trimmed; `None` when it is blank, so a blank one clears the style.
+fn clean_title_style(style: &str) -> Result<Option<String>, StoreError> {
+    let style = style.trim();
+    if style.chars().count() > MAX_TITLE_STYLE {
+        return Err(StoreError::Invalid(format!(
+            "a title style is at most {MAX_TITLE_STYLE} characters"
+        )));
+    }
+    Ok((!style.is_empty()).then(|| style.to_owned()))
 }
 
 fn clean_name(name: &str) -> Result<&str, StoreError> {
@@ -108,7 +121,7 @@ pub(crate) async fn get_project_in(
 ) -> Result<Option<ProjectSummary>, StoreError> {
     let Some(row) = sqlx::query_as!(
         ProjectRow,
-        r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation,
+        r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style,
                   p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                   p.created_at AS "created_at!", p.updated_at AS "updated_at!",
@@ -197,7 +210,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query_as!(
             ProjectRow,
-            r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation,
+            r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style,
                       p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                       p.created_at AS "created_at!", p.updated_at AS "updated_at!",
@@ -255,6 +268,11 @@ impl Store {
         let (set_abbreviation, abbreviation) = patch.abbreviation.into_parts();
         let abbreviation = abbreviation.map(|a| a.to_string());
         let color = patch.color.map(|c| c.to_string());
+        let (set_title_style, title_style) = patch.title_style.into_parts();
+        let title_style = title_style
+            .map(|style| clean_title_style(&style))
+            .transpose()?
+            .flatten();
         let id_text = id.to_string();
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
@@ -264,6 +282,7 @@ impl Store {
                  description = CASE WHEN ?3 THEN ?4 ELSE description END,
                  abbreviation = CASE WHEN ?5 THEN ?6 ELSE abbreviation END,
                  color = coalesce(?7, color),
+                 title_style = CASE WHEN ?9 THEN ?10 ELSE title_style END,
                  updated_at = ?8
              WHERE id = ?1",
             id_text,
@@ -274,6 +293,8 @@ impl Store {
             abbreviation,
             color,
             now.0,
+            set_title_style,
+            title_style,
         )
         .execute(&mut *tx)
         .await?;
@@ -287,6 +308,30 @@ impl Store {
         tx.commit().await?;
         self.publish_changes([event]);
         Ok(summary)
+    }
+
+    /// The title style that applies to a chat's generated titles: the style of the first project
+    /// (by name) holding the repository of the chat's first checkout, if it has one. `None` when
+    /// the chat is in no project, or its project has no style of its own.
+    pub async fn chat_title_style(
+        &self,
+        chat_id: ot_api::domain::ChatId,
+    ) -> Result<Option<String>, StoreError> {
+        let chat = chat_id.to_string();
+        let style = sqlx::query_scalar!(
+            r#"SELECT p.title_style AS "title_style?: String"
+               FROM chats c
+               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
+               JOIN project_repositories pr ON pr.repository_id = k.repository_id
+               JOIN projects p ON p.id = pr.project_id
+               WHERE c.id = ?1
+               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1"#,
+            chat,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(style)
     }
 
     /// Delete a project. Its plans keep everything but the link to it (`SET NULL`); its

@@ -192,7 +192,7 @@ async fn the_demo_snoozes_and_wakes_as_the_daemon_does() {
     let past = Some(UnixMillis(1));
     assert!(daemon.chat_snooze(id, past, None).await.is_err());
     let result = daemon
-        .chat_bulk(vec![id], ChatBulkAction::Snooze, None, None)
+        .chat_bulk(vec![id], ChatBulkAction::Snooze, None, None, None)
         .await
         .expect("bulk");
     assert_eq!(result.changed.len(), 1);

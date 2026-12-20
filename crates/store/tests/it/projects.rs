@@ -149,6 +149,7 @@ async fn update_patches_fields_and_unpins_the_abbreviation() -> anyhow::Result<(
                 description: Patch::Set("about".to_owned()),
                 abbreviation: Patch::Set("qq".parse()?),
                 color: Some("#abcdef".parse()?),
+                title_style: Patch::Set("  sentence case  ".to_owned()),
             },
         )
         .await?
@@ -157,6 +158,7 @@ async fn update_patches_fields_and_unpins_the_abbreviation() -> anyhow::Result<(
     assert_eq!(updated.description.as_deref(), Some("about"));
     assert_eq!(updated.effective_abbreviation().as_str(), "QQ");
     assert_eq!(updated.color.as_str(), "#ABCDEF");
+    assert_eq!(updated.title_style.as_deref(), Some("sentence case"));
     assert!(updated.updated_at >= made.updated_at);
 
     let cleared = store
@@ -178,6 +180,34 @@ async fn update_patches_fields_and_unpins_the_abbreviation() -> anyhow::Result<(
         "derived again"
     );
     assert_eq!(cleared.name, "New Name", "an untouched field stays");
+    assert_eq!(
+        cleared.title_style.as_deref(),
+        Some("sentence case"),
+        "an untouched title style stays"
+    );
+    let cleared = store
+        .update_project(
+            made.id,
+            ProjectPatch {
+                title_style: Patch::Clear,
+                ..ProjectPatch::default()
+            },
+        )
+        .await?
+        .project;
+    assert_eq!(cleared.title_style, None);
+    assert!(matches!(
+        store
+            .update_project(
+                made.id,
+                ProjectPatch {
+                    title_style: Patch::Set("x".repeat(301)),
+                    ..ProjectPatch::default()
+                }
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
 
     assert!(matches!(
         store

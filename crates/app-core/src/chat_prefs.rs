@@ -107,6 +107,16 @@ pub struct ChatPrefs {
     /// for new threads"; it wins over `last_driver` and the driver's last choices.
     #[serde(default)]
     pub new_thread_default: Option<ModelChoice>,
+    /// The thread list's grouping ([`crate::chat_list::ChatGrouping::key`]) this device last
+    /// picked; none until it picks one.
+    #[serde(default)]
+    pub chat_grouping: Option<String>,
+    /// The projects whose section the user collapsed under the Project grouping, by id.
+    #[serde(default)]
+    pub collapsed_projects: Vec<String>,
+    /// The details a thread row shows (Row details), per device; none until the user changes it.
+    #[serde(default)]
+    pub row_details: Option<crate::chat_list::RowDetails>,
 }
 
 impl ChatPrefs {
@@ -198,6 +208,25 @@ impl ChatPrefs {
     pub fn set_new_thread_default(&mut self, choice: Option<ModelChoice>) {
         self.version = VERSION;
         self.new_thread_default = choice;
+    }
+
+    /// Remember the thread list's grouping and its collapsed project sections.
+    pub fn set_chat_list(&mut self, grouping: &str, collapsed_projects: Vec<String>) {
+        self.version = VERSION;
+        self.chat_grouping = Some(grouping.to_owned());
+        self.collapsed_projects = collapsed_projects;
+    }
+
+    /// Remember the details thread rows show; `None` is the default again.
+    pub fn set_row_details(&mut self, details: Option<crate::chat_list::RowDetails>) {
+        self.version = VERSION;
+        self.row_details = details;
+    }
+
+    /// The details thread rows show on this device.
+    #[must_use]
+    pub fn row_details(&self) -> crate::chat_list::RowDetails {
+        self.row_details.unwrap_or_default()
     }
 
     /// Record `prefs`, replacing that driver's earlier ones.
@@ -298,6 +327,17 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &mine.new_thread_default,
             &theirs.new_thread_default,
         ),
+        chat_grouping: pick(
+            &base.chat_grouping,
+            &mine.chat_grouping,
+            &theirs.chat_grouping,
+        ),
+        collapsed_projects: pick(
+            &base.collapsed_projects,
+            &mine.collapsed_projects,
+            &theirs.collapsed_projects,
+        ),
+        row_details: pick(&base.row_details, &mine.row_details, &theirs.row_details),
     }
 }
 

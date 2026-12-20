@@ -926,9 +926,25 @@ pub enum Effect {
         chat_id: ChatId,
         title: String,
     },
+    /// Write the chat's title again (`chat.regenerateTitle`).
+    RegenerateTitle {
+        chat_id: ChatId,
+    },
     PinChat {
         chat_id: ChatId,
         pinned: bool,
+    },
+    /// Put the pinned chats in the order of `ids`, pinning `pin` first when it is not pinned yet.
+    /// `token` names the optimistic change `chat_list::Event::GroupFailed` rolls back.
+    PlacePins {
+        token: u64,
+        pin: Option<ChatId>,
+        ids: Vec<ChatId>,
+    },
+    /// The undo of an unpin: pin the chat again, then put the pinned chats in the order of `ids`.
+    RepinChat {
+        chat_id: ChatId,
+        ids: Vec<ChatId>,
     },
     /// Fetch the sidebar's groups (`chat.groups`): the answer is `chat_list::Event::GroupsLoaded`.
     LoadChatGroups,
@@ -952,6 +968,12 @@ pub enum Effect {
     ReorderChatGroups {
         token: u64,
         ids: Vec<ChatGroupId>,
+    },
+    /// Pin or unpin a group (`chat.groupPin`): answered as `GroupPinned`, or `GroupFailed`.
+    PinChatGroup {
+        token: u64,
+        group_id: ChatGroupId,
+        pinned: bool,
     },
     /// Move a chat into a group, or out of its group with `None`.
     SetChatGroup {
@@ -1023,6 +1045,8 @@ pub enum Effect {
         group_id: Option<ChatGroupId>,
         /// The wake time of a bulk snooze.
         until: Option<ot_client::domain::UnixMillis>,
+        /// Take every thread showing in this group in place of `ids`.
+        from_group_id: Option<ChatGroupId>,
     },
     /// Undo a batch: each chat's steps in order, one chat after another. Answered once, as
     /// `chat_list::Event::BulkUndone` with `token`.

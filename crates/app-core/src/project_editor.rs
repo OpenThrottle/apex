@@ -9,8 +9,8 @@
 
 use ot_client::ProjectSummary;
 use ot_client::domain::{
-    Abbreviation, AvatarMime, MAX_AVATAR_BYTES, NewProject, Patch, Project, ProjectColor,
-    ProjectId, ProjectPatch, derive_abbreviation, project_color_for, project_palette,
+    Abbreviation, AvatarMime, MAX_AVATAR_BYTES, MAX_TITLE_STYLE, NewProject, Patch, Project,
+    ProjectColor, ProjectId, ProjectPatch, derive_abbreviation, project_color_for, project_palette,
 };
 
 use crate::app::Intent;
@@ -44,6 +44,8 @@ pub enum ProjectSave {
 pub enum Event {
     NameChanged(String),
     DescriptionChanged(String),
+    /// How generated titles of the project's threads read; empty uses the global style.
+    TitleStyleChanged(String),
     /// Typed text; empty means "derive it from the name".
     AbbreviationChanged(String),
     /// A swatch's hex, or a custom one as typed (`#RRGGBB`, or the six digits).
@@ -63,7 +65,7 @@ pub enum Event {
     /// The save went through. `avatar_failure` is set when the project was saved but its avatar
     /// was refused: the editor stays open on the saved project.
     Saved {
-        summary: ProjectSummary,
+        summary: Box<ProjectSummary>,
         avatar_failure: Option<ClientFailure>,
     },
     SaveFailed {
@@ -100,6 +102,13 @@ pub struct ProjectEditorView {
     pub is_new: bool,
     pub name: String,
     pub description: String,
+    /// How generated titles of this project's threads read; empty uses the global style
+    /// (Settings › Models).
+    pub title_style: String,
+    /// The most characters it may have.
+    pub title_style_max: u32,
+    /// Shown when editing: a new project gets its style once it exists.
+    pub show_title_style: bool,
     /// What was typed; empty derives it.
     pub abbreviation: String,
     /// What an empty abbreviation derives to from the current name.
@@ -139,6 +148,7 @@ pub struct ProjectEditorScreen {
     original: Option<Project>,
     name: String,
     description: String,
+    title_style: String,
     abbreviation: String,
     color: String,
     avatar: AvatarDraft,
@@ -159,6 +169,7 @@ impl ProjectEditorScreen {
             original: None,
             name: String::new(),
             description: String::new(),
+            title_style: String::new(),
             abbreviation: String::new(),
             color: project_color_for(&seed.to_string()).to_string(),
             avatar: AvatarDraft::Unchanged,
@@ -189,6 +200,7 @@ impl ProjectEditorScreen {
     fn load(&mut self, project: &Project) {
         self.name.clone_from(&project.name);
         self.description = project.description.clone().unwrap_or_default();
+        self.title_style = project.title_style.clone().unwrap_or_default();
         self.abbreviation = project
             .abbreviation
             .as_ref()
@@ -248,6 +260,9 @@ impl ProjectEditorScreen {
                 self.touched_name = true;
             }
             Event::DescriptionChanged(description) => self.description = description,
+            Event::TitleStyleChanged(style) => {
+                self.title_style = style.chars().take(MAX_TITLE_STYLE).collect();
+            }
             Event::AbbreviationChanged(text) => self.abbreviation = text,
             Event::ColorChanged(text) => self.color = text,
             Event::Shuffle { seed } => {
@@ -361,6 +376,7 @@ impl ProjectEditorScreen {
             return Err("Fix the color".to_owned());
         };
         let name = self.name.trim().to_owned();
+        let title_style = Some(self.title_style.trim().to_owned()).filter(|s| !s.is_empty());
         let description = Some(self.description.trim().to_owned()).filter(|d| !d.is_empty());
         let avatar = match &self.avatar {
             AvatarDraft::Unchanged => AvatarChange::Keep,
@@ -393,6 +409,10 @@ impl ProjectEditorScreen {
         }
         if description != original.description {
             patch.description = description.map_or(Patch::Clear, Patch::Set);
+            changed = true;
+        }
+        if title_style != original.title_style {
+            patch.title_style = title_style.map_or(Patch::Clear, Patch::Set);
             changed = true;
         }
         if abbreviation != original.abbreviation {
@@ -474,6 +494,9 @@ impl ProjectEditorScreen {
             is_new: self.project_id.is_none(),
             name: self.name.clone(),
             description: self.description.clone(),
+            title_style: self.title_style.clone(),
+            title_style_max: u32::try_from(MAX_TITLE_STYLE).unwrap_or(300),
+            show_title_style: self.project_id.is_some(),
             abbreviation: self.abbreviation.clone(),
             abbreviation_placeholder: placeholder.to_string(),
             color_hex: self.color.clone(),
@@ -515,6 +538,7 @@ mod tests {
             abbreviation: None,
             color: project_palette()[0].clone(),
             avatar_version: None,
+            title_style: None,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),
         }
@@ -783,7 +807,7 @@ mod tests {
         editor.update(Event::SaveTapped);
         let created = project("Apex");
         editor.update(Event::Saved {
-            summary: saved(created.clone()),
+            summary: Box::new(saved(created.clone())),
             avatar_failure: Some(ClientFailure::new(
                 FailureKind::Conflict,
                 "Use a PNG, JPEG or WebP image.",

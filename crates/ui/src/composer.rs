@@ -37,6 +37,7 @@ const ICON_MIC: &str =
 /// The mic with a plus: dictation needs its speech model first.
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
+const ICON_TRASH: &str = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
@@ -833,6 +834,19 @@ pub fn Composer(
                 }
                 ModelChip { composer: composer.clone(), disabled: !editable }
                 div { class: "composer-actions",
+                    if composer.can_discard_draft && !compact {
+                        button {
+                            class: "icon-btn discard-draft",
+                            "data-tip": "Discard draft",
+                            aria_label: "Discard draft",
+                            disabled: !online,
+                            onclick: move |_| {
+                                text.set(String::new());
+                                send(Intent::DiscardDraft);
+                            },
+                            Icon { d: ICON_TRASH }
+                        }
+                    }
                     DictationButton { dictation: composer.dictation.clone() }
                     button {
                         class: "btn primary send",

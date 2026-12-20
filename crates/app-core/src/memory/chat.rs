@@ -269,6 +269,7 @@ impl ChatState {
             title: format!("{name} · just now"),
             title_set_by_user: true,
             pinned: false,
+            pin_order: None,
             driver: "claude".to_owned(),
             model: Some("opus".to_owned()),
             effort: Some("medium".to_owned()),
@@ -497,6 +498,7 @@ impl ChatState {
             title: title.to_owned(),
             title_set_by_user: true,
             pinned: false,
+            pin_order: None,
             driver: "claude".to_owned(),
             model: Some("opus".to_owned()),
             effort: Some("medium".to_owned()),
@@ -656,6 +658,7 @@ impl ChatState {
             .and_then(|id| self.checkouts.iter().find(|c| c.id == *id))
             .map(|checkout| ChatPlace {
                 project: self.repository_names.get(&checkout.repository_id).cloned(),
+                project_id: None,
                 branch: checkout.branch.clone(),
             });
         ChatRowDetail {
@@ -663,7 +666,31 @@ impl ChatState {
             activity,
             place,
             unreviewed_files: self.unreviewed_files(chat),
+            running_below: self.running_below(chat.id),
         }
+    }
+
+    /// How many chats below `chat_id` (up to 32 levels) have a turn in flight.
+    fn running_below(&self, chat_id: ChatId) -> u32 {
+        let mut seen = vec![chat_id];
+        let mut next = vec![chat_id];
+        let mut count = 0;
+        for _ in 0..32 {
+            let children: Vec<ChatId> = self
+                .chats
+                .iter()
+                .filter(|c| c.parent_chat_id.is_some_and(|p| next.contains(&p)))
+                .map(|c| c.id)
+                .filter(|id| !seen.contains(id))
+                .collect();
+            if children.is_empty() {
+                break;
+            }
+            count += children.iter().filter(|id| self.running(**id)).count();
+            seen.extend(&children);
+            next = children;
+        }
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     /// The derived state of a chat that is not archived, as `chat_states` derives it.
@@ -678,7 +705,9 @@ impl ChatState {
                 let finished = self.latest_turn(chat.id).is_some_and(|turn| {
                     matches!(turn.status, TurnStatus::Completed | TurnStatus::Cancelled)
                 });
-                if chat.unread && failed {
+                if self.running_below(chat.id) > 0 {
+                    ChatStateKind::Working
+                } else if chat.unread && failed {
                     ChatStateKind::NeedsYou
                 } else if finished && chat.settled_at.is_none() && self.unreviewed_files(chat) > 0 {
                     ChatStateKind::ToReview
@@ -983,6 +1012,7 @@ impl MemoryDaemon {
                 title: title.to_owned(),
                 title_set_by_user: pinned,
                 pinned,
+                pin_order: None,
                 driver: "claude".to_owned(),
                 model: Some("opus".to_owned()),
                 effort: Some("medium".to_owned()),
@@ -2142,6 +2172,7 @@ impl MemoryDaemon {
             title_set_by_user: title.is_some(),
             title: title.unwrap_or_else(|| "New thread".to_owned()),
             pinned: false,
+            pin_order: None,
             driver: caps.id.clone(),
             model: None,
             effort: None,
@@ -2183,10 +2214,34 @@ impl MemoryDaemon {
         })
     }
 
+    /// A regenerated title, as the daemon's generator would write one: a new title the user did not
+    /// type.
+    pub(super) fn chat_regenerate_title_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.title = "Regenerated title".to_owned();
+            chat.title_set_by_user = false;
+            Ok(())
+        })
+    }
+
     pub(super) fn chat_pin_now(&self, chat_id: ChatId, pinned: bool) -> Fallible<Chat> {
+        // Pinning puts the chat before every other pinned one, as the daemon does.
+        let top_pin = self
+            .state()
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.pinned)
+            .filter_map(|c| c.pin_order)
+            .min()
+            .map_or(0, |least| least - 1000);
         self.edit_chat(chat_id, |chat, _| {
             chat.pinned = pinned;
+            if !pinned {
+                chat.pin_order = None;
+            }
             if pinned {
+                chat.pin_order = Some(top_pin);
                 chat.group_id = None;
                 // Pinning a settled chat reactivates it, as the daemon does.
                 chat.settled_at = None;
@@ -2194,6 +2249,39 @@ impl MemoryDaemon {
             }
             Ok(())
         })
+    }
+
+    pub(super) fn chat_pin_reorder_now(&self, ids: &[ChatId]) -> Vec<ChatId> {
+        let mut state = self.state();
+        let mut pinned: Vec<(ChatId, Option<i64>)> = state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.pinned && c.deleted_at.is_none() && c.archived_at.is_none())
+            .map(|c| (c.id, c.pin_order))
+            .collect();
+        pinned.sort_by_key(|(_, order)| order.unwrap_or(i64::MAX));
+        let mut ordered = Vec::with_capacity(pinned.len());
+        for id in ids {
+            if let Some(at) = pinned.iter().position(|(known, _)| known == id) {
+                ordered.push(pinned.remove(at));
+            }
+        }
+        ordered.append(&mut pinned);
+        let mut changed = Vec::new();
+        for (n, (id, current)) in ordered.iter().enumerate() {
+            let step = 1000 * (i64::try_from(n).unwrap_or(0) + 1);
+            if *current != Some(step) {
+                if let Some(chat) = state.chat.chats.iter_mut().find(|c| c.id == *id) {
+                    chat.pin_order = Some(step);
+                }
+                changed.push(*id);
+            }
+        }
+        for id in changed {
+            state.chat.publish_chat(id);
+        }
+        ordered.into_iter().map(|(id, _)| id).collect()
     }
 
     pub(super) fn chat_groups_now(&self) -> Vec<ChatGroup> {
@@ -2214,6 +2302,8 @@ impl MemoryDaemon {
             id: ChatGroupId::new_v7(),
             name,
             sort_order: i64::try_from(state.chat.groups.len()).unwrap_or(i64::MAX),
+            pinned: false,
+            thread_count: 0,
             created_at: now,
             updated_at: now,
         };
@@ -2271,11 +2361,48 @@ impl MemoryDaemon {
                 .filter(|g| !ids.contains(&g.id))
                 .cloned(),
         );
+        ordered.sort_by_key(|group| !group.pinned);
         for (n, group) in ordered.iter_mut().enumerate() {
             group.sort_order = i64::try_from(n).unwrap_or(i64::MAX);
         }
         state.chat.groups.clone_from(&ordered);
         ordered
+    }
+
+    pub(super) fn chat_group_pin_now(&self, id: ChatGroupId, pinned: bool) -> Fallible<ChatGroup> {
+        let mut state = self.state();
+        let group = state
+            .chat
+            .groups
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "group not found"))?;
+        group.pinned = pinned;
+        group.updated_at = UnixMillis::now();
+        let group = group.clone();
+        state.chat.groups.sort_by_key(|g| (!g.pinned, g.sort_order));
+        Ok(group)
+    }
+
+    /// The chats showing in a group: not settled, archived or deleted.
+    pub(super) fn chat_group_members_now(&self, id: ChatGroupId) -> Fallible<Vec<ChatId>> {
+        let state = self.state();
+        if !state.chat.groups.iter().any(|g| g.id == id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "group not found"));
+        }
+        Ok(state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| {
+                c.group_id == Some(id)
+                    && c.deleted_at.is_none()
+                    && c.archived_at.is_none()
+                    && c.settled_at.is_none()
+                    && c.snoozed_at.is_none()
+            })
+            .map(|c| c.id)
+            .collect())
     }
 
     pub(super) fn chat_set_group_now(
@@ -2721,6 +2848,7 @@ impl MemoryDaemon {
                         title: derive_title(prompt),
                         title_set_by_user: false,
                         pinned: false,
+                        pin_order: None,
                         driver: caps.id.clone(),
                         model: None,
                         effort: None,

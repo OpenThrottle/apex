@@ -104,3 +104,14 @@ fn png_name(name: &str) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     format!("{stem}.png")
 }
+
+/// Reads files dropped on a thread's row and hands them to `Intent::AttachFilesToChat`, which
+/// opens the thread and attaches them to its draft.
+pub(crate) fn attach_to_chat(chat_id: String, files: Vec<FileData>) {
+    spawn(async move {
+        let files = read_files(files).await;
+        if !files.is_empty() {
+            crate::common::send(ot_app_core::Intent::AttachFilesToChat { chat_id, files });
+        }
+    });
+}

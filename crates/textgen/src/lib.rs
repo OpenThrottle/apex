@@ -101,6 +101,9 @@ struct Inner {
     generator: RwLock<Option<Arc<dyn Generator>>>,
     recent: Mutex<VecDeque<Generation>>,
     timeout: Duration,
+    /// The global title style (`TextGenConfig::title_style`), for the caller that builds a title's
+    /// context.
+    title_style: RwLock<Option<String>>,
 }
 
 impl fmt::Debug for TextGen {
@@ -137,6 +140,7 @@ impl TextGen {
                 generator: RwLock::new(generator),
                 recent: Mutex::new(VecDeque::with_capacity(RECENT_KEEP)),
                 timeout,
+                title_style: RwLock::new(None),
             }),
         }
     }
@@ -159,6 +163,26 @@ impl TextGen {
             .generator
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = generator;
+    }
+
+    /// The global title style, if one is set.
+    #[must_use]
+    pub fn title_style(&self) -> Option<String> {
+        self.inner
+            .title_style
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Use `style` as the global title style from now on.
+    pub fn set_title_style(&self, style: Option<String>) {
+        *self
+            .inner
+            .title_style
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            style.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     }
 
     /// Text of `kind` about `context`, or `None` when there is no generator or it failed: the

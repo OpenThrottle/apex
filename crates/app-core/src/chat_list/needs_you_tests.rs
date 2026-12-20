@@ -29,6 +29,7 @@ fn waiting(title: &str, updated: i64, attention: ChatAttention) -> ChatListItem 
         place: Some(ChatPlace {
             project: Some("Platform".to_owned()),
             branch: Some("feat/x".to_owned()),
+            ..ChatPlace::default()
         }),
         ..ChatRowDetail::default()
     };

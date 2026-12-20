@@ -76,6 +76,7 @@ fn a_drag_across_five_rows_is_one_bulk_call() {
             action: ChatBulkAction::Settle,
             group_id: None,
             until: None,
+            from_group_id: None,
         }]
     );
     assert!(marked(&screen).is_empty() && screen.view(None).range.is_none());

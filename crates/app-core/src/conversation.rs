@@ -171,7 +171,7 @@ pub enum Event {
     Loaded {
         generation: u64,
         before: Option<i64>,
-        chat: Option<ChatListItem>,
+        chat: Option<Box<ChatListItem>>,
         page: ChatTurnsPage,
     },
     LoadFailed {

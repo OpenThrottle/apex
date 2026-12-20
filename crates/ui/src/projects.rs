@@ -771,6 +771,19 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                         oninput: move |e| send(Intent::SetProjectDescription { description: e.value() }),
                     }
                 }
+                if view.show_title_style {
+                    label { class: "form-field",
+                        span { class: "field-label", "Title style" }
+                        input {
+                            class: "field",
+                            placeholder: "Use the global style",
+                            maxlength: "{view.title_style_max}",
+                            initial_value: "{view.title_style}",
+                            oninput: move |e| send(Intent::SetProjectTitleStyle { style: e.value() }),
+                        }
+                        span { class: "caption", "How generated titles of this project's threads read. Replaces the global style; clear it to go back." }
+                    }
+                }
                 label { class: "form-field",
                     span { class: "field-label", "Abbreviation" }
                     input {

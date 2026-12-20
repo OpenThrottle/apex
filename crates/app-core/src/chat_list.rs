@@ -68,11 +68,19 @@ use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
 
 mod bulk;
-pub use bulk::{BulkAction, ChatBulkConfirmView, ChatBulkView, ChatRestore, PickMode, RestoreStep};
+pub use bulk::{
+    BulkAction, ChatBulkConfirmView, ChatBulkView, ChatRestore, GroupActionsView, GroupBulkAction,
+    PickMode, RestoreStep,
+};
+mod details;
 mod offline;
 mod range;
+pub(crate) use details::apply as apply_details;
+pub use details::{PullRequestView, RowDetail, RowDetailOptionView, RowDetails, RowDetailsView};
 pub use range::{ChatRangeInput, ChatRangeView, RowQuickActionView};
 
+use crate::app::Intent;
+use crate::badge::ProjectBadge;
 use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
@@ -84,7 +92,7 @@ use crate::scheduled::relative_time;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
 use crate::snooze::{self, SnoozeDialogView, SnoozePreset, SnoozePresetView, is_snoozed};
 use crate::stepper::StepDirection;
-use crate::toasts::Toast;
+use crate::toasts::{RetryTarget, Toast};
 
 /// How long a deleted chat can be brought back.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
@@ -116,6 +124,11 @@ pub enum ChatSectionKind {
     Pinned,
     /// A user group: [`ChatSectionView::group_id`] says which.
     Group,
+    /// A project's threads (the Project grouping): [`ChatSectionView::project_id`] says which.
+    /// It accepts no drops: a thread's project comes from its checkout.
+    Project,
+    /// The Project grouping's threads whose repository no project holds.
+    NoProject,
     /// The header of the active chats: [`Self::Today`], [`Self::Previous7Days`] and [`Self::Older`]
     /// follow it, each holding the rows. It has no rows itself and accepts dropped chats
     /// (reactivating a settled one).
@@ -148,6 +161,8 @@ impl ChatSectionKind {
         match self {
             Self::Pinned => "Pinned",
             Self::Group => "Group",
+            Self::Project => "Project",
+            Self::NoProject => "No project",
             Self::Active => "Active",
             Self::Today => "Today",
             Self::Previous7Days => "Previous 7 days",
@@ -175,6 +190,9 @@ pub enum RowAction {
     MarkUnread,
     MarkRead,
     Rename,
+    /// Write the title again with the daemon's text generator (shortcut `E`). It replaces a title
+    /// the user typed.
+    RegenerateTitle,
     Fork,
     /// "Add to project context…": pick a project to feed the thread's summary to (shortcut `C`).
     AddToContext,
@@ -204,6 +222,7 @@ impl RowAction {
             Self::MoveToGroup => 'G',
             Self::MarkUnread | Self::MarkRead => 'U',
             Self::Rename => 'R',
+            Self::RegenerateTitle => 'E',
             Self::Fork => 'F',
             Self::AddToContext => 'C',
             Self::Settle | Self::Reactivate => 'S',
@@ -223,6 +242,7 @@ impl RowAction {
             Self::MarkUnread => "Mark as unread",
             Self::MarkRead => "Mark as read",
             Self::Rename => "Rename",
+            Self::RegenerateTitle => "Regenerate title",
             Self::Fork => "Fork",
             Self::AddToContext => "Add to project context…",
             Self::Settle => "Settle",
@@ -335,6 +355,8 @@ impl ChatTab {
 pub enum ChatGrouping {
     /// Needs you, Working, To review and Idle sections (then the collapsed Settled one).
     Status,
+    /// Pinned, then one collapsible section per project by name, then No project.
+    Project,
     /// Pinned, then the user's groups, then Active by age, then Settled: the layout the list had
     /// before the Group control, and still the default until the apps offer the control.
     #[default]
@@ -342,13 +364,30 @@ pub enum ChatGrouping {
 }
 
 impl ChatGrouping {
-    pub const ALL: [Self; 2] = [Self::Status, Self::YourGroups];
+    pub const ALL: [Self; 3] = [Self::Status, Self::YourGroups, Self::Project];
+
+    /// The name the device's preferences keep it under.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::YourGroups => "yourGroups",
+            Self::Project => "project",
+        }
+    }
+
+    /// The grouping stored under `key`, if it is one.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.key() == key)
+    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Status => "Status",
             Self::YourGroups => "Your groups",
+            Self::Project => "Project",
         }
     }
 }
@@ -494,6 +533,19 @@ pub enum Event {
         chat_id: ChatId,
     },
     RenameCancelled,
+    /// Regenerate title was chosen (menu or `E`).
+    RegenerateTitleTapped {
+        chat_id: ChatId,
+    },
+    /// The daemon wrote a new title.
+    TitleRegenerated {
+        chat: Chat,
+    },
+    /// The daemon could not: the title stays, and `message` says why.
+    TitleRegenerateFailed {
+        chat_id: ChatId,
+        message: Option<String>,
+    },
     ArchiveTapped {
         chat_id: ChatId,
     },
@@ -663,6 +715,24 @@ pub enum Event {
     DeleteTapped {
         chat_id: ChatId,
     },
+    /// A chat row was dropped on a pinned row: a pinned one takes that row's place, any other is
+    /// pinned just before it (a settled one is reactivated first).
+    PinPlaced {
+        chat_id: ChatId,
+        target_id: ChatId,
+    },
+    /// The daemon took the order from [`Effect::PlacePins`].
+    PinsReordered {
+        token: u64,
+    },
+    /// An unpin went through: the toast offers to pin the chat again where it was.
+    Unpinned {
+        chat: Chat,
+    },
+    /// The undo of an unpin went through.
+    Repinned {
+        chat: Chat,
+    },
     UndoTapped,
     /// The delete of `chat_id` failed: its row comes back.
     DeleteFailed {
@@ -710,6 +780,10 @@ pub enum Event {
     },
     /// `chat.groups` failed: the groups already known stay.
     GroupsLoadFailed,
+    /// Collapse or expand a project's section (the Project grouping).
+    ProjectToggled {
+        project_id: ProjectId,
+    },
     /// Collapse or expand a group's section.
     GroupToggled {
         group_id: ChatGroupId,
@@ -786,6 +860,21 @@ pub enum Event {
     },
     BulkDeleteConfirmed,
     BulkDeleteCancelled,
+    /// A group's menu acted on every thread showing in it; Archive only asks.
+    GroupActionTapped {
+        group_id: ChatGroupId,
+        action: GroupBulkAction,
+    },
+    GroupArchiveConfirmed,
+    GroupArchiveCancelled,
+    /// A group was pinned or unpinned from its header.
+    GroupPinTapped {
+        group_id: ChatGroupId,
+    },
+    GroupPinned {
+        token: u64,
+        group: ChatGroup,
+    },
     /// `chat.bulk` answered, from [`Effect::BulkChats`].
     BulkDone {
         action: ChatBulkAction,
@@ -821,6 +910,11 @@ pub enum Event {
     QueueChanged(QueueChange),
 }
 
+/// Groups in the order they show: pinned first, then `sort_order` within each part.
+fn sort_groups(groups: &mut [ChatGroup]) {
+    groups.sort_by_key(|group| (!group.pinned, group.sort_order));
+}
+
 /// What undoes an optimistic group change.
 #[derive(Debug)]
 enum Rollback {
@@ -835,6 +929,8 @@ enum Rollback {
         chats: Vec<ChatId>,
     },
     Reorder(Vec<ChatGroup>),
+    /// The rows a pin placement touched, each with its pinned flag, group and pin order before.
+    Pins(Vec<(ChatId, bool, Option<ChatGroupId>, Option<i64>)>),
 }
 
 /// One chat row, ready to draw.
@@ -867,6 +963,14 @@ pub struct ChatRowView {
     pub project: Option<String>,
     /// The branch of the thread's first checkout.
     pub branch: Option<String>,
+    /// The agent driver's id, and its model's, as the chat stores them: [`details::apply`] turns
+    /// them into the names the composer shows.
+    pub driver: String,
+    pub model: Option<String>,
+    /// The latest pull request, whatever the Row details choice.
+    pub pull_request: Option<PullRequestView>,
+    /// What the Row details choice shows besides the title, ready to draw.
+    pub details: RowDetailsView,
     /// The button for a thread that needs the user; it opens the thread.
     pub inline_action: Option<ChatInlineActionView>,
     /// A turn finished since the chat was last read, or it was marked unread.
@@ -927,6 +1031,14 @@ pub struct ChatSectionView {
     pub total: Option<u32>,
     /// The group, for [`ChatSectionKind::Group`]; it accepts dropped chats and can be dragged.
     pub group_id: Option<String>,
+    /// The project, for [`ChatSectionKind::Project`]: its header has a New thread button.
+    pub project_id: Option<String>,
+    /// The project's badge, filled in by the app, which knows the projects.
+    pub badge: Option<ProjectBadge>,
+    /// The group is pinned: it sits before the others and shows the pin.
+    pub pinned: bool,
+    /// What the group's menu offers on every thread showing in it.
+    pub actions: Option<GroupActionsView>,
     /// A group the user collapsed, or Settled until it is opened: draw the header only (`rows`
     /// still lists the chats loaded).
     pub collapsed: bool,
@@ -946,6 +1058,10 @@ impl ChatSectionView {
             rows,
             total: None,
             group_id: None,
+            project_id: None,
+            badge: None,
+            pinned: false,
+            actions: None,
             collapsed: false,
             has_more: false,
             can_load_more: false,
@@ -1021,6 +1137,10 @@ pub struct ChatListView {
     pub grouping_options: Vec<ChatGroupingOptionView>,
     /// The grouping is not the default (your groups): its toolbar button shows it is set.
     pub grouping_active: bool,
+    /// The Row details checklist; the app fills it from the device's saved choice.
+    pub row_details: Vec<RowDetailOptionView>,
+    /// The choice is not the default: its toolbar button shows it is set.
+    pub row_details_active: bool,
     /// The panel for the thread that needs you, one at a time with previous and next; `None`
     /// while no loaded thread waits on a question or a permission request.
     pub needs_you: Option<NeedsYouView>,
@@ -1030,6 +1150,8 @@ pub struct ChatListView {
     pub snooze: Option<SnoozeDialogView>,
     /// The range being dragged from a row's quick button.
     pub range: Option<ChatRangeView>,
+    /// Archive all in a group is asking; confirmed with `GroupArchiveConfirmed`.
+    pub group_confirm: Option<ChatBulkConfirmView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1041,6 +1163,7 @@ enum UndoKind {
     Unsettle,
     Snooze,
     Wake,
+    Unpin,
 }
 
 /// One chat an undo brings back.
@@ -1083,6 +1206,8 @@ struct Prior {
     settled: bool,
     /// It was snoozed, until this time or (`None` inside) until something wakes it.
     snoozed: Option<Option<UnixMillis>>,
+    /// Where it sat among the pinned chats: an unpin's undo pins it back there.
+    pin_order: Option<i64>,
 }
 
 impl Prior {
@@ -1091,6 +1216,7 @@ impl Prior {
             pinned: chat.pinned,
             settled: chat.settled_at.is_some(),
             snoozed: is_snoozed(chat).then_some(chat.snoozed_until),
+            pin_order: chat.pin_order,
         }
     }
 }
@@ -1228,6 +1354,8 @@ pub struct ChatListScreen {
     resolved: HashMap<ChatId, Chat>,
     /// The row being renamed.
     renaming: Option<ChatId>,
+    /// The chats whose title is being written again.
+    regenerating: HashSet<ChatId>,
     /// The drivers that can fork a chat.
     fork_drivers: HashSet<String>,
     /// Each driver's name as the composer shows it, by id.
@@ -1247,7 +1375,11 @@ pub struct ChatListScreen {
     /// Group ids a row named that were not known, already asked for since the last resubscribe.
     asked_groups: HashSet<ChatGroupId>,
     collapsed: HashSet<ChatGroupId>,
+    /// The projects whose section is collapsed under the Project grouping.
+    collapsed_projects: HashSet<ProjectId>,
     renaming_group: Option<ChatGroupId>,
+    /// Archive all of this group is asking first.
+    group_confirm: Option<ChatGroupId>,
     /// The new-group field is open; the inner chat moves into the group once made.
     new_group: Option<Option<ChatId>>,
     group_token: u64,
@@ -1383,7 +1515,8 @@ fn sort_key(item: &ChatListItem, archived: bool, sort: ChatSort) -> SortKey {
 /// - needs you: its running turn (or a delegated thread's) waits on a tool prompt or a question,
 ///   or no turn runs and the latest one failed or was lost while the thread is still unread
 ///   (looking at the thread clears that);
-/// - working: a turn is in flight;
+/// - working: a turn is in flight, or one in a thread it delegated, at any depth
+///   (`ChatRowDetail::running_below`);
 /// - to review: the latest turn finished (or was stopped), the thread is not settled and it has
 ///   changed files you have not looked at (`ChatRowDetail::unreviewed_files`);
 /// - idle: anything else, a settled thread included.
@@ -1395,7 +1528,7 @@ pub fn row_state(item: &ChatListItem) -> ChatRowState {
     if item.attention.is_waiting() {
         return ChatRowState::NeedsYou;
     }
-    if item.running || item.attention == ChatAttention::Working {
+    if item.running || item.attention == ChatAttention::Working || item.detail.running_below > 0 {
         return ChatRowState::Working;
     }
     let failed = matches!(
@@ -1486,6 +1619,16 @@ pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummar
             };
             ("Approval", line, state.tone(), Some(action))
         }
+        // Its own turn ended while a thread it delegated still runs.
+        (ChatRowState::Working, _)
+            if !item.running
+                && item.attention == ChatAttention::Idle
+                && detail.running_below > 0 =>
+        {
+            let n = detail.running_below;
+            let line = format!("Waiting on {n} agent{}", if n == 1 { "" } else { "s" });
+            ("", line, state.tone(), None)
+        }
         (ChatRowState::Working, kind) => {
             let lead = activity
                 .and_then(|a| a.tool.as_deref())
@@ -1551,6 +1694,20 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64, zone: &TimeZone) -> C
         line: summary.line,
         project: item.detail.place.as_ref().and_then(|p| p.project.clone()),
         branch: item.detail.place.as_ref().and_then(|p| p.branch.clone()),
+        driver: item.chat.driver.clone(),
+        model: item.chat.model.clone(),
+        pull_request: item.chat.pull_requests.last().map(|pr| {
+            let merged = pr.merged_at.is_some();
+            let number = pr
+                .number
+                .map_or_else(|| "PR".to_owned(), |n| format!("PR #{n}"));
+            PullRequestView {
+                label: format!("{number} · {}", if merged { "merged" } else { "open" }),
+                merged,
+                url: pr.url.clone(),
+            }
+        }),
+        details: RowDetailsView::default(),
         inline_action: summary.action.map(|action| ChatInlineActionView {
             action,
             label: match action {
@@ -1629,6 +1786,7 @@ impl ChatListScreen {
             snooze_dialog: None,
             resolved: HashMap::new(),
             renaming: None,
+            regenerating: HashSet::new(),
             fork_drivers: HashSet::new(),
             agent_names: HashMap::new(),
             needs_you: NeedsYou::default(),
@@ -1639,7 +1797,9 @@ impl ChatListScreen {
             groups_loading: false,
             asked_groups: HashSet::new(),
             collapsed: HashSet::new(),
+            collapsed_projects: HashSet::new(),
             renaming_group: None,
+            group_confirm: None,
             new_group: None,
             group_token: 0,
             rollbacks: HashMap::new(),
@@ -1773,6 +1933,15 @@ impl ChatListScreen {
             online,
         ));
         actions.push(entry(RowAction::Rename, false, online));
+        let mut regenerate = entry(
+            RowAction::RegenerateTitle,
+            false,
+            online && Self::has_finished_turn(item) && !self.regenerating.contains(&item.chat.id),
+        );
+        if self.regenerating.contains(&item.chat.id) {
+            regenerate.label = "Regenerating title…".to_owned();
+        }
+        actions.push(regenerate);
         actions.push(entry(RowAction::Fork, false, online && can_fork));
         actions.push(entry(RowAction::AddToContext, false, online));
         if !self.archived {
@@ -1808,6 +1977,20 @@ impl ChatListScreen {
         actions
     }
 
+    /// Whether Regenerate title can run on the chat now, and whether it is running: the open
+    /// thread's menu shows both.
+    #[must_use]
+    pub fn title_regeneration(&self, chat_id: ChatId) -> (bool, bool) {
+        let busy = self.regenerating.contains(&chat_id);
+        let can = self.online && !busy && self.chat(chat_id).is_some_and(Self::has_finished_turn);
+        (can, busy)
+    }
+
+    /// Whether a turn of the chat has finished: a title can be written from it.
+    fn has_finished_turn(item: &ChatListItem) -> bool {
+        !item.running && item.detail.latest_turn.is_some_and(TurnStatus::is_settled)
+    }
+
     /// Run the menu entry `action` on a chat, if it is offered and enabled.
     fn run_action(&mut self, chat_id: ChatId, action: RowAction) -> Vec<Effect> {
         let Some(row) = self.chat(chat_id) else {
@@ -1835,6 +2018,7 @@ impl ChatListScreen {
             RowAction::MarkUnread => Event::MarkUnreadTapped { chat_id },
             RowAction::MarkRead => Event::MarkReadTapped { chat_id },
             RowAction::Rename => Event::RenameStarted { chat_id },
+            RowAction::RegenerateTitle => Event::RegenerateTitleTapped { chat_id },
             RowAction::Fork => Event::ForkTapped { chat_id },
             RowAction::Settle => Event::SettleTapped { chat_id },
             RowAction::Reactivate => Event::ReactivateTapped { chat_id },
@@ -1989,7 +2173,29 @@ impl ChatListScreen {
                 Some(until) => Effect::SnoozeChat { chat_id, until },
                 None => Effect::WakeChat { chat_id },
             },
+            UndoKind::Unpin => Effect::RepinChat {
+                chat_id,
+                ids: self.repin_ids(chat_id, prior.pin_order),
+            },
         }
+    }
+
+    /// The pins in order with `chat_id` back where it sat: after every pin that sorted before
+    /// `pin_order`, or last without one.
+    fn repin_ids(&self, chat_id: ChatId, pin_order: Option<i64>) -> Vec<ChatId> {
+        let mut ids = self.pinned_ids();
+        ids.retain(|id| *id != chat_id);
+        let at = pin_order.map_or(ids.len(), |prior| {
+            ids.iter()
+                .filter(|id| {
+                    self.rows.iter().any(|row| {
+                        row.chat.id == **id && row.chat.pin_order.unwrap_or(i64::MAX) < prior
+                    })
+                })
+                .count()
+        });
+        ids.insert(at, chat_id);
+        ids
     }
 
     /// Snooze a chat until `until`, or with `None` until something wakes it.
@@ -2156,7 +2362,7 @@ impl ChatListScreen {
             .sort_by_key(|row| sort_key(row, false, ChatSort::Updated));
         self.next = None;
         self.groups = snapshot.groups;
-        self.groups.sort_by_key(|group| group.sort_order);
+        sort_groups(&mut self.groups);
     }
 
     /// The device's time zone.
@@ -2985,7 +3191,7 @@ impl ChatListScreen {
             Rollback::Delete { group, chats } => {
                 if self.group(group.id).is_none() {
                     self.groups.push(group.clone());
-                    self.groups.sort_by_key(|g| g.sort_order);
+                    sort_groups(&mut self.groups);
                 }
                 for row in &mut self.rows {
                     if chats.contains(&row.chat.id) && row.chat.group_id.is_none() {
@@ -2994,7 +3200,82 @@ impl ChatListScreen {
                 }
             }
             Rollback::Reorder(groups) => self.groups = groups,
+            Rollback::Pins(before) => {
+                for (chat_id, pinned, group_id, pin_order) in before {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == chat_id) {
+                        row.chat.pinned = pinned;
+                        row.chat.group_id = group_id;
+                        row.chat.pin_order = pin_order;
+                    }
+                }
+                self.sort();
+            }
         }
+    }
+
+    /// The pinned rows' ids in the order the Pinned section draws them: by pin order, a pin
+    /// from before the order existed last, ties in the daemon's order.
+    fn pinned_ids(&self) -> Vec<ChatId> {
+        let mut pinned: Vec<&ChatListItem> =
+            self.rows.iter().filter(|row| row.chat.pinned).collect();
+        pinned.sort_by_key(|row| row.chat.pin_order.unwrap_or(i64::MAX));
+        pinned.into_iter().map(|row| row.chat.id).collect()
+    }
+
+    /// A row dropped on a pinned row: show the new order at once and ask the daemon for it.
+    fn place_pin(&mut self, chat_id: ChatId, target_id: ChatId) -> Vec<Effect> {
+        if !self.online || self.archived || chat_id == target_id {
+            return Vec::new();
+        }
+        let mut order = self.pinned_ids();
+        let Some(target) = order.iter().position(|id| *id == target_id) else {
+            return Vec::new();
+        };
+        let Some(item) = self.chat(chat_id) else {
+            return Vec::new();
+        };
+        let settled = item.chat.settled_at.is_some();
+        let was_pinned = item.chat.pinned;
+        if was_pinned {
+            let Some(from) = order.iter().position(|id| *id == chat_id) else {
+                return Vec::new();
+            };
+            order.remove(from);
+        }
+        order.insert(target, chat_id);
+        let token = self.next_token();
+        if !settled {
+            // Everything the placement changes, as it is now, for a refusal.
+            let before = self
+                .rows
+                .iter()
+                .filter(|row| row.chat.pinned || row.chat.id == chat_id)
+                .map(|row| {
+                    (
+                        row.chat.id,
+                        row.chat.pinned,
+                        row.chat.group_id,
+                        row.chat.pin_order,
+                    )
+                })
+                .collect();
+            self.rollbacks.insert(token, Rollback::Pins(before));
+            for (n, id) in order.iter().enumerate() {
+                if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == *id) {
+                    row.chat.pin_order = Some(1000 * (i64::try_from(n).unwrap_or(0) + 1));
+                    if *id == chat_id {
+                        row.chat.pinned = true;
+                        row.chat.group_id = None;
+                    }
+                }
+            }
+            self.sort();
+        }
+        vec![Effect::PlacePins {
+            token,
+            pin: (!was_pinned).then_some(chat_id),
+            ids: order,
+        }]
     }
 
     fn handle(&mut self, event: Event) -> Vec<Effect> {
@@ -3011,6 +3292,9 @@ impl ChatListScreen {
             | Event::BulkMoveTapped { .. }
             | Event::BulkDeleteConfirmed
             | Event::BulkDeleteCancelled
+            | Event::GroupActionTapped { .. }
+            | Event::GroupArchiveConfirmed
+            | Event::GroupArchiveCancelled
             | Event::BulkDone { .. }
             | Event::BulkFailed { .. }
             | Event::BulkUndone { .. }) => self.handle_bulk(event),
@@ -3040,7 +3324,7 @@ impl ChatListScreen {
             Event::GroupsLoaded { groups } => {
                 self.groups_loading = false;
                 self.groups = groups;
-                self.groups.sort_by_key(|group| group.sort_order);
+                sort_groups(&mut self.groups);
                 self.collapsed
                     .retain(|id| self.groups.iter().any(|group| group.id == *id));
                 self.mark_unknown_groups_asked();
@@ -3049,6 +3333,12 @@ impl ChatListScreen {
             Event::GroupsLoadFailed => {
                 self.groups_loading = false;
                 self.mark_unknown_groups_asked();
+                Vec::new()
+            }
+            Event::ProjectToggled { project_id } => {
+                if !self.collapsed_projects.remove(&project_id) {
+                    self.collapsed_projects.insert(project_id);
+                }
                 Vec::new()
             }
             Event::GroupToggled { group_id } => {
@@ -3157,6 +3447,8 @@ impl ChatListScreen {
                 let previous = self.groups.clone();
                 let group = self.groups.remove(from);
                 self.groups.insert(to, group);
+                // A drag is not a pin: pinned groups stay first, whatever was dropped where.
+                self.groups.sort_by_key(|g| !g.pinned);
                 for (n, group) in self.groups.iter_mut().enumerate() {
                     group.sort_order = i64::try_from(n).unwrap_or(i64::MAX);
                 }
@@ -3165,12 +3457,40 @@ impl ChatListScreen {
                 self.rollbacks.insert(token, Rollback::Reorder(previous));
                 vec![Effect::ReorderChatGroups { token, ids }]
             }
+            Event::GroupPinTapped { group_id } => {
+                if !self.online {
+                    return Vec::new();
+                }
+                let previous = self.groups.clone();
+                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Vec::new();
+                };
+                group.pinned = !group.pinned;
+                let pinned = group.pinned;
+                sort_groups(&mut self.groups);
+                let token = self.next_token();
+                self.rollbacks.insert(token, Rollback::Reorder(previous));
+                vec![Effect::PinChatGroup {
+                    token,
+                    group_id,
+                    pinned,
+                }]
+            }
+            Event::GroupPinned { token, group } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                if let Some(known) = self.groups.iter_mut().find(|g| g.id == group.id) {
+                    *known = group;
+                }
+                sort_groups(&mut self.groups);
+                Vec::new()
+            }
             Event::ChatMoveTapped { chat_id, group_id } => self.move_tapped(chat_id, group_id),
             Event::GroupCreated { group, then_move } => {
                 self.error = None;
                 if self.group(group.id).is_none() {
                     self.groups.push(group.clone());
-                    self.groups.sort_by_key(|g| g.sort_order);
+                    sort_groups(&mut self.groups);
                 }
                 match then_move {
                     Some(chat_id) => self.move_chat(chat_id, Some(group.id)),
@@ -3194,7 +3514,7 @@ impl ChatListScreen {
                 self.rollbacks.remove(&token);
                 self.error = None;
                 self.groups = groups;
-                self.groups.sort_by_key(|group| group.sort_order);
+                sort_groups(&mut self.groups);
                 Vec::new()
             }
             Event::ChatMoved { token, chat } => {
@@ -3210,13 +3530,20 @@ impl ChatListScreen {
                 Vec::new()
             }
             Event::GroupFailed { token, message } => {
-                if let Some(rollback) = self.rollbacks.remove(&token) {
-                    self.rollback(rollback);
-                }
+                let title = match self.rollbacks.remove(&token) {
+                    Some(rollback) => {
+                        let pins = matches!(rollback, Rollback::Pins(_));
+                        self.rollback(rollback);
+                        if pins {
+                            "Could not reorder the pinned threads"
+                        } else {
+                            "Could not update the group"
+                        }
+                    }
+                    None => "Could not update the group",
+                };
                 message
-                    .map(|message| {
-                        Effect::Toast(Toast::error("Could not update the group", message))
-                    })
+                    .map(|message| Effect::Toast(Toast::error(title, message)))
                     .into_iter()
                     .collect()
             }
@@ -3629,9 +3956,65 @@ impl ChatListScreen {
                 }
                 vec![Effect::RenameChat { chat_id, title }]
             }
-            Event::PinTapped { chat_id, pinned } => {
-                if self.chat(chat_id).is_none() || !self.online {
+            Event::RegenerateTitleTapped { chat_id } => {
+                let Some(row) = self.chat(chat_id) else {
                     return Vec::new();
+                };
+                if !self.online
+                    || !Self::has_finished_turn(row)
+                    || !self.regenerating.insert(chat_id)
+                {
+                    return Vec::new();
+                }
+                vec![Effect::RegenerateTitle { chat_id }]
+            }
+            Event::TitleRegenerated { chat } => {
+                self.regenerating.remove(&chat.id);
+                self.update(Event::Updated { chat })
+            }
+            Event::TitleRegenerateFailed { chat_id, message } => {
+                self.regenerating.remove(&chat_id);
+                let toast = Toast::error(
+                    "Could not regenerate the title",
+                    message.unwrap_or_else(|| "The title stays as it was.".to_owned()),
+                )
+                .with_retry(
+                    "Retry",
+                    Intent::ChatRowAction {
+                        chat_id: chat_id.to_string(),
+                        action: RowAction::RegenerateTitle,
+                    },
+                    RetryTarget::Chat(chat_id),
+                );
+                vec![Effect::Toast(toast)]
+            }
+            Event::PinPlaced { chat_id, target_id } => self.place_pin(chat_id, target_id),
+            Event::PinsReordered { token } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                Vec::new()
+            }
+            Event::Unpinned { chat } => {
+                let mut effects = self.update(Event::Updated { chat: chat.clone() });
+                effects.extend(self.offer_undo(&chat, UndoKind::Unpin));
+                effects
+            }
+            Event::Repinned { chat } => {
+                if self.undo.as_ref().is_some_and(|undo| undo.is_of(chat.id)) {
+                    self.undo = None;
+                }
+                self.update(Event::Updated { chat })
+            }
+            Event::PinTapped { chat_id, pinned } => {
+                let Some(row) = self.chat(chat_id) else {
+                    return Vec::new();
+                };
+                if !self.online {
+                    return Vec::new();
+                }
+                if !pinned && row.chat.pinned {
+                    let prior = Prior::of(&row.chat);
+                    self.priors.insert(chat_id, prior);
                 }
                 // Pinning a settled chat reactivates it: the daemon does both at once.
                 vec![Effect::PinChat { chat_id, pinned }]
@@ -3795,6 +4178,9 @@ impl ChatListScreen {
             | Event::BulkMoveTapped { .. }
             | Event::BulkDeleteConfirmed
             | Event::BulkDeleteCancelled
+            | Event::GroupActionTapped { .. }
+            | Event::GroupArchiveConfirmed
+            | Event::GroupArchiveCancelled
             | Event::BulkDone { .. }
             | Event::BulkFailed { .. }
             | Event::BulkUndone { .. }
@@ -3815,6 +4201,7 @@ impl ChatListScreen {
             | Event::GroupsLoaded { .. }
             | Event::GroupsLoadFailed
             | Event::GroupToggled { .. }
+            | Event::ProjectToggled { .. }
             | Event::NewGroupStarted { .. }
             | Event::NewGroupCancelled
             | Event::NewGroupSubmitted { .. }
@@ -3828,6 +4215,8 @@ impl ChatListScreen {
             | Event::GroupRenamed { .. }
             | Event::GroupSettled { .. }
             | Event::GroupsReordered { .. }
+            | Event::GroupPinTapped { .. }
+            | Event::GroupPinned { .. }
             | Event::ChatMoved { .. }
             | Event::NeedsYou(_)
             | Event::GroupFailed { .. } => Vec::new(),
@@ -3896,6 +4285,10 @@ impl ChatListScreen {
                             line: String::new(),
                             project: None,
                             branch: None,
+                            driver: String::new(),
+                            model: None,
+                            pull_request: None,
+                            details: RowDetailsView::default(),
                             inline_action: None,
                             unread: false,
                             scheduled: false,
@@ -3992,17 +4385,22 @@ impl ChatListScreen {
                     .is_some_and(|id| self.group(id).is_some())
         };
         let by_status = !self.archived && self.grouping == ChatGrouping::Status;
+        let by_project = !self.archived && self.grouping == ChatGrouping::Project;
+        // Status and Project lay the rows out themselves: no user groups, no Active buckets.
+        let flat = by_status || by_project;
         // Pinned first, then each group in order (empty ones too: a chat can be dropped in), then
         // Active (the header, and the ungrouped chats by age after it), then Settled. A row naming
         // an unknown group is ungrouped until the groups are refetched. The archived view is one
         // plain list by age. Grouped by status there is no Pinned or group section: one section
         // per state that has threads (a pinned thread leads its own), then Settled.
-        let pinned: Vec<ChatRowView> = self
+        // The Pinned section follows the pin order whatever the sort.
+        let mut pinned_items: Vec<&ChatListItem> = self
             .rows
             .iter()
             .filter(|item| item.chat.pinned && !self.archived && !by_status)
-            .map(&row_view)
             .collect();
+        pinned_items.sort_by_key(|item| item.chat.pin_order.unwrap_or(i64::MAX));
+        let pinned: Vec<ChatRowView> = pinned_items.into_iter().map(&row_view).collect();
         if by_status {
             for (state, kind) in [
                 (ChatRowState::NeedsYou, ChatSectionKind::NeedsYou),
@@ -4025,7 +4423,10 @@ impl ChatListScreen {
             let kind = ChatSectionKind::Pinned;
             sections.push(ChatSectionView::new(kind, kind.title().to_owned(), pinned));
         }
-        if !self.archived && !by_status {
+        if by_project {
+            sections.extend(self.project_sections(&row_view));
+        }
+        if !self.archived && !flat {
             for group in &self.groups {
                 let mut section = ChatSectionView::new(
                     ChatSectionKind::Group,
@@ -4037,6 +4438,8 @@ impl ChatListScreen {
                         .collect(),
                 );
                 section.group_id = Some(group.id.to_string());
+                section.pinned = group.pinned;
+                section.actions = Some(self.group_actions());
                 section.collapsed = self.collapsed.contains(&group.id);
                 sections.push(section);
             }
@@ -4050,7 +4453,7 @@ impl ChatListScreen {
         for item in self
             .rows
             .iter()
-            .filter(|item| !by_status && !(item.chat.pinned && !self.archived) && !in_group(item))
+            .filter(|item| !flat && !(item.chat.pinned && !self.archived) && !in_group(item))
         {
             // The age buckets say when a thread was active: only the activity sort keeps them.
             let kind = if self.sort == ChatSort::Updated {
@@ -4116,6 +4519,7 @@ impl ChatListScreen {
                 UndoKind::Unsettle => "Reactivated",
                 UndoKind::Snooze => "Snoozed",
                 UndoKind::Wake => "Woke",
+                UndoKind::Unpin => "Unpinned",
             };
             let first = undo.chats.first();
             UndoView {
@@ -4177,6 +4581,7 @@ impl ChatListScreen {
                 }
             }),
             banner: self.error.clone(),
+            group_confirm: self.group_confirm_view(),
             banner_tone: Tone::Danger,
             archived: self.archived,
             filter: self.filter.clone(),
@@ -4212,6 +4617,8 @@ impl ChatListScreen {
                 })
                 .collect(),
             grouping_active: self.grouping != ChatGrouping::default(),
+            row_details: RowDetails::default().options(),
+            row_details_active: false,
             needs_you: self.needs_you_view(),
             bulk: None,
             snooze: self
@@ -4223,6 +4630,73 @@ impl ChatListScreen {
         view.bulk = self.bulk_view(&view);
         self.draw_range(&mut view);
         view
+    }
+
+    /// The Project grouping's sections: one per project, by name (then id, so two projects with
+    /// one name stay two sections), then No project. The loaded unpinned threads, in the sort's
+    /// order.
+    fn project_sections(
+        &self,
+        row_view: &dyn Fn(&ChatListItem) -> ChatRowView,
+    ) -> Vec<ChatSectionView> {
+        let mut projects: Vec<(ProjectId, String, Vec<ChatRowView>)> = Vec::new();
+        let mut loose: Vec<ChatRowView> = Vec::new();
+        for item in self.rows.iter().filter(|item| !item.chat.pinned) {
+            let place = item.detail.place.as_ref();
+            match place.and_then(|p| p.project_id.map(|id| (id, p))) {
+                Some((id, place)) => {
+                    let row = row_view(item);
+                    match projects.iter_mut().find(|(known, _, _)| *known == id) {
+                        Some((_, _, rows)) => rows.push(row),
+                        None => projects.push((
+                            id,
+                            place.project.clone().unwrap_or_default(),
+                            vec![row],
+                        )),
+                    }
+                }
+                None => loose.push(row_view(item)),
+            }
+        }
+        projects.sort_by(|a, b| {
+            a.1.to_lowercase()
+                .cmp(&b.1.to_lowercase())
+                .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+        });
+        let mut sections: Vec<ChatSectionView> = projects
+            .into_iter()
+            .map(|(id, name, rows)| {
+                let mut section = ChatSectionView::new(ChatSectionKind::Project, name, rows);
+                section.project_id = Some(id.to_string());
+                section.collapsed = self.collapsed_projects.contains(&id);
+                section
+            })
+            .collect();
+        if !loose.is_empty() {
+            let kind = ChatSectionKind::NoProject;
+            sections.push(ChatSectionView::new(kind, kind.title().to_owned(), loose));
+        }
+        sections
+    }
+
+    /// Start under `grouping` with these project sections collapsed (the device's saved choice).
+    pub fn restore_view_prefs(&mut self, grouping: Option<ChatGrouping>, collapsed: &[String]) {
+        if let Some(grouping) = grouping {
+            self.grouping = grouping;
+        }
+        self.collapsed_projects = collapsed.iter().filter_map(|id| id.parse().ok()).collect();
+    }
+
+    /// The grouping and collapsed projects to remember, the ids in order.
+    #[must_use]
+    pub fn view_prefs(&self) -> (ChatGrouping, Vec<String>) {
+        let mut collapsed: Vec<String> = self
+            .collapsed_projects
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        collapsed.sort();
+        (self.grouping, collapsed)
     }
 
     /// The Needs-you panel, when a loaded thread waits on the user.
@@ -4267,7 +4741,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    const NOW: i64 = 1_800_000_000_000;
+    pub(crate) const NOW: i64 = 1_800_000_000_000;
     const HOUR: i64 = 3_600_000;
 
     pub(crate) fn chat(title: &str, updated: i64, pinned: bool) -> Chat {
@@ -4275,6 +4749,7 @@ pub(crate) mod tests {
             id: ChatId::new_v7(),
             title: title.to_owned(),
             title_set_by_user: false,
+            pin_order: None,
             pinned,
             driver: "claude".to_owned(),
             model: None,
@@ -4933,6 +5408,7 @@ pub(crate) mod tests {
                 (RowAction::MoveToGroup, "G", true),
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
+                (RowAction::RegenerateTitle, "E", false),
                 (RowAction::Fork, "F", true),
                 (RowAction::AddToContext, "C", true),
                 (RowAction::Settle, "S", true),
@@ -4942,11 +5418,11 @@ pub(crate) mod tests {
                 (RowAction::Delete, "D", false),
             ]
         );
-        assert_eq!(rows[0].actions[10].label, "Delete");
-        assert!(rows[0].actions[10].destructive && !rows[0].actions[0].destructive);
+        assert_eq!(rows[0].actions[11].label, "Delete");
+        assert!(rows[0].actions[11].destructive && !rows[0].actions[0].destructive);
         // The toggle shows its state: on by default.
-        assert_eq!(rows[0].actions[8].label, "Auto-settle");
-        assert_eq!(rows[0].actions[8].checked, Some(true));
+        assert_eq!(rows[0].actions[9].label, "Auto-settle");
+        assert_eq!(rows[0].actions[9].checked, Some(true));
         assert_eq!(rows[0].actions[0].checked, None);
         // Unread flips the label and the id.
         assert!(rows[1].unread);
@@ -4954,8 +5430,8 @@ pub(crate) mod tests {
         assert_eq!(rows[1].actions[2].label, "Mark as read");
         assert_eq!(rows[1].actions[0].id, RowAction::Pin);
         // No session yet: Fork is there but disabled.
-        assert_eq!(rows[2].actions[4].id, RowAction::Fork);
-        assert!(!rows[2].actions[4].enabled);
+        assert_eq!(rows[2].actions[5].id, RowAction::Fork);
+        assert!(!rows[2].actions[5].enabled);
         // Offline disables everything but what waits in the offline queue.
         screen.set_online(false);
         let view = screen.view(None);
@@ -4975,7 +5451,7 @@ pub(crate) mod tests {
         let id = chat.chat.id;
         load(&mut screen, vec![chat], None);
         // Capabilities not loaded: disabled, and the shortcut does nothing.
-        assert!(!bare(&screen.view(None))[0].rows[0].actions[4].enabled);
+        assert!(!bare(&screen.view(None))[0].rows[0].actions[5].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'f',
@@ -4984,7 +5460,7 @@ pub(crate) mod tests {
             []
         );
         forkable(&mut screen);
-        assert!(bare(&screen.view(None))[0].rows[0].actions[4].enabled);
+        assert!(bare(&screen.view(None))[0].rows[0].actions[5].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'F',
@@ -5120,6 +5596,7 @@ pub(crate) mod tests {
             [
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
+                (RowAction::RegenerateTitle, "E", false),
                 (RowAction::Fork, "F", false),
                 (RowAction::AddToContext, "C", true),
                 (RowAction::Unarchive, "A", true),
@@ -5408,6 +5885,8 @@ pub(crate) mod tests {
             id: ChatGroupId::new_v7(),
             name: name.to_owned(),
             sort_order: order,
+            pinned: false,
+            thread_count: 0,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         }
@@ -5895,6 +6374,97 @@ pub(crate) mod tests {
         assert_eq!(bare(&screen.view(None)).len(), 1);
     }
 
+    fn group_titles(screen: &ChatListScreen) -> Vec<String> {
+        screen.groups.iter().map(|g| g.name.clone()).collect()
+    }
+
+    #[test]
+    fn pinning_a_group_puts_it_first_and_a_drag_never_crosses_the_boundary() {
+        let mut screen = screen();
+        let (a, b, c) = (group("A", 0), group("B", 1), group("C", 2));
+        with_groups(&mut screen, &[a.clone(), b.clone(), c.clone()]);
+        let effects = screen.update(Event::GroupPinTapped { group_id: c.id });
+        let [
+            Effect::PinChatGroup {
+                token,
+                pinned: true,
+                ..
+            },
+        ] = effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(group_titles(&screen), ["C", "A", "B"]);
+        // Dragging B onto C is not a pin: C stays first.
+        let effects = screen.update(Event::GroupMoved {
+            group_id: b.id,
+            target_id: c.id,
+        });
+        let [Effect::ReorderChatGroups { ids, .. }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(ids, &[c.id, b.id, a.id]);
+        assert_eq!(group_titles(&screen), ["C", "B", "A"]);
+        let section = screen
+            .view(None)
+            .sections
+            .into_iter()
+            .find(|s| s.title == "C");
+        assert!(section.is_some_and(|s| s.pinned));
+        // A refused pin goes back.
+        screen.update(Event::GroupFailed {
+            token,
+            message: None,
+        });
+        assert_eq!(group_titles(&screen), ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn archive_all_asks_with_the_count_and_settle_all_goes_to_the_daemon() {
+        let mut screen = screen();
+        let mut work = group("Work", 0);
+        work.thread_count = 130;
+        load(&mut screen, vec![grouped("w", NOW - HOUR, &work)], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let effects = screen.update(Event::GroupActionTapped {
+            group_id: work.id,
+            action: GroupBulkAction::Archive,
+        });
+        assert!(matches!(effects[..], [Effect::LoadChatGroups]));
+        let confirm = screen.view(None).group_confirm.expect("asks first");
+        assert_eq!(confirm.title, "Archive 130 threads?");
+        let effects = screen.update(Event::GroupArchiveConfirmed);
+        assert!(matches!(
+            &effects[..],
+            [Effect::BulkChats { ids, action: ChatBulkAction::Archive, from_group_id: Some(g), .. }]
+                if ids.is_empty() && *g == work.id
+        ));
+        assert!(screen.view(None).group_confirm.is_none());
+        screen.update(Event::BulkFailed {
+            action: ChatBulkAction::Archive,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "x"),
+        });
+        // Cancelling sends nothing.
+        screen.update(Event::GroupActionTapped {
+            group_id: work.id,
+            action: GroupBulkAction::Archive,
+        });
+        assert!(screen.update(Event::GroupArchiveCancelled).is_empty());
+        assert!(screen.view(None).group_confirm.is_none());
+        let effects = screen.update(Event::GroupActionTapped {
+            group_id: work.id,
+            action: GroupBulkAction::Settle,
+        });
+        assert!(matches!(
+            &effects[..],
+            [Effect::BulkChats {
+                action: ChatBulkAction::Settle,
+                from_group_id: Some(_),
+                ..
+            }]
+        ));
+    }
+
     #[test]
     fn dragging_a_group_onto_another_takes_its_place_and_failure_restores_the_order() {
         let mut screen = screen();
@@ -5946,6 +6516,111 @@ pub(crate) mod tests {
                 target_id: a.id
             }),
             []
+        );
+    }
+
+    fn in_project(title: &str, updated: i64, project: Option<(ProjectId, &str)>) -> ChatListItem {
+        let mut row = item(title, updated, false, false);
+        row.detail.place = Some(ChatPlace {
+            project: project
+                .map(|(_, name)| name.to_owned())
+                .or(Some("repo".to_owned())),
+            project_id: project.map(|(id, _)| id),
+            branch: None,
+        });
+        row
+    }
+
+    #[test]
+    fn the_project_grouping_makes_a_section_per_project_by_id_then_no_project() {
+        let mut screen = screen();
+        let (a, b, c) = (
+            ProjectId::new_v7(),
+            ProjectId::new_v7(),
+            ProjectId::new_v7(),
+        );
+        load(
+            &mut screen,
+            vec![
+                in_project("one", NOW - 1000, Some((b, "Zed"))),
+                in_project("two", NOW - 2000, Some((a, "Apex"))),
+                // The same name as the first: a second section, not a merge.
+                in_project("three", NOW - 3000, Some((c, "Zed"))),
+                in_project("four", NOW - 4000, Some((b, "Zed"))),
+                in_project("loose", NOW - 5000, None),
+            ],
+            None,
+        );
+        screen.update(Event::GroupingChanged(ChatGrouping::Project));
+        let view = screen.view(None);
+        let kinds: Vec<(ChatSectionKind, &str, usize)> = view
+            .sections
+            .iter()
+            .filter(|s| !s.rows.is_empty())
+            .map(|s| (s.kind, s.title.as_str(), s.rows.len()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (ChatSectionKind::Project, "Apex", 1),
+                (ChatSectionKind::Project, "Zed", 2),
+                (ChatSectionKind::Project, "Zed", 1),
+                (ChatSectionKind::NoProject, "No project", 1),
+            ]
+        );
+        let ids: Vec<_> = view
+            .sections
+            .iter()
+            .filter_map(|s| s.project_id.clone())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
+        assert_eq!(view.sections[1].rows[0].title, "one");
+    }
+
+    #[test]
+    fn collapsed_projects_and_the_grouping_are_saved_and_restored() {
+        let mut screen = screen();
+        let a = ProjectId::new_v7();
+        load(
+            &mut screen,
+            vec![in_project("one", NOW - 1000, Some((a, "Apex")))],
+            None,
+        );
+        screen.update(Event::GroupingChanged(ChatGrouping::Project));
+        screen.update(Event::ProjectToggled { project_id: a });
+        let view = screen.view(None);
+        assert!(
+            view.sections
+                .iter()
+                .any(|s| s.project_id.is_some() && s.collapsed)
+        );
+        let (grouping, collapsed) = screen.view_prefs();
+        assert_eq!(grouping, ChatGrouping::Project);
+        assert_eq!(collapsed, vec![a.to_string()]);
+        // A new app session starts from the saved choice.
+        let mut prefs = crate::chat_prefs::ChatPrefs::default();
+        prefs.set_chat_list(grouping.key(), collapsed);
+        let mut fresh = self::screen();
+        fresh.restore_view_prefs(
+            prefs
+                .chat_grouping
+                .as_deref()
+                .and_then(ChatGrouping::from_key),
+            &prefs.collapsed_projects,
+        );
+        load(
+            &mut fresh,
+            vec![in_project("one", NOW - 1000, Some((a, "Apex")))],
+            None,
+        );
+        assert_eq!(fresh.view(None).grouping, ChatGrouping::Project);
+        assert!(
+            fresh
+                .view(None)
+                .sections
+                .iter()
+                .any(|s| s.project_id.is_some() && s.collapsed)
         );
     }
 
@@ -6912,6 +7587,109 @@ pub(crate) mod tests {
         assert!(screen.settled.rows.is_empty());
     }
 
+    fn finished(title: &str) -> ChatListItem {
+        let mut row = item(title, NOW - HOUR, false, false);
+        row.detail.latest_turn = Some(TurnStatus::Completed);
+        row
+    }
+
+    fn regenerate_entry(screen: &ChatListScreen, id: ChatId) -> RowActionView {
+        let view = screen.view(Some(id));
+        view.sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .find(|row| row.id == id.to_string())
+            .and_then(|row| {
+                row.actions
+                    .iter()
+                    .find(|a| a.id == RowAction::RegenerateTitle)
+                    .cloned()
+            })
+            .expect("the entry")
+    }
+
+    #[test]
+    fn regenerate_title_is_offered_after_a_finished_turn_and_shows_it_works() {
+        let mut screen = screen();
+        let done = finished("done");
+        let fresh = item("fresh", NOW - 2 * HOUR, false, false);
+        let (done_id, fresh_id) = (done.chat.id, fresh.chat.id);
+        load(&mut screen, vec![done, fresh], None);
+        let entry = regenerate_entry(&screen, done_id);
+        assert_eq!(
+            (entry.label.as_str(), entry.shortcut.as_str(), entry.enabled),
+            ("Regenerate title", "E", true)
+        );
+        assert!(
+            !regenerate_entry(&screen, fresh_id).enabled,
+            "a thread with no finished turn has nothing to title"
+        );
+        assert!(
+            screen
+                .update(Event::ShortcutPressed {
+                    key: 'e',
+                    selected: Some(fresh_id)
+                })
+                .is_empty()
+        );
+        let effects = screen.update(Event::ShortcutPressed {
+            key: 'e',
+            selected: Some(done_id),
+        });
+        assert_eq!(effects, [Effect::RegenerateTitle { chat_id: done_id }]);
+        let working = regenerate_entry(&screen, done_id);
+        assert_eq!(working.label, "Regenerating title…");
+        assert!(!working.enabled);
+        assert_eq!(screen.title_regeneration(done_id), (false, true));
+        // Asking again while it works starts nothing.
+        assert!(
+            screen
+                .update(Event::RegenerateTitleTapped { chat_id: done_id })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_regenerated_title_replaces_the_row_and_a_failure_offers_retry() {
+        let mut screen = screen();
+        let done = finished("typed by me");
+        let id = done.chat.id;
+        load(&mut screen, vec![done.clone()], None);
+        screen.update(Event::RegenerateTitleTapped { chat_id: id });
+        let mut renamed = done.chat.clone();
+        renamed.title = "Generated".to_owned();
+        screen.update(Event::TitleRegenerated { chat: renamed });
+        assert_eq!(
+            screen.chat(id).map(|r| r.chat.title.as_str()),
+            Some("Generated")
+        );
+        assert_eq!(screen.title_regeneration(id), (true, false));
+
+        screen.update(Event::RegenerateTitleTapped { chat_id: id });
+        let effects = screen.update(Event::TitleRegenerateFailed {
+            chat_id: id,
+            message: Some("text generation is off".to_owned()),
+        });
+        assert_eq!(screen.title_regeneration(id), (true, false));
+        let [Effect::Toast(toast)] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        let retry = toast.0.actions.iter().find_map(|a| match &a.action {
+            crate::toasts::ToastAction::Retry { intent, target } => Some((intent, target)),
+            _ => None,
+        });
+        assert_eq!(
+            retry,
+            Some((
+                &Box::new(Intent::ChatRowAction {
+                    chat_id: id.to_string(),
+                    action: RowAction::RegenerateTitle,
+                }),
+                &RetryTarget::Chat(id)
+            ))
+        );
+    }
+
     #[test]
     fn settle_and_reactivate_are_row_actions_with_the_archive_undo() {
         let mut screen = screen();
@@ -6930,7 +7708,7 @@ pub(crate) mod tests {
             .map(|a| a.id)
             .collect();
         assert_eq!(
-            actions[6..],
+            actions[7..],
             [
                 RowAction::Settle,
                 RowAction::Snooze,
@@ -7157,6 +7935,133 @@ pub(crate) mod tests {
         assert_eq!(
             screen.update(Event::UndoTapped),
             [Effect::UnsettleChat { chat_id: plain_id }]
+        );
+    }
+
+    /// Three pinned rows in the order a, b, c, and a fourth, unpinned one.
+    fn pin_rig() -> (ChatListScreen, [ChatId; 4]) {
+        let mut screen = screen();
+        let mut rows = Vec::new();
+        for (n, pinned) in [true, true, true, false].into_iter().enumerate() {
+            let mut row = item(
+                &format!("row {n}"),
+                NOW - HOUR * (n as i64 + 1),
+                pinned,
+                false,
+            );
+            row.chat.pin_order = pinned.then_some(1000 * (n as i64 + 1));
+            rows.push(row);
+        }
+        let ids = [0, 1, 2, 3].map(|n| rows[n].chat.id);
+        load(&mut screen, rows, None);
+        (screen, ids)
+    }
+
+    fn pinned_titles(screen: &ChatListScreen) -> Vec<String> {
+        let view = screen.view(None);
+        view.sections
+            .iter()
+            .filter(|s| s.kind == ChatSectionKind::Pinned)
+            .flat_map(|s| s.rows.iter().map(|r| r.title.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_pinned_section_follows_pin_order_whatever_the_rows_order() {
+        let (mut screen, ids) = pin_rig();
+        assert_eq!(pinned_titles(&screen), ["row 0", "row 1", "row 2"]);
+        // Another client moved row 2 to the top: its change arrives on the stream.
+        let mut moved = screen.chat(ids[2]).expect("row").clone();
+        moved.chat.pin_order = Some(0);
+        screen.update(Event::Changed {
+            generation: screen.sub_generation(),
+            item: moved,
+        });
+        assert_eq!(pinned_titles(&screen), ["row 2", "row 0", "row 1"]);
+    }
+
+    #[test]
+    fn dropping_a_pinned_row_on_another_takes_its_place_and_a_refusal_puts_it_back() {
+        let (mut screen, ids) = pin_rig();
+        let effects = screen.update(Event::PinPlaced {
+            chat_id: ids[0],
+            target_id: ids[2],
+        });
+        assert_eq!(pinned_titles(&screen), ["row 1", "row 2", "row 0"]);
+        let [
+            Effect::PlacePins {
+                token,
+                pin,
+                ids: sent,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("one effect: {effects:?}");
+        };
+        assert_eq!((*pin, sent.clone()), (None, vec![ids[1], ids[2], ids[0]]));
+        screen.update(Event::GroupFailed {
+            token: *token,
+            message: Some("refused".to_owned()),
+        });
+        assert_eq!(pinned_titles(&screen), ["row 0", "row 1", "row 2"]);
+    }
+
+    #[test]
+    fn dropping_an_unpinned_row_between_pins_pins_it_there() {
+        let (mut screen, ids) = pin_rig();
+        let effects = screen.update(Event::PinPlaced {
+            chat_id: ids[3],
+            target_id: ids[1],
+        });
+        assert_eq!(pinned_titles(&screen), ["row 0", "row 3", "row 1", "row 2"]);
+        let [
+            Effect::PlacePins {
+                token,
+                pin,
+                ids: sent,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("one effect: {effects:?}");
+        };
+        assert_eq!(*pin, Some(ids[3]));
+        assert_eq!(sent, &vec![ids[0], ids[3], ids[1], ids[2]]);
+        screen.update(Event::GroupFailed {
+            token: *token,
+            message: None,
+        });
+        assert_eq!(pinned_titles(&screen), ["row 0", "row 1", "row 2"]);
+    }
+
+    #[test]
+    fn undoing_an_unpin_pins_the_chat_back_where_it_sat() {
+        let (mut screen, ids) = pin_rig();
+        assert_eq!(
+            screen.update(Event::PinTapped {
+                chat_id: ids[1],
+                pinned: false
+            }),
+            [Effect::PinChat {
+                chat_id: ids[1],
+                pinned: false
+            }]
+        );
+        let mut unpinned = screen.chat(ids[1]).expect("row").chat.clone();
+        unpinned.pinned = false;
+        unpinned.pin_order = None;
+        screen.update(Event::Unpinned { chat: unpinned });
+        assert_eq!(pinned_titles(&screen), ["row 0", "row 2"]);
+        let view = screen.view(None);
+        assert_eq!(
+            view.undo.as_ref().map(|u| u.message.as_str()),
+            Some("Unpinned “row 1”")
+        );
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::RepinChat {
+                chat_id: ids[1],
+                ids: vec![ids[0], ids[1], ids[2]]
+            }]
         );
     }
 
@@ -7496,10 +8401,43 @@ pub(crate) mod tests {
             place: Some(ChatPlace {
                 project: Some("Platform".to_owned()),
                 branch: Some("feat/x".to_owned()),
+                ..ChatPlace::default()
             }),
             ..ChatRowDetail::default()
         };
         row
+    }
+
+    /// The same cases `chat_states` is tested with (crates/store/tests/it/chat_states.rs): a thread
+    /// whose own turn ended while a thread below it runs is Working; a prompt below still wins.
+    #[test]
+    fn a_thread_waiting_on_running_threads_is_working_and_says_how_many() {
+        let mut parent = with_state(
+            "p",
+            ChatAttention::Idle,
+            false,
+            None,
+            Some(TurnStatus::Completed),
+        );
+        assert_eq!(row_state(&parent), ChatRowState::Idle);
+        parent.detail.running_below = 1;
+        assert_eq!(row_state(&parent), ChatRowState::Working);
+        let summary = row_summary(&parent, ChatRowState::Working);
+        assert_eq!(summary.line, "Waiting on 1 agent");
+        parent.detail.running_below = 3;
+        assert_eq!(
+            row_summary(&parent, row_state(&parent)).line,
+            "Waiting on 3 agents"
+        );
+        // Its own turn is not running: Stop and the composer follow `running`, which stays false.
+        assert!(!parent.running);
+        // A child that needs approval makes the parent Needs you.
+        parent.attention = ChatAttention::NeedsApproval;
+        assert_eq!(row_state(&parent), ChatRowState::NeedsYou);
+        // The last child ends: back to its own state.
+        parent.attention = ChatAttention::Idle;
+        parent.detail.running_below = 0;
+        assert_eq!(row_state(&parent), ChatRowState::Idle);
     }
 
     fn row<'a>(view: &'a ChatListView, title: &str) -> &'a ChatRowView {
@@ -7757,7 +8695,7 @@ pub(crate) mod tests {
             None,
         );
         assert_eq!(screen.view(None).grouping, ChatGrouping::YourGroups);
-        assert_eq!(screen.view(None).grouping_options.len(), 2);
+        assert_eq!(screen.view(None).grouping_options.len(), 3);
         screen.update(Event::GroupingChanged(ChatGrouping::Status));
         let view = screen.view(None);
         let kinds: Vec<_> = bare(&view).iter().map(|s| s.kind).collect();

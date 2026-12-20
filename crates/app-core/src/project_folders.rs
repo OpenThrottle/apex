@@ -1091,6 +1091,7 @@ mod tests {
                     abbreviation: None,
                     color: ot_client::domain::project_color_for("P"),
                     avatar_version: None,
+                    title_style: None,
                     created_at: UnixMillis(1),
                     updated_at: UnixMillis(1),
                 },

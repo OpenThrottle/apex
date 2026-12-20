@@ -118,6 +118,7 @@ async fn bulk_snoozes_several_chats_and_names_the_refused() -> anyhow::Result<()
             ChatBulkAction::Snooze,
             None,
             Some(until),
+            None,
         )
         .await?;
     let changed: Vec<_> = result
@@ -131,7 +132,7 @@ async fn bulk_snoozes_several_chats_and_names_the_refused() -> anyhow::Result<()
     assert!(result.failed[0].message.contains("archived"));
 
     let result = service
-        .chat_bulk(vec![a, b], ChatBulkAction::Wake, None, None)
+        .chat_bulk(vec![a, b], ChatBulkAction::Wake, None, None, None)
         .await?;
     assert_eq!(result.changed.len(), 2);
     assert!(listed(&service, ChatListView::Snoozed).await?.is_empty());
@@ -145,11 +146,13 @@ async fn bulk_unsettles_several_chats() -> anyhow::Result<()> {
     let a = chat(&service).await?;
     let b = chat(&service).await?;
     let settle = ChatBulkAction::Settle;
-    service.chat_bulk(vec![a, b], settle, None, None).await?;
+    service
+        .chat_bulk(vec![a, b], settle, None, None, None)
+        .await?;
     assert_eq!(listed(&service, ChatListView::Settled).await?.len(), 2);
 
     let result = service
-        .chat_bulk(vec![a, b], ChatBulkAction::Unsettle, None, None)
+        .chat_bulk(vec![a, b], ChatBulkAction::Unsettle, None, None, None)
         .await?;
     assert!(result.failed.is_empty());
     assert!(result.changed.iter().all(|c| c.settled_at.is_none()));

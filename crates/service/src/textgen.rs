@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ot_agents::SecretValue;
+use ot_api::domain::{Chat, ChatId, MAX_TITLE_STYLE};
 use ot_api::{
     ApiError, TextGenConfig, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
@@ -58,9 +59,11 @@ impl TextGenSettings {
                 ..TextGenConfig::default()
             }
         };
+        let textgen = TextGen::disabled();
+        textgen.set_title_style(config.title_style.clone());
         Self {
             file,
-            textgen: TextGen::disabled(),
+            textgen,
             inner: Mutex::new(Inner {
                 config,
                 error: None,
@@ -86,6 +89,11 @@ fn trimmed(value: Option<&String>) -> Option<&str> {
 fn provider_of(config: &TextGenConfig) -> Result<Provider, String> {
     let id = trimmed(config.provider.as_ref()).ok_or("pick a provider")?;
     Provider::parse(id).ok_or_else(|| format!("{id} is not a provider"))
+}
+
+/// What a reply adds to a title's context: its start.
+fn cut_reply(reply: &str) -> String {
+    reply.trim().chars().take(2_000).collect()
 }
 
 fn generation(g: Generation) -> TextGeneration {
@@ -161,6 +169,9 @@ impl Service {
             tracing::info!(%error, "text generation is unavailable");
         }
         self.textgen_settings.textgen.set_generator(generator);
+        self.textgen_settings
+            .textgen
+            .set_title_style(config.title_style.clone());
         self.textgen_settings.inner().error = error;
     }
 
@@ -232,6 +243,13 @@ impl Service {
             if config.mode == TextGenMode::Api {
                 provider_of(&config).map_err(ApiError::Invalid)?;
             }
+            if let Some(style) = trimmed(config.title_style.as_ref())
+                && style.chars().count() > MAX_TITLE_STYLE
+            {
+                return Err(ApiError::Invalid(format!(
+                    "a title style is at most {MAX_TITLE_STYLE} characters"
+                )));
+            }
             if let Some(url) = trimmed(config.base_url.as_ref()) {
                 ot_api::normalize_base_url(url).map_err(ApiError::Invalid)?;
             }
@@ -289,6 +307,63 @@ impl Service {
             output: result.as_ref().ok().cloned(),
             error: result.err().map(|err: GenError| err.to_string()),
         }
+    }
+
+    /// `chat.regenerateTitle`: the chat's title written again from its first exchange and its
+    /// latest, replacing even a title the user typed. Fails with the reason, leaving the title.
+    pub(crate) async fn regenerate_title(&self, id: ChatId) -> Result<Chat, ApiError> {
+        let store_error = |err: ot_store::StoreError| ApiError::Internal(err.to_string());
+        let chat = self
+            .store
+            .get_chat(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("chat".to_owned()))?;
+        let turns = self.store.chat_transcript(id).await.map_err(store_error)?;
+        let (Some(first), Some(last)) = (turns.first(), turns.last()) else {
+            return Err(ApiError::Invalid(
+                "this thread has no finished turn to title yet".to_owned(),
+            ));
+        };
+        let generator = self
+            .saved_generator()
+            .await
+            .map_err(|why| ApiError::Invalid(format!("no title was written: {why}")))?;
+        let style = self
+            .store
+            .chat_title_style(id)
+            .await
+            .map_err(store_error)?
+            .or_else(|| self.textgen().title_style());
+        let mut details = format!("The assistant replied:\n{}", cut_reply(&first.reply));
+        if turns.len() > 1 {
+            details.push_str(&format!(
+                "\n\nThe conversation went on. The latest request:\n{}\nThe assistant replied:\n{}",
+                cut_reply(&last.prompt),
+                cut_reply(&last.reply),
+            ));
+        }
+        let context = TextContext::new(first.prompt.clone())
+            .with_details(details)
+            .with_style(style);
+        let title = self
+            .textgen()
+            .test(generator.as_ref(), TextKind::Title, &context)
+            .await
+            .map_err(|err| {
+                let why = match err {
+                    GenError::Unusable => "it gave no usable title".to_owned(),
+                    other => other.to_string(),
+                };
+                ApiError::Invalid(format!(
+                    "{} could not write a title: {why}",
+                    generator.label()
+                ))
+            })?;
+        self.store
+            .replace_title_if_unchanged(id, &chat.title, chat.title_set_by_user, &title)
+            .await
+            .map_err(store_error)
     }
 
     /// `textgen.test`: one title from `config` (the saved choice when `None`).

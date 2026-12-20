@@ -97,6 +97,7 @@ struct ChatRow {
     title: String,
     title_set_by_user: bool,
     pinned: bool,
+    pin_order: Option<i64>,
     driver: String,
     model: Option<String>,
     effort: Option<String>,
@@ -141,6 +142,7 @@ impl TryFrom<ChatRow> for Chat {
             title: row.title,
             title_set_by_user: row.title_set_by_user,
             pinned: row.pinned,
+            pin_order: row.pin_order,
             driver: row.driver,
             model: row.model,
             effort: row.effort,
@@ -353,7 +355,7 @@ pub(crate) async fn get_chat_in(
     let chat = sqlx::query_as!(
         ChatRow,
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
-                  pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                  pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                   access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
@@ -572,6 +574,41 @@ async fn waiting_below_in(
         .collect()
 }
 
+/// For each of `ids`, how many chats below it (delegated by it, or by them, up to 32 levels) have
+/// a turn in flight. Chats with none below running are left out. One query for the whole page.
+pub(crate) async fn running_below_in(
+    conn: &mut SqliteConnection,
+    ids: &[ChatId],
+) -> Result<HashMap<ChatId, u32>, StoreError> {
+    let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
+    let rows = sqlx::query!(
+        r#"WITH RECURSIVE below (root, id, depth) AS (
+               SELECT p.value, c.id, 1 FROM json_each(?1) p
+               JOIN chats c ON c.parent_chat_id = p.value
+               UNION
+               SELECT below.root, c.id, below.depth + 1 FROM chats c
+               JOIN below ON c.parent_chat_id = below.id
+               WHERE below.depth < 32
+           )
+           SELECT below.root AS "root!: String", COUNT(DISTINCT below.id) AS "running!: i64"
+           FROM below
+           WHERE EXISTS (SELECT 1 FROM chat_turns t
+                         WHERE t.chat_id = below.id
+                           AND (t.status = 'RUNNING'
+                                OR (t.status = 'QUEUED' AND t.job_id IS NOT NULL)))
+           GROUP BY below.root"#,
+        json,
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let id = row.root.parse().map_err(StoreError::corrupt)?;
+            Ok((id, u32::try_from(row.running).map_err(StoreError::corrupt)?))
+        })
+        .collect()
+}
+
 /// What the chat needs from the user ([`ChatAttention::derive`]): whether a turn is in flight,
 /// and whether its running turn, or a chat it delegated, waits on an open prompt or question.
 pub(crate) async fn chat_attention_in(
@@ -720,6 +757,25 @@ impl Store {
             return Err(StoreError::Invalid("the parent chat is deleted".to_owned()));
         }
         let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
+        // The child starts in its parent's group, once (a pinned or ungrouped parent gives none;
+        // moving the parent later leaves the child where it is).
+        let chat = match parent_chat.group_id.filter(|_| !parent_chat.pinned) {
+            Some(group) => {
+                let group = group.to_string();
+                let child_key = chat.id.to_string();
+                sqlx::query!(
+                    "UPDATE chats SET group_id = ?2 WHERE id = ?1",
+                    child_key,
+                    group
+                )
+                .execute(&mut *tx)
+                .await?;
+                get_chat_in(&mut tx, &child_key)
+                    .await?
+                    .ok_or(StoreError::NotFound("chat"))?
+            }
+            None => chat,
+        };
         tx.commit().await?;
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
@@ -987,7 +1043,7 @@ impl Store {
                     ChatRow,
                     r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
-                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
@@ -1041,7 +1097,7 @@ impl Store {
                     ChatRow,
                     r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
-                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
@@ -1087,7 +1143,7 @@ impl Store {
                     ChatRow,
                     r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
-                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
@@ -1268,7 +1324,11 @@ impl Store {
                       COALESCE((SELECT p.name FROM project_repositories pr
                                 JOIN projects p ON p.id = pr.project_id
                                 WHERE pr.repository_id = k.repository_id
-                                ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1), r.name) AS "project?: String"
+                                ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1), r.name) AS "project?: String",
+                      (SELECT p.id FROM project_repositories pr
+                       JOIN projects p ON p.id = pr.project_id
+                       WHERE pr.repository_id = k.repository_id
+                       ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1) AS "project_id?: String"
                FROM chats c
                JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
                JOIN repositories r ON r.id = k.repository_id
@@ -1281,6 +1341,10 @@ impl Store {
             let id: ChatId = row.id.parse().map_err(StoreError::corrupt)?;
             details.entry(id).or_default().place = Some(ChatPlace {
                 project: row.project,
+                project_id: row
+                    .project_id
+                    .map(|id| id.parse().map_err(StoreError::corrupt))
+                    .transpose()?,
                 branch: row.branch,
             });
         }
@@ -1320,12 +1384,14 @@ impl Store {
                 row.questions_json,
             ));
         }
+        let running_below = running_below_in(&mut conn, &ids).await?;
         drop(conn);
         let unreviewed = self.unreviewed_counts(&json).await?;
         let mut conn = self.pool.acquire().await?;
         for chat in chats {
             let attention = attentions.get(&chat.id).copied().unwrap_or_default();
             let detail = details.entry(chat.id).or_default();
+            detail.running_below = running_below.get(&chat.id).copied().unwrap_or(0);
             detail.unreviewed_files = unreviewed.get(&chat.id).copied().unwrap_or(0);
             let outcome = outcomes.remove(&chat.id).flatten();
             detail.activity = match attention {
@@ -1441,6 +1507,36 @@ impl Store {
         Ok(chat)
     }
 
+    /// Replace a chat's title with a generated one, and count it as generated, but only while the
+    /// chat is still named as it was (`was_title`, set by the user or not as `was_by_user`): a
+    /// rename made since wins. Returns the chat either way. Leaves `updated_at` alone.
+    pub async fn replace_title_if_unchanged(
+        &self,
+        id: ChatId,
+        was_title: &str,
+        was_by_user: bool,
+        title: &str,
+    ) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query!(
+            "UPDATE chats SET title = ?4, title_set_by_user = 0
+             WHERE id = ?1 AND title = ?2 AND title_set_by_user = ?3",
+            id,
+            was_title,
+            was_by_user,
+            title,
+        )
+        .execute(&mut *conn)
+        .await?;
+        let chat = get_chat_in(&mut conn, &id)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
     /// Pin or unpin a chat. Pinning takes the chat out of its group (a chat is pinned or grouped,
     /// never both); unpinning leaves it ungrouped. Pinning a settled chat reactivates
     /// it; a snoozed one stays snoozed. Leaves `updated_at` alone.
@@ -1450,6 +1546,10 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
             "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END,
+                              pin_order = CASE WHEN NOT ?2 THEN NULL
+                                               WHEN pinned = 1 AND pin_order IS NOT NULL THEN pin_order
+                                               ELSE (SELECT COALESCE(MIN(p.pin_order), 1000) - 1000
+                                                     FROM chats p WHERE p.pinned = 1) END,
                               unsettled_at = CASE WHEN ?2 AND settled_at IS NOT NULL THEN ?3
                                                   ELSE unsettled_at END,
                               settled_at = CASE WHEN ?2 THEN NULL ELSE settled_at END,
@@ -1466,6 +1566,50 @@ impl Store {
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Put the pinned chats in the order of `ids`: `pin_order` becomes 1000, 2000, … in that order.
+    /// Ids that are unknown, repeated or no longer pinned are skipped, and pinned chats left out
+    /// follow in their existing order, so a client with a stale list cannot lose or scramble a pin
+    /// it has not seen. Returns the pinned chats' ids in their new order. Leaves `updated_at`
+    /// alone; each chat whose place changed is sent on the list stream.
+    pub async fn reorder_pinned_chats(&self, ids: &[ChatId]) -> Result<Vec<ChatId>, StoreError> {
+        let mut tx = self.begin().await?;
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", pin_order FROM chats
+               WHERE pinned = 1 AND deleted_at IS NULL AND archived_at IS NULL
+               ORDER BY pin_order IS NULL, pin_order, updated_at DESC, id DESC"#
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut existing: Vec<(ChatId, Option<i64>)> = Vec::with_capacity(rows.len());
+        for row in rows {
+            existing.push((row.id.parse().map_err(StoreError::corrupt)?, row.pin_order));
+        }
+        let mut ordered = Vec::with_capacity(existing.len());
+        for id in ids {
+            if let Some(at) = existing.iter().position(|(known, _)| known == id) {
+                ordered.push(existing.remove(at));
+            }
+        }
+        ordered.append(&mut existing);
+        let mut changed = Vec::new();
+        let mut step = 0;
+        for (id, current) in &ordered {
+            step += 1000;
+            if *current != Some(step) {
+                let key = id.to_string();
+                sqlx::query!("UPDATE chats SET pin_order = ?2 WHERE id = ?1", key, step)
+                    .execute(&mut *tx)
+                    .await?;
+                changed.push(*id);
+            }
+        }
+        tx.commit().await?;
+        for id in changed {
+            self.publish_chat_changed(id).await;
+        }
+        Ok(ordered.into_iter().map(|(id, _)| id).collect())
     }
 
     /// Soft-delete a chat (a no-op when it already is). Leaves `updated_at` alone.
@@ -1724,7 +1868,7 @@ impl Store {
         let cutoff = idle_cutoff.map(|cutoff| cutoff.0);
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0
+            "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0, pin_order = NULL
              WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
                AND snoozed_at IS NULL
                AND pinned = 0 AND auto_settle = 1
@@ -1732,6 +1876,17 @@ impl Store {
                                WHERE chat_id = chats.id
                                  AND (status = 'RUNNING'
                                       OR (status = 'QUEUED' AND job_id IS NOT NULL)))
+               AND NOT EXISTS (WITH RECURSIVE below (id, depth) AS (
+                                   SELECT k.id, 1 FROM chats k WHERE k.parent_chat_id = chats.id
+                                   UNION
+                                   SELECT k.id, below.depth + 1 FROM chats k
+                                   JOIN below ON k.parent_chat_id = below.id
+                                   WHERE below.depth < 32
+                               )
+                               SELECT 1 FROM below
+                               JOIN chat_turns d ON d.chat_id = below.id
+                                AND (d.status = 'RUNNING'
+                                     OR (d.status = 'QUEUED' AND d.job_id IS NOT NULL)))
                AND CASE WHEN ?4 IS NOT NULL
                         THEN max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?4
                         ELSE max(coalesce(unsettled_at, 0), coalesce(woke_at, 0))
@@ -1779,6 +1934,17 @@ impl Store {
                                  WHERE chat_id = chats.id
                                    AND (status = 'RUNNING'
                                         OR (status = 'QUEUED' AND job_id IS NOT NULL)))
+                 AND NOT EXISTS (WITH RECURSIVE below (id, depth) AS (
+                                     SELECT k.id, 1 FROM chats k WHERE k.parent_chat_id = chats.id
+                                     UNION
+                                     SELECT k.id, below.depth + 1 FROM chats k
+                                     JOIN below ON k.parent_chat_id = below.id
+                                     WHERE below.depth < 32
+                                 )
+                                 SELECT 1 FROM below
+                                 JOIN chat_turns d ON d.chat_id = below.id
+                                  AND (d.status = 'RUNNING'
+                                       OR (d.status = 'QUEUED' AND d.job_id IS NOT NULL)))
                ORDER BY updated_at, id
                LIMIT ?2"#,
             cutoff,
@@ -2009,7 +2175,7 @@ impl Store {
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 
@@ -2061,7 +2227,7 @@ impl Store {
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 
@@ -2095,7 +2261,7 @@ impl Store {
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 
@@ -2230,7 +2396,7 @@ impl Store {
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 
@@ -2306,20 +2472,17 @@ impl Store {
             .await?;
         // A turn that ends in an error needs the user, so it brings a settled or snoozed chat back,
         // and wakes the snoozed chats above it; one that finishes or is cancelled leaves them be.
-        let mut woken = Vec::new();
+        // `publish_turn_changed` below republishes every ancestor, the woken ones among them.
         if status == TurnStatus::Failed {
             reactivate_in(&mut tx, turn.chat_id).await?;
-            woken = wake_ancestors_in(&mut tx, turn.chat_id).await?;
+            wake_ancestors_in(&mut tx, turn.chat_id).await?;
         }
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.clear_turn(turn.chat_id, turn.id);
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
-        for ancestor in woken {
-            self.publish_chat_changed(ancestor).await;
-        }
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 
@@ -2549,7 +2712,7 @@ impl Store {
             self.chat_hub.clear_turn(turn.chat_id, turn.id);
         }
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(Some(turn))
     }
 
@@ -2860,6 +3023,37 @@ impl Store {
         self.chat_hub.subscribe()
     }
 
+    /// A chat's turn started, ended or was queued: publish the chat, and every chat above it,
+    /// which reads Working while a chat below it runs (plan 01a29439).
+    pub(crate) async fn publish_turn_changed(&self, id: ChatId) {
+        self.publish_chat_changed(id).await;
+        let key = id.to_string();
+        let ancestors = sqlx::query_scalar!(
+            r#"WITH RECURSIVE up (id, depth) AS (
+                   SELECT parent_chat_id, 1 FROM chats WHERE id = ?1 AND parent_chat_id IS NOT NULL
+                   UNION
+                   SELECT c.parent_chat_id, up.depth + 1 FROM chats c JOIN up ON c.id = up.id
+                   WHERE c.parent_chat_id IS NOT NULL AND up.depth < 32
+               )
+               SELECT id AS "id!: String" FROM up GROUP BY id ORDER BY MIN(depth)"#,
+            key,
+        )
+        .fetch_all(&self.pool)
+        .await;
+        match ancestors {
+            Ok(ancestors) => {
+                for ancestor in ancestors {
+                    if let Ok(ancestor) = ancestor.parse::<ChatId>()
+                        && ancestor != id
+                    {
+                        self.publish_chat_changed(ancestor).await;
+                    }
+                }
+            }
+            Err(err) => tracing::warn!(%err, chat = %id, "could not find a chat's ancestors"),
+        }
+    }
+
     /// Tell sidebar subscribers the chat's row changed. Best effort: the write it follows has
     /// committed, so a failure here is logged, not returned.
     pub(crate) async fn publish_chat_changed(&self, id: ChatId) {
@@ -2906,7 +3100,7 @@ async fn settle_in(
     let by = by.as_str();
     let changed = sqlx::query!(
         "UPDATE chats SET settled_at = COALESCE(settled_at, ?2),
-                          settled_by = COALESCE(settled_by, ?3), pinned = 0,
+                          settled_by = COALESCE(settled_by, ?3), pinned = 0, pin_order = NULL,
                           snoozed_at = NULL, snoozed_until = NULL
          WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
         id,

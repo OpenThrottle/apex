@@ -60,7 +60,10 @@ const fn page_icon(page: SettingsPage) -> &'static str {
 }
 
 #[component]
-pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
+pub(crate) fn SettingsSidebar(
+    groups: Vec<SettingsGroupEntry>,
+    sidebar_width: Option<u32>,
+) -> Element {
     // The query is the field's own: it narrows the links and goes when Settings is left.
     let mut query = use_signal(String::new);
     let searching = !query.read().trim().is_empty();
@@ -68,6 +71,7 @@ pub(crate) fn SettingsSidebar(groups: Vec<SettingsGroupEntry>) -> Element {
     let first = hits.first().cloned();
     rsx! {
         nav { class: "tabs settings-nav", aria_label: "Settings",
+            crate::sidebar_resize::SidebarGrip { width: sidebar_width }
             button {
                 class: "tab settings-back",
                 "data-tip": "Back to app (Esc)",

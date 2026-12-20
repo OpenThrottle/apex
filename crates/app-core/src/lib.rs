@@ -224,7 +224,8 @@ pub use agent_clients_settings::{
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, BesidePaneView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView,
-    OpenTabsView, PageScrollView, ScreenView, SplitView, Tab, TabEntry, TabTarget, WindowTabInput,
+    OpenTabsView, PageScrollView, SIDEBAR_HIDE_BELOW, SIDEBAR_MAX, SIDEBAR_MIN, ScreenView,
+    SplitView, Tab, TabEntry, TabTarget, WindowTabInput,
 };
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
@@ -255,8 +256,10 @@ pub use chat_list::{
     BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,
     ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatRangeInput,
     ChatRangeView, ChatRestore, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
-    ChatSortOptionView, ChatTab, GroupTargetKind, GroupTargetView, NewGroupView, PickMode,
-    RestoreStep, RowAction, RowActionView, RowQuickActionView, UndoView, row_state,
+    ChatSortOptionView, ChatTab, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    GroupTargetView, NewGroupView, PickMode, PullRequestView, RestoreStep, RowAction,
+    RowActionView, RowDetail, RowDetailOptionView, RowDetails, RowDetailsView, RowQuickActionView,
+    UndoView, row_state,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};

@@ -693,6 +693,16 @@ impl ChatRunner {
             context = context.with_details(format!("The assistant replied:\n{reply}"));
         }
         tokio::spawn(async move {
+            // The project's title style, else the global one.
+            let style = match store.chat_title_style(chat_id).await {
+                Ok(style) => style,
+                Err(err) => {
+                    tracing::warn!(%err, chat = %chat_id, "could not read the title style");
+                    None
+                }
+            }
+            .or_else(|| textgen.title_style());
+            let context = context.with_style(style);
             let Some(title) = textgen.generate(TextKind::Title, &context).await else {
                 return;
             };

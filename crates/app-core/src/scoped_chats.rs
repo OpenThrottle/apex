@@ -487,6 +487,7 @@ mod tests {
         working.detail.place = Some(ChatPlace {
             project: Some("Apex".to_owned()),
             branch: Some("ot/fix".to_owned()),
+            ..ChatPlace::default()
         });
         let mut done = item("", NOW - 3_600_000, false, false);
         done.detail.latest_turn = Some(TurnStatus::Completed);

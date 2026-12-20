@@ -229,7 +229,7 @@ impl Store {
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
-        self.publish_chat_changed(turn.chat_id).await;
+        self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
 

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO chat_groups (id, name, sort_order, created_at, updated_at)\n               VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), 0) + ?4 FROM chat_groups), ?3, ?3)\n               RETURNING id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\", pinned AS \"pinned!: bool\",\n                  (SELECT COUNT(*) FROM chats c WHERE c.group_id = chat_groups.id AND c.deleted_at IS NULL\n                     AND c.archived_at IS NULL AND c.settled_at IS NULL) AS \"thread_count!: i64\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM chat_groups ORDER BY pinned DESC, sort_order, id",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,25 @@
         }
       },
       {
-        "name": "created_at!",
+        "name": "pinned!: bool",
         "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_groups",
+            "name": "pinned"
+          }
+        }
+      },
+      {
+        "name": "thread_count!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -49,7 +66,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 4,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,9 +77,11 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 0
     },
     "nullable": [
+      false,
+      false,
       false,
       false,
       false,
@@ -70,5 +89,5 @@
       false
     ]
   },
-  "hash": "94d107f040355c26b828d0f0d7ae5315cd264ddadb1558faeb69aa672eb0c09e"
+  "hash": "0fd501d5d8dcbb260e9f02c7635460a4683bfa21292945dc9d81929d980ae31e"
 }

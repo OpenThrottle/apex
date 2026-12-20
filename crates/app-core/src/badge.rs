@@ -135,6 +135,7 @@ mod tests {
             abbreviation: None,
             color: color("#2E7D32"),
             avatar_version: None,
+            title_style: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         };
