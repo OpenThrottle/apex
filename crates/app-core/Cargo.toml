@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+jiff.workspace = true
 ot-api.workspace = true
 ot-client.workspace = true
 ot-commander.workspace = true

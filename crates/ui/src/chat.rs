@@ -13,7 +13,8 @@ use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
     AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
     PermissionOutcome, QuestionOutcome, ScheduleGrantedView, SessionDividerView, SidePane,
-    StatusStripView, StripState, ThreadPane, Tone, TurnItemView, TurnView,
+    SnoozeInput, SnoozedBarView, StatusStripView, StripState, ThreadPane, Tone, TurnItemView,
+    TurnView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -182,7 +183,7 @@ pub(crate) fn ThreadFoot(
 ) -> Element {
     rsx! {
         if !online {
-            div { class: "chat-offline", "You are offline. Threads are read-only until the daemon is back." }
+            div { class: "chat-offline", "You are offline. You can still settle and snooze threads; everything else waits for the daemon." }
         }
         // The thread's one status, always drawn: its height never changes.
         StatusStrip { strip: view.status_strip.clone() }
@@ -190,6 +191,9 @@ pub(crate) fn ThreadFoot(
             DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
         }
         WorktreePrompts { prompts: view.worktree_prompts.clone() }
+        if let Some(bar) = &view.snoozed {
+            SnoozedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
+        }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.archived {
             ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
@@ -219,6 +223,26 @@ fn ArchivedBar(chat_id: Option<String>, bar: ArchivedBarView) -> Element {
                 onclick: move |_| {
                     if let Some(chat_id) = chat_id.clone() {
                         send(Intent::UnarchiveChat { chat_id });
+                    }
+                },
+                "{bar.action_label}"
+            }
+        }
+    }
+}
+
+/// A snoozed chat's note above its composer, which works: sending wakes the chat, and so does Wake.
+#[component]
+fn SnoozedBar(chat_id: Option<String>, bar: SnoozedBarView) -> Element {
+    rsx! {
+        div { class: "snoozed-bar", role: "status",
+            span { class: "archived-bar-text", "{bar.message}" }
+            button {
+                class: "btn",
+                disabled: chat_id.is_none(),
+                onclick: move |_| {
+                    if let Some(chat_id) = chat_id.clone() {
+                        send(Intent::Snooze { input: SnoozeInput::Wake { chat_id } });
                     }
                 },
                 "{bar.action_label}"

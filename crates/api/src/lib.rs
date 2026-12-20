@@ -2072,8 +2072,9 @@ pub trait OtApi {
 
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
     /// settled and archived chats left out, each with whether a turn is running. `view` (absent
-    /// or null is `active`) picks the list: `settled` lists only the settled chats by `settledAt`
-    /// newest first and `archived` only the archived ones by `updatedAt` newest first, both ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
+    /// or null is `active`) picks the list: `snoozed` lists
+    /// only the snoozed chats, soonest wake first and those with no wake time last, `settled` lists only the settled chats by `settledAt`
+    /// newest first and `archived` only the archived ones by `updatedAt` newest first, all three ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
     /// defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to `1..=`[`CHAT_PAGE_MAX`].
     ///
     /// Filters and sort run here, not over loaded rows, because the list pages (as `plan.page`):
@@ -2096,8 +2097,8 @@ pub trait OtApi {
         repository_id: Option<RepositoryId>,
     ) -> RpcResult<Page<ChatListItem>>;
 
-    /// How many chats each tab of the thread list holds: everything not archived (settled
-    /// included), the derived states among those, and the archived ones. Follows the same
+    /// How many chats each tab of the thread list holds: everything not archived (snoozed and
+    /// settled included), the derived states and the snoozed among those, and the archived ones. Follows the same
     /// `title`, `projectId` and `repositoryId` filters as `chat.list`, whatever its `state`.
     #[method(name = "chat.counts", param_kind = map)]
     async fn chat_counts(
@@ -2195,13 +2196,24 @@ pub trait OtApi {
     /// turn or a delegated chat runs, and cancels nothing. Does not change its `updatedAt`. Any
     /// `chat.send`, a turn that ends needing the user (a question, a permission prompt or an
     /// error) or `chat.unsettle` brings it back; a turn that just finishes does not.
+    ///
+    /// `if_not_active_since` is for an action the user took earlier (while the app was offline): when
+    /// the chat had a turn (one was sent, started or ended) or changed its resting state (settled,
+    /// reactivated, snoozed or woken) after that time, it is left as it is and the call is refused
+    /// with `CHAT_ACTIVE_SINCE`. A chat that is already as the call asks is returned unchanged, so
+    /// sending the same call again is safe. An archived chat is `INVALID` and a deleted one
+    /// `NOT_FOUND`. `chat.unsettle`, `chat.snooze` and `chat.wake` take it too.
     #[method(name = "chat.settle", param_kind = map)]
-    async fn chat_settle(&self, id: ChatId) -> RpcResult<Chat>;
+    async fn chat_settle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat>;
 
     /// Do one thing to many chats at once (the threads list's bulk bar): each id is handled as
     /// the one-chat method `action` names would handle it (`chat.archive` without cancelling
-    /// delegated chats, `chat.settle`, `chat.setGroup` with `groupId`, `chat.markRead`,
-    /// `chat.delete`), in order, and one refusal does not stop the rest. The answer lists the
+    /// delegated chats, `chat.settle`, `chat.unsettle`, `chat.snooze` with `until`, `chat.wake`, `chat.setGroup`
+    /// with `groupId`, `chat.markRead`, `chat.delete`), in order, and one refusal does not stop the rest. The answer lists the
     /// chats changed and, with the reason, those left unchanged. A repeated id is handled once.
     #[method(name = "chat.bulk", param_kind = map)]
     async fn chat_bulk(
@@ -2209,11 +2221,46 @@ pub trait OtApi {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        until: Option<UnixMillis>,
     ) -> RpcResult<ChatBulkResult>;
 
-    /// Bring a settled chat back to the active list. Does not change its `updatedAt`.
+    /// Bring a settled chat back to the active list. Does not change its `updatedAt`. For
+    /// `if_not_active_since`, see `chat.settle`.
     #[method(name = "chat.unsettle", param_kind = map)]
-    async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat>;
+    async fn chat_unsettle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat>;
+
+    /// Snooze a chat: it leaves the active list for the snoozed one (`chat.list` with
+    /// `view: "snoozed"`) until `until`, or with no `until` until something else wakes it. Ends a
+    /// settle, keeps the pin and the group, and stays in search. Allowed while a turn or a
+    /// delegated chat runs, and cancels nothing. Snoozing a snoozed chat changes its wake time.
+    /// `INVALID` for an archived chat and for an `until` that is not in the future. Does not change
+    /// its `updatedAt`.
+    ///
+    /// At `until` the daemon wakes it: it becomes unread, with `wokeAt` set, and sorts in the active
+    /// list by the later of `updatedAt` and `wokeAt`. Any `chat.send`, a permission request, a
+    /// question or a failed turn (its own or a delegated chat's) or `chat.wake` brings it back
+    /// sooner; a turn that just finishes does not. For `if_not_active_since`, see `chat.settle`.
+    #[method(name = "chat.snooze", param_kind = map)]
+    async fn chat_snooze(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat>;
+
+    /// Wake a snoozed chat now: back to the active list, in its old place. Nothing happens to a chat
+    /// that is not snoozed. Does not change its `updatedAt`. For `if_not_active_since`, see
+    /// `chat.settle`.
+    #[method(name = "chat.wake", param_kind = map)]
+    async fn chat_wake(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> RpcResult<Chat>;
 
     /// Turn a chat's automatic settling (after idle time or a merged pull request) on or off.
     #[method(name = "chat.setAutoSettle", param_kind = map)]
@@ -2740,15 +2787,15 @@ pub trait OtApi {
     async fn chat_subscribe(&self, chat_id: ChatId, since: Option<i64>) -> SubscriptionResult;
 
     /// Follow the sidebar: a [`ChatListItem`] each time a chat is created, renamed, pinned,
-    /// deleted, restored, archived, unarchived, settled, unsettled, marked read or unread, or starts or ends a turn
+    /// deleted, restored, archived, unarchived, settled, unsettled, snoozed, woken, marked read or unread, or starts or ends a turn
     /// (its `running` flag and `updatedAt` move, so the order does). Starts from now: list first,
     /// then subscribe. If the stream ends on its own the client fell behind: list again and
     /// resubscribe.
     ///
     /// `view` (absent or null is `active`) names the list the client shows. A change moves a chat
     /// between views, so every event is sent whichever view is asked for: the item's
-    /// `chat.settledAt`, `chat.archivedAt` and `deletedAt` say whether the chat now belongs in
-    /// the active, settled or archived list, or none, and the client inserts, updates or
+    /// `chat.snoozedAt`, `chat.settledAt`, `chat.archivedAt` and `deletedAt` say whether the chat now
+    /// belongs in the active, snoozed, settled or archived list, or none, and the client inserts, updates or
     /// removes it accordingly.
     #[subscription(
         name = "chat.subscribeList" => "chat.listChanged",

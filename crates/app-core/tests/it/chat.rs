@@ -12,6 +12,7 @@ use ot_app_core::client::AppClient;
 use ot_app_core::conversation::{ActivityKind, ChatPhase, ChatView, TurnItemView};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
+use ot_app_core::snooze::{SnoozeInput, SnoozePreset};
 use ot_app_core::{AppConfig, AppView, Intent, ScreenView, Tab};
 
 fn start(
@@ -87,7 +88,8 @@ async fn the_sidebar_groups_pages_and_shows_a_running_badge() -> anyhow::Result<
             ChatSectionKind::Today,
             ChatSectionKind::Previous7Days,
             ChatSectionKind::Older,
-            ChatSectionKind::Settled
+            ChatSectionKind::Settled,
+            ChatSectionKind::Snoozed
         ]
     );
     // The running chat, and the two that wait on the user (a tool prompt and a question).
@@ -1073,7 +1075,7 @@ async fn live_events_move_rows_between_active_and_settled_and_search_badges_them
         .await?;
 
     // Another client settles it: the row leaves Active and tops Settled.
-    daemon.chat_settle(chat_id_of(&id)?).await?;
+    daemon.chat_settle(chat_id_of(&id)?, None).await?;
     frames
         .until("moved to Settled", |v| {
             list(v).is_some_and(|l| l.row_count == 49)
@@ -1111,11 +1113,177 @@ async fn live_events_move_rows_between_active_and_settled_and_search_badges_them
 
     // Unarchived, then reactivated by another client: it returns to Active.
     daemon.chat_unarchive(chat_id_of(&id)?).await?;
-    daemon.chat_unsettle(chat_id_of(&id)?).await?;
+    daemon.chat_unsettle(chat_id_of(&id)?, None).await?;
     frames
         .until("back in Active", |v| {
             list(v).is_some_and(|l| l.row_count == 50)
                 && row_id(v, "Draft the release notes").is_ok()
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dragged_range_settles_in_one_go_and_one_undo_restores_the_pins() -> anyhow::Result<()> {
+    use ot_app_core::ChatRangeInput as Range;
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let rows = |v: &AppView| -> Vec<(String, bool)> {
+        list(v).map_or_else(Vec::new, |l| {
+            l.sections
+                .iter()
+                .filter(|s| s.kind != ChatSectionKind::Settled)
+                .flat_map(|s| s.rows.iter().map(|r| (r.id.clone(), r.pinned)))
+                .collect()
+        })
+    };
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    // Pin a second thread, so the range holds two pinned ones.
+    let free = rows(&view)
+        .into_iter()
+        .find(|(_, pinned)| !pinned)
+        .map(|(id, _)| id)
+        .ok_or_else(|| anyhow::anyhow!("no unpinned thread"))?;
+    controller.intent(Intent::PinChat {
+        chat_id: free,
+        pinned: true,
+    });
+    let view = frames
+        .until("two pinned", |v| {
+            rows(v).iter().filter(|(_, pinned)| *pinned).count() >= 2
+        })
+        .await?;
+    let before = rows(&view);
+    let pinned: Vec<String> = before
+        .iter()
+        .filter(|(_, pinned)| *pinned)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let (Some(first), Some(last)) = (pinned.first().cloned(), pinned.last().cloned()) else {
+        anyhow::bail!("nothing pinned");
+    };
+    for input in [
+        Range::Start { chat_id: first },
+        Range::Over { chat_id: last },
+        Range::Release,
+    ] {
+        controller.intent(Intent::DragChats { input });
+    }
+    let message = format!("Settled {} threads", pinned.len());
+    frames
+        .until("settled, with one undo", |v| {
+            list(v).is_some_and(|l| l.undo.as_ref().is_some_and(|u| u.message == message))
+                && rows(v).iter().all(|(id, _)| !pinned.contains(id))
+        })
+        .await?;
+    controller.intent(Intent::UndoDeleteChat);
+    frames
+        .until("all back, pinned", |v| {
+            list(v).is_some_and(|l| l.undo.is_none()) && rows(v) == before
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_snoozed_chat_is_badged_in_search_says_so_open_and_wakes_live_or_by_a_send()
+-> anyhow::Result<()> {
+    const TITLE: &str = "Draft the release notes";
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    let id = row_id(&view, TITLE)?;
+    let choose = || Intent::Snooze {
+        input: SnoozeInput::Choose {
+            chat_id: Some(id.clone()),
+            preset: SnoozePreset::UntilWoken,
+        },
+    };
+    let snoozed_has =
+        |v: &AppView| titles_in(v, ChatSectionKind::Snoozed).contains(&TITLE.to_owned());
+    let active_has = |v: &AppView| {
+        list(v).is_some_and(|l| {
+            l.sections
+                .iter()
+                .filter(|s| s.kind != ChatSectionKind::Snoozed)
+                .any(|s| s.rows.iter().any(|r| r.title == TITLE))
+        })
+    };
+
+    controller.intent(choose());
+    controller.intent(Intent::Snooze {
+        input: SnoozeInput::ToggleSection,
+    });
+    let view = frames
+        .until("snoozed, with the daemon's count", |v| {
+            snoozed_has(v)
+                && !active_has(v)
+                && section(v, ChatSectionKind::Snoozed).is_some_and(|s| s.total == Some(1))
+        })
+        .await?;
+    assert!(list(&view).is_some_and(|l| {
+        l.undo
+            .as_ref()
+            .is_some_and(|u| u.message == format!("Snoozed “{TITLE}”"))
+    }));
+
+    // Search still finds it, badged.
+    controller.intent(Intent::SetChatFilter {
+        query: "release chat feature".to_owned(),
+    });
+    frames
+        .until("the badged match", |v| {
+            section(v, ChatSectionKind::Matches).is_some_and(|s| {
+                s.rows.iter().any(|r| {
+                    r.title == TITLE && r.snoozed && r.caption.as_deref() == Some("Snoozed")
+                })
+            })
+        })
+        .await?;
+    controller.intent(Intent::SetChatFilter {
+        query: String::new(),
+    });
+
+    // Another client wakes it: the row moves without a reload.
+    daemon.chat_wake(chat_id_of(&id)?, None).await?;
+    frames
+        .until("back in Active", |v| active_has(v) && !snoozed_has(v))
+        .await?;
+
+    // Open and snoozed: the bar says so, the composer still sends, and the send wakes it.
+    controller.intent(choose());
+    frames.until("snoozed again", snoozed_has).await?;
+    controller.intent(Intent::SelectChat {
+        chat_id: Some(id.clone()),
+    });
+    frames
+        .until("the snoozed bar", |v| {
+            open_chat(v).is_some_and(|c| {
+                c.archived.is_none()
+                    && !c.turns.is_empty()
+                    && c.snoozed
+                        .as_ref()
+                        .is_some_and(|bar| bar.action_label == "Wake")
+            })
+        })
+        .await?;
+    controller.intent(Intent::SetChatDraft {
+        text: "Carry on".to_owned(),
+    });
+    controller.intent(Intent::SendChat);
+    frames
+        .until("woken by the send", |v| {
+            open_chat(v).is_some_and(|c| c.snoozed.is_none())
         })
         .await?;
     Ok(())

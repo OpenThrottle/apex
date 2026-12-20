@@ -52,6 +52,8 @@ pub mod codes {
     pub const CHAT_BUSY: i32 = -32027;
     /// The chat is archived, so it takes no new turn until it is unarchived (`chat.unarchive`).
     pub const CHAT_ARCHIVED: i32 = -32028;
+    /// The chat had a turn or changed its resting state after the call's `ifNotActiveSince`.
+    pub const CHAT_ACTIVE_SINCE: i32 = -32039;
     /// A loop's rules refused the request (the plan is held by another loop or a chain entry, an
     /// illegal move, a delegation limit): `data` is a [`Conflict::Loop`] whose `kind` names it.
     pub const LOOP_REFUSED: i32 = -32030;
@@ -196,6 +198,11 @@ pub enum Conflict {
     #[error("chat {chat_id} is archived: unarchive it to send to it")]
     #[serde(rename_all = "camelCase")]
     ChatArchived { chat_id: ChatId },
+    /// The chat had a turn, or was settled, reactivated, snoozed or woken, after the call's
+    /// `ifNotActiveSince`: it was left as it is.
+    #[error("chat {chat_id} was active or changed since: it was left as it is")]
+    #[serde(rename_all = "camelCase")]
+    ChatActiveSince { chat_id: ChatId },
     /// The repository holds as many actions as it may.
     #[error("a repository may have at most {max} actions; delete one first")]
     ActionCapReached { max: u32 },
@@ -319,6 +326,7 @@ impl Conflict {
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
             Self::ChatBusy { .. } => codes::CHAT_BUSY,
             Self::ChatArchived { .. } => codes::CHAT_ARCHIVED,
+            Self::ChatActiveSince { .. } => codes::CHAT_ACTIVE_SINCE,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
             Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
             Self::CheckoutUnusable { .. } => codes::CHECKOUT_UNUSABLE,

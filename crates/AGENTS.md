@@ -88,7 +88,15 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   counted for the parent session) and the outcomes skills report with `ot skill-usage outcome` or v1's
   `skill-usage-outcome.cjs`; the store ties each outcome to the latest call of the skill in the session.
   Names only, never arguments or folders. A sibling of `loop` and `chat`; never depends on either.
-- `service`: implements the `api` traits for `otd`.
+- `service`: implements the `api` traits for `otd`. Its wake timer (`snooze_wake.rs`, plan 01a29436) ends
+  snoozes whose time has come: it runs `Store::wake_due_chats` at startup, so a wake time that passed while
+  `otd` was stopped is honoured, then sleeps until `Store::next_wake`, at most a minute so a Mac that slept
+  past one catches up soon after. `chat.snooze` and `chat.wake` nudge it (`snooze_changed`), so any new
+  code that sets an earlier wake time must too. Each pass takes `now`, so tests never sleep.
+  `chat.settle`, `chat.unsettle`, `chat.snooze` and `chat.wake` take an optional `ifNotActiveSince`, for an
+  action done earlier than it is sent: a chat that had a turn, or changed its resting state, after that time
+  is left alone (`Conflict::ChatActiveSince`), and one already as asked is returned unchanged, so a repeat
+  does nothing twice (`Store::rest_chat_since`, one transaction).
 
 **Clients** (`api ← client ← app-core ← ui`):
 
@@ -347,6 +355,26 @@ A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
 3. sends `Intent`s (`OpenTab`, `OpenPlan`, `OpenRun`, `Back`, `Refresh`, `SetPlanFilter`, `StartRun`,
    `CancelRun`, `SetQuery`, `SubmitQuery`, `StartPairing`, `DismissPairing`, `RevokeDevice`, `SetPhoneAccess`,
    `SetPhoneAddresses`) carrying the string ids the views carry.
+
+**Offline writes** (plan 01a29436, decision 13, extends ADR-16's scope for these four actions only). Offline, the
+app is a read-only cache except for settle, reactivate, snooze and wake, which wait in the offline queue
+(`offline_queue.rs`) and are sent on reconnect. Everything else stays disabled; adding an action to the queue
+is a decision, not a detail.
+
+- **The file** is `offline-queue.json` beside `app-cache.json`, with its own `VERSION`, so a cache version bump
+  does not lose it. It holds one entry per thread (the newest action wins), apart for each daemon
+  (`AppConfig::daemon_key`: the socket, or a paired daemon's certificate), so nothing reaches another one. Each
+  entry has the action, the absolute wake time, when the user did it, and the thread's row as it was.
+- **The model** is `chat_list/offline.rs`. A waiting thread is always drawn as the daemon last told it with the
+  action on top, so no page or live change moves it back; its row carries `ChatRowView::sync_label` ("Will
+  sync"). UIs enable the four from `ChatListView::can_rest` and `ChatBulkView::can_rest`, and everything else
+  from `can_write` / `can_act`. Undo takes the entry back, or puts back the one it replaced.
+- **On reconnect** `App` sends the queue (`Effect::SendOfflineQueue`) before it subscribes, and the list is read
+  only after `QueueSent`. Entries go one at a time, in order, with `ifNotActiveSince`; each leaves the file
+  when it is answered, so a lost connection resends only what was not confirmed. A thread that moved on, was
+  deleted or archived, or whose wake time has passed is skipped, and one toast names them all.
+- **Windows** share one `Outbox` per daemon through the `WindowGroup`: a change in one shows in the others, and
+  one window sends at a time.
 
 Agent drivers (plan 9be2c046): the composer's `drivers` / `can_pick_driver` (a new chat only; an existing
 chat shows `driver_name` fixed, with `driver_disabled_reason`) send `SetChatDriver`; the plan detail's

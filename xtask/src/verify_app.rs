@@ -100,6 +100,44 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,shot:before,pick:1,pickrange:3,sleep:500,shot:bulk-bar",
     },
     Scenario {
+        name: "threads-snoozed",
+        about: "snoozing: a row's preset menu, the Snoozed section opened, the open thread's Wake bar, and Pick a time…",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,rowmenu:1,sleep:500,snoozemenu,sleep:500,shot:preset-menu,\
+                 snoozepick:3,sleep:1000,snoozedsection,sleep:1000,shot:snoozed-section,\
+                 rowclick:1,sleep:1200,shot:wake-bar,tab:chats,sleep:1200,\
+                 rowmenu:1,sleep:500,snoozemenu,sleep:300,snoozepick:5,sleep:800,shot:pick-a-time",
+    },
+    Scenario {
+        name: "threads-offline",
+        about: "settling and snoozing with the daemon stopped: the rows marked Will sync in Settled and Snoozed, a row's menu, then the daemon back and the marks gone",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "{threads}tab:chats,sleep:1500,daemon:stop,connwait:offline,rangedrag:1-2,sleep:300,rangedrop,\
+                 sleep:500,settledsection,rowmenu:1,sleep:500,shot:row-menu,snoozemenu,sleep:300,snoozepick:3,\
+                 sleep:500,snoozedsection,sleep:500,shot:will-sync,daemon:start,connwait:online,sleep:2500,shot:synced",
+    },
+    Scenario {
+        name: "threads-range",
+        about: "a row's Settle dragged over more rows: the marked range, dragged back, out of the list, cancelled with Esc, then released with its one undo",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "{threads}tab:chats,sleep:1500,rangedrag:1-5,sleep:500,shot:marked,rangeover:2,sleep:500,\
+                 shot:dragged-back,rangeout,sleep:500,shot:outside,rangedrop,sleep:500,\
+                 rangedrag:1-5,sleep:300,rangeescape,sleep:500,rangedrop,sleep:500,shot:cancelled,\
+                 rangedrag:1-5,sleep:300,rangedrop,sleep:800,shot:settled,undo,sleep:1200,shot:undone",
+    },
+    Scenario {
         name: "open-in-tab",
         about: "⌘-click, right-click and ⇧F10 on a thread row, then ⌘↵ and the switch pill in ⌘K",
         open_task: false,
@@ -744,11 +782,11 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
     };
 
     // Each run starts from the seed: a scenario may approve the task.
-    let sandbox = verify_sandbox::start(&binaries, true, scenario.name == "plans-queued")?;
+    let mut sandbox = verify_sandbox::start(&binaries, true, scenario.name == "plans-queued")?;
     let result = remote_pairing(&binaries, &sandbox, scenario).and_then(|pairing| {
         drive(
             root,
-            &sandbox,
+            &mut sandbox,
             &app,
             &helper,
             scenario,
@@ -922,6 +960,20 @@ fn visual_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
     scripted_chat(root, sandbox, false, "scripted-visual")
 }
 
+/// `{threads}`: more threads than the seed has, for a list long enough to drag over. Their turns
+/// end at once; the placeholder itself becomes nothing.
+fn more_threads(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
+    for title in [
+        "Draft the release notes",
+        "Fix the flaky login test",
+        "Update the dependencies",
+        "Tidy the settings page",
+    ] {
+        scripted_chat(root, sandbox, false, title)?;
+    }
+    Ok(())
+}
+
 /// Start a thread on the scripted driver in the fixture repository with `prompt`; its id.
 fn scripted_chat(
     root: &Path,
@@ -989,7 +1041,7 @@ fn remote_pairing(
 #[allow(clippy::too_many_arguments)]
 fn drive(
     root: &Path,
-    sandbox: &Sandbox,
+    sandbox: &mut Sandbox,
     app: &Path,
     helper: &Path,
     scenario: &Scenario,
@@ -1009,6 +1061,10 @@ fn drive(
         .as_deref()
         .unwrap_or(scenario.script)
         .replace("{root}", &root.to_string_lossy());
+    if script.contains("{threads}") {
+        more_threads(root, sandbox)?;
+        script = script.replace("{threads}", "");
+    }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;
         script = script.replace("{visualchat}", &chat);
@@ -1068,7 +1124,7 @@ fn drive(
     crate::process_group::own_group(&mut launch);
     let mut child = launch.spawn().context("launching the app")?;
     crate::process_group::register(&child);
-    let result = watch(&mut child, &log_path, helper, &markers, out);
+    let result = watch(&mut child, sandbox, &log_path, helper, &markers, out);
     crate::process_group::kill_group(&mut child);
     result
 }
@@ -1076,6 +1132,7 @@ fn drive(
 /// Capture each shot the app asks for until the script is done; fail with the step that failed.
 fn watch(
     child: &mut Child,
+    sandbox: &mut Sandbox,
     log: &Path,
     helper: &Path,
     markers: &Path,
@@ -1083,12 +1140,27 @@ fn watch(
 ) -> anyhow::Result<Vec<PathBuf>> {
     let started = Instant::now();
     let mut shots: Vec<PathBuf> = Vec::new();
+    let mut daemon_steps = 0;
     loop {
         let text = fs::read_to_string(log).unwrap_or_default();
         let lines: Vec<&str> = text
             .lines()
             .filter(|line| line.starts_with("ot-app"))
             .collect();
+        // `daemon:stop` and `daemon:start`, in order.
+        let asked = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("ot-app script: daemon "))
+            .map(str::trim);
+        for what in asked.skip(daemon_steps) {
+            if what == "stop" {
+                sandbox.stop_daemon();
+            } else {
+                sandbox.start_daemon().context("step `daemon:start`")?;
+            }
+            fs::write(markers.join(format!("daemon-{what}.done")), "")?;
+            daemon_steps += 1;
+        }
         let names = shot_names(&lines);
         for name in &names[shots.len()..] {
             let file = out.join(format!("{}-{name}.png", shots.len() + 1));

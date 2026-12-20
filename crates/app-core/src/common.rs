@@ -315,6 +315,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ChatArchived { .. } => {
             "This chat is archived. Unarchive it to send to it.".to_owned()
         }
+        Conflict::ChatActiveSince { .. } => {
+            "This chat was active or changed since, so it was left as it is.".to_owned()
+        }
         Conflict::ChildrenRunning { running: 1, .. } => {
             "An agent this chat delegated is still running. Stop it first.".to_owned()
         }

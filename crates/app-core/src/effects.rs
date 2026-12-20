@@ -101,7 +101,7 @@ impl Out {
     }
 
     /// An unreachable daemon is the connection's business, not the screen's.
-    fn failed(&self, failure: &ClientFailure) {
+    pub(crate) fn failed(&self, failure: &ClientFailure) {
         if failure.is_unreachable() {
             self.send(Event::Connection(ConnectionEvent::Lost {
                 reason: failure.message.clone(),
@@ -1824,32 +1824,41 @@ pub(crate) async fn perform<C: AppClient>(
             filter,
         } => {
             let more = after.is_some();
-            let settled = view == ot_client::domain::ChatListView::Settled;
-            let event = match (client.chat_list(after, None, view, filter).await, settled) {
-                (Ok(page), false) => chat_list::Event::Loaded {
+            use ot_client::domain::ChatListView as View;
+            let event = match (client.chat_list(after, None, view, filter).await, view) {
+                (Ok(page), View::Settled) => chat_list::Event::SettledLoaded {
                     generation,
                     more,
                     page,
                 },
-                (Ok(page), true) => chat_list::Event::SettledLoaded {
+                (Ok(page), View::Snoozed) => chat_list::Event::SnoozedLoaded {
                     generation,
                     more,
                     page,
                 },
-                (Err(failure), settled) => {
+                (Ok(page), View::Active | View::Archived) => chat_list::Event::Loaded {
+                    generation,
+                    more,
+                    page,
+                },
+                (Err(failure), view) => {
                     out.failed(&failure);
-                    if settled {
-                        chat_list::Event::SettledLoadFailed {
+                    match view {
+                        View::Settled => chat_list::Event::SettledLoadFailed {
                             generation,
                             more,
                             failure,
-                        }
-                    } else {
-                        chat_list::Event::LoadFailed {
+                        },
+                        View::Snoozed => chat_list::Event::SnoozedLoadFailed {
                             generation,
                             more,
                             failure,
-                        }
+                        },
+                        View::Active | View::Archived => chat_list::Event::LoadFailed {
+                            generation,
+                            more,
+                            failure,
+                        },
                     }
                 }
             };
@@ -1973,15 +1982,27 @@ pub(crate) async fn perform<C: AppClient>(
             })));
         }
         Effect::SettleChat { chat_id } => {
-            let result = client.chat_settle(chat_id).await;
+            let result = client.chat_settle(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatSettled { chat }
             })));
         }
         Effect::UnsettleChat { chat_id } => {
-            let result = client.chat_unsettle(chat_id).await;
+            let result = client.chat_unsettle(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatUnsettled { chat }
+            })));
+        }
+        Effect::SnoozeChat { chat_id, until } => {
+            let result = client.chat_snooze(chat_id, until, None).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::ChatSnoozed { chat }
+            })));
+        }
+        Effect::WakeChat { chat_id } => {
+            let result = client.chat_wake(chat_id, None).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::ChatWoken { chat }
             })));
         }
         Effect::SetAutoSettle {
@@ -2032,8 +2053,9 @@ pub(crate) async fn perform<C: AppClient>(
             ids,
             action,
             group_id,
+            until,
         } => {
-            let event = match client.chat_bulk(ids, action, group_id).await {
+            let event = match client.chat_bulk(ids, action, group_id, until).await {
                 Ok(result) => chat_list::Event::BulkDone { action, result },
                 Err(failure) => {
                     out.failed(&failure);
@@ -2041,6 +2063,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
+        }
+        Effect::RestoreChats { token, chats } => {
+            let result = restore_chats(client, out, chats).await;
+            out.send(Event::ChatList(chat_list::Event::BulkUndone {
+                token,
+                result,
+            }));
         }
         Effect::MarkChatUnread { chat_id } => {
             let result = client.chat_mark_unread(chat_id).await;
@@ -2053,10 +2082,6 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Forked { chat }
             })));
-        }
-        Effect::ExpireUndo { token, delay } => {
-            tokio::time::sleep(delay).await;
-            out.send(Event::ChatList(chat_list::Event::UndoExpired { token }));
         }
         Effect::LoadConversation {
             chat_id,
@@ -3241,6 +3266,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StartingDeadline { .. }
         | Effect::SettleRefresh { .. }
         | Effect::Debounce { .. }
+        | Effect::ExpireUndo { .. }
+        | Effect::ChangeOfflineQueue(_)
+        | Effect::SendOfflineQueue { .. }
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeScheduleList { .. }
@@ -3276,6 +3304,54 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::InstallDictationModel { .. }
         | Effect::RecordDictation { .. } => {}
     }
+}
+
+/// Undo a batch: each chat's steps in order. A chat whose step fails is left there and named;
+/// once the daemon cannot be reached, so are the rest.
+async fn restore_chats<C: AppClient>(
+    client: &C,
+    out: &Out,
+    chats: Vec<chat_list::ChatRestore>,
+) -> ot_client::domain::ChatBulkResult {
+    use chat_list::RestoreStep;
+    let mut result = ot_client::domain::ChatBulkResult::default();
+    let mut lost: Option<ClientFailure> = None;
+    for chat_list::ChatRestore { chat_id: id, steps } in chats {
+        let mut restored = None;
+        let mut failure = lost.clone();
+        for step in steps {
+            if failure.is_some() {
+                break;
+            }
+            let answer = match step {
+                RestoreStep::Unarchive => client.chat_unarchive(id).await,
+                RestoreStep::Pin => client.chat_pin(id, true).await,
+                RestoreStep::Settle => client.chat_settle(id, None).await,
+                RestoreStep::Unsettle => client.chat_unsettle(id, None).await,
+                RestoreStep::Snooze(until) => client.chat_snooze(id, until, None).await,
+                RestoreStep::Wake => client.chat_wake(id, None).await,
+            };
+            match answer {
+                Ok(chat) => restored = Some(chat),
+                Err(err) => {
+                    if err.is_unreachable() {
+                        out.failed(&err);
+                        lost = Some(err.clone());
+                    }
+                    failure = Some(err);
+                }
+            }
+        }
+        match (failure, restored) {
+            (Some(failure), _) => result.failed.push(ot_client::domain::ChatBulkFailure {
+                id,
+                message: failure.message,
+            }),
+            (None, Some(chat)) => result.changed.push(chat),
+            (None, None) => {}
+        }
+    }
+    result
 }
 
 /// A sidebar action's outcome as a list event.

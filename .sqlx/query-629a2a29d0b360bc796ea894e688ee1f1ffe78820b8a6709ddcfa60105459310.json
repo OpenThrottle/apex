@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT max(c.updated_at, coalesce(c.settled_at, 0), coalesce(c.unsettled_at, 0),\n                          coalesce(c.snoozed_at, 0), coalesce(c.woke_at, 0)) > ?2\n                      OR EXISTS (SELECT 1 FROM chat_turns t\n                                 WHERE t.chat_id = c.id\n                                   AND max(t.created_at, coalesce(t.started_at, 0),\n                                           coalesce(t.finished_at, 0)) > ?2) AS \"active!: bool\"\n               FROM chats c WHERE c.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "active!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "629a2a29d0b360bc796ea894e688ee1f1ffe78820b8a6709ddcfa60105459310"
+}

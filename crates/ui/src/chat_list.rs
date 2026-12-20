@@ -16,8 +16,8 @@
 use dioxus::prelude::*;
 use ot_app_core::{
     BulkAction, ChatBulkView, ChatDropTarget, ChatGrouping, ChatListView, ChatRowView,
-    ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView, Intent, PickMode, Tone,
-    UndoView,
+    ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView, Intent, PickMode,
+    SnoozeDialogView, SnoozeInput, SnoozePreset, SnoozePresetView, Tone, UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
@@ -28,6 +28,7 @@ use crate::open_in_tab::{ContextMenu, OpenItemsFor, tab_attr};
 use crate::popover_list::UnderlineTabs;
 use crate::tooltip::Tooltip;
 use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView, Tip};
+use ot_app_core::{ChatRangeInput, ChatRangeView};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
@@ -47,6 +48,10 @@ const ICON_ARCHIVE: &str = "M3 4h18v4H3zM5 8v12h14V8M10 12h4";
 const ICON_SETTLE: &str = "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM8 12l3 3 5-6";
 const ICON_MOVE: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM10 13h6M13 10l3 3-3 3";
 const ICON_READ: &str = "M3 9l9-6 9 6v11H3zM3 9l9 6 9-6";
+const ICON_SNOOZE: &str = "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18";
+const ICON_WAKE: &str =
+    "M12 4v2M4 12h2M18 12h2M6.3 6.3l1.4 1.4M17.7 6.3l-1.4 1.4M4 18h16M8 18a4 4 0 0 1 8 0";
+const ICON_REACTIVATE: &str = "M4 4v6h6M4 10a8.5 8.5 0 1 1-.5 4";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6 6 18";
 const ICON_TICK: &str = "M5 12l5 5 9-10";
 
@@ -63,6 +68,8 @@ const UNGROUPED: &str = "ungrouped";
 const PINNED: &str = "pinned";
 /// The Settled section's drop key.
 const SETTLED: &str = "settled";
+/// The Snoozed section's drop key.
+const SNOOZED: &str = "snoozed";
 
 type DragState = Signal<Option<Drag>>;
 /// The drop target the drag hovers: a group id or [`UNGROUPED`].
@@ -82,6 +89,8 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
     let archived = view.archived;
     // Rows drag and groups edit only in the chat list, not the archived view.
     let can_edit = can_write && !archived;
+    // Offline a row still drags, onto Settled, Snoozed or back to Active.
+    let can_rest = view.can_rest;
     let renaming_id = view.renaming_id.clone();
     let renaming_group_id = view.renaming_group_id.clone();
     let your_groups = view.grouping == ChatGrouping::YourGroups;
@@ -107,6 +116,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
     let picking = view.bulk.is_some();
     rsx! {
         div { class: if picking { "chat-list picking" } else { "chat-list" },
+            RangeDrag {}
             div {
                 class: "chat-list-scroll",
                 tabindex: "0",
@@ -267,6 +277,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 section: section.clone(),
                                 renaming_id: renaming_id.clone(),
                                 can_write: can_edit,
+                                can_rest,
                                 menu,
                                 drag,
                                 over,
@@ -279,6 +290,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 renaming_id: renaming_id.clone(),
                                 renaming: section.group_id.is_some() && section.group_id == renaming_group_id,
                                 can_write: can_edit,
+                                can_rest,
                                 menu,
                                 drag,
                                 over,
@@ -298,24 +310,25 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 drop_on(drag, over, None);
                             },
                             // The Active header (no rows) and the date buckets after it, or the status sections.
-                            for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled)) {
+                            for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled | ChatSectionKind::Snoozed)) {
                                 SectionRows {
                                     key: "{section.title}",
                                     section: section.clone(),
                                     renaming_id: renaming_id.clone(),
                                     can_write: can_edit,
+                                    can_rest,
                                     menu,
                                     drag,
                                     over,
                                 }
                             }
                         }
-                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Settled) {
-                            SettledSection {
+                        for section in view.sections.iter().filter(|s| matches!(s.kind, ChatSectionKind::Settled | ChatSectionKind::Snoozed)) {
+                            ParkedSection {
                                 key: "{section.title}",
                                 section: section.clone(),
                                 renaming_id: renaming_id.clone(),
-                                can_write: can_edit,
+                                can_rest,
                                 menu,
                                 drag,
                                 over,
@@ -358,7 +371,12 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                     }
                 },
             }
-            if let Some(undo) = &view.undo {
+            if let Some(dialog) = view.snooze.clone() {
+                SnoozeDialog { dialog }
+            }
+            if let Some(range) = view.range.clone() {
+                RangePill { range }
+            } else if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
             }
             if let Some(confirm) = view.bulk.as_ref().and_then(|bulk| bulk.confirm_delete.clone()) {
@@ -408,16 +426,26 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
 }
 
 /// The bar that takes the tab strip's place while threads are picked (board 1): the count, then
-/// Archive, Settle, Move to group, Mark read and Delete, then "Select all N" and a close. A narrow
+/// Archive, Settle, Snooze, Move to group, Mark read and Delete, then "Select all N" and a close. A narrow
 /// list keeps the icons and drops the labels. Everything it can do comes from `ChatBulkView`.
 #[component]
 fn BulkBar(bulk: ChatBulkView) -> Element {
     let mut moving = use_signal(|| false);
+    let mut snoozing = use_signal(|| false);
     let enabled = bulk.can_act;
+    // These wait in the offline queue without the daemon.
+    let can_rest = bulk.can_rest;
     let tip = |label: &str| {
         bulk.disabled_reason
             .clone()
             .unwrap_or_else(|| label.to_owned())
+    };
+    let rest_tip = |label: &str| {
+        if can_rest {
+            label.to_owned()
+        } else {
+            tip(label)
+        }
     };
     rsx! {
         div { class: "chat-bulk", role: "toolbar", aria_label: "Selected threads",
@@ -427,7 +455,46 @@ fn BulkBar(bulk: ChatBulkView) -> Element {
                     BulkButton { label: "Archive", icon: ICON_ARCHIVE, enabled, tip: tip("Archive"), action: BulkAction::Archive }
                 }
                 if bulk.can_settle {
-                    BulkButton { label: "Settle", icon: ICON_SETTLE, enabled, tip: tip("Settle"), action: BulkAction::Settle }
+                    BulkButton { label: "Settle", icon: ICON_SETTLE, enabled: can_rest, tip: rest_tip("Settle"), action: BulkAction::Settle }
+                }
+                if bulk.can_wake {
+                    BulkButton { label: "Wake", icon: ICON_WAKE, enabled: can_rest, tip: rest_tip("Wake"), action: BulkAction::Wake }
+                }
+                if bulk.can_snooze {
+                    div { class: "plans-sort",
+                        button {
+                            class: "btn toolbar-btn chat-bulk-btn",
+                            disabled: !can_rest,
+                            aria_haspopup: "menu",
+                            aria_expanded: "{snoozing()}",
+                            aria_label: "Snooze",
+                            "data-tip": rest_tip("Snooze"),
+                            onclick: move |_| snoozing.toggle(),
+                            Icon { d: ICON_SNOOZE }
+                            span { class: "chat-bulk-label", "Snooze…" }
+                        }
+                        if snoozing() {
+                            div { class: "menu-backdrop", onclick: move |_| snoozing.set(false) }
+                            div {
+                                class: "menu chat-tool-menu",
+                                role: "menu",
+                                aria_label: "Snooze",
+                                onkeydown: move |event| {
+                                    if event.key() == Key::Escape {
+                                        event.stop_propagation();
+                                        snoozing.set(false);
+                                    }
+                                },
+                                for entry in bulk.snooze_presets.iter().cloned() {
+                                    SnoozeItem {
+                                        key: "{entry.label}",
+                                        entry,
+                                        ondone: move |()| snoozing.set(false),
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if bulk.can_move {
                     div { class: "plans-sort",
@@ -775,6 +842,7 @@ fn SectionRows(
     section: ChatSectionView,
     renaming_id: Option<String>,
     can_write: bool,
+    can_rest: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
     over: OverState,
@@ -791,7 +859,7 @@ fn SectionRows(
         section {
             class: if hovered { "chat-pinned drop-over" } else { "chat-pinned" },
             ondragover: move |event| {
-                if pinned && matches!(*drag.read(), Some(Drag::Chat(_))) {
+                if pinned && can_write && matches!(*drag.read(), Some(Drag::Chat(_))) {
                     event.prevent_default();
                     event.stop_propagation();
                     set_over(over, PINNED);
@@ -818,7 +886,7 @@ fn SectionRows(
                             key: "{row.id}",
                             row: row.clone(),
                             renaming: renaming_id.as_deref() == Some(row.id.as_str()),
-                            draggable: can_write,
+                            draggable: can_rest,
                             menu,
                             drag,
                         }
@@ -838,20 +906,39 @@ fn drop_chat(mut drag: DragState, mut over: OverState, target: ChatDropTarget) {
     }
 }
 
-/// The Settled section: a collapsed header with the loaded count, its rows (each with the reason
-/// it settled) and a "Show more" button while the daemon has more. It takes dropped rows, which
-/// settles them; dragging a row out onto Active reactivates it.
+/// The Settled or the Snoozed section: a collapsed header with the count, its rows (each with why
+/// it settled, or when it wakes) and a "Show more" button while the daemon has more. A row dropped
+/// on Settled is settled, one dropped on Snoozed gets the snooze dialog; dragging a row out onto
+/// Active brings it back.
 #[component]
-fn SettledSection(
+fn ParkedSection(
     section: ChatSectionView,
     renaming_id: Option<String>,
-    can_write: bool,
+    can_rest: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
     over: OverState,
 ) -> Element {
-    let hovered = over.read().as_deref() == Some(SETTLED);
+    let snoozed = section.kind == ChatSectionKind::Snoozed;
+    let drop_key = if snoozed { SNOOZED } else { SETTLED };
+    let hovered = over.read().as_deref() == Some(drop_key);
+    let (show, hide, empty) = if snoozed {
+        (
+            "Show snoozed threads",
+            "Hide snoozed threads",
+            "Nothing snoozed",
+        )
+    } else {
+        (
+            "Show settled threads",
+            "Hide settled threads",
+            "Nothing settled yet",
+        )
+    };
     let mut class = String::from("chat-group chat-settled");
+    if snoozed {
+        class.push_str(" chat-snoozed");
+    }
     if !section.collapsed {
         class.push_str(" open");
     }
@@ -860,31 +947,42 @@ fn SettledSection(
     }
     let loaded = section.rows.len();
     let plus = if section.has_more { "+" } else { "" };
-    let show_count = loaded > 0 || (!section.collapsed && !section.loading);
+    let count = match section.total {
+        Some(total) => total.to_string(),
+        None => format!("{loaded}{plus}"),
+    };
+    let show_count = section.total.is_some_and(|total| total > 0)
+        || loaded > 0
+        || (!section.collapsed && !section.loading);
     rsx! {
         section {
             class: "{class}",
             ondragover: move |event| {
                 if matches!(*drag.read(), Some(Drag::Chat(_))) {
                     event.prevent_default();
-                    set_over(over, SETTLED);
+                    set_over(over, drop_key);
                 }
             },
-            ondragleave: move |_| clear_over(over, SETTLED),
+            ondragleave: move |_| clear_over(over, drop_key),
             ondrop: move |event| {
                 event.prevent_default();
-                drop_chat(drag, over, ChatDropTarget::Settled);
+                let target = if snoozed { ChatDropTarget::Snoozed } else { ChatDropTarget::Settled };
+                drop_chat(drag, over, target);
             },
             div { class: "chat-group-head chat-settled-head",
                 button {
                     class: "chat-group-toggle",
                     aria_expanded: "{!section.collapsed}",
-                    "data-tip": if section.collapsed { "Show settled threads" } else { "Hide settled threads" },
-                    onclick: move |_| send(Intent::ToggleSettledChats),
+                    "data-tip": if section.collapsed { show } else { hide },
+                    onclick: move |_| send(if snoozed {
+                        Intent::Snooze { input: SnoozeInput::ToggleSection }
+                    } else {
+                        Intent::ToggleSettledChats
+                    }),
                     Icon { d: ICON_CHEVRON, class: "chevron" }
                     h3 { class: "chat-section", "{section.title}" }
                     if show_count {
-                        span { class: "chat-group-count", "{loaded}{plus}" }
+                        span { class: "chat-group-count", "{count}" }
                     }
                 }
             }
@@ -892,7 +990,7 @@ fn SettledSection(
                 if section.loading {
                     div { class: "caption chat-group-empty", "Loading…" }
                 } else if section.rows.is_empty() {
-                    div { class: "caption chat-group-empty", "Nothing settled yet" }
+                    div { class: "caption chat-group-empty", "{empty}" }
                 } else {
                     ul { class: "chat-rows",
                         for row in section.rows.iter() {
@@ -900,7 +998,7 @@ fn SettledSection(
                                 key: "{row.id}",
                                 row: row.clone(),
                                     renaming: renaming_id.as_deref() == Some(row.id.as_str()),
-                                draggable: can_write,
+                                draggable: can_rest,
                                 hide_badge: true,
                                 menu,
                                 drag,
@@ -915,7 +1013,11 @@ fn SettledSection(
                         button {
                             class: "btn",
                             disabled: !section.can_load_more,
-                            onclick: move |_| send(Intent::LoadMoreSettledChats),
+                            onclick: move |_| send(if snoozed {
+                                Intent::Snooze { input: SnoozeInput::LoadMore }
+                            } else {
+                                Intent::LoadMoreSettledChats
+                            }),
                             "Show more"
                         }
                     }
@@ -933,6 +1035,7 @@ fn GroupSection(
     renaming_id: Option<String>,
     renaming: bool,
     can_write: bool,
+    can_rest: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
     over: OverState,
@@ -953,7 +1056,7 @@ fn GroupSection(
             ondragover: {
                 let group_id = group_id.clone();
                 move |event| {
-                    if drag.read().is_some() {
+                    if can_write && drag.read().is_some() {
                         event.prevent_default();
                         set_over(over, &group_id);
                     }
@@ -1040,7 +1143,7 @@ fn GroupSection(
                                 key: "{row.id}",
                                 row: row.clone(),
                                     renaming: renaming_id.as_deref() == Some(row.id.as_str()),
-                                draggable: can_write,
+                                draggable: can_rest,
                                 menu,
                                 drag,
                             }
@@ -1122,6 +1225,9 @@ fn ChatRow(
     if row.picked {
         class.push_str(" picked");
     }
+    if row.in_range {
+        class.push_str(" in-range");
+    }
     if menu_open {
         class.push_str(" menu-open");
     }
@@ -1136,6 +1242,7 @@ fn ChatRow(
             draggable: draggable && !renaming,
             "data-tab": if renaming { String::new() } else { tab_attr(&open_intent) },
             "data-tab-menu": "own",
+            "data-chat": "{id}",
             ondragstart: {
                 let id = id.clone();
                 move |_| drag.set(Some(Drag::Chat(id.clone())))
@@ -1201,6 +1308,7 @@ fn ChatRow(
                 ChatRowCells { row: row.clone(), hide_badge }
                 div { class: "chat-row-action",
                     InlineAction { row: row.clone() }
+                    QuickButton { row: row.clone() }
                     button {
                         class: "icon-btn chat-row-more",
                         aria_label: "Thread actions",
@@ -1302,7 +1410,17 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                     span { class: "settled-badge", "Settled" }
                 }
                 if let Some(caption) = &row.caption {
-                    span { class: "settled-caption", "{caption}" }
+                    span {
+                        class: if row.snoozed && !hide_badge { "settled-badge" } else { "settled-caption" },
+                        "{caption}"
+                    }
+                }
+                if let Some(label) = &row.sync_label {
+                    span {
+                        class: "chat-row-sync",
+                        "data-tip": "Waits for the daemon: sent when it is back",
+                        "{label}"
+                    }
                 }
                 if let Some(snippet) = &row.snippet {
                     span { class: "chat-row-snippet", "{snippet}" }
@@ -1430,6 +1548,32 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
             }
         };
     }
+    if id == RowAction::Snooze {
+        return rsx! {
+            button {
+                class: "menu-snooze",
+                role: "menuitem",
+                aria_haspopup: "menu",
+                aria_expanded: "{expanded}",
+                disabled: !action.enabled,
+                onclick: move |_| expanded.toggle(),
+                span { class: "menu-label", "{action.label}" }
+                span { class: "menu-shortcut chevron", aria_hidden: "true", Disclosure { open: *expanded.read() } }
+            }
+            if *expanded.read() {
+                div { class: "submenu", role: "menu",
+                    for entry in action.snooze_presets.iter().cloned() {
+                        SnoozeItem {
+                            key: "{entry.label}",
+                            chat_id: chat_id.clone(),
+                            entry,
+                            ondone: move |()| menu.set(None),
+                        }
+                    }
+                }
+            }
+        };
+    }
     let checked = action.checked;
     rsx! {
         button {
@@ -1446,6 +1590,100 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
             }
             span { class: "menu-label", "{action.label}" }
             span { class: "menu-shortcut", "{action.shortcut}" }
+        }
+    }
+}
+
+/// An entry of a snooze menu: the preset and the day and time it comes to. It snoozes one thread,
+/// or with no `chat_id` the picked ones.
+#[component]
+fn SnoozeItem(
+    chat_id: Option<String>,
+    entry: SnoozePresetView,
+    ondone: EventHandler<()>,
+) -> Element {
+    let preset = entry.preset;
+    rsx! {
+        button {
+            class: if preset == SnoozePreset::PickTime { "snooze-item menu-sep-above" } else { "snooze-item" },
+            role: "menuitem",
+            onclick: move |_| {
+                ondone.call(());
+                send(Intent::Snooze {
+                    input: SnoozeInput::Choose { chat_id: chat_id.clone(), preset },
+                });
+            },
+            span { class: "menu-label", "{entry.label}" }
+            if !entry.time_label.is_empty() {
+                span { class: "snooze-time", "{entry.time_label}" }
+            }
+        }
+    }
+}
+
+/// The snooze dialog: the presets for one thread, or the date and time fields after "Pick a
+/// time…". The model keeps the fields and says whether the time can be used.
+#[component]
+fn SnoozeDialog(dialog: SnoozeDialogView) -> Element {
+    let input = |input: SnoozeInput| send(Intent::Snooze { input });
+    let picker = dialog.picker.clone();
+    let focus = if picker.is_some() {
+        ".snooze-fields input"
+    } else {
+        ".snooze-item"
+    };
+    rsx! {
+        Modal {
+            title: dialog.title.clone(),
+            small: true,
+            focus: focus.to_owned(),
+            onclose: move |()| input(SnoozeInput::CloseDialog),
+            footer: rsx! {
+                button { class: "btn", onclick: move |_| input(SnoozeInput::CloseDialog), "Cancel" }
+                if let Some(picker) = &picker {
+                    button {
+                        class: "btn primary",
+                        disabled: !picker.can_save,
+                        onclick: move |_| input(SnoozeInput::Save),
+                        "{picker.save_label}"
+                    }
+                }
+            },
+            if let Some(picker) = &picker {
+                div { class: "se-inline snooze-fields",
+                    input {
+                        class: "field time",
+                        r#type: "date",
+                        aria_label: "Date",
+                        min: "{picker.min_date}",
+                        value: "{picker.date}",
+                        oninput: move |e| input(SnoozeInput::SetDate { date: e.value() }),
+                    }
+                    input {
+                        class: "field time",
+                        r#type: "time",
+                        aria_label: "Time",
+                        value: "{picker.time}",
+                        oninput: move |e| input(SnoozeInput::SetTime { time: e.value() }),
+                    }
+                }
+                if let Some(error) = &picker.error {
+                    p { class: "caption error", role: "alert", "{error}" }
+                } else if let Some(result) = &picker.result_label {
+                    p { class: "caption", "{result}" }
+                }
+            } else {
+                div { class: "snooze-menu", role: "menu", aria_label: "{dialog.title}",
+                    for entry in dialog.presets.iter().cloned() {
+                        SnoozeItem {
+                            key: "{entry.label}",
+                            chat_id: dialog.chat_id.clone(),
+                            entry,
+                            ondone: move |()| {},
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1546,7 +1784,162 @@ fn NameField(
     }
 }
 
-/// What a delete did, and a way back; the model owns the clock.
+/// A row's quick button: Settle, Reactivate or Wake. [`RANGE_DRAG`] handles the pointer (a press,
+/// or a drag over more rows) and swallows its click, so `onclick` is the keyboard's.
+#[component]
+fn QuickButton(row: ChatRowView) -> Element {
+    let Some(quick) = row.quick_action else {
+        return rsx! {};
+    };
+    let icon = match quick.action {
+        RowAction::Reactivate => ICON_REACTIVATE,
+        RowAction::Wake => ICON_WAKE,
+        _ => ICON_SETTLE,
+    };
+    let (chat_id, action) = (row.id, quick.action);
+    rsx! {
+        button {
+            class: "icon-btn chat-row-quick",
+            disabled: !quick.enabled,
+            aria_label: "{quick.label} “{row.title}”",
+            "data-tip": "{quick.label} (drag over rows for more)",
+            onclick: move |event: MouseEvent| {
+                event.stop_propagation();
+                send(Intent::ChatRowAction { chat_id: chat_id.clone(), action });
+            },
+            Icon { d: icon }
+        }
+    }
+}
+
+/// Follows a press on a row's quick button (`.chat-row-quick`): says which row it started on and
+/// which it is over, when it leaves the list, and how it ends, and scrolls the list near its edge.
+/// It listens in the capture phase, so the row's own drag (pinning, grouping) and its click never
+/// see the press. Which rows that marks is the model's business.
+const RANGE_DRAG: &str = r"
+window.otRangeDrag?.abort();
+const control = new AbortController();
+window.otRangeDrag = control;
+const on = (type, run) => window.addEventListener(type, run, { capture: true, signal: control.signal });
+const EDGE = 48, SPEED = 700, MOVED = 4;
+let press = null;
+let swallow = false;
+const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
+const look = () => {
+  const hit = document.elementFromPoint(press.x, press.y);
+  if (!hit?.closest('.chat-list-body')) {
+    if (press.over !== null) { press.over = null; dioxus.send('leave'); }
+    return false;
+  }
+  const id = hit.closest('.chat-row')?.dataset.chat;
+  if (id && id !== press.over) { press.over = id; dioxus.send('over:' + id); }
+  return true;
+};
+const scroll = (now) => {
+  if (!press || press.ended) return;
+  const seconds = Math.min(now - press.at, 50) / 1000;
+  press.at = now;
+  if (press.moved && press.box && look()) {
+    const box = press.box.getBoundingClientRect();
+    const up = box.top + EDGE - press.y, down = press.y - (box.bottom - EDGE);
+    const near = up > 0 ? -up : down > 0 ? down : 0;
+    if (near) {
+      press.carry += (Math.max(-EDGE, Math.min(EDGE, near)) / EDGE) * SPEED * seconds;
+      const whole = Math.trunc(press.carry);
+      press.carry -= whole;
+      press.box.scrollTop += whole;
+    }
+  }
+  requestAnimationFrame(scroll);
+};
+const end = (how) => { press.ended = true; dioxus.send(how); };
+on('pointerdown', (event) => {
+  if (event.button !== 0 || !(event.target instanceof Element)) return;
+  const button = event.target.closest('.chat-row-quick');
+  const id = button && !button.disabled && button.closest('.chat-row')?.dataset.chat;
+  if (!id) return;
+  if (press && !press.ended) dioxus.send('cancel');
+  press = { pointer: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, over: id, moved: false, ended: false, at: performance.now(), carry: 0, box: button.closest('.chat-list-scroll') };
+  // Moves outside the window still come; a press made by a script has no pointer to capture.
+  try { button.setPointerCapture(event.pointerId); } catch (_) {}
+  dioxus.send('start:' + id);
+  requestAnimationFrame(scroll);
+});
+on('mousedown', (event) => { if (press) event.preventDefault(); });
+on('dragstart', (event) => { if (press) stop(event); });
+on('pointermove', (event) => {
+  if (!press || press.ended || event.pointerId !== press.pointer) return;
+  press.x = event.clientX;
+  press.y = event.clientY;
+  press.moved ||= Math.hypot(press.x - press.startX, press.y - press.startY) >= MOVED;
+  look();
+});
+on('pointerup', (event) => {
+  if (!press || event.pointerId !== press.pointer) return;
+  if (!press.ended) {
+    press.x = event.clientX;
+    press.y = event.clientY;
+    look();
+    end('release');
+  }
+  press = null;
+  swallow = true;
+  setTimeout(() => { swallow = false; }, 0);
+});
+on('pointercancel', (event) => {
+  if (!press || event.pointerId !== press.pointer) return;
+  if (!press.ended) end('cancel');
+  press = null;
+});
+on('blur', (event) => { if (event.target === window && press && !press.ended) end('cancel'); });
+on('keydown', (event) => {
+  if (event.key !== 'Escape' || !press || press.ended) return;
+  stop(event);
+  end('cancel');
+});
+on('click', (event) => { if (swallow) { swallow = false; stop(event); } });
+await new Promise(() => {});
+";
+
+/// Reports the drag of a row's quick button ([`RANGE_DRAG`]) to the model.
+#[component]
+fn RangeDrag() -> Element {
+    use_future(move || async move {
+        let mut listener = document::eval(RANGE_DRAG);
+        while let Ok(message) = listener.recv::<String>().await {
+            let input = match message.split_once(':') {
+                Some(("start", id)) => ChatRangeInput::Start {
+                    chat_id: id.to_owned(),
+                },
+                Some(("over", id)) => ChatRangeInput::Over {
+                    chat_id: id.to_owned(),
+                },
+                _ => match message.as_str() {
+                    "leave" => ChatRangeInput::Leave,
+                    "release" => ChatRangeInput::Release,
+                    _ => ChatRangeInput::Cancel,
+                },
+            };
+            send(Intent::DragChats { input });
+        }
+    });
+    rsx! {}
+}
+
+/// What releasing the dragged range does, in the undo's place.
+#[component]
+fn RangePill(range: ChatRangeView) -> Element {
+    rsx! {
+        div { class: "toast chat-range", role: "status",
+            span { class: "toast-text", "{range.label}" }
+            if range.count > 0 {
+                span { class: "caption", "Esc cancels" }
+            }
+        }
+    }
+}
+
+/// What an action did, to one thread or many, and a way back; the model owns the clock.
 #[component]
 fn UndoToast(undo: UndoView) -> Element {
     rsx! {

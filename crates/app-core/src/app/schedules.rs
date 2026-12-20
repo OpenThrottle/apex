@@ -345,6 +345,9 @@ impl App {
                 let timezone = timezone.trim();
                 if !timezone.is_empty() {
                     self.timezone = timezone.to_owned();
+                    return self
+                        .chat_list
+                        .update(crate::chat_list::Event::SetTimezone(timezone.to_owned()));
                 }
                 Vec::new()
             }

@@ -20,6 +20,16 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
 - `threads-bulk`: the Threads list with three rows picked (`pick:1,pickrange:3`), the bulk bar in the
   tab strip's place.
+- `threads-snoozed`: a thread row's menu with the snooze presets open (`rowmenu:1,snoozemenu`),
+  the thread snoozed until tomorrow in the opened Snoozed section with its undo, that thread open
+  with its Wake bar, then its "Pick a time…" dialog.
+- `threads-offline`: the daemon stopped (`daemon:stop`), two rows settled and one snoozed: marked
+  "Will sync" in Settled and Snoozed, with a row's menu offering only those actions; then the daemon
+  back (`daemon:start`) and the marks gone.
+- `threads-range`: a row's quick button (Settle) dragged over five rows (`rangedrag:1-5`): marked
+  with the count, dragged back (`rangeover:2`), out of the list (`rangeout`), cancelled with Esc
+  (`rangeescape`), then released (`rangedrop`) with its one undo (`undo`). `{threads}` in a script
+  starts four more threads first, so the list is long enough.
 - `plan-designs-light`, `plan-designs-dark`: the seeded plan's Context with its own visual drawn in the sandboxed frame and a design picture, labelled apart from the project's items (`scrollcontext` brings the last one into view; `OT_APP_SCHEME` picks the scheme, set by the scenario's name suffix).
 - `attach-visual`: a thread whose agent drew a visual (`{visualchat}` in a script starts it): its
   Attach to plan… button (`attachvisual`), the plan picker with the thread's project's plans first
@@ -122,6 +132,10 @@ bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click),
+`snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
+`rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a
+thread row's quick button and drag to another row, on to a row or out of the list, release, Esc),
+`undo` (the Threads list's Undo),
 `attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row

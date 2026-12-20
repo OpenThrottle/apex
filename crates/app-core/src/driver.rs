@@ -46,6 +46,7 @@ use crate::issues_prefs;
 use crate::memory::MemoryDaemon;
 use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
+use crate::offline_queue::{self, Outbox};
 use crate::scheduled;
 use crate::search;
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
@@ -294,6 +295,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
         Source::Daemon { socket } => {
             let config = AppConfig {
                 socket_label: socket.display().to_string(),
+                daemon_key: format!("socket:{}", socket.display()),
                 cache_label,
                 ..AppConfig::default()
             };
@@ -306,6 +308,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
         } => {
             let config = AppConfig {
                 socket_label: addresses.first().cloned().unwrap_or_default(),
+                daemon_key: format!("remote:{fingerprint}"),
                 cache_label,
                 pairing_unavailable: Some(
                     "Pair phones from the desktop app: a phone cannot pair other phones".to_owned(),
@@ -326,6 +329,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
             daemon.seed_composer_menus();
             let config = AppConfig {
                 socket_label: "Demo data (no daemon)".to_owned(),
+                daemon_key: "demo".to_owned(),
                 cache_label,
                 poll_interval: Duration::from_millis(100),
                 same_host: !demo.onboarding.host_browser,
@@ -416,6 +420,9 @@ struct Shared<K: Connector> {
     clone_stream: Mutex<Option<AbortHandle>>,
     /// The embedding model download being followed.
     model_stream: Mutex<Option<AbortHandle>>,
+    /// The offline queue, shared with the other windows, and its sending.
+    outbox: Arc<Outbox>,
+    queue_send: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
     /// The daemon is starting: the connection is tried every `STARTING_RETRY`, not backed off.
     /// `retry_now` ends the wait in hand when that begins.
@@ -465,6 +472,7 @@ impl<K: Connector> Shared<K> {
             &self.browser_tab_stream,
             &self.clone_stream,
             &self.model_stream,
+            &self.queue_send,
         ] {
             if let Some(handle) = lock(slot).take() {
                 handle.abort();
@@ -547,8 +555,12 @@ impl<K: Connector> Shared<K> {
     /// The dictation engine's id for this window's `session`: the app's sessions count from 1
     /// in every window, so another window's carry its key in the high bits.
     fn engine_session(&self, session: u64) -> u64 {
-        let window = self.options.window.as_ref().map_or(0, WindowSeat::window);
-        (window << 32) | (session & u64::from(u32::MAX))
+        (self.window() << 32) | (session & u64::from(u32::MAX))
+    }
+
+    /// This driver's window; 0 for the only one.
+    fn window(&self) -> u64 {
+        self.options.window.as_ref().map_or(0, WindowSeat::window)
     }
 
     fn perform(self: &Arc<Self>, effect: Effect) {
@@ -610,6 +622,29 @@ impl<K: Connector> Shared<K> {
                         add_repository::Event::QueryDebounced { token },
                     ));
                 });
+            }
+            // The undo of an offline settle or snooze runs out without a client.
+            Effect::ExpireUndo { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::ChatList(chat_list::Event::UndoExpired { token }));
+                });
+            }
+            Effect::ChangeOfflineQueue(change) => {
+                self.outbox.change(self.window(), &change);
+            }
+            Effect::SendOfflineQueue { token } => {
+                let Some(client) = self.client() else { return };
+                let (outbox, out) = (Arc::clone(&self.outbox), self.out.clone());
+                let window = self.window();
+                let handle = tokio::spawn(async move {
+                    offline_queue::send(&*client, &outbox, window, &out, token).await;
+                });
+                // A send left from the last connection would hold this one up.
+                if let Some(old) = lock(&self.queue_send).replace(handle.abort_handle()) {
+                    old.abort();
+                }
             }
             Effect::SubscribeClone { job_id } => {
                 let Some(client) = self.client() else { return };
@@ -1791,6 +1826,14 @@ async fn run<K: Connector>(
         .window
         .as_ref()
         .map(|seat| seat.join(tx.clone(), &config.chat_prefs, &config.commander_prefs));
+    let outbox = match &options.window {
+        Some(seat) => seat.outbox(cache_dir.clone(), &config.daemon_key),
+        None => Arc::new(Outbox::open(cache_dir.clone(), &config.daemon_key)),
+    };
+    config.offline_queue = outbox.join(
+        options.window.as_ref().map_or(0, WindowSeat::window),
+        tx.clone(),
+    );
     let mut app = App::new(config, cached, now_ms());
     if let Some(seat) = &options.window {
         seat.publish_tabs(app.saved_window());
@@ -1815,6 +1858,8 @@ async fn run<K: Connector>(
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),
         model_stream: Mutex::new(None),
+        outbox,
+        queue_send: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
         retry_fast: AtomicBool::new(false),
         retry_now: Notify::new(),

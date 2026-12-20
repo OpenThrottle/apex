@@ -50,13 +50,30 @@ pub(crate) struct Sandbox {
     pub(crate) dir: PathBuf,
     pub(crate) socket: PathBuf,
     pub(crate) seeded: Seeded,
-    daemon: Child,
+    otd: PathBuf,
+    /// None while a scenario has it stopped.
+    daemon: Option<Child>,
 }
 
 impl Sandbox {
     /// Stop the daemon. The sandbox's files stay.
     pub(crate) fn stop(mut self) {
-        crate::process_group::kill_group(&mut self.daemon);
+        self.stop_daemon();
+    }
+
+    /// Take the daemon away, as when it crashes: the app goes offline.
+    pub(crate) fn stop_daemon(&mut self) {
+        if let Some(mut daemon) = self.daemon.take() {
+            crate::process_group::kill_group(&mut daemon);
+        }
+    }
+
+    /// Bring it back on the same data and socket.
+    pub(crate) fn start_daemon(&mut self) -> anyhow::Result<()> {
+        if self.daemon.is_none() {
+            self.daemon = Some(launch(&self.otd, &self.dir, &self.socket)?);
+        }
+        Ok(())
     }
 }
 
@@ -100,18 +117,37 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     let repo = fixture_repo(&dir.join("fixture"))?;
 
     let socket = dir.join("data/otd.sock");
-    let log = dir.join("otd.log");
+    // The browsers Import sign-ins lists: seeded here, never the user's own (plan 01a27bad-f70c).
+    import_sources(&dir.join("import-home"))?;
+    let mut daemon = launch(&binaries.otd, &dir, &socket)?;
+    match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
+        Ok(seeded) => Ok(Sandbox {
+            dir,
+            socket,
+            seeded,
+            otd: binaries.otd.clone(),
+            daemon: Some(daemon),
+        }),
+        Err(err) => {
+            crate::process_group::kill_group(&mut daemon);
+            let log = dir.join("otd.log");
+            Err(err.context(format!("seeding the sandbox; see {}", log.display())))
+        }
+    }
+}
+
+/// Start the sandbox's daemon and wait until its socket answers.
+fn launch(otd: &Path, dir: &Path, socket: &Path) -> anyhow::Result<Child> {
     let model_dir = dir.join("data/model");
     let model_dir = model_dir.to_string_lossy();
-    // The browsers Import sign-ins lists: seeded here, never the user's own (plan 01a27bad-f70c).
-    let import_home = import_sources(&dir.join("import-home"))?;
+    let import_home = dir.join("import-home");
     let import_home = import_home.to_string_lossy();
     // The model folder stays in the sandbox: the default is under `~/.openthrottle`.
-    let mut daemon = start_daemon(
-        &binaries.otd,
-        &dir,
-        &socket,
-        &log,
+    start_daemon(
+        otd,
+        dir,
+        socket,
+        &dir.join("otd.log"),
         "fake",
         // Phones on a loopback port only: a `remote` scenario pairs the app as one.
         &[
@@ -124,25 +160,13 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             &import_home,
         ],
         true,
-    )?;
-    match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
-        Ok(seeded) => Ok(Sandbox {
-            dir,
-            socket,
-            seeded,
-            daemon,
-        }),
-        Err(err) => {
-            crate::process_group::kill_group(&mut daemon);
-            Err(err.context(format!("seeding the sandbox; see {}", log.display())))
-        }
-    }
+    )
 }
 
 /// A home with browsers to import sign-ins from, for `otd --cookie-import-home`: a Firefox profile
 /// whose cookies are made-up `.test` sites, and a Safari cookie file nobody may read, which is
 /// how macOS answers without Full Disk Access. Made fresh each time.
-fn import_sources(home: &Path) -> anyhow::Result<PathBuf> {
+fn import_sources(home: &Path) -> anyhow::Result<()> {
     if home.exists() {
         fs::remove_dir_all(home).context("clearing the import sources")?;
     }
@@ -196,7 +220,7 @@ fn import_sources(home: &Path) -> anyhow::Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&cookies, fs::Permissions::from_mode(0o000))?;
     }
-    Ok(home.to_path_buf())
+    Ok(())
 }
 
 /// Seed a daemon through `ot verify-seed` and read the ids it prints.

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
-use ot_client::domain::{AgentClientKind, AgentTier, NewNote, NewPlan};
+use ot_client::domain::{AgentClientKind, AgentTier, ChatId, NewNote, NewPlan};
 use ot_client::{Client, NewAgentClient, OtApiClient, codes, connect_unix_as_agent};
 
 /// JSON-RPC's "method not found": what a method outside a connection's tier answers, since it is
@@ -75,6 +75,14 @@ async fn each_tier_reaches_only_its_methods() -> anyhow::Result<()> {
     // No tier reaches what only the user may do.
     assert!(as_full.pairing_begin().await.is_err());
     assert!(as_full.agent_client_list().await.is_err());
+    // Nor when a thread leaves and comes back to the user's list.
+    let thread: ChatId = "01a2344c-9c46-7d8e-8b63-3a266532109f".parse()?;
+    for refused in [
+        as_full.chat_snooze(thread, None, None).await,
+        as_full.chat_wake(thread, None).await,
+    ] {
+        assert!(is_code(&refused, METHOD_NOT_FOUND), "{refused:?}");
+    }
     // Nor a user's terminal: an agent reads one, it never clears it.
     let refused = as_full
         .terminals_clear(ot_client::TerminalId("any".to_owned()))

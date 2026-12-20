@@ -214,9 +214,11 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query!(
-            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL
+                                                      OR snoozed_at IS NOT NULL THEN ?2
                                                   ELSE unsettled_at END,
-                              settled_at = NULL, settled_by = NULL, unread = 0
+                              settled_at = NULL, settled_by = NULL,
+                              snoozed_at = NULL, snoozed_until = NULL, unread = 0
              WHERE id = ?1",
             chat_id,
             now,

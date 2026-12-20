@@ -23,8 +23,10 @@ use crate::{ChatStreamItem, EntityChanged, Store, StoreError};
 /// `{"chatId": …, "turnId": …}`.
 pub const CHAT_TURN_JOB: &str = "chat_turn";
 
-/// The key of a chat in the sidebar's order: `(pinned, updated_at, id)`, all descending. In the
-/// settled list the time is `settled_at`, and in the settled and archived lists `pinned` is false.
+/// The key of a chat in the sidebar's order: `(pinned, time, id)`, all descending. The time is
+/// [`Chat::listed_at`] in the active list, `settled_at` in the settled one and `updated_at` in the
+/// archived one. In the snoozed list it is the wake time, ascending (`NEVER_WAKES` for a chat
+/// with none). `pinned` is false outside the active list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatPageKey {
     /// `(pinned, time, id)` for an updated or created sort.
@@ -32,6 +34,9 @@ pub enum ChatPageKey {
     /// `(pinned, title, id)` for a title sort.
     Title(bool, String, ChatId),
 }
+
+/// The wake time an indefinitely snoozed chat sorts by: after every real one.
+const NEVER_WAKES: UnixMillis = UnixMillis(i64::MAX);
 
 /// What [`Store::query_chats`] asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,6 +109,9 @@ struct ChatRow {
     archived_at: Option<i64>,
     settled_at: Option<i64>,
     settled_by: Option<String>,
+    snoozed_at: Option<i64>,
+    snoozed_until: Option<i64>,
+    woke_at: Option<i64>,
     auto_settle: bool,
     browser: bool,
     browser_profile_id: Option<String>,
@@ -153,6 +161,9 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|by| by.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
+            snoozed_at: row.snoozed_at.map(UnixMillis),
+            snoozed_until: row.snoozed_until.map(UnixMillis),
+            woke_at: row.woke_at.map(UnixMillis),
             auto_settle: row.auto_settle,
             browser: row.browser,
             browser_profile_id: row
@@ -347,7 +358,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -874,7 +885,7 @@ impl Store {
     }
 
     /// How many chats the thread list's Active tab holds with no filter: not deleted and not
-    /// archived, settled ones included (as [`Store::count_chat_states`] counts `active`).
+    /// archived, snoozed and settled ones included (as [`Store::count_chat_states`] counts `active`).
     pub async fn count_chats(&self) -> Result<u32, StoreError> {
         let count = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64" FROM chats
@@ -906,7 +917,10 @@ impl Store {
     /// One page of a chat list for `query`, leaving out soft-deleted chats. Keyset paging from
     /// `query.after` (the previous page's `next`), at most `query.limit` long.
     ///
-    /// - `Active`: neither settled nor archived; pinned first, then by the sort, then id.
+    /// - `Active`: neither snoozed, settled nor archived; pinned first, then by the sort
+    ///   (`updated` means the later of `updated_at` and `woke_at`), then id.
+    /// - `Snoozed`: by the sort (`updated` means soonest wake first, those with no wake time
+    ///   last), then id; pin ignored.
     /// - `Settled`: by the sort (`updated` means `settled_at`), then id; pin ignored.
     /// - `Archived`: by the sort, then id; pin ignored.
     ///
@@ -917,7 +931,7 @@ impl Store {
     /// ones hold.
     ///
     /// A chat that moves between page loads can repeat or be skipped only if it was pinned, ran a
-    /// turn or was settled meanwhile, which is the order the user sees changing.
+    /// turn, was snoozed, woke or was settled meanwhile, which is the order the user sees changing.
     pub async fn query_chats(&self, query: ChatPageQuery) -> Result<ChatPageRows, StoreError> {
         let ChatPageQuery {
             after,
@@ -931,6 +945,7 @@ impl Store {
         } = query;
         let view_name = match view {
             ChatListView::Active => "active",
+            ChatListView::Snoozed => "snoozed",
             ChatListView::Settled => "settled",
             ChatListView::Archived => "archived",
         };
@@ -943,7 +958,13 @@ impl Store {
             (2_i64, i64::MAX, None::<String>, "~".to_owned());
         match (&after, sort) {
             (Some(ChatPageKey::At(pinned, at, id)), ChatSort::Updated | ChatSort::Created) => {
-                (after_pin, after_at, after_id) = (i64::from(*pinned), at.0, id.to_string());
+                // The query orders by the negated wake time, to keep every key descending.
+                let at = if view == ChatListView::Snoozed && sort == ChatSort::Updated {
+                    at.0.saturating_neg()
+                } else {
+                    at.0
+                };
+                (after_pin, after_at, after_id) = (i64::from(*pinned), at, id.to_string());
             }
             (Some(ChatPageKey::Title(pinned, title, id)), ChatSort::Title) => {
                 (after_pin, after_title, after_id) =
@@ -971,14 +992,15 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
-                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                                WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
                          AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
                          AND (?8 IS NULL OR EXISTS (
@@ -990,8 +1012,16 @@ impl Store {
                                SELECT 1 FROM json_each(chats.targets) j
                                JOIN repository_checkouts k ON k.id = j.value
                                WHERE k.repository_id = ?9))
-                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END), id) < (?1, ?2, ?3)
-                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, (CASE WHEN ?5 = 'settled' THEN settled_at ELSE updated_at END) DESC, id DESC
+                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), (CASE ?5
+                                WHEN 'active' THEN max(updated_at, coalesce(woke_at, 0))
+                                WHEN 'snoozed' THEN -coalesce(snoozed_until, 9223372036854775807)
+                                WHEN 'settled' THEN settled_at
+                                ELSE updated_at END), id) < (?1, ?2, ?3)
+                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, (CASE ?5
+                                WHEN 'active' THEN max(updated_at, coalesce(woke_at, 0))
+                                WHEN 'snoozed' THEN -coalesce(snoozed_until, 9223372036854775807)
+                                WHEN 'settled' THEN settled_at
+                                ELSE updated_at END) DESC, id DESC
                        LIMIT ?4"#,
                     after_pin,
                     after_at,
@@ -1016,14 +1046,15 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
-                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                                WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
                          AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
                          AND (?8 IS NULL OR EXISTS (
@@ -1061,14 +1092,15 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
-                                ELSE archived_at IS NULL AND settled_at IS NULL END)
+                                WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
+                                ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
                          AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
                          AND (?8 IS NULL OR EXISTS (
@@ -1109,10 +1141,11 @@ impl Store {
                 let pinned = view == ChatListView::Active && chat.pinned;
                 match sort {
                     ChatSort::Updated => {
-                        let at = if view == ChatListView::Settled {
-                            chat.settled_at.unwrap_or(chat.updated_at)
-                        } else {
-                            chat.updated_at
+                        let at = match view {
+                            ChatListView::Active => chat.listed_at(),
+                            ChatListView::Snoozed => chat.snoozed_until.unwrap_or(NEVER_WAKES),
+                            ChatListView::Settled => chat.settled_at.unwrap_or(chat.updated_at),
+                            ChatListView::Archived => chat.updated_at,
                         };
                         ChatPageKey::At(pinned, at, chat.id)
                     }
@@ -1128,7 +1161,7 @@ impl Store {
 
     /// How many chats each tab of the thread list holds, under the title, project and repository
     /// filters (as [`Store::query_chats`]):
-    /// everything not archived, the derived states among those, and the archived ones. Deleted
+    /// everything not archived, the derived states and the snoozed among those, and the archived ones. Deleted
     /// chats are never counted.
     pub async fn count_chat_states(
         &self,
@@ -1146,6 +1179,7 @@ impl Store {
                    COALESCE(SUM(c.archived_at IS NULL AND s.state = 'working'), 0) AS "working!: i64",
                    COALESCE(SUM(c.archived_at IS NULL AND s.state = 'to_review'), 0) AS "to_review!: i64",
                    COALESCE(SUM(c.archived_at IS NULL AND s.state = 'idle'), 0) AS "idle!: i64",
+                   COALESCE(SUM(c.archived_at IS NULL AND c.snoozed_at IS NOT NULL), 0) AS "snoozed!: i64",
                    COALESCE(SUM(c.archived_at IS NOT NULL), 0) AS "archived!: i64"
                FROM chats c
                JOIN chat_states s ON s.chat_id = c.id
@@ -1173,6 +1207,7 @@ impl Store {
             working: count(row.working)?,
             to_review: count(row.to_review)?,
             idle: count(row.idle)?,
+            snoozed: count(row.snoozed)?,
             archived: count(row.archived)?,
         })
     }
@@ -1407,7 +1442,8 @@ impl Store {
     }
 
     /// Pin or unpin a chat. Pinning takes the chat out of its group (a chat is pinned or grouped,
-    /// never both); unpinning leaves it ungrouped. Pinning a settled chat reactivates it. Leaves `updated_at` alone.
+    /// never both); unpinning leaves it ungrouped. Pinning a settled chat reactivates
+    /// it; a snoozed one stays snoozed. Leaves `updated_at` alone.
     pub async fn pin_chat(&self, id: ChatId, pinned: bool) -> Result<Chat, StoreError> {
         let id = id.to_string();
         let now = UnixMillis::now().0;
@@ -1465,7 +1501,7 @@ impl Store {
         Ok(chat)
     }
 
-    /// Archive a chat (a no-op when it already is), clearing `settled_at`: settled and archived
+    /// Archive a chat (a no-op when it already is), clearing `settled_at` and the snooze: the three
     /// never overlap. Leaves `updated_at` alone. A running chat may be archived.
     pub async fn archive_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
         let id = id.to_string();
@@ -1473,7 +1509,8 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
             "UPDATE chats SET archived_at = COALESCE(archived_at, ?2),
-                              settled_at = NULL, settled_by = NULL
+                              settled_at = NULL, settled_by = NULL,
+                              snoozed_at = NULL, snoozed_until = NULL
              WHERE id = ?1",
             id,
             now,
@@ -1502,25 +1539,11 @@ impl Store {
     }
 
     /// Settle a chat: out of the active list into the settled one, `settled_by` recording who.
-    /// Unpins it and keeps its group. Settling an archived or deleted chat is refused (`NotFound`). A no-op when it is
+    /// Unpins it, ends its snooze and keeps its group. Settling an archived or deleted chat is refused (`NotFound`). A no-op when it is
     /// already settled (the first `settled_at` and `settled_by` stay). Leaves `updated_at` alone.
     pub async fn settle_chat(&self, id: ChatId, by: ChatSettledBy) -> Result<Chat, StoreError> {
-        let id = id.to_string();
-        let now = UnixMillis::now().0;
-        let by = by.as_str();
         let mut conn = self.pool.acquire().await?;
-        let changed = sqlx::query!(
-            "UPDATE chats SET settled_at = COALESCE(settled_at, ?2),
-                              settled_by = COALESCE(settled_by, ?3), pinned = 0
-             WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
-            id,
-            now,
-            by,
-        )
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        let chat = settle_in(&mut conn, id, by).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
@@ -1528,24 +1551,123 @@ impl Store {
 
     /// Bring a settled chat back to the active list. Leaves `updated_at` alone.
     pub async fn unsettle_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
-        let id = id.to_string();
-        let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
-        let changed = sqlx::query!(
-            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
-                                                  ELSE unsettled_at END,
-                              settled_at = NULL, settled_by = NULL
-             WHERE id = ?1",
-            id,
-            now,
-        )
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        let chat = unsettle_in(&mut conn, id).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Snooze a chat until `until`, or with `None` until something else wakes it: out of the active
+    /// list into the snoozed one. Ends a settle, keeps the pin and the group, and cancels nothing: a
+    /// running turn goes on. Snoozing a snoozed chat changes its wake time. `Invalid` when `until`
+    /// is not in the future; an archived or deleted chat is refused (`NotFound`). Leaves
+    /// `updated_at` alone.
+    pub async fn snooze_chat(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+    ) -> Result<Chat, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let chat = snooze_in(&mut conn, id, until).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Wake a snoozed chat for the user (a no-op for any other): back to the active list, in its old
+    /// place. Recorded in `unsettled_at`, so the auto-settle sweep gives it a fresh idle period;
+    /// `woke_at` is only for a snooze that ran out. Leaves `updated_at` and `unread` alone.
+    pub async fn wake_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let chat = wake_in(&mut conn, id).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Settle, unsettle, snooze or wake a chat as the user asked at `since`, which may be a while ago
+    /// (the app was offline). Refused ([`Refusal::ChatActiveSince`](crate::Refusal)) when a turn was
+    /// sent, started or ended, or the chat was settled, reactivated, snoozed or woken, after
+    /// `since`. A chat that already is as asked is returned as it is, so a repeat whose first
+    /// answer was lost changes nothing. An archived or deleted chat is `NotFound`.
+    pub async fn rest_chat_since(
+        &self,
+        id: ChatId,
+        rest: ChatRest,
+        since: UnixMillis,
+    ) -> Result<Chat, StoreError> {
+        let key = id.to_string();
+        let mut tx = self.begin().await?;
+        let chat = get_chat_in(&mut tx, &key)
+            .await?
+            .filter(|chat| chat.archived_at.is_none() && chat.deleted_at.is_none())
+            .ok_or(StoreError::NotFound("chat"))?;
+        if rest.holds(&chat) {
+            return Ok(chat);
+        }
+        let since = since.0;
+        let active = sqlx::query_scalar!(
+            r#"SELECT max(c.updated_at, coalesce(c.settled_at, 0), coalesce(c.unsettled_at, 0),
+                          coalesce(c.snoozed_at, 0), coalesce(c.woke_at, 0)) > ?2
+                      OR EXISTS (SELECT 1 FROM chat_turns t
+                                 WHERE t.chat_id = c.id
+                                   AND max(t.created_at, coalesce(t.started_at, 0),
+                                           coalesce(t.finished_at, 0)) > ?2) AS "active!: bool"
+               FROM chats c WHERE c.id = ?1"#,
+            key,
+            since,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if active {
+            return Err(crate::error::Refusal::ChatActiveSince { chat_id: id }.into());
+        }
+        let chat = match rest {
+            ChatRest::Settle => settle_in(&mut tx, id, ChatSettledBy::User).await?,
+            ChatRest::Unsettle => unsettle_in(&mut tx, id).await?,
+            ChatRest::Snooze(until) => snooze_in(&mut tx, id, until).await?,
+            ChatRest::Wake => wake_in(&mut tx, id).await?,
+        };
+        tx.commit().await?;
+        self.publish_chat_changed(id).await;
+        Ok(chat)
+    }
+
+    /// Wake every chat whose wake time is at or before `now`, and return them. One conditional
+    /// UPDATE, so a chat woken, snoozed again or deleted meanwhile is left as it is. Each becomes
+    /// unread with `woke_at` = `now`, which puts it on top of the active list; `updated_at` stays.
+    pub async fn wake_due_chats(&self, now: UnixMillis) -> Result<Vec<Chat>, StoreError> {
+        let now = now.0;
+        let mut tx = self.begin().await?;
+        let ids = sqlx::query_scalar!(
+            r#"UPDATE chats SET snoozed_at = NULL, snoozed_until = NULL, unread = 1, woke_at = ?1
+               WHERE deleted_at IS NULL AND snoozed_until IS NOT NULL AND snoozed_until <= ?1
+               RETURNING id AS "id!""#,
+            now,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut chats = Vec::with_capacity(ids.len());
+        for id in &ids {
+            chats.extend(get_chat_in(&mut tx, id).await?);
+        }
+        tx.commit().await?;
+        for chat in &chats {
+            self.publish_chat_changed(chat.id).await;
+        }
+        Ok(chats)
+    }
+
+    /// The earliest wake time of a snoozed chat, which may have passed; `None` when none has one.
+    pub async fn next_wake(&self) -> Result<Option<UnixMillis>, StoreError> {
+        let next = sqlx::query_scalar!(
+            r#"SELECT MIN(snoozed_until) AS "next?: i64" FROM chats
+               WHERE deleted_at IS NULL AND snoozed_until IS NOT NULL"#
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(next.map(UnixMillis))
     }
 
     /// Turn the browser toolset on or off for this chat. Leaves `updated_at` alone.
@@ -1585,10 +1707,10 @@ impl Store {
     }
 
     /// The sweep's settle, one conditional UPDATE so nothing that changed since the candidate query
-    /// is overridden: it settles only a chat that is still not deleted, archived or settled, not
+    /// is overridden: it settles only a chat that is still not deleted, archived, settled or snoozed, not
     /// pinned, with `auto_settle` on and no turn running (the test of `chat_running_in`). With
-    /// `idle_cutoff` (the idle pass) it also needs `updated_at` and `unsettled_at` both before it;
-    /// without (the pull-request pass) it needs `unsettled_at` unset or no later than the latest
+    /// `idle_cutoff` (the idle pass) it also needs `updated_at`, `unsettled_at` and `woke_at` all
+    /// before it; without (the pull-request pass) it needs the last two unset or no later than the latest
     /// linked pull request's `created_at`. `None` when it skipped the chat. Leaves `updated_at` alone.
     pub async fn auto_settle_chat(
         &self,
@@ -1604,17 +1726,18 @@ impl Store {
         let changed = sqlx::query!(
             "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0
              WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+               AND snoozed_at IS NULL
                AND pinned = 0 AND auto_settle = 1
                AND NOT EXISTS (SELECT 1 FROM chat_turns
                                WHERE chat_id = chats.id
                                  AND (status = 'RUNNING'
                                       OR (status = 'QUEUED' AND job_id IS NOT NULL)))
                AND CASE WHEN ?4 IS NOT NULL
-                        THEN max(updated_at, coalesce(unsettled_at, 0)) < ?4
-                        ELSE unsettled_at IS NULL
-                             OR unsettled_at <= coalesce((SELECT max(created_at)
-                                                          FROM chat_pull_requests
-                                                          WHERE chat_id = chats.id), 0)
+                        THEN max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?4
+                        ELSE max(coalesce(unsettled_at, 0), coalesce(woke_at, 0))
+                             <= coalesce((SELECT max(created_at)
+                                          FROM chat_pull_requests
+                                          WHERE chat_id = chats.id), 0)
                    END",
             id,
             now,
@@ -1633,10 +1756,11 @@ impl Store {
         Ok(Some(chat))
     }
 
-    /// Chats the idle sweep may settle: active (not deleted, settled or archived), not pinned,
+    /// Chats the idle sweep may settle: active (not deleted, snoozed, settled or archived), not pinned,
     /// `auto_settle` on, no turn running or running-queued (the same test as a busy chat: a
-    /// `RUNNING` turn, or a `QUEUED` one with a job), and idle since before `cutoff`: both
-    /// `updated_at` and `unsettled_at` (when the chat was last brought back) are older. Oldest
+    /// `RUNNING` turn, or a `QUEUED` one with a job), and idle since before `cutoff`:
+    /// `updated_at`, `unsettled_at` (when the chat was last brought back) and `woke_at` (when its
+    /// snooze last ran out) are all older. Oldest
     /// first, at most `limit`.
     pub async fn idle_settle_candidates(
         &self,
@@ -1648,8 +1772,9 @@ impl Store {
         let ids = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM chats
                WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+                 AND snoozed_at IS NULL
                  AND pinned = 0 AND auto_settle = 1
-                 AND max(updated_at, coalesce(unsettled_at, 0)) < ?1
+                 AND max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?1
                  AND NOT EXISTS (SELECT 1 FROM chat_turns
                                  WHERE chat_id = chats.id
                                    AND (status = 'RUNNING'
@@ -1667,7 +1792,7 @@ impl Store {
     }
 
     /// Chats the pull-request sweep must check: active, `auto_settle` on and holding at least one
-    /// pull request, leaving out a chat the user brought back (`unsettled_at`) after its latest
+    /// pull request, leaving out a chat brought back (`unsettled_at`, `woke_at`) after its latest
     /// pull request was linked: that merged pull request is old news to them, and the chat stays
     /// active until a newer pull request is linked. Whether a pull request merged is the caller's to find out, and so is leaving
     /// out a chat with a running turn (a PR chat is a candidate however recently it ran). Each
@@ -1677,11 +1802,12 @@ impl Store {
         let ids = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM chats
                WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
+                 AND snoozed_at IS NULL
                  AND auto_settle = 1
                  AND EXISTS (SELECT 1 FROM chat_pull_requests WHERE chat_id = chats.id)
-                 AND (unsettled_at IS NULL
-                      OR unsettled_at <= (SELECT max(created_at) FROM chat_pull_requests
-                                          WHERE chat_id = chats.id))
+                 AND max(coalesce(unsettled_at, 0), coalesce(woke_at, 0))
+                     <= (SELECT max(created_at) FROM chat_pull_requests
+                         WHERE chat_id = chats.id)
                ORDER BY updated_at, id
                LIMIT ?1"#,
             limit,
@@ -1917,12 +2043,14 @@ impl Store {
         let now = UnixMillis::now().0;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
         let turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
-        // A new user turn reactivates a settled chat and counts as looking at it. It leaves an
+        // A new user turn reactivates a settled or snoozed chat and counts as looking at it. It leaves an
         // archived chat archived: the service refuses a send to one.
         sqlx::query!(
-            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL
+                                                      OR snoozed_at IS NOT NULL THEN ?2
                                                   ELSE unsettled_at END,
-                              settled_at = NULL, settled_by = NULL, unread = 0
+                              settled_at = NULL, settled_by = NULL,
+                              snoozed_at = NULL, snoozed_until = NULL, unread = 0
              WHERE id = ?1",
             chat_id,
             now,
@@ -2176,10 +2304,12 @@ impl Store {
         sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
             .execute(&mut *tx)
             .await?;
-        // A turn that ends in an error needs the user, so it brings a settled chat back; one that
-        // finishes or is cancelled leaves it settled.
+        // A turn that ends in an error needs the user, so it brings a settled or snoozed chat back,
+        // and wakes the snoozed chats above it; one that finishes or is cancelled leaves them be.
+        let mut woken = Vec::new();
         if status == TurnStatus::Failed {
             reactivate_in(&mut tx, turn.chat_id).await?;
+            woken = wake_ancestors_in(&mut tx, turn.chat_id).await?;
         }
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
@@ -2187,6 +2317,9 @@ impl Store {
         self.chat_hub.clear_turn(turn.chat_id, turn.id);
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
+        for ancestor in woken {
+            self.publish_chat_changed(ancestor).await;
+        }
         Ok(turn)
     }
 
@@ -2742,7 +2875,112 @@ impl Store {
     }
 }
 
-/// Bring a settled chat back to the active list (a no-op for any other chat): the turn-end paths
+/// What [`Store::rest_chat_since`] does to a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRest {
+    Settle,
+    Unsettle,
+    /// Until a time, or until something else wakes it.
+    Snooze(Option<UnixMillis>),
+    Wake,
+}
+
+impl ChatRest {
+    /// Whether `chat` already is as this asks.
+    fn holds(self, chat: &Chat) -> bool {
+        match self {
+            Self::Settle => chat.settled_at.is_some(),
+            Self::Snooze(until) => chat.snoozed_at.is_some() && chat.snoozed_until == until,
+            Self::Unsettle | Self::Wake => chat.settled_at.is_none() && chat.snoozed_at.is_none(),
+        }
+    }
+}
+
+async fn settle_in(
+    conn: &mut SqliteConnection,
+    id: ChatId,
+    by: ChatSettledBy,
+) -> Result<Chat, StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now().0;
+    let by = by.as_str();
+    let changed = sqlx::query!(
+        "UPDATE chats SET settled_at = COALESCE(settled_at, ?2),
+                          settled_by = COALESCE(settled_by, ?3), pinned = 0,
+                          snoozed_at = NULL, snoozed_until = NULL
+         WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+        id,
+        now,
+        by,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    finish_chat_update(conn, &id, changed).await
+}
+
+async fn unsettle_in(conn: &mut SqliteConnection, id: ChatId) -> Result<Chat, StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now().0;
+    let changed = sqlx::query!(
+        "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+                                              ELSE unsettled_at END,
+                          settled_at = NULL, settled_by = NULL
+         WHERE id = ?1",
+        id,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    finish_chat_update(conn, &id, changed).await
+}
+
+async fn snooze_in(
+    conn: &mut SqliteConnection,
+    id: ChatId,
+    until: Option<UnixMillis>,
+) -> Result<Chat, StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now();
+    if until.is_some_and(|until| until <= now) {
+        return Err(StoreError::Invalid(
+            "a chat can only be snoozed until a time in the future".to_owned(),
+        ));
+    }
+    let (now, until) = (now.0, until.map(|until| until.0));
+    let changed = sqlx::query!(
+        "UPDATE chats SET snoozed_at = COALESCE(snoozed_at, ?2), snoozed_until = ?3,
+                          settled_at = NULL, settled_by = NULL
+         WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+        id,
+        now,
+        until,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    finish_chat_update(conn, &id, changed).await
+}
+
+async fn wake_in(conn: &mut SqliteConnection, id: ChatId) -> Result<Chat, StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now().0;
+    let changed = sqlx::query!(
+        "UPDATE chats SET unsettled_at = CASE WHEN snoozed_at IS NOT NULL THEN ?2
+                                              ELSE unsettled_at END,
+                          snoozed_at = NULL, snoozed_until = NULL
+         WHERE id = ?1",
+        id,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    finish_chat_update(conn, &id, changed).await
+}
+
+/// Bring a settled or snoozed chat back to the active list (a no-op for any other chat): the paths
 /// that need the user call it inside their transaction.
 pub(crate) async fn reactivate_in(
     conn: &mut sqlx::SqliteConnection,
@@ -2751,14 +2989,45 @@ pub(crate) async fn reactivate_in(
     let id = id.to_string();
     let now = UnixMillis::now().0;
     sqlx::query!(
-        "UPDATE chats SET settled_at = NULL, settled_by = NULL, unsettled_at = ?2
-         WHERE id = ?1 AND settled_at IS NOT NULL",
+        "UPDATE chats SET settled_at = NULL, settled_by = NULL, unsettled_at = ?2,
+                          snoozed_at = NULL, snoozed_until = NULL
+         WHERE id = ?1 AND (settled_at IS NOT NULL OR snoozed_at IS NOT NULL)",
         id,
         now
     )
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Wake the snoozed chats above `id` (the ones whose agents delegated it), and return them. Unlike
+/// [`reactivate_in`], a settled chat above stays settled.
+async fn wake_ancestors_in(
+    conn: &mut SqliteConnection,
+    id: ChatId,
+) -> Result<Vec<ChatId>, StoreError> {
+    let id = id.to_string();
+    let now = UnixMillis::now().0;
+    let woken = sqlx::query_scalar!(
+        r#"WITH RECURSIVE above (id, depth) AS (
+               SELECT parent_chat_id, 1 FROM chats WHERE id = ?1
+               UNION
+               SELECT c.parent_chat_id, above.depth + 1 FROM chats c
+               JOIN above ON c.id = above.id
+               WHERE above.depth < 32
+           )
+           UPDATE chats SET snoozed_at = NULL, snoozed_until = NULL, unsettled_at = ?2
+           WHERE snoozed_at IS NOT NULL AND id IN (SELECT above.id FROM above)
+           RETURNING id AS "id!""#,
+        id,
+        now,
+    )
+    .fetch_all(conn)
+    .await?;
+    woken
+        .iter()
+        .map(|id| id.parse().map_err(StoreError::corrupt))
+        .collect()
 }
 
 /// Refuse a new turn for an archived chat ([`Refusal::ChatArchived`]); a racing archive cannot

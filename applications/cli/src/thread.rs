@@ -76,11 +76,14 @@ pub(crate) struct ListArgs {
     #[command(flatten)]
     at: Where,
     /// List only archived chats.
-    #[arg(long, conflicts_with = "settled")]
+    #[arg(long, conflicts_with_all = ["settled", "snoozed"])]
     archived: bool,
     /// List only settled chats.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "snoozed")]
     settled: bool,
+    /// List only snoozed chats, soonest wake first.
+    #[arg(long)]
+    snoozed: bool,
     /// How many to list, 1 to 200.
     #[arg(long, default_value_t = 50)]
     limit: u32,
@@ -273,6 +276,8 @@ fn chat_summary(item: &ChatListItem) -> Value {
         "title": chat.title,
         "link": format!("{CHAT_LINK_PREFIX}{}", chat.id),
         "pinned": chat.pinned,
+        "snoozed": chat.snoozed_at.is_some(),
+        "snoozedUntil": chat.snoozed_until,
         "settled": chat.settled_at.is_some(),
         "archived": chat.archived_at.is_some(),
         "running": item.running,
@@ -299,6 +304,8 @@ async fn list(args: &ListArgs) -> anyhow::Result<u8> {
         ChatListView::Archived
     } else if args.settled {
         ChatListView::Settled
+    } else if args.snoozed {
+        ChatListView::Snoozed
     } else {
         ChatListView::Active
     };

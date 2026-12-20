@@ -775,6 +775,9 @@ pub struct ChatView {
     /// The archived bar, in place of the composer, on an archived chat: `composer` cannot send
     /// then. `None` on every other chat.
     pub archived: Option<ArchivedBarView>,
+    /// The line above the composer of a snoozed chat, with a Wake button; its composer works, and
+    /// a send wakes it. Filled in by the app, which knows the time zone.
+    pub snoozed: Option<crate::snooze::SnoozedBarView>,
     /// `None` for a chat not started yet.
     pub chat_id: Option<String>,
     pub title: String,
@@ -3751,6 +3754,7 @@ impl ConversationScreen {
         });
         ChatView {
             archived,
+            snoozed: None,
             chat_id: self.chat_id.map(|id| id.to_string()),
             title,
             is_new: self.chat_id.is_none(),

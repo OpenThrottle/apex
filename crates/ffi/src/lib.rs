@@ -201,6 +201,10 @@ use ot_app_core::{
     WorktreePromptView, WorktreeRepositoryView,
 };
 use ot_app_core::{
+    ChatRangeInput, ChatRangeView, RowQuickActionView, SnoozeDialogView, SnoozeInput,
+    SnoozePickerView, SnoozePreset, SnoozePresetView, SnoozedBarView,
+};
+use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
     LinkChatChoiceView, LinkedIssueChipView, PasteAction,
 };
@@ -1758,6 +1762,9 @@ pub enum Intent {
     },
     ToggleSettledChats,
     LoadMoreSettledChats,
+    Snooze {
+        input: SnoozeInput,
+    },
     DropChat {
         chat_id: String,
         target: ChatDropTarget,
@@ -1772,6 +1779,9 @@ pub enum Intent {
     PickChat {
         chat_id: String,
         mode: PickMode,
+    },
+    DragChats {
+        input: ChatRangeInput,
     },
     PickAllChats,
     ClearChatPicks,
@@ -2806,6 +2816,7 @@ pub enum ChatSectionKind {
     Previous7Days,
     Older,
     Settled,
+    Snoozed,
     Matches,
     NeedsYou,
     Working,
@@ -2880,6 +2891,7 @@ pub enum ChatDropTarget {
     Group { group_id: String },
     Active,
     Settled,
+    Snoozed,
 }
 
 #[uniffi::remote(Record)]
@@ -2898,6 +2910,7 @@ pub enum PickMode {
 pub enum BulkAction {
     Archive,
     Settle,
+    Wake,
     MarkRead,
     Delete,
 }
@@ -2916,12 +2929,38 @@ pub struct ChatBulkView {
     pub select_all_label: Option<String>,
     pub busy: bool,
     pub can_act: bool,
+    pub can_rest: bool,
     pub disabled_reason: Option<String>,
     pub can_archive: bool,
     pub can_settle: bool,
     pub can_move: bool,
+    pub can_snooze: bool,
+    pub snooze_presets: Vec<SnoozePresetView>,
+    pub can_wake: bool,
     pub group_targets: Vec<GroupTargetView>,
     pub confirm_delete: Option<ChatBulkConfirmView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RowQuickActionView {
+    pub action: RowAction,
+    pub label: String,
+    pub enabled: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatRangeView {
+    pub label: String,
+    pub count: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChatRangeInput {
+    Start { chat_id: String },
+    Over { chat_id: String },
+    Leave,
+    Release,
+    Cancel,
 }
 
 #[uniffi::remote(Enum)]
@@ -2936,6 +2975,8 @@ pub enum RowAction {
     AddToContext,
     Settle,
     Reactivate,
+    Snooze,
+    Wake,
     AutoSettle,
     Archive,
     Unarchive,
@@ -2951,6 +2992,73 @@ pub struct RowActionView {
     pub enabled: bool,
     pub checked: Option<bool>,
     pub group_targets: Vec<GroupTargetView>,
+    pub snooze_presets: Vec<SnoozePresetView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SnoozePreset {
+    InOneHour,
+    InThreeHours,
+    Tomorrow,
+    NextMonday,
+    PickTime,
+    UntilWoken,
+}
+
+#[uniffi::remote(Record)]
+pub struct SnoozePresetView {
+    pub preset: SnoozePreset,
+    pub label: String,
+    pub time_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SnoozePickerView {
+    pub date: String,
+    pub time: String,
+    pub min_date: String,
+    pub result_label: Option<String>,
+    pub error: Option<String>,
+    pub can_save: bool,
+    pub save_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SnoozeDialogView {
+    pub title: String,
+    pub chat_id: Option<String>,
+    pub presets: Vec<SnoozePresetView>,
+    pub picker: Option<SnoozePickerView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SnoozedBarView {
+    pub message: String,
+    pub action_label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SnoozeInput {
+    Choose {
+        chat_id: Option<String>,
+        preset: SnoozePreset,
+    },
+    Wake {
+        chat_id: String,
+    },
+    OpenDialog {
+        chat_id: String,
+    },
+    SetDate {
+        date: String,
+    },
+    SetTime {
+        time: String,
+    },
+    Save,
+    CloseDialog,
+    ToggleSection,
+    LoadMore,
 }
 
 #[uniffi::remote(Enum)]
@@ -2996,9 +3104,13 @@ pub struct ChatRowView {
     pub plan_title: Option<String>,
     pub snippet: Option<String>,
     pub settled: bool,
+    pub snoozed: bool,
     pub caption: Option<String>,
+    pub sync_label: Option<String>,
     pub selected: bool,
     pub picked: bool,
+    pub quick_action: Option<RowQuickActionView>,
+    pub in_range: bool,
     pub actions: Vec<RowActionView>,
     pub copy_actions: Vec<CopyActionView>,
     pub can_rename: bool,
@@ -3012,6 +3124,7 @@ pub struct ChatSectionView {
     pub kind: ChatSectionKind,
     pub title: String,
     pub rows: Vec<ChatRowView>,
+    pub total: Option<u32>,
     pub group_id: Option<String>,
     pub collapsed: bool,
     pub has_more: bool,
@@ -3038,6 +3151,7 @@ pub struct ChatListView {
     pub can_load_more: bool,
     pub loading_more: bool,
     pub can_write: bool,
+    pub can_rest: bool,
     pub write_disabled_reason: Option<String>,
     pub undo: Option<UndoView>,
     pub selected_id: Option<String>,
@@ -3065,6 +3179,8 @@ pub struct ChatListView {
     pub grouping_active: bool,
     pub needs_you: Option<NeedsYouView>,
     pub bulk: Option<ChatBulkView>,
+    pub snooze: Option<SnoozeDialogView>,
+    pub range: Option<ChatRangeView>,
 }
 
 #[uniffi::remote(Record)]
@@ -3978,6 +4094,7 @@ pub struct ComposerView {
 #[uniffi::remote(Record)]
 pub struct ChatView {
     pub archived: Option<ArchivedBarView>,
+    pub snoozed: Option<SnoozedBarView>,
     pub changes: ChangesView,
     pub browser: BrowserPaneView,
     pub agent_tabs: AgentTabsView,

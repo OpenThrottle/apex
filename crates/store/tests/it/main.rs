@@ -13,6 +13,7 @@ mod chat_permissions;
 mod chat_pull_requests;
 mod chat_rules;
 mod chat_settle;
+mod chat_snooze;
 mod chat_states;
 mod chats;
 mod checkouts;

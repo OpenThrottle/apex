@@ -179,7 +179,8 @@ impl Store {
     }
 
     /// Move a chat into a group, or out of any with `None`. Moving in clears `pinned` (a chat is
-    /// pinned or grouped, never both) and reactivates a settled chat. `NotFound` for an unknown chat or group. Leaves
+    /// pinned or grouped, never both) and reactivates a settled chat; a snoozed one stays
+    /// snoozed. `NotFound` for an unknown chat or group. Leaves
     /// `updated_at` alone.
     pub async fn set_chat_group(
         &self,

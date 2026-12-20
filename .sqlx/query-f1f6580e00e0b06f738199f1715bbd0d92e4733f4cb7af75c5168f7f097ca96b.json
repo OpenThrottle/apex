@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM chats\n               WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n                 AND snoozed_at IS NULL\n                 AND pinned = 0 AND auto_settle = 1\n                 AND max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?1\n                 AND NOT EXISTS (SELECT 1 FROM chat_turns\n                                 WHERE chat_id = chats.id\n                                   AND (status = 'RUNNING'\n                                        OR (status = 'QUEUED' AND job_id IS NOT NULL)))\n               ORDER BY updated_at, id\n               LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f1f6580e00e0b06f738199f1715bbd0d92e4733f4cb7af75c5168f7f097ca96b"
+}

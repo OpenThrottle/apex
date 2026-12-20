@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::MemoryDaemon;
 use crate::client::{ChatListStream, ChatStream, ClientFailure, FailureKind, Fallible};
+use crate::offline_queue::RestAction;
 
 /// Filler chats behind the seeds, so the sidebar runs to two pages (`chat.list` serves 50).
 const ARCHIVE_CHATS: usize = 60;
@@ -85,6 +86,9 @@ pub(super) struct ChatState {
     reviewable: HashSet<ChatId>,
     /// The looked-at marks: the fingerprint of the file's diff when it was marked.
     marks: HashMap<(ChatId, CheckoutId, String), String>,
+    /// When each chat was last reactivated or woken: the rest of what `ifNotActiveSince` looks at
+    /// is on the chat.
+    back_since: HashMap<ChatId, UnixMillis>,
     /// Each chat's "always allow in this thread" rules, oldest first.
     rules: HashMap<ChatId, Vec<ChatRule>>,
     /// Uploaded images and their bytes (`attachment.upload`).
@@ -119,15 +123,25 @@ enum Tie {
     Oldest(ChatId),
 }
 
-/// A list's order: the active one pins first; then by `sort` (the settled list's time is when the
-/// chat settled). The cursor holds the same key.
+/// The time `view` orders `chat` by under the updated sort, which is also what its cursor holds.
+fn updated_key(chat: &Chat, view: ChatListKind) -> UnixMillis {
+    match view {
+        ChatListKind::Active => chat.listed_at(),
+        ChatListKind::Snoozed => chat.snoozed_until.unwrap_or(UnixMillis(i64::MAX)),
+        ChatListKind::Settled => chat.settled_at.unwrap_or(chat.updated_at),
+        ChatListKind::Archived => chat.updated_at,
+    }
+}
+
+/// A list's order: the active one pins first; then by `sort` (see [`updated_key`]; the snoozed
+/// list is soonest wake first). The cursor holds the same key.
 fn sort_key(chat: &Chat, view: ChatListKind, sort: ChatSort) -> (Reverse<bool>, Column, Tie) {
     let pinned = Reverse(chat.pinned && view == ChatListKind::Active);
     match sort {
         ChatSort::Updated => {
             let at = match view {
-                ChatListKind::Settled => chat.settled_at.unwrap_or(chat.updated_at).0,
-                _ => chat.updated_at.0,
+                ChatListKind::Snoozed => updated_key(chat, view).0.saturating_neg(),
+                _ => updated_key(chat, view).0,
             };
             (
                 pinned,
@@ -152,7 +166,10 @@ fn sort_key(chat: &Chat, view: ChatListKind, sort: ChatSort) -> (Reverse<bool>, 
 fn in_view(chat: &Chat, view: ChatListKind) -> bool {
     chat.deleted_at.is_none()
         && match view {
-            ChatListKind::Active => chat.archived_at.is_none() && chat.settled_at.is_none(),
+            ChatListKind::Active => {
+                chat.archived_at.is_none() && chat.settled_at.is_none() && chat.snoozed_at.is_none()
+            }
+            ChatListKind::Snoozed => chat.archived_at.is_none() && chat.snoozed_at.is_some(),
             ChatListKind::Settled => chat.archived_at.is_none() && chat.settled_at.is_some(),
             ChatListKind::Archived => chat.archived_at.is_some(),
         }
@@ -263,6 +280,9 @@ impl ChatState {
             archived_at: None,
             settled_at: None,
             settled_by: None,
+            snoozed_at: None,
+            snoozed_until: None,
+            woke_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -488,6 +508,9 @@ impl ChatState {
             archived_at: None,
             settled_at: None,
             settled_by: None,
+            snoozed_at: None,
+            snoozed_until: None,
+            woke_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -971,6 +994,9 @@ impl MemoryDaemon {
                 archived_at: None,
                 settled_at: None,
                 settled_by: None,
+                snoozed_at: None,
+                snoozed_until: None,
+                woke_at: None,
                 auto_settle: true,
                 browser: false,
                 browser_profile_id: None,
@@ -1874,14 +1900,7 @@ impl MemoryDaemon {
             match sort {
                 ChatSort::Title => Cursor::for_chat_title(pinned, &c.title, c.id),
                 ChatSort::Created => Cursor::for_chat(pinned, c.created_at, c.id),
-                ChatSort::Updated => {
-                    let at = if view == ChatListKind::Settled {
-                        c.settled_at.unwrap_or(c.updated_at)
-                    } else {
-                        c.updated_at
-                    };
-                    Cursor::for_chat(pinned, at, c.id)
-                }
+                ChatSort::Updated => Cursor::for_chat(pinned, updated_key(c, view), c.id),
             }
         });
         chats.truncate(limit);
@@ -1917,6 +1936,7 @@ impl MemoryDaemon {
                 continue;
             }
             counts.active += 1;
+            counts.snoozed += u32::from(chat.snoozed_at.is_some());
             match state.chat.derived_state(chat) {
                 ChatStateKind::NeedsYou => counts.needs_you += 1,
                 ChatStateKind::Working => counts.working += 1,
@@ -2133,6 +2153,9 @@ impl MemoryDaemon {
             archived_at: None,
             settled_at: None,
             settled_by: None,
+            snoozed_at: None,
+            snoozed_until: None,
+            woke_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -2300,11 +2323,74 @@ impl MemoryDaemon {
     pub(super) fn chat_archive_now(&self, chat_id: ChatId) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.archived_at = Some(UnixMillis::now());
-            // Settled and archived are exclusive: archiving takes a chat out of Settled.
+            // A chat is in one list only: archiving takes it out of Settled and Snoozed.
             chat.settled_at = None;
             chat.settled_by = None;
+            chat.snoozed_at = None;
+            chat.snoozed_until = None;
             Ok(())
         })
+    }
+
+    /// `chat.settle`, `chat.unsettle`, `chat.snooze` or `chat.wake`, with the daemon's
+    /// `ifNotActiveSince` rules when `since` is given.
+    pub(super) fn chat_rest_since_now(
+        &self,
+        chat_id: ChatId,
+        action: RestAction,
+        since: Option<UnixMillis>,
+    ) -> Fallible<Chat> {
+        if let Some(since) = since {
+            let state = self.state();
+            let chat = state
+                .chat
+                .chats
+                .iter()
+                .find(|c| c.id == chat_id && c.deleted_at.is_none())
+                .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+            if chat.archived_at.is_some() {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    "an archived chat does not move; unarchive it first",
+                ));
+            }
+            if action.holds(chat) {
+                return Ok(chat.clone());
+            }
+            let changed = [
+                Some(chat.updated_at),
+                chat.settled_at,
+                chat.snoozed_at,
+                chat.woke_at,
+                state.chat.back_since.get(&chat_id).copied(),
+            ];
+            if changed.into_iter().flatten().any(|at| at > since) {
+                return Err(ClientFailure::conflict(
+                    ot_client::Conflict::ChatActiveSince { chat_id },
+                ));
+            }
+        }
+        match action {
+            RestAction::Settle => self.chat_settle_now(chat_id),
+            RestAction::Reactivate => self.chat_unsettle_now(chat_id),
+            RestAction::Snooze { until } => self.chat_snooze_now(chat_id, until),
+            RestAction::Wake => self.chat_wake_now(chat_id),
+        }
+    }
+
+    /// The chat was active just now: a moment after anything already done to it.
+    pub(super) fn touch_chat_now(&self, chat_id: ChatId) {
+        let _ = self.edit_chat(chat_id, |chat, _| {
+            chat.updated_at = UnixMillis(UnixMillis::now().0 + 1);
+            Ok(())
+        });
+    }
+
+    fn back_now(&self, chat_id: ChatId) {
+        self.state()
+            .chat
+            .back_since
+            .insert(chat_id, UnixMillis::now());
     }
 
     /// `chat.settle`: out of the active list into the settled one, unpinned, group kept.
@@ -2321,15 +2407,57 @@ impl MemoryDaemon {
                 chat.settled_by = Some(ChatSettledBy::User);
             }
             chat.pinned = false;
+            chat.snoozed_at = None;
+            chat.snoozed_until = None;
             Ok(())
         })
     }
 
     /// `chat.unsettle`: back to the active list; `updated_at` stays.
     pub(super) fn chat_unsettle_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.back_now(chat_id);
         self.edit_chat(chat_id, |chat, _| {
             chat.settled_at = None;
             chat.settled_by = None;
+            Ok(())
+        })
+    }
+
+    /// `chat.snooze`: out of the active list into the snoozed one; pin and group kept. Nothing
+    /// here wakes it at `until`: the memory daemon has no timer.
+    pub(super) fn chat_snooze_now(
+        &self,
+        chat_id: ChatId,
+        until: Option<UnixMillis>,
+    ) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            let now = UnixMillis::now();
+            if chat.archived_at.is_some() {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    "an archived chat cannot be snoozed; unarchive it first",
+                ));
+            }
+            if until.is_some_and(|until| until <= now) {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    "a chat can only be snoozed until a time in the future",
+                ));
+            }
+            chat.snoozed_at = chat.snoozed_at.or(Some(now));
+            chat.snoozed_until = until;
+            chat.settled_at = None;
+            chat.settled_by = None;
+            Ok(())
+        })
+    }
+
+    /// `chat.wake`: back to the active list, in its old place.
+    pub(super) fn chat_wake_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.back_now(chat_id);
+        self.edit_chat(chat_id, |chat, _| {
+            chat.snoozed_at = None;
+            chat.snoozed_until = None;
             Ok(())
         })
     }
@@ -2604,6 +2732,9 @@ impl MemoryDaemon {
                         archived_at: None,
                         settled_at: None,
                         settled_by: None,
+                        snoozed_at: None,
+                        snoozed_until: None,
+                        woke_at: None,
                         auto_settle: true,
                         browser: settings.browser == Some(true),
                         browser_profile_id: None,
@@ -2652,9 +2783,11 @@ impl MemoryDaemon {
                 }
             }
             record.updated_at = now;
-            // A send brings a settled chat back and reads it.
+            // A send brings a settled or snoozed chat back and reads it.
             record.settled_at = None;
             record.settled_by = None;
+            record.snoozed_at = None;
+            record.snoozed_until = None;
             record.unread = false;
             let seq = chat_state
                 .turns

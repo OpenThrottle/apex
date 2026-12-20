@@ -26,9 +26,11 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         tool::<List, _, _>(
             "list_chats",
             "List OpenThrottle chats, pinned first then the most recently active. `view` picks the \
-             list: active (the default), settled (chats put aside, still searchable) or archived \
+             list: active (the default), snoozed (out of the active list until a time or an event, \
+             soonest wake first), settled (chats put aside, still searchable) or archived \
              (out of lists and search). Each chat has id, \
-             title, link (openthrottle://chat/<uuid>), pinned, settled, archived, running, group (name), \
+             title, link (openthrottle://chat/<uuid>), pinned, snoozed, snoozedUntil (null when it \
+             has no wake time), settled, archived, running, group (name), \
              updatedAt, driver and model. `limit` defaults to 50 (1 to 200); pass a page's \
              `nextCursor` back as `cursor` for the next page. With `query` the chats are searched \
              by meaning and exact terms instead, best first, each with a snippet, and `cursor` \
@@ -49,7 +51,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct List {
-    /// Which chats: active (default), settled or archived.
+    /// Which chats: active (default), snoozed, settled or archived.
     #[serde(default)]
     view: Option<View>,
     /// Deprecated: `true` is `view: "archived"`. `view` wins when both are given.
@@ -71,6 +73,7 @@ struct List {
 #[serde(rename_all = "camelCase")]
 enum View {
     Active,
+    Snoozed,
     Settled,
     Archived,
 }
@@ -87,6 +90,7 @@ impl From<View> for ChatListView {
     fn from(view: View) -> Self {
         match view {
             View::Active => Self::Active,
+            View::Snoozed => Self::Snoozed,
             View::Settled => Self::Settled,
             View::Archived => Self::Archived,
         }
@@ -99,6 +103,8 @@ fn view_of(chat: &Chat) -> ChatListView {
         ChatListView::Archived
     } else if chat.settled_at.is_some() {
         ChatListView::Settled
+    } else if chat.snoozed_at.is_some() {
+        ChatListView::Snoozed
     } else {
         ChatListView::Active
     }
@@ -112,6 +118,8 @@ fn summary(item: &ChatListItem, groups: &HashMap<String, String>) -> Value {
         "title": chat.title,
         "link": format!("{CHAT_LINK_PREFIX}{}", chat.id),
         "pinned": chat.pinned,
+        "snoozed": chat.snoozed_at.is_some(),
+        "snoozedUntil": chat.snoozed_until,
         "settled": chat.settled_at.is_some(),
         "archived": chat.archived_at.is_some(),
         "running": item.running,
@@ -132,9 +140,10 @@ fn line(chat: &Value) -> String {
         }
     };
     format!(
-        "- {}{}{}{}{}{} {}{}",
+        "- {}{}{}{}{}{}{} {}{}",
         chat["title"].as_str().unwrap_or_default(),
         flag("pinned", "pinned"),
+        flag("snoozed", "snoozed"),
         flag("settled", "settled"),
         flag("archived", "archived"),
         flag("running", "running"),

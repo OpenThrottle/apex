@@ -133,6 +133,7 @@ pub mod model_picker;
 pub mod needs_you;
 pub mod new_thread;
 pub mod notifications;
+pub mod offline_queue;
 pub mod page_chips;
 pub mod pairing;
 pub mod picker;
@@ -181,6 +182,7 @@ pub mod sign_in_import;
 pub mod skill_library;
 pub mod skills_settings;
 pub mod slash_commands;
+pub mod snooze;
 pub mod source;
 pub mod source_control;
 pub mod stepper;
@@ -251,9 +253,10 @@ pub use chat_changes::{
 };
 pub use chat_list::{
     BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,
-    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatRowState,
-    ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, GroupTargetKind,
-    GroupTargetView, NewGroupView, PickMode, RowAction, RowActionView, UndoView, row_state,
+    ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView, ChatRangeInput,
+    ChatRangeView, ChatRestore, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView,
+    ChatSortOptionView, ChatTab, GroupTargetKind, GroupTargetView, NewGroupView, PickMode,
+    RestoreStep, RowAction, RowActionView, RowQuickActionView, UndoView, row_state,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};
@@ -512,6 +515,9 @@ pub use skills_settings::{
     SkillsView, skill_name_problem,
 };
 pub use slash_commands::SlashCommandView;
+pub use snooze::{
+    SnoozeDialogView, SnoozeInput, SnoozePickerView, SnoozePreset, SnoozePresetView, SnoozedBarView,
+};
 pub use source::{SourceError, TokenStore, source_from_env, source_from_env_with};
 pub use source_control::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,

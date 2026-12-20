@@ -14,7 +14,8 @@ use ot_client::domain::{
     ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
     PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey, SettingsScope,
     SkillName, SkillScope, SkillVisibility, TaskReviewComment, TaskReviewCommentId,
-    TaskReviewRound, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    TaskReviewRound, UnixMillis, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
@@ -1498,10 +1499,34 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_restore(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_archive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_unarchive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
-    /// Move a chat from the active list to the settled one (`chat.settle`).
-    fn chat_settle(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Move a chat from the active list to the settled one (`chat.settle`). With
+    /// `if_not_active_since`, here and in the three below, a chat that had a turn or changed its
+    /// resting state after that time is left alone (`Conflict::ChatActiveSince`).
+    fn chat_settle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Bring a settled chat back to the active list (`chat.unsettle`).
-    fn chat_unsettle(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_unsettle(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Move a chat to the snoozed list until `until`, or until something wakes it
+    /// (`chat.snooze`).
+    fn chat_snooze(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Bring a snoozed chat back to the active list (`chat.wake`).
+    fn chat_wake(
+        &self,
+        id: ChatId,
+        if_not_active_since: Option<UnixMillis>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Opt a chat in or out of settling by itself (`chat.setAutoSettle`).
     fn chat_set_auto_settle(
         &self,
@@ -1527,6 +1552,7 @@ pub trait AppClient: Send + Sync + 'static {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        until: Option<UnixMillis>,
     ) -> impl Future<Output = Fallible<ChatBulkResult>> + Send;
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
@@ -4061,12 +4087,33 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_unarchive(self, id).await.map_err(failure)
     }
 
-    async fn chat_settle(&self, id: ChatId) -> Fallible<Chat> {
-        OtApiClient::chat_settle(self, id).await.map_err(failure)
+    async fn chat_settle(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        OtApiClient::chat_settle(self, id, since)
+            .await
+            .map_err(failure)
     }
 
-    async fn chat_unsettle(&self, id: ChatId) -> Fallible<Chat> {
-        OtApiClient::chat_unsettle(self, id).await.map_err(failure)
+    async fn chat_unsettle(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        OtApiClient::chat_unsettle(self, id, since)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_snooze(
+        &self,
+        id: ChatId,
+        until: Option<UnixMillis>,
+        since: Option<UnixMillis>,
+    ) -> Fallible<Chat> {
+        OtApiClient::chat_snooze(self, id, until, since)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_wake(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
+        OtApiClient::chat_wake(self, id, since)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> Fallible<Chat> {
@@ -4100,8 +4147,9 @@ impl AppClient for ot_client::Client {
         ids: Vec<ChatId>,
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
+        until: Option<UnixMillis>,
     ) -> Fallible<ChatBulkResult> {
-        OtApiClient::chat_bulk(self, ids, action, group_id)
+        OtApiClient::chat_bulk(self, ids, action, group_id, until)
             .await
             .map_err(failure)
     }

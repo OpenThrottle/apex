@@ -1787,6 +1787,13 @@ async fn every_tool() -> anyhow::Result<()> {
     );
     let settled = s.ok("list_chats", json!({ "view": "settled" })).await?;
     assert!(array_at(&settled, "/chats")?.is_empty());
+    direct.chat_snooze(chat.id, None, None).await?;
+    let snoozed = s.ok("list_chats", json!({ "view": "snoozed" })).await?;
+    assert_eq!(array_at(&snoozed, "/chats")?.len(), 1);
+    assert_eq!(snoozed["chats"][0]["id"], chat.id.to_string());
+    assert_eq!(snoozed["chats"][0]["snoozed"], true);
+    assert!(snoozed["chats"][0]["snoozedUntil"].is_null());
+    direct.chat_wake(chat.id, None).await?;
     let mut found = Value::Null;
     for _ in 0..100 {
         found = s.ok("list_chats", json!({ "query": "flaky" })).await?;

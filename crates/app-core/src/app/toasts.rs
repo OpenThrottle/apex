@@ -226,6 +226,9 @@ impl App {
                 self.commander.adopt_prefs(prefs);
                 Vec::new()
             }
+            WindowEvent::OfflineQueue(change) => self
+                .chat_list
+                .update(crate::chat_list::Event::QueueChanged(change)),
             WindowEvent::Show(link) => self.show_link(link),
             WindowEvent::OtherWindows(others) => {
                 self.other_windows = others;
