@@ -186,6 +186,7 @@ pub mod slash_commands;
 pub mod snooze;
 pub mod source;
 pub mod source_control;
+mod step_diff;
 pub mod stepper;
 pub mod task;
 pub mod task_changes;
@@ -288,14 +289,14 @@ pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
     ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter,
     ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
-    ActivityStepView, AlwaysInRepositoryView, AnswerRowView, AppAskView, AppDecidedView,
-    AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView,
-    NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
-    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
-    QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
-    ScheduleGrantedView, ScheduleScopeView, StatusStripView, StripState, ToolCallView,
-    ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
-    permission_card,
+    ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView,
+    AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView,
+    HiddenView, LinkedIssueChipView, NativeSubagentBarView, OpenLinkView, PermissionCardView,
+    PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY,
+    ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView, StepFileView,
+    StripState, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
+    app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,

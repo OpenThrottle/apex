@@ -86,6 +86,8 @@ pub struct ToolbarActionView {
     /// A hint for an action that can be used (`disabled_reason` is the one for an action that
     /// cannot): Queue's "All 3 loop slots are busy; it starts when one frees up".
     pub tooltip: Option<String>,
+    /// One of a menu's choices: whether it is the current one. `None` for a plain action.
+    pub checked: Option<bool>,
 }
 
 impl ToolbarActionView {
@@ -98,7 +100,14 @@ impl ToolbarActionView {
             stat: None,
             count: None,
             tooltip: None,
+            checked: None,
         }
+    }
+
+    #[must_use]
+    pub const fn with_checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
     }
 
     #[must_use]

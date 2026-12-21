@@ -19,7 +19,22 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   script starts it): its card with Always allow in this repository, the scopes that row opens
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
+- `activity-visibility`: a thread with a thought, commands (one failing) and text between them
+  (`{stepschat}` starts it) under each activity choice (`activity:<show-all|hide-successful|hide-all|zen>`):
+  the header's View menu (`viewmenu`, `viewmenuitem:<n>`), Hide successful with its hidden-steps line opened
+  (`hiddenline:<n>`), Hide all, Zen, and the choices in ⌘K.
+- `live-output`: a thread whose agent runs two commands (`{slowchat}` in a script starts it): the
+  first, opened (`activitystep:<n>`), has printed nothing and shows only its time; the second's
+  latest output lines follow it while it runs.
+- `announcements`: Settings › Appearance, Accessibility: the screen reader Announcements choice at
+  Status only, then Everything (`announcements:<status|messages|everything>`), then a thread.
+- `copy-table`: a thread whose reply has a table of wide characters and emoji and one wider than
+  the window (`{tableschat}`), the first copied as text (`tabletext:1`), the second as an image
+  (`tableimage:2`). It writes to the real clipboard.
 - `changes-tab`: the seeded task's Changes tab and its first file's diff.
+- `step-diff`: a thread whose agent edited files: the activity line opened (`activityline:1`) with
+  Open diff on each edit step, one on a file left unchanged (`stepdiff:4`) saying so, then one of a
+  two-file step's files (`stepdiff:2`) opening the changes at it.
 - `push-hooks`: a repository with a `pre-push` hook: the permission card of an agent's
   `git push` naming it, then Ship all (`shipall`) asking before it runs.
 - `model-picker`: the Threads tab's composer with its model picker open (the `modelpicker` step).
@@ -159,12 +174,13 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
-`modelpicker`, `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
+`activityline:<n>` and `stepdiff:<n>` (open or close the nth activity line; press the nth Open diff button), `modelpicker`, `activitystep:<n>` (open or close the nth step row of an open activity line), `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
 `snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
 `rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a
 thread row's quick button and drag to another row, on to a row or out of the list, release, Esc),
 `undo` (the Threads list's Undo),
-`attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
+`tabletext:<n>` and `tableimage:<n>` (press Copy as text or Copy as image on the nth table on
+screen), `attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `docksend:<text>` (send from the plan

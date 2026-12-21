@@ -1132,6 +1132,11 @@ pub enum Effect {
         generation: u64,
         delay: Duration,
     },
+    /// After `delay`, report that what waits for the thread's live region is due.
+    AnnounceChat {
+        generation: u64,
+        delay: Duration,
+    },
     CancelChat {
         chat_id: ChatId,
     },
@@ -1381,6 +1386,11 @@ pub enum Effect {
     /// Put `text` on the system clipboard (`Platform::copy_text`).
     CopyText {
         text: String,
+    },
+    /// Put a PNG on the system clipboard (`Platform::copy_image`), which answers with
+    /// `Intent::ImageCopied`.
+    CopyImage {
+        png: Vec<u8>,
     },
     /// Reveal `path` in the file manager (Finder). The driver does it on macOS and ignores it
     /// elsewhere.

@@ -1142,6 +1142,10 @@ impl<K: Connector> Shared<K> {
                 Some(platform) => platform.copy_text(&text),
                 None => tracing::info!(target: "ot::platform", "no clipboard to copy to"),
             },
+            Effect::CopyImage { png } => match &self.options.platform {
+                Some(platform) => platform.copy_image(png),
+                None => tracing::info!(target: "ot::platform", "no clipboard to copy to"),
+            },
             Effect::RevealPath { path } => open_with_system(&["-R"], path),
             Effect::OpenInEditor { path } => open_with_system(&["-t"], path),
             Effect::OpenUrl { url } => match &self.options.platform {

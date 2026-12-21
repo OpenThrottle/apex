@@ -89,7 +89,7 @@ pub enum Event {
     MessageUpdate(MessageUpdate),
     MessageEnd(MessageEnd),
     ToolExecutionStart(ToolStart),
-    ToolExecutionUpdate,
+    ToolExecutionUpdate(ToolUpdate),
     ToolExecutionEnd(ToolEnd),
     QueueUpdate,
     EntryAppended,
@@ -215,6 +215,36 @@ pub struct ToolStart {
     pub args: Value,
 }
 
+/// The text of a tool result's `content` (`[{"type":"text","text":…}]`), joined.
+fn content_text(result: &Value) -> String {
+    result
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `tool_execution_update`: a running call's output so far, whole each time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolUpdate {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    #[serde(default)]
+    pub partial_result: Value,
+}
+
+impl ToolUpdate {
+    /// The text of `partialResult.content`, joined.
+    #[must_use]
+    pub fn text(&self) -> String {
+        content_text(&self.partial_result)
+    }
+}
+
 /// `tool_execution_end`: a call's result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,13 +261,6 @@ impl ToolEnd {
     /// The text of `result.content` (`[{"type":"text","text":…}]`), joined.
     #[must_use]
     pub fn text(&self) -> String {
-        self.result
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n")
+        content_text(&self.result)
     }
 }

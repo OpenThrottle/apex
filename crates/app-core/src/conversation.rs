@@ -17,7 +17,7 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountRecord, AgentSession, AttachmentId, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent,
     ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
-    ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer,
+    ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, OutputTail, PermissionAnswer,
     PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, RuleSpec,
     SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus,
     Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
@@ -34,7 +34,7 @@ use serde_json::Value;
 pub use self::activity::{
     ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter, ActivityFilterView,
     ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState, ActivityStepView,
-    FILTER_MIN_STEPS,
+    FILTER_MIN_STEPS, StepFileView,
 };
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
 pub use self::request_card::{
@@ -51,13 +51,20 @@ use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
 use crate::client::{ClientFailure, FailureKind};
 use crate::rewind::{self, RewindModel, RewindSubject, RewindView};
+use crate::step_diff;
 use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesView};
 
 mod activity;
+mod announce;
 mod apps;
 mod request_card;
 mod status_strip;
+mod visibility;
 use self::activity::{OpenState, StepBody, StepSource, TurnActivity};
+pub use self::announce::{AnnouncementLevel, JOIN_DELAY};
+use self::announce::{Announcer, Phrase};
+use self::visibility::Hidden;
+pub use self::visibility::{ActivityVisibility, HiddenView};
 use crate::attachments::{AttachmentKind, TurnAttachmentView};
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip, when_label};
 use crate::composer::ComposerView;
@@ -139,7 +146,20 @@ impl ToolCategory {
     pub fn of_tool(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "bash" | "bashoutput" | "killshell" | "killbash" | "shell" => Self::Command,
-            "edit" | "write" | "multiedit" | "notebookedit" => Self::Edit,
+            "edit"
+            | "write"
+            | "multiedit"
+            | "notebookedit"
+            | "file_change"
+            | "apply_patch"
+            | "patch"
+            | "editor"
+            | "create"
+            | "write_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "search_replace" => Self::Edit,
             "read" | "ls" | "notebookread" => Self::Read,
             "grep" | "glob" | "toolsearch" => Self::Search,
             "webfetch" | "websearch" => Self::Web,
@@ -199,6 +219,10 @@ pub enum Event {
     SessionLoaded {
         generation: u64,
         session: ChatSession,
+    },
+    /// What was waiting to be announced is due ([`Effect::AnnounceChat`]).
+    AnnouncementDue {
+        generation: u64,
     },
     /// The drawer's refresh timer ([`Effect::TickChat`]) ran out: running times have moved.
     Ticked {
@@ -414,6 +438,11 @@ pub enum Event {
     ShowActivityFailures {
         group_id: String,
     },
+    /// A turn's "12 steps hidden" line: show everything of that turn, or hide it again. The
+    /// visibility choice stays.
+    ToggleHiddenSteps {
+        turn_id: String,
+    },
     /// Open or close a resolved question's or permission request's full card.
     ToggleResolvedCard {
         card_id: String,
@@ -440,6 +469,8 @@ pub struct ToolCallView {
     pub summary: String,
     /// The call's input as pretty JSON.
     pub input: String,
+    /// The result, or while the call is [`pending`](Self::pending) the latest lines it has
+    /// printed, from an agent that streams them.
     pub output: Option<String>,
     pub is_error: bool,
     /// No result yet.
@@ -739,6 +770,9 @@ pub struct TurnView {
     /// The images the turn sent, in order: thumbnails under the prompt. Draw each from the image
     /// cache by its `id` once `loaded`.
     pub attachments: Vec<TurnAttachmentView>,
+    /// What the visibility choice left out of this turn, as one quiet line. Send
+    /// `Intent::ToggleHiddenSteps` with the turn's `id`.
+    pub hidden: Option<HiddenView>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -1073,6 +1107,9 @@ struct TurnState {
     child_outcomes: HashMap<(ChatTurnId, String), String>,
     /// The running text so far, from deltas no stored `text` event has superseded.
     partial: Option<String>,
+    /// The latest lines each running call has printed, by call id, from the live stream: never
+    /// cached, and dropped when the call's result arrives.
+    outputs: HashMap<String, String>,
     /// The stored agent events folded into `items`, by id: what the offline cache keeps.
     events: Vec<ChatEvent>,
     /// When each event of the turn happened, by event id, for the steps' durations.
@@ -1088,6 +1125,7 @@ impl TurnState {
             answered: HashMap::new(),
             child_outcomes: HashMap::new(),
             partial: None,
+            outputs: HashMap::new(),
             events: Vec::new(),
             times: HashMap::new(),
         }
@@ -1200,6 +1238,7 @@ impl TurnState {
                 output,
                 is_error,
             } => {
+                self.outputs.remove(&id);
                 let result = ToolResult {
                     output,
                     is_error,
@@ -1590,6 +1629,14 @@ pub struct ConversationScreen {
     /// The filter picked on an open activity line, by group id (All when none).
     activity_filters: HashMap<String, ActivityFilter>,
     open_cards: HashSet<String>,
+    /// How much of each turn's work shows, and the turns opened in full despite it.
+    visibility: ActivityVisibility,
+    revealed_turns: HashSet<String>,
+    /// What the thread's live region says.
+    announcer: Announcer,
+    /// The newest ask of an MCP App already queued, and the error already said.
+    announced_ask: u64,
+    announced_error: Option<String>,
     /// The project actions run from the composer's `/` menu while the thread was open, oldest
     /// first: lines in the transcript.
     action_runs: Vec<ActionRunNote>,
@@ -1702,12 +1749,31 @@ impl ConversationScreen {
             activity_filters: HashMap::new(),
             open_steps: HashSet::new(),
             open_cards: HashSet::new(),
+            visibility: ActivityVisibility::default(),
+            revealed_turns: HashSet::new(),
+            announcer: Announcer::default(),
+            announced_ask: 0,
+            announced_error: None,
             action_runs: Vec::new(),
             schedule_offers: HashMap::new(),
             repository_offers: HashMap::new(),
             push_hooks: HashMap::new(),
             schedule_grants: HashMap::new(),
         }
+    }
+
+    /// Show as much of each turn's work as `visibility` says. A new choice closes the turns
+    /// opened under the last one.
+    pub fn set_visibility(&mut self, visibility: ActivityVisibility) {
+        if self.visibility != visibility {
+            self.visibility = visibility;
+            self.revealed_turns.clear();
+        }
+    }
+
+    /// Tell a screen reader as much of what happens from now on as `level` says.
+    pub fn set_announcement_level(&mut self, level: AnnouncementLevel) {
+        self.announcer.level = level;
     }
 
     /// A project action ran from the composer (`name`, its command's first line): note it in the
@@ -1912,9 +1978,10 @@ impl ConversationScreen {
         }]
     }
 
-    fn apply_event(&mut self, event: &ChatEvent) {
+    /// Fold `event` in; false when it was folded in before.
+    fn apply_event(&mut self, event: &ChatEvent) -> bool {
         if !self.applied.insert(event.id) {
-            return;
+            return false;
         }
         if let Some(turn) = event
             .turn_id
@@ -2000,7 +2067,7 @@ impl ConversationScreen {
                     serde_json::from_value::<ChatAgentEvent>(payload),
                     event.turn_id,
                 ) else {
-                    return;
+                    return true;
                 };
                 // The open session takes the id the CLI reported, as the daemon records it.
                 if let ChatAgentEvent::SessionStarted { session_id, .. } = &agent {
@@ -2034,6 +2101,7 @@ impl ConversationScreen {
                 }
             }
         }
+        true
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
@@ -2047,6 +2115,7 @@ impl ConversationScreen {
         effects.extend(self.load_push_hooks());
         effects.extend(self.load_visuals());
         effects.extend(self.update_repositories(&open_before, reads_again));
+        effects.extend(self.announce());
         effects
     }
 
@@ -2442,6 +2511,28 @@ impl ConversationScreen {
                 }
                 Vec::new()
             }
+            Event::ToggleHiddenSteps { turn_id } => {
+                let groups: Vec<String> = self
+                    .turns
+                    .iter()
+                    .filter(|t| t.turn.id.to_string() == turn_id)
+                    .flat_map(|t| self.turn_view_in(t, ActivityVisibility::ShowAll).0.items)
+                    .filter_map(|item| match item {
+                        TurnItemView::Activity { group } => Some(group.id),
+                        _ => None,
+                    })
+                    .collect();
+                // Opening the turn opens its line too: the hidden steps are what was asked for.
+                if self.revealed_turns.remove(&turn_id) {
+                    for id in groups {
+                        self.open_groups.remove(&id);
+                    }
+                } else {
+                    self.revealed_turns.insert(turn_id);
+                    self.open_groups.extend(groups);
+                }
+                Vec::new()
+            }
             Event::ToggleResolvedCard { card_id } => {
                 if !self.open_cards.remove(&card_id) {
                     self.open_cards.insert(card_id);
@@ -2574,6 +2665,9 @@ impl ConversationScreen {
                 if before.is_none() {
                     self.not_found = chat.is_none();
                 }
+                // A thread read again (a reconnect, a rewind) can bring a request that is still
+                // waiting. Everything else a load brings is history.
+                let reread = before.is_none() && self.loaded && !self.from_cache;
                 if before.is_none() && self.from_cache {
                     // The cached thread may miss removals: the daemon's answer replaces it.
                     self.from_cache = false;
@@ -2595,7 +2689,9 @@ impl ConversationScreen {
                 for turn in page.turns {
                     upsert_by_seq(&mut self.turns, turn.turn);
                     for event in &turn.events {
-                        self.apply_event(event);
+                        if self.apply_event(event) && reread {
+                            self.announce_event(event, true);
+                        }
                     }
                 }
                 if before.is_some() {
@@ -2653,6 +2749,12 @@ impl ConversationScreen {
                 {
                     self.session = Some(session);
                     return self.arm_tick();
+                }
+                Vec::new()
+            }
+            Event::AnnouncementDue { generation } => {
+                if generation >> 24 == self.stream_generation >> 24 {
+                    self.announcer.flush();
                 }
                 Vec::new()
             }
@@ -3226,11 +3328,275 @@ impl ConversationScreen {
         }
     }
 
+    /// Queue what `event`, just folded in, is worth saying. `needs_only` keeps to what waits on
+    /// the user and what failed.
+    fn announce_event(&mut self, event: &ChatEvent, needs_only: bool) {
+        let Some(turn_id) = event.turn_id else {
+            return;
+        };
+        if event.kind == CHILD_REQUEST_EVENT {
+            if let Ok(request) = serde_json::from_value::<ChildRequest>(event.payload.clone()) {
+                self.announce_child(request);
+            }
+            return;
+        }
+        let mut payload = event.payload.clone();
+        if let Value::Object(map) = &mut payload {
+            map.entry("kind")
+                .or_insert_with(|| Value::String(event.kind.clone()));
+        }
+        let Ok(agent) = serde_json::from_value::<ChatAgentEvent>(payload) else {
+            return;
+        };
+        let level = self.announcer.level;
+        let turn = self.turns.iter().find(|t| t.turn.id == turn_id);
+        let phrase = match agent {
+            ChatAgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                description,
+                blocked_path,
+            } => {
+                // Already answered: a load holds both ends.
+                if turn.is_some_and(|t| t.resolutions.contains_key(&request_id)) {
+                    return;
+                }
+                let card = permission_card(
+                    &tool,
+                    &input,
+                    description.as_deref(),
+                    blocked_path.as_deref(),
+                    None,
+                );
+                let base = self.working_directory();
+                let what = [card.body, card.target]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        permission_summary(&tool, &input, description.as_deref(), base.as_deref())
+                    });
+                Phrase::Request {
+                    text: format!(
+                        "Permission needed. {} {}",
+                        card.title,
+                        announce::line(&what)
+                    ),
+                    key: request_id,
+                }
+            }
+            ChatAgentEvent::QuestionAsked {
+                request_id,
+                questions,
+            } => {
+                if turn.is_some_and(|t| t.answered.contains_key(&request_id)) {
+                    return;
+                }
+                let asked: Vec<String> = questions
+                    .iter()
+                    .map(|q| announce::line(&q.question))
+                    .collect();
+                Phrase::Request {
+                    key: request_id,
+                    text: format!("The agent asks: {}", asked.join(" ")),
+                }
+            }
+            ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
+                self.announcer.answered(&request_id);
+                return;
+            }
+            ChatAgentEvent::Finished { outcome, .. } => match outcome {
+                ChatRunOutcome::Success => return,
+                ChatRunOutcome::Error { message } | ChatRunOutcome::ContextOverflow { message } => {
+                    Phrase::Error(format!("Error: {}", announce::line(&message)))
+                }
+                ChatRunOutcome::UsageLimited { .. } => {
+                    Phrase::Error("Error: usage limit reached".to_owned())
+                }
+            },
+            ChatAgentEvent::Text { text }
+                if !needs_only && level != AnnouncementLevel::StatusOnly =>
+            {
+                let spoken = ot_markdown::to_spoken_text(&ot_markdown::parse(&text));
+                if spoken.is_empty() {
+                    return;
+                }
+                Phrase::Message(spoken)
+            }
+            ChatAgentEvent::ToolCall { name, input, .. }
+                if !needs_only && level == AnnouncementLevel::Everything =>
+            {
+                Phrase::Step(if is_visual_tool(&name) {
+                    "Drawing a visual".to_owned()
+                } else {
+                    let (kind, target) = self.spoken_call(&name, &input);
+                    announce::line(&format!("{} {target}", kind.live_verb()))
+                })
+            }
+            ChatAgentEvent::ToolResult {
+                id, is_error: true, ..
+            } if !needs_only && level == AnnouncementLevel::Everything => {
+                let call = turn.and_then(|t| {
+                    t.items.iter().find_map(|item| match item {
+                        Item::Tool {
+                            call_id,
+                            name,
+                            input,
+                            ..
+                        } if *call_id == id => Some((name, input)),
+                        _ => None,
+                    })
+                });
+                Phrase::Step(match call {
+                    Some((name, input)) => {
+                        let (_, target) = self.spoken_call(name, input);
+                        announce::line(&format!("Failed: {name} {target}"))
+                    }
+                    None => "A tool call failed".to_owned(),
+                })
+            }
+            _ => return,
+        };
+        self.announcer.push(phrase);
+    }
+
+    /// A tool call's kind and target, as the activity line names them.
+    fn spoken_call(&self, name: &str, input: &Value) -> (ActivityKind, String) {
+        let category = ToolCategory::of_tool(name);
+        let kind = ActivityKind::of(category);
+        let base = self.working_directory();
+        let summary = tool_summary(category, input);
+        let target = relative_to(&summary, base.as_deref());
+        let target = if target.is_empty() {
+            name.to_owned()
+        } else {
+            target
+        };
+        (kind, target)
+    }
+
+    /// A delegated chat asks, or its request was settled.
+    fn announce_child(&mut self, request: ChildRequest) {
+        let who = request.child_title;
+        let phrase = match request.event {
+            ChatAgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                description,
+                ..
+            } => Phrase::Request {
+                text: format!(
+                    "{who} needs permission for {tool}: {}",
+                    announce::line(&permission_summary(
+                        &tool,
+                        &input,
+                        description.as_deref(),
+                        None
+                    ))
+                ),
+                key: request_id,
+            },
+            ChatAgentEvent::QuestionAsked {
+                request_id,
+                questions,
+            } => Phrase::Request {
+                key: request_id,
+                text: format!(
+                    "{who} asks: {}",
+                    announce::line(questions.first().map_or("", |q| q.question.as_str()))
+                ),
+            },
+            ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
+                self.announcer.answered(&request_id);
+                return;
+            }
+            _ => return,
+        };
+        self.announcer.push(phrase);
+    }
+
+    /// After every change: take in the state, the asks of MCP Apps and the banner's error, and
+    /// schedule what is waiting to be said.
+    fn announce(&mut self) -> Vec<Effect> {
+        for (id, text) in self.apps.pending_asks() {
+            if id > self.announced_ask {
+                self.announced_ask = id;
+                self.announcer.push(Phrase::Request {
+                    key: format!("app-{id}"),
+                    text: format!("Permission needed. {}", announce::line(&text)),
+                });
+            }
+        }
+        if self.error != self.announced_error {
+            self.announced_error.clone_from(&self.error);
+            if let Some(error) = &self.error {
+                self.announcer
+                    .push(Phrase::Error(format!("Error: {}", announce::line(error))));
+            }
+        }
+        // Until the thread has loaded and its stream is up, it is still opening.
+        let (phase, phase_label) = self.phase();
+        if self.loaded && (phase != ChatPhase::Connecting || self.announcer.listening()) {
+            let can_stop = self.online && self.can_stop();
+            let stop_disabled_reason =
+                (!self.online && self.open_turn().is_some()).then_some(OFFLINE_REASON);
+            let (state, label, _) = status_strip::state_of(&status_strip::StripInput {
+                phase,
+                phase_label: &phase_label,
+                status: self.thread_status(),
+                group: None,
+                started_ms: self.open_turn().map(|open| open.turn.created_at.0),
+                now_ms: 0,
+                can_stop,
+                stop_disabled_reason,
+                announcement: "",
+            });
+            let waiting = state == StripState::Waiting;
+            let said = if waiting {
+                format!("{label}: {}", self.waiting_for())
+            } else {
+                label.clone()
+            };
+            self.announcer.state(&label, said, waiting);
+        }
+        if !self.announcer.arm() {
+            return Vec::new();
+        }
+        vec![Effect::AnnounceChat {
+            generation: self.stream_generation,
+            delay: JOIN_DELAY,
+        }]
+    }
+
+    fn waiting_for(&self) -> &'static str {
+        let approval = self.open_turn().is_some_and(|t| {
+            t.items.iter().any(|item| {
+                matches!(
+                    item,
+                    Item::Permission {
+                        resolution: None,
+                        ..
+                    }
+                )
+            })
+        });
+        if approval {
+            "Needs approval"
+        } else {
+            "Needs your answer"
+        }
+    }
+
     fn stream_item(&mut self, item: ChatStreamEvent) -> Vec<Effect> {
         match item {
             ChatStreamEvent::Event { event } => {
                 self.cursor = self.cursor.max(event.id);
-                self.apply_event(&event);
+                if self.apply_event(&event) {
+                    self.announce_event(&event, false);
+                }
                 if self.children_stale {
                     return self.load_children();
                 }
@@ -3258,6 +3624,19 @@ impl ConversationScreen {
                     turn.partial = (!text.is_empty()).then_some(text);
                 }
             }
+            ChatStreamEvent::ToolOutput {
+                chat_id,
+                turn_id,
+                call_id,
+                output,
+            } => {
+                if Some(chat_id) == self.chat_id
+                    && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    // Bounded here too, whatever the daemon sends.
+                    turn.outputs.insert(call_id, OutputTail::of(&output).text());
+                }
+            }
             ChatStreamEvent::SessionChanged { session } => {
                 if Some(session.chat_id) == self.chat_id {
                     self.session = Some(session);
@@ -3277,6 +3656,41 @@ impl ConversationScreen {
             .iter()
             .find(|t| t.is_working_directory)
             .map(|t| t.path.clone())
+    }
+
+    /// The files an edit wrote that are in one of the thread's repositories, to open their diffs
+    /// from the step. `base` is the working directory a relative path is taken from.
+    fn step_files(&self, input: &Value, base: Option<&str>) -> Vec<StepFileView> {
+        // The session's checkouts, and what only the changes know: submodules.
+        let mut roots: Vec<(&str, &str)> = self
+            .session
+            .iter()
+            .flat_map(|s| &s.targets)
+            .map(|t| (t.path.as_str(), t.display_name.as_str()))
+            .collect();
+        for root in self.changes.roots() {
+            if !roots.iter().any(|(path, _)| *path == root.0) {
+                roots.push(root);
+            }
+        }
+        step_diff::edited_paths(input)
+            .iter()
+            .filter_map(|written| {
+                let path = step_diff::absolute(written, base)?;
+                let (index, relative) =
+                    step_diff::locate(&path, roots.iter().map(|(root, _)| *root))?;
+                let label = if roots.len() > 1 {
+                    format!("{relative} in {}", roots[index].1)
+                } else {
+                    relative
+                };
+                Some(StepFileView {
+                    path,
+                    accessible_label: format!("Open diff of {label}"),
+                    label,
+                })
+            })
+            .collect()
     }
 
     fn can_stop(&self) -> bool {
@@ -3359,7 +3773,9 @@ impl ConversationScreen {
         slot: usize,
         items: &mut Vec<TurnItemView>,
         cost_label: Option<String>,
+        hidden: &mut Hidden,
     ) {
+        let mode = hidden.mode;
         let streaming = state.partial.as_deref().is_some_and(|p| !p.is_empty());
         let newest = state
             .items
@@ -3388,14 +3804,31 @@ impl ConversationScreen {
             waiting,
             cost_label,
             now_ms: self.clock.now_ms(),
+            unsuccessful_only: mode == ActivityVisibility::HideSuccessful,
         };
         let open = OpenState {
             groups: &self.open_groups,
             steps: &self.open_steps,
             filters: &self.activity_filters,
         };
-        if let Some(group) = activity::group(&turn, run, &open) {
-            items.insert(slot.min(items.len()), TurnItemView::Activity { group });
+        let slot = slot.min(items.len());
+        let steps = run.len();
+        let group = match mode {
+            ActivityVisibility::ShowAll | ActivityVisibility::HideSuccessful => {
+                activity::group(&turn, run, &open)
+            }
+            ActivityVisibility::HideAll | ActivityVisibility::Zen => None,
+        };
+        hidden.steps = steps - group.as_ref().map_or(0, |g| g.step_count as usize);
+        if hidden.steps > 0 {
+            // The line saying so sits after what is left of the activity line.
+            hidden.mark(slot);
+        }
+        if let Some(group) = group {
+            if let Some(at) = hidden.at.as_mut().filter(|at| **at >= slot) {
+                *at += 1;
+            }
+            items.insert(slot, TurnItemView::Activity { group });
         }
     }
 
@@ -3411,7 +3844,35 @@ impl ConversationScreen {
             .collect()
     }
 
+    /// The turn as the visibility choice shows it: whole when the user opened it, or when it
+    /// failed or was stopped.
     fn turn_view(&self, state: &TurnState) -> TurnView {
+        let ended_badly = matches!(
+            state.turn.status,
+            TurnStatus::Failed | TurnStatus::Cancelled | TurnStatus::Interrupted
+        ) || matches!(
+            state.finished(),
+            Some((
+                ChatRunOutcome::Error { .. } | ChatRunOutcome::UsageLimited { .. },
+                ..
+            ))
+        );
+        let mode = if ended_badly {
+            ActivityVisibility::ShowAll
+        } else {
+            self.visibility
+        };
+        let (mut view, hidden) = self.turn_view_in(state, mode);
+        let revealed = self.revealed_turns.contains(&view.id);
+        if revealed {
+            view = self.turn_view_in(state, ActivityVisibility::ShowAll).0;
+        }
+        view.hidden = hidden.view(revealed, view.items.len());
+        view
+    }
+
+    /// The turn under `mode`, and what that left out.
+    fn turn_view_in(&self, state: &TurnState, mode: ActivityVisibility) -> (TurnView, Hidden) {
         let turn = &state.turn;
         let (status_label, tone) = match turn.status {
             TurnStatus::Queued => ("Starting", Tone::Neutral),
@@ -3429,6 +3890,27 @@ impl ConversationScreen {
         let mut run: Vec<StepSource> = Vec::new();
         let mut slot: Option<usize> = None;
         let now = self.clock.now_ms();
+        let zen = mode == ActivityVisibility::Zen;
+        let mut hidden = Hidden {
+            mode,
+            ..Hidden::default()
+        };
+        // Zen shows only the final reply, and a running turn has none yet.
+        let reply_start = if state.is_open() {
+            state.items.len()
+        } else {
+            visibility::reply_start(&state.items)
+        };
+        // Zen keeps a card only while it waits on the user (or fills the window).
+        let waits = |call_id: &str| {
+            !self.apps.asks(call_id, "").1.is_empty() || self.apps.fullscreen() == Some(call_id)
+        };
+        let child_waits = |child: ChatId| {
+            state.items.iter().any(|item| {
+                matches!(item, Item::ChildAsk { child_chat_id, outcome: None, .. }
+                    if *child_chat_id == child)
+            })
+        };
         for (index, item) in state.items.iter().enumerate() {
             let next_at = state
                 .items
@@ -3436,6 +3918,10 @@ impl ConversationScreen {
                 .and_then(|next| state.times.get(&next.event_id()))
                 .copied();
             match item {
+                Item::Text { .. } if zen && index < reply_start => {
+                    hidden.messages += 1;
+                    hidden.mark(items.len());
+                }
                 Item::Text { doc, .. } => items.push(TurnItemView::Text { doc: doc.clone() }),
                 Item::Thinking { event_id, text } => {
                     slot.get_or_insert(items.len());
@@ -3465,6 +3951,12 @@ impl ConversationScreen {
                         {
                             visual.html.clone_from(html);
                         }
+                        if zen && !waits(call_id) {
+                            hidden.cards += 1;
+                            hidden.mark(items.len());
+                            self.push_asks(&mut items, call_id, "The visual");
+                            continue;
+                        }
                         items.push(TurnItemView::Visual {
                             id: call_id.clone(),
                             label: visual
@@ -3492,11 +3984,20 @@ impl ConversationScreen {
                                 TOOL_TEXT_MAX,
                             )
                         },
-                        output: result.as_ref().map(|r| clip(&r.output, TOOL_TEXT_MAX)),
+                        output: match result {
+                            Some(r) => Some(clip(&r.output, TOOL_TEXT_MAX)),
+                            None if state.is_open() => state.outputs.get(call_id).cloned(),
+                            None => None,
+                        },
                         is_error: result.as_ref().is_some_and(|r| r.is_error),
                         pending: result.is_none(),
                     };
                     let at_ms = state.times.get(event_id).copied().unwrap_or(now);
+                    let files = if category == ToolCategory::Edit {
+                        self.step_files(input, base)
+                    } else {
+                        Vec::new()
+                    };
                     slot.get_or_insert(items.len());
                     run.push(StepSource {
                         event_id: *event_id,
@@ -3505,10 +4006,21 @@ impl ConversationScreen {
                         body: StepBody::Tool {
                             call,
                             input: input.clone(),
+                            files,
                         },
                     });
                     // The call's MCP App, right below it.
-                    if let Some((app, outbox)) = self.apps.view(call_id) {
+                    let app = self.apps.view(call_id);
+                    if app.is_some() && zen && !waits(call_id) {
+                        hidden.cards += 1;
+                        hidden.mark(items.len());
+                        // What was answered stays.
+                        let who = mcp_tool_parts(name).map_or_else(
+                            || "The app".to_owned(),
+                            |(server, tool)| format!("The {tool} app ({server})"),
+                        );
+                        self.push_asks(&mut items, call_id, &who);
+                    } else if let Some((app, outbox)) = app {
                         let label = mcp_tool_parts(name).map_or_else(
                             || format!("App: {name}"),
                             |(server, tool)| format!("App: {tool} ({server})"),
@@ -3688,6 +4200,14 @@ impl ConversationScreen {
                     });
                 }
                 Item::Finished { .. } => {}
+                Item::Child { started, .. } if zen && !child_waits(started.child_chat_id) => {
+                    hidden.cards += 1;
+                    hidden.mark(items.len());
+                }
+                Item::Subagent { started, .. } if zen && !child_waits(started.child_chat_id) => {
+                    hidden.cards += 1;
+                    hidden.mark(items.len());
+                }
                 Item::Child { started, .. } => items.push(TurnItemView::Child {
                     chat_id: started.child_chat_id.to_string(),
                     title: started.title.clone(),
@@ -3728,7 +4248,8 @@ impl ConversationScreen {
         let finished = state.finished();
         let cost = finished.and_then(|(_, cost, _)| cost).or(turn.cost_usd);
         if let Some(slot) = slot {
-            self.insert_activity(state, run, slot, &mut items, cost.map(drawer::cost));
+            let cost = cost.map(drawer::cost);
+            self.insert_activity(state, run, slot, &mut items, cost, &mut hidden);
         }
         let agent_turns = finished.and_then(|(_, _, turns)| turns);
         let usage = (cost.is_some() || agent_turns.is_some()).then(|| {
@@ -3778,7 +4299,8 @@ impl ConversationScreen {
         } else {
             turn.prompt.clone()
         };
-        TurnView {
+        let view = TurnView {
+            hidden: None,
             billed_account: turn.agent_account.as_ref().map(AgentAccountRecord::label),
             id: turn.id.to_string(),
             seq: turn.seq,
@@ -3791,7 +4313,7 @@ impl ConversationScreen {
             streaming: state
                 .partial
                 .as_deref()
-                .filter(|p| !p.is_empty())
+                .filter(|p| !p.is_empty() && !zen)
                 .map(ot_markdown::parse),
             usage,
             failure,
@@ -3837,7 +4359,8 @@ impl ConversationScreen {
                     }
                 })
                 .collect(),
-        }
+        };
+        (view, hidden)
     }
 
     /// What the rewind picker is about: the message it goes back to before, and what comes after.
@@ -3987,11 +4510,15 @@ impl ConversationScreen {
         let thread_status = self.thread_status();
         let stop_disabled_reason =
             (!self.online && self.open_turn().is_some()).then(|| OFFLINE_REASON.to_owned());
+        // The strip says what the agent is doing from every step, whatever the thread hides.
+        let working = self
+            .open_turn()
+            .map(|open| self.turn_view_in(open, ActivityVisibility::ShowAll).0);
         let status_strip = status_strip::build(&status_strip::StripInput {
             phase,
             phase_label: &phase_label,
             status: thread_status,
-            group: thread.last().and_then(|turn| {
+            group: working.as_ref().or_else(|| thread.last()).and_then(|turn| {
                 turn.items.iter().rev().find_map(|item| match item {
                     TurnItemView::Activity { group } => Some(group),
                     _ => None,
@@ -4003,6 +4530,7 @@ impl ConversationScreen {
             now_ms: self.clock.now_ms(),
             can_stop,
             stop_disabled_reason: stop_disabled_reason.as_deref(),
+            announcement: self.announcer.text(),
         });
         ChatView {
             archived,
@@ -4429,7 +4957,20 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
             .as_object()
             .and_then(|map| map.values().find_map(Value::as_str))
     };
-    let text = named.or_else(any).unwrap_or_default();
+    // Codex's changes and a patch hold their paths deeper.
+    let several = (named.is_none() && category == ToolCategory::Edit)
+        .then(|| step_diff::edited_paths(input))
+        .and_then(|paths| {
+            let (first, rest) = paths.split_first()?;
+            Some(match rest.len() {
+                0 => first.clone(),
+                more => format!("{first} +{more} more"),
+            })
+        });
+    let text = named
+        .or(several.as_deref())
+        .or_else(any)
+        .unwrap_or_default();
     clip(text.lines().next().unwrap_or_default(), SUMMARY_MAX)
 }
 
@@ -4832,6 +5373,63 @@ pub(crate) mod tests {
         assert_eq!(v.turns[0].items.len(), 2);
         assert_eq!(v.phase, ChatPhase::Thinking);
         assert_eq!(screen.cursor, 8);
+    }
+
+    #[test]
+    fn a_running_call_shows_its_latest_output_until_its_result() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "test it");
+        let call = tool_call(1, &t, "c1", "Bash", json!({"command": "cargo test"}));
+        open(&mut screen, page(vec![(t.clone(), vec![call])], None, 1));
+        started(&mut screen);
+        let output = |screen: &ConversationScreen| {
+            view(screen).turns[0]
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    TurnItemView::Activity { group } => group.steps.first(),
+                    _ => None,
+                })
+                .map(|step| match &step.detail {
+                    ActivityDetailView::Tool { call } => {
+                        (call.output.clone(), call.pending, step.output_note.clone())
+                    }
+                    ActivityDetailView::Thought { .. } => (None, false, None),
+                })
+                .expect("the step")
+        };
+        opened_view(&mut screen);
+        assert_eq!(output(&screen), (None, true, None));
+
+        for text in ["tick 1", "tick 1\ntick 2"] {
+            stream(
+                &mut screen,
+                ChatStreamEvent::ToolOutput {
+                    chat_id: chat.id,
+                    turn_id: t.id,
+                    call_id: "c1".to_owned(),
+                    output: text.to_owned(),
+                },
+            );
+        }
+        // Each replaces the one before, and none is kept for offline.
+        assert_eq!(
+            output(&screen),
+            (Some("tick 1\ntick 2".to_owned()), true, None)
+        );
+        // The offline cache keeps a turn's stored events only.
+        let cached = serde_json::to_string(&screen.turns[0].events).expect("json");
+        assert!(!cached.contains("tick 1"), "{cached}");
+
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: tool_result(2, &t, "c1", "all passed"),
+            },
+        );
+        let (shown, pending, _) = output(&screen);
+        assert_eq!((shown.as_deref(), pending), (Some("all passed"), false));
     }
 
     #[test]
@@ -5364,7 +5962,17 @@ pub(crate) mod tests {
             json!({"jsonrpc": "2.0", "id": "w1", "method": "tools/call",
                 "params": {"name": "set_alarm", "arguments": {"at": "07:00"}}}),
         );
-        assert!(effects.is_empty(), "{effects:?}");
+        // Nothing but the wait to announce the ask.
+        assert!(
+            matches!(effects.as_slice(), [Effect::AnnounceChat { .. }]),
+            "{effects:?}"
+        );
+        let generation = screen.stream_generation;
+        screen.update(Event::AnnouncementDue { generation });
+        assert_eq!(
+            view(&screen).status_strip.announcement,
+            r#"Permission needed. Allow set_alarm? {"at":"07:00"}."#
+        );
         let pending = asks(&screen);
         let [(call_id, ask)] = &pending[..] else {
             panic!("expected one ask, got {pending:?}");
@@ -8559,5 +9167,601 @@ pub(crate) mod tests {
         failed.id = ChatTurnId::new_v7();
         screen.update(Event::TurnChanged { turn: failed });
         assert_eq!(view(&screen).status.expect("failed").label, "Failed");
+    }
+
+    use ActivityVisibility::{HideAll, HideSuccessful, ShowAll, Zen};
+
+    /// A turn with a thought, a read that passed, text between, a command that failed, a visual, a
+    /// delegated child's card, a refused tool, a warning, an answered permission and question,
+    /// and a final reply.
+    fn mixed_events(t: &ChatTurn) -> Vec<ChatEvent> {
+        vec![
+            event(
+                1,
+                t,
+                "thinking",
+                json!({"kind": "thinking", "text": "look"}),
+            ),
+            tool_call(2, t, "r", "Read", json!({"file_path": "a.rs"})),
+            tool_result(3, t, "r", "x"),
+            text(4, t, "Now the tests."),
+            tool_call(5, t, "b", "Bash", json!({"command": "cargo test"})),
+            failing_result(6, t, "b", "1 failed"),
+            tool_call(7, t, "v", "show_visual", json!({"html": "<p>x</p>"})),
+            tool_result(8, t, "v", "Shown."),
+            event(
+                9,
+                t,
+                CHILD_STARTED_EVENT,
+                json!({"childChatId": ChatId::new_v7(), "title": "Check", "driver": "claude",
+                       "target": {"kind": "sameCheckout"}}),
+            ),
+            event(
+                10,
+                t,
+                "permissionDenied",
+                json!({"kind": "permissionDenied", "tool": "Bash", "message": "no"}),
+            ),
+            event(
+                11,
+                t,
+                "warning",
+                json!({"kind": "warning", "message": "careful"}),
+            ),
+            requested(12, t, "p", "Write", json!({"file_path": "z"})),
+            resolved(13, t, "p", json!({"behavior": "allow"}), "user"),
+            asked(14, t, "q"),
+            event(
+                15,
+                t,
+                "questionAnswered",
+                json!({"kind": "questionAnswered", "requestId": "q", "by": "user",
+                       "answers": {COLOR: "red"}}),
+            ),
+            text(16, t, "Done: one test fails."),
+        ]
+    }
+
+    fn mixed(status: TurnStatus, visibility: ActivityVisibility) -> (ConversationScreen, ChatTurn) {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_visibility(visibility);
+        let t = turn(chat.id, 1, status, "go");
+        let events = mixed_events(&t);
+        open(&mut screen, page(vec![(t.clone(), events)], None, 16));
+        started(&mut screen);
+        (screen, t)
+    }
+
+    /// The turn's items by name, in order.
+    fn shape(turn: &TurnView) -> Vec<&'static str> {
+        turn.items
+            .iter()
+            .map(|item| match item {
+                TurnItemView::Text { .. } => "text",
+                TurnItemView::Activity { .. } => "activity",
+                TurnItemView::Visual { .. } => "visual",
+                TurnItemView::Child { .. } => "child",
+                TurnItemView::PermissionDenied { .. } => "denied",
+                TurnItemView::Warning { .. } => "warning",
+                TurnItemView::PermissionResolved { .. } => "permission",
+                TurnItemView::QuestionResolved { .. } => "question",
+                TurnItemView::PermissionPrompt { .. } => "permissionPrompt",
+                TurnItemView::QuestionPrompt { .. } => "questionPrompt",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    const ALWAYS: [&str; 4] = ["denied", "warning", "permission", "question"];
+
+    fn hidden_label(turn: &TurnView) -> Option<&str> {
+        turn.hidden.as_ref().map(|h| h.label.as_str())
+    }
+
+    #[test]
+    fn show_all_hides_nothing() {
+        let (screen, _) = mixed(TurnStatus::Completed, ShowAll);
+        let turn = &view(&screen).turns[0];
+        assert_eq!(
+            shape(turn),
+            [
+                "activity",
+                "text",
+                "visual",
+                "child",
+                "denied",
+                "warning",
+                "permission",
+                "question",
+                "text"
+            ]
+        );
+        assert_eq!(activity(&turn.items[0]).step_count, 3);
+        assert_eq!(turn.hidden, None);
+    }
+
+    #[test]
+    fn hide_successful_lists_and_counts_only_what_failed() {
+        let (mut screen, _) = mixed(TurnStatus::Completed, HideSuccessful);
+        let v = opened_view(&mut screen);
+        let turn = &v.turns[0];
+        assert!(ALWAYS.iter().all(|k| shape(turn).contains(k)));
+        let line = activity(&turn.items[0]);
+        assert_eq!(line.step_count, 1);
+        assert_eq!(line.steps.len(), 1);
+        assert_eq!(line.steps[0].kind, ActivityKind::Command);
+        assert_eq!(line.counts.len(), 1);
+        assert_eq!(hidden_label(turn), Some("2 steps hidden"));
+        assert_eq!(turn.hidden.as_ref().map(|h| h.at), Some(1));
+    }
+
+    #[test]
+    fn hide_successful_draws_no_line_when_nothing_failed() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_visibility(HideSuccessful);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let events = vec![
+            tool_call(1, &t, "r", "Read", json!({"file_path": "a.rs"})),
+            tool_result(2, &t, "r", "x"),
+            text(3, &t, "Done."),
+        ];
+        open(&mut screen, page(vec![(t, events)], None, 3));
+        let turn = &view(&screen).turns[0];
+        assert_eq!(shape(turn), ["text"]);
+        assert_eq!(hidden_label(turn), Some("1 step hidden"));
+    }
+
+    #[test]
+    fn hide_all_draws_no_activity_line() {
+        let (screen, _) = mixed(TurnStatus::Completed, HideAll);
+        let turn = &view(&screen).turns[0];
+        assert_eq!(
+            shape(turn),
+            [
+                "text",
+                "visual",
+                "child",
+                "denied",
+                "warning",
+                "permission",
+                "question",
+                "text"
+            ]
+        );
+        assert_eq!(hidden_label(turn), Some("3 steps hidden"));
+    }
+
+    #[test]
+    fn zen_keeps_the_final_reply_and_what_always_shows() {
+        let (screen, _) = mixed(TurnStatus::Completed, Zen);
+        let turn = &view(&screen).turns[0];
+        assert_eq!(
+            shape(turn),
+            ["denied", "warning", "permission", "question", "text"]
+        );
+        assert_eq!(
+            hidden_label(turn),
+            Some("3 steps, 1 message and 2 cards hidden")
+        );
+        assert_eq!(turn.prompt, "go");
+    }
+
+    #[test]
+    fn a_turn_that_failed_or_was_stopped_shows_whole_in_every_mode() {
+        for status in [
+            TurnStatus::Failed,
+            TurnStatus::Cancelled,
+            TurnStatus::Interrupted,
+        ] {
+            for mode in ActivityVisibility::ALL {
+                let (screen, _) = mixed(status, mode);
+                let turn = &view(&screen).turns[0];
+                assert_eq!(shape(turn).len(), 9, "{status:?} {mode:?}");
+                assert_eq!(turn.hidden, None, "{status:?} {mode:?}");
+                assert!(turn.failure.is_some() || status == TurnStatus::Cancelled);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_and_usage_limits_show_in_every_mode() {
+        for outcome in [
+            json!({"status": "error", "message": "boom"}),
+            json!({"status": "usageLimited", "window": "5h", "resetsAt": null}),
+        ] {
+            for mode in ActivityVisibility::ALL {
+                let chat = chat("c", 1, false);
+                let mut screen = online(&chat);
+                screen.set_visibility(mode);
+                let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+                let mut events = mixed_events(&t);
+                events.push(event(
+                    17,
+                    &t,
+                    "finished",
+                    json!({"kind": "finished", "outcome": outcome}),
+                ));
+                open(&mut screen, page(vec![(t, events)], None, 17));
+                let turn = &view(&screen).turns[0];
+                assert!(turn.failure.is_some(), "{mode:?}");
+                assert_eq!(turn.hidden, None, "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pending_permissions_and_questions_show_in_every_mode_and_the_strip_keeps_saying() {
+        for mode in ActivityVisibility::ALL {
+            let chat = chat("c", 1, false);
+            let mut screen = online(&chat);
+            screen.set_visibility(mode);
+            let t = turn(chat.id, 1, TurnStatus::Running, "go");
+            let events = vec![
+                tool_call(1, &t, "r", "Read", json!({"file_path": "a.rs"})),
+                tool_result(2, &t, "r", "x"),
+                requested(3, &t, "p", "Write", json!({"file_path": "z"})),
+                asked(4, &t, "q"),
+                tool_call(5, &t, "g", "Grep", json!({"pattern": "needle"})),
+            ];
+            open(&mut screen, page(vec![(t, events)], None, 5));
+            started(&mut screen);
+            let v = view(&screen);
+            let shown = shape(&v.turns[0]);
+            assert!(shown.contains(&"permissionPrompt"), "{mode:?}");
+            assert!(shown.contains(&"questionPrompt"), "{mode:?}");
+            // The step in flight is not a successful one.
+            if mode == HideSuccessful {
+                let line = activity(&v.turns[0].items[0]);
+                assert_eq!(line.step_count, 1);
+                assert!(line.running);
+            }
+            assert!(v.status_strip.doing.is_some(), "{mode:?}");
+
+            // With nothing to wait for, the strip names the step even where no line draws it.
+            let chat = crate::chat_list::tests::chat("d", 2, false);
+            let mut screen = online(&chat);
+            screen.set_visibility(mode);
+            let t = turn(chat.id, 1, TurnStatus::Running, "go");
+            let events = vec![tool_call(1, &t, "g", "Grep", json!({"pattern": "needle"}))];
+            open(&mut screen, page(vec![(t, events)], None, 1));
+            started(&mut screen);
+            let doing = view(&screen).status_strip.doing.expect("doing");
+            assert!(doing.contains("needle"), "{mode:?}: {doing}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_turn_opens_and_closes_without_changing_the_choice() {
+        let (mut screen, t) = mixed(TurnStatus::Completed, Zen);
+        let toggle = Event::ToggleHiddenSteps {
+            turn_id: t.id.to_string(),
+        };
+        screen.update(toggle.clone());
+        let v = view(&screen);
+        let turn = &v.turns[0];
+        assert_eq!(shape(turn).len(), 9);
+        assert_eq!(
+            activity(&turn.items[0]).steps.len(),
+            3,
+            "its line opens too"
+        );
+        assert_eq!(
+            hidden_label(turn),
+            Some("Hide 3 steps, 1 message and 2 cards")
+        );
+        assert_eq!(screen.visibility, Zen);
+        screen.update(toggle.clone());
+        assert_eq!(shape(&view(&screen).turns[0]).len(), 5);
+        // A new choice closes what was opened.
+        screen.update(toggle);
+        screen.set_visibility(HideAll);
+        assert_eq!(
+            hidden_label(&view(&screen).turns[0]),
+            Some("3 steps hidden")
+        );
+    }
+
+    #[test]
+    fn zen_hides_a_running_turns_text_until_it_finishes() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_visibility(Zen);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![text(1, &t, "Let me look.")];
+        open(&mut screen, page(vec![(t, events)], None, 1));
+        let turn = &view(&screen).turns[0];
+        assert!(turn.items.is_empty());
+        assert_eq!(hidden_label(turn), Some("1 message hidden"));
+    }
+
+    #[test]
+    fn fold_all_still_works_over_what_shows() {
+        let (mut screen, _) = mixed(TurnStatus::Completed, HideSuccessful);
+        screen.update(Event::ToggleAllActivityGroups);
+        assert!(activity(&view(&screen).turns[0].items[0]).open);
+        screen.update(Event::ToggleAllActivityGroups);
+        assert!(!activity(&view(&screen).turns[0].items[0]).open);
+        screen.set_visibility(HideAll);
+        screen.update(Event::ToggleAllActivityGroups);
+        screen.set_visibility(ShowAll);
+        assert!(!activity(&view(&screen).turns[0].items[0]).open);
+    }
+
+    #[test]
+    fn edit_steps_of_every_driver_offer_each_files_diff() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "edit");
+        let calls = [
+            // Claude.
+            (
+                "Edit",
+                json!({"file_path": "/work/api/src/lib.rs", "old_string": "a", "new_string": "b"}),
+            ),
+            // Codex: several files in one step, one of them outside the thread.
+            (
+                "file_change",
+                json!({"changes": [
+                    {"path": "/work/web/a.ts", "kind": "update"},
+                    {"path": "/work/api/b.rs", "kind": "add"},
+                    {"path": "/etc/hosts", "kind": "update"},
+                ]}),
+            ),
+            // An ACP agent, as the daemon maps its edit.
+            ("Edit", json!({"file_path": "/work/web/c.ts"})),
+            // A relative path is taken from the working directory.
+            ("edit", json!({"path": "d.rs"})),
+            // Outside the thread's repositories: no action.
+            ("Write", json!({"file_path": "../elsewhere/e.rs"})),
+            ("Read", json!({"file_path": "/work/api/src/lib.rs"})),
+        ];
+        let events = calls
+            .into_iter()
+            .zip(0..)
+            .map(|((name, input), n)| tool_call(n + 1, &t, &format!("c{n}"), name, input))
+            .collect();
+        open(&mut screen, page(vec![(t, events)], None, 6));
+        let mut session = session_of(&chat);
+        for (target, (name, working)) in session
+            .targets
+            .iter_mut()
+            .zip([("api", true), ("web", false)])
+        {
+            target.path = format!("/work/{name}");
+            target.display_name = name.to_owned();
+            target.is_working_directory = working;
+        }
+        screen.session = Some(session);
+        let line_id = activity_of(&view(&screen)).id.clone();
+        screen.update(Event::ToggleActivityGroup { group_id: line_id });
+        let v = view(&screen);
+        let steps = &activity_of(&v).steps;
+        let names: Vec<Vec<&str>> = steps
+            .iter()
+            .map(|s| {
+                s.files
+                    .iter()
+                    .map(|f| f.accessible_label.as_str())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                vec!["Open diff of src/lib.rs in api"],
+                vec!["Open diff of a.ts in web", "Open diff of b.rs in api"],
+                vec!["Open diff of c.ts in web"],
+                vec!["Open diff of d.rs in api"],
+                vec![],
+                vec![],
+            ]
+        );
+        assert_eq!(steps[1].files[0].path, "/work/web/a.ts");
+        assert_eq!(steps[1].kind, ActivityKind::Edit);
+        assert_eq!(steps[1].target, "/work/web/a.ts +2 more");
+    }
+
+    fn activity_of(view: &ChatView) -> &ActivityGroupView {
+        view.turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .find_map(|item| match item {
+                TurnItemView::Activity { group } => Some(group),
+                _ => None,
+            })
+            .expect("an activity line")
+    }
+
+    /// What the live region holds.
+    fn said(screen: &ConversationScreen) -> String {
+        view(screen).status_strip.announcement
+    }
+
+    /// A thread opened on `events`, its stream up, told to announce at `level`.
+    fn listening(
+        level: AnnouncementLevel,
+        status: TurnStatus,
+        events: impl Fn(&ChatTurn) -> Vec<ChatEvent>,
+    ) -> (ConversationScreen, ChatTurn) {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_announcement_level(level);
+        let t = turn(chat.id, 1, status, "go");
+        let events = events(&t);
+        open(&mut screen, page(vec![(t.clone(), events)], None, 16));
+        started(&mut screen);
+        (screen, t)
+    }
+
+    /// Stream `events`, then let the wait to join them run out.
+    fn hear(screen: &mut ConversationScreen, events: Vec<ChatEvent>) {
+        for event in events {
+            stream(screen, ChatStreamEvent::Event { event });
+        }
+        let generation = screen.stream_generation;
+        screen.update(Event::AnnouncementDue { generation });
+    }
+
+    fn text_event(id: i64, t: &ChatTurn, text: &str) -> ChatEvent {
+        event(id, t, "text", json!({"kind": "text", "text": text}))
+    }
+
+    /// A message, a command that fails and a second one.
+    fn work(t: &ChatTurn) -> Vec<ChatEvent> {
+        vec![
+            tool_call(20, t, "a", "Bash", json!({"command": "cargo test"})),
+            event(
+                21,
+                t,
+                "toolResult",
+                json!({"kind": "toolResult", "id": "a", "output": "boom", "isError": true}),
+            ),
+            tool_call(22, t, "b", "Read", json!({"file_path": "src/lib.rs"})),
+            text_event(23, t, "I **fixed** it:\n\n```sh\nls\n```"),
+        ]
+    }
+
+    #[test]
+    fn each_announcement_level_says_its_share() {
+        let message = "I fixed it: Code block.";
+        for (level, expected) in [
+            (AnnouncementLevel::StatusOnly, String::new()),
+            (AnnouncementLevel::Messages, message.to_owned()),
+            (
+                AnnouncementLevel::Everything,
+                format!(
+                    "Running cargo test. Failed: Bash cargo test. Reading src/lib.rs. {message}"
+                ),
+            ),
+        ] {
+            let (mut screen, t) = listening(level, TurnStatus::Running, |_| Vec::new());
+            hear(&mut screen, work(&t));
+            assert_eq!(said(&screen), expected, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_activity_line_is_announced_all_the_same() {
+        let (mut screen, t) = listening(AnnouncementLevel::Everything, TurnStatus::Running, |_| {
+            Vec::new()
+        });
+        screen.set_visibility(Zen);
+        hear(
+            &mut screen,
+            vec![tool_call(20, &t, "a", "Bash", json!({"command": "ls"}))],
+        );
+        assert_eq!(said(&screen), "Running ls.");
+    }
+
+    #[test]
+    fn requests_questions_and_errors_are_announced_at_every_level() {
+        for level in AnnouncementLevel::ALL {
+            let (mut screen, t) = listening(level, TurnStatus::Running, |_| Vec::new());
+            let ask = event(
+                20,
+                &t,
+                "permissionRequested",
+                json!({"kind": "permissionRequested", "requestId": "r", "tool": "Bash",
+                    "input": {"command": "rm -r build"}}),
+            );
+            hear(&mut screen, vec![ask]);
+            assert_eq!(
+                said(&screen),
+                "Permission needed. Run this command? rm -r build.",
+                "{level:?}"
+            );
+            let question = event(
+                21,
+                &t,
+                "questionAsked",
+                json!({"kind": "questionAsked", "requestId": "q",
+                    "questions": [{"question": "Which branch?", "header": "Branch",
+                        "options": [], "multiSelect": false}]}),
+            );
+            hear(&mut screen, vec![question]);
+            assert_eq!(said(&screen), "The agent asks: Which branch?", "{level:?}");
+            let failed = event(
+                22,
+                &t,
+                "finished",
+                json!({"kind": "finished", "outcome": {"status": "error", "message": "no network"}}),
+            );
+            hear(&mut screen, vec![failed]);
+            assert_eq!(said(&screen), "Error: no network.", "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_request_answered_before_it_is_said_is_not() {
+        let (mut screen, t) = listening(AnnouncementLevel::StatusOnly, TurnStatus::Running, |_| {
+            Vec::new()
+        });
+        let ask = event(
+            20,
+            &t,
+            "permissionRequested",
+            json!({"kind": "permissionRequested", "requestId": "r", "tool": "Bash",
+                "input": {"command": "ls"}}),
+        );
+        let answer = event(
+            21,
+            &t,
+            "permissionResolved",
+            json!({"kind": "permissionResolved", "requestId": "r", "decision": {"behavior": "allow"},
+                "by": "rule"}),
+        );
+        hear(&mut screen, vec![ask, answer]);
+        assert_eq!(said(&screen), "");
+    }
+
+    #[test]
+    fn streaming_text_and_loading_history_announce_nothing() {
+        let (mut screen, t) = listening(AnnouncementLevel::Everything, TurnStatus::Running, work);
+        assert_eq!(said(&screen), "", "opening a thread");
+        stream(
+            &mut screen,
+            ChatStreamEvent::Delta {
+                chat_id: t.chat_id,
+                turn_id: t.id,
+                text: "Half a sent".to_owned(),
+            },
+        );
+        assert_eq!(said(&screen), "", "streaming");
+        let older = turn(t.chat_id, 0, TurnStatus::Completed, "before");
+        let events = vec![text_event(5, &older, "Long ago.")];
+        screen.earlier = Some(1);
+        screen.update(Event::LoadEarlier);
+        let generation = screen.generation;
+        screen.update(Event::Loaded {
+            generation,
+            before: Some(1),
+            chat: None,
+            page: page(vec![(older, events)], None, 16),
+        });
+        let due = screen.stream_generation;
+        screen.update(Event::AnnouncementDue { generation: due });
+        assert_eq!(said(&screen), "", "loading older turns");
+    }
+
+    #[test]
+    fn a_change_of_state_is_said_once_and_joins_the_message_before_it() {
+        let (mut screen, t) = listening(AnnouncementLevel::Messages, TurnStatus::Running, |_| {
+            Vec::new()
+        });
+        assert_eq!(said(&screen), "");
+        let done = ChatTurn {
+            status: TurnStatus::Completed,
+            ..t.clone()
+        };
+        hear(
+            &mut screen,
+            vec![
+                text_event(20, &t, "All done."),
+                event(21, &t, "turnUpdated", json!({"turn": done})),
+            ],
+        );
+        assert_eq!(said(&screen), "All done. Done.");
     }
 }

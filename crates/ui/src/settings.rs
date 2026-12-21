@@ -7,15 +7,15 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput,
-    BrowserPagesView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
-    BrowserSitesView, DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice,
-    FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView,
-    NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
-    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
-    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
-    WorktreeInput, WorktreeSettingsView,
+    AgentRowView, AnnouncementLevel, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView,
+    BrowserInput, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView, DictationModelStatus, DictationSettingsView,
+    ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView,
+    LoopsInput, LoopsView, NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage,
+    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
+    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
+    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -117,7 +117,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
     rsx! {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view, loops } },
-                SettingsPage::Appearance => rsx! { AppearancePage {} },
+                SettingsPage::Appearance => rsx! { AppearancePage { announcements: view.announcements } },
                 SettingsPage::Terminal => rsx! {
                     ShellSection { view: view.terminal }
                     TerminalAppearanceSection {}
@@ -1820,7 +1820,7 @@ fn ComposerSection(on: bool, label: String, description: String) -> Element {
 /// Everything applies at once: the page root and the sandboxed frames follow
 /// [`crate::use_appearance`]'s signal, the text size follows [`crate::use_text_scale`]'s.
 #[component]
-fn AppearancePage() -> Element {
+fn AppearancePage(announcements: AnnouncementLevel) -> Element {
     let (Some(appearance), Some(scale)) = (
         try_use_context::<Signal<AppearancePrefs>>(),
         try_use_context::<Signal<TextScale>>(),
@@ -1924,6 +1924,25 @@ fn AppearancePage() -> Element {
                             disabled: !page.can_increase_text,
                             onclick: move |_| zoom(scale, TextZoom::Increase),
                             "+"
+                        }
+                    }
+                }
+            }
+            SettingsSection { title: "Accessibility".to_owned(),
+                PlainRow {
+                    id: "ap-announcements",
+                    label: "Announcements".to_owned(),
+                    description: "How much of a thread a screen reader is told. Permission requests, questions and errors are always announced.".to_owned(),
+                    div { class: "segmented", role: "group", aria_labelledby: "ap-announcements-title",
+                        for level in AnnouncementLevel::ALL {
+                            button {
+                                key: "{level.slug()}",
+                                r#type: "button",
+                                class: if level == announcements { "seg selected" } else { "seg" },
+                                aria_pressed: "{level == announcements}",
+                                onclick: move |_| send(Intent::SetAnnouncementLevel { level }),
+                                "{level.label()}"
+                            }
                         }
                     }
                 }

@@ -88,11 +88,11 @@ use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
     ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
-    ModelOption, TokenUsage,
+    ModelOption, OutputTail, TokenUsage,
 };
 use serde_json::{Map, Value, json};
 
-use self::events::{Event, Line, RunResult, ToolComplete, last_run_usage, parse_line};
+use self::events::{Event, Line, RunResult, ShellOutput, ToolComplete, last_run_usage, parse_line};
 use crate::acp::{self, AcpDecoder, AcpRun};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
@@ -485,6 +485,8 @@ pub struct CopilotDecoder {
     answer: Option<String>,
     /// Tool names by call id, for a denial.
     tools: HashMap<String, String>,
+    /// The output tail of each running shell call: Copilot sends only what is new.
+    outputs: HashMap<String, OutputTail>,
     /// The latest `session.error`.
     error: Option<String>,
     aborted: bool,
@@ -562,6 +564,7 @@ impl CopilotDecoder {
     }
 
     fn tool_complete(&mut self, done: ToolComplete) -> Vec<AgentEvent> {
+        self.outputs.remove(&done.tool_call_id);
         let mut events = Vec::new();
         if done.success {
             events.push(AgentEvent::ToolResult {
@@ -641,6 +644,19 @@ impl CopilotDecoder {
         }]
     }
 
+    fn shell_output(&mut self, output: ShellOutput) -> Vec<AgentEvent> {
+        let tail = self.outputs.entry(output.tool_call_id.clone()).or_default();
+        tail.push(&output.text);
+        let text = tail.text();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        vec![AgentEvent::ToolOutput {
+            id: output.tool_call_id,
+            output: text,
+        }]
+    }
+
     fn event(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
         match event {
             Event::SessionStart(start) => {
@@ -686,6 +702,7 @@ impl CopilotDecoder {
                     input: start.arguments,
                 }]
             }
+            Event::ShellOutput(output) => self.shell_output(output.data),
             Event::ToolComplete(done) => self.tool_complete(done.data),
             Event::SessionError(error) => {
                 self.error = Some(error.data.message.clone());
@@ -757,6 +774,7 @@ impl CopilotDecoder {
                     input: start.arguments,
                 }]
             }
+            Event::ShellOutput(output) => self.shell_output(output.data),
             Event::ToolComplete(done) => self.tool_complete(done.data),
             Event::SubagentCompleted(_) | Event::SubagentFailed(_) | Event::SubagentStarted(_) => {
                 return self.event(event, raw);
@@ -770,6 +788,7 @@ impl CopilotDecoder {
                 AgentEvent::Text(_)
                 | AgentEvent::Thinking(_)
                 | AgentEvent::ToolCall { .. }
+                | AgentEvent::ToolOutput { .. }
                 | AgentEvent::ToolResult { .. } => AgentEvent::Subagent {
                     id: id.clone(),
                     event: Box::new(step),

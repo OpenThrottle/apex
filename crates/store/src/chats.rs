@@ -17,7 +17,7 @@ use sqlx::SqliteConnection;
 
 use crate::agent_accounts::{AccountCache, upsert_agent_account_in};
 use crate::chat_hub::{ChatJoin, KIND_TURN_ADDED, KIND_TURN_REMOVED, KIND_TURN_UPDATED};
-use crate::{ChatStreamItem, EntityChanged, Store, StoreError};
+use crate::{ChatStreamItem, EntityChanged, LiveOutput, Store, StoreError};
 
 /// The `jobs.kind` of the job that runs one chat turn. Its payload is
 /// `{"chatId": …, "turnId": …}`.
@@ -3101,6 +3101,19 @@ impl Store {
     /// join later. Never stored: the turn's complete `text` event supersedes it.
     pub fn publish_delta(&self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
         self.chat_hub.publish_delta(chat_id, turn_id, text);
+    }
+
+    /// Publish the latest lines of a running call to live subscribers, at most once per
+    /// [`crate::TOOL_OUTPUT_EVERY`] and call, and keep them for those who join later. Never
+    /// stored: the call's `toolResult` event supersedes them.
+    pub fn publish_tool_output(&self, live: LiveOutput) {
+        self.chat_hub.publish_tool_output(live);
+    }
+
+    /// Send the output tails the rate limit held back that are now due; a running turn calls
+    /// this on a timer.
+    pub fn flush_tool_output(&self) {
+        self.chat_hub.flush_tool_output();
     }
 
     /// Start following a chat live (`chat.subscribe`): a receiver of everything published from

@@ -39,7 +39,7 @@ pub enum ActivityKind {
 }
 
 impl ActivityKind {
-    const fn of(category: ToolCategory) -> Self {
+    pub(super) const fn of(category: ToolCategory) -> Self {
         match category {
             ToolCategory::Command => Self::Command,
             ToolCategory::Edit => Self::Edit,
@@ -64,7 +64,7 @@ impl ActivityKind {
     }
 
     /// What the live line says while a step of this kind runs.
-    const fn live_verb(self) -> &'static str {
+    pub(super) const fn live_verb(self) -> &'static str {
         match self {
             Self::Thought => "Thinking",
             Self::Read => "Reading",
@@ -194,6 +194,17 @@ pub enum ActivityDetailView {
     Tool { call: ToolCallView },
 }
 
+/// A file an edit step wrote, in one of the thread's repositories.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepFileView {
+    /// Its absolute path: what `ChangesInput::RevealPath` takes.
+    pub path: String,
+    /// The path inside its repository, and the repository's name in a thread with several.
+    pub label: String,
+    /// "Open diff of src/lib.rs".
+    pub accessible_label: String,
+}
+
 /// One thought or tool call of a turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActivityStepView {
@@ -219,6 +230,8 @@ pub struct ActivityStepView {
     pub exit_code: Option<i32>,
     /// Under the output: "exit 100 · 44 lines".
     pub output_note: Option<String>,
+    /// The files to offer "Open diff" for: none but on an edit step.
+    pub files: Vec<StepFileView>,
 }
 
 /// Every thought and tool call of a turn, folded into one line.
@@ -272,8 +285,15 @@ pub(super) struct StepSource {
 }
 
 pub(super) enum StepBody {
-    Thought { text: String },
-    Tool { call: ToolCallView, input: Value },
+    Thought {
+        text: String,
+    },
+    Tool {
+        call: ToolCallView,
+        input: Value,
+        /// The files an edit wrote in the thread's repositories.
+        files: Vec<StepFileView>,
+    },
 }
 
 /// What the user opened and picked.
@@ -294,6 +314,8 @@ pub(super) struct TurnActivity<'a> {
     pub waiting: Option<&'static str>,
     pub cost_label: Option<String>,
     pub now_ms: i64,
+    /// List and count only the steps that failed or are still running.
+    pub unsuccessful_only: bool,
 }
 
 /// The id of the group whose first step is `event_id` in turn `turn_id`.
@@ -325,8 +347,26 @@ pub(super) fn group(
         .map(|(index, source)| step_view(source, now_ms, live_index == Some(index), &id, open))
         .collect();
 
-    let counts = counts(&steps);
+    // Whether a failure was fixed is told from every step, the hidden ones too.
     let failure = failure(&steps);
+    let (mut steps, mut run) = (steps, run);
+    let mut live_index = live_index;
+    if turn.unsuccessful_only {
+        let keep: Vec<bool> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| failed(s) || pending(s) || live_index == Some(i))
+            .collect();
+        live_index = live_index.map(|live| keep[..live].iter().filter(|k| **k).count());
+        let mut kept = keep.iter();
+        steps.retain(|_| kept.next() == Some(&true));
+        let mut kept = keep.iter();
+        run.retain(|_| kept.next() == Some(&true));
+        if steps.is_empty() {
+            return None;
+        }
+    }
+    let counts = counts(&steps);
     let works = steps.iter().any(|s| s.kind.works());
     let only_thoughts = steps.iter().all(|s| s.kind == ActivityKind::Thought);
     let verb = match (running, works, only_thoughts) {
@@ -477,7 +517,7 @@ fn step_view(
             Tone::Neutral,
             ActivityDetailView::Thought { text: text.clone() },
         ),
-        StepBody::Tool { call, input } => {
+        StepBody::Tool { call, input, .. } => {
             let kind = ActivityKind::of(call.category);
             let tone = if call.is_error {
                 Tone::Danger
@@ -506,7 +546,7 @@ fn step_view(
         _ => kind.label().to_owned(),
     };
     let (command, exit_code, output_note) = match &source.body {
-        StepBody::Tool { call, input } if kind == ActivityKind::Command => {
+        StepBody::Tool { call, input, .. } if kind == ActivityKind::Command => {
             let command = input
                 .get("command")
                 .and_then(Value::as_str)
@@ -532,6 +572,10 @@ fn step_view(
         command,
         exit_code,
         output_note,
+        files: match &source.body {
+            StepBody::Tool { files, .. } => files.clone(),
+            StepBody::Thought { .. } => Vec::new(),
+        },
     }
 }
 
@@ -558,6 +602,10 @@ fn exit_code(call: &ToolCallView) -> Option<i32> {
 
 /// "exit 100 · 44 lines": under a step's output.
 fn output_note(call: &ToolCallView, exit_code: Option<i32>) -> Option<String> {
+    // A running call's output is only its latest lines, so there is nothing to count.
+    if call.pending {
+        return None;
+    }
     let lines = call.output.as_deref().map(|o| o.lines().count())?;
     let lines = match lines {
         1 => "1 line".to_owned(),
@@ -768,6 +816,7 @@ mod tests {
                 pending: output.is_none(),
             },
             input: input.clone(),
+            files: Vec::new(),
         }
     }
 
@@ -788,6 +837,7 @@ mod tests {
             waiting: None,
             cost_label: None,
             now_ms: now,
+            unsuccessful_only: false,
         }
     }
 

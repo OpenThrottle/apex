@@ -133,7 +133,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" | "subagents" => RunRequest {
+            "multi-tool" | "full-access" | "slow-command" | "subagents" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },

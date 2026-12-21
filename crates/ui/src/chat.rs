@@ -11,10 +11,10 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
-    AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
-    NativeSubagentBarView, PermissionOutcome, QuestionOutcome, ScheduleGrantedView,
-    SessionDividerView, SidePane, SnoozeInput, SnoozedBarView, StatusStripView, StripState,
-    ThreadPane, Tone, TurnItemView, TurnView,
+    AppSurfaceView, ArchivedBarView, ChangesInput, ChatView, ComposerStyle, HiddenView, Intent,
+    LinkedIssueChipView, NativeSubagentBarView, PermissionOutcome, QuestionOutcome,
+    ScheduleGrantedView, SessionDividerView, SidePane, SnoozeInput, SnoozedBarView,
+    StatusStripView, StepFileView, StripState, ThreadPane, Tone, TurnItemView, TurnView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -26,6 +26,7 @@ use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::ICON_DOCUMENT;
 use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
+use crate::front::InFront;
 use crate::markdown::Markdown;
 use crate::open_in_tab::tab_attr;
 use crate::request_card::{DockedAsks, PermissionCard};
@@ -189,6 +190,7 @@ pub(crate) fn ThreadFoot(
             div { class: "chat-offline", "You are offline. You can still settle and snooze threads; everything else waits for the daemon." }
         }
         // The thread's one status, always drawn: its height never changes.
+        LiveStatus { text: view.status_strip.announcement.clone() }
         StatusStrip { strip: view.status_strip.clone() }
         if let Some(turn) = view.turns.last().filter(|t| t.is_running) {
             DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
@@ -598,12 +600,19 @@ fn Turn(turn: TurnView) -> Element {
                 MessageFooter { turn: turn.clone() }
             }
             for (n, item) in turn.items.iter().enumerate() {
-                Item {
-                    key: "{n}",
-                    turn_id: id.clone(),
-                    item: item.clone(),
-                    fullscreen_call: fullscreen_call.clone(),
+                Fragment { key: "{n}",
+                    if let Some(hidden) = turn.hidden.clone().filter(|h| h.at as usize == n) {
+                        HiddenLine { turn_id: id.clone(), hidden }
+                    }
+                    Item {
+                        turn_id: id.clone(),
+                        item: item.clone(),
+                        fullscreen_call: fullscreen_call.clone(),
+                    }
                 }
+            }
+            if let Some(hidden) = turn.hidden.clone().filter(|h| h.at as usize >= turn.items.len()) {
+                HiddenLine { turn_id: id.clone(), hidden }
             }
             if let Some(doc) = &turn.streaming {
                 Markdown { doc: doc.clone() }
@@ -742,6 +751,20 @@ fn Surface(
                     }
                 },
             }
+        }
+    }
+}
+
+/// The quiet line of a turn that hid something: it opens that turn, or closes it again.
+#[component]
+fn HiddenLine(turn_id: String, hidden: HiddenView) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "turn-hidden",
+            aria_expanded: "{hidden.open}",
+            onclick: move |_| send(Intent::ToggleHiddenSteps { turn_id: turn_id.clone() }),
+            "{hidden.label}"
         }
     }
 }
@@ -1080,6 +1103,7 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
     let thought = step.kind == ActivityKind::Thought;
     rsx! {
         div { class: "act-step", "data-kind": if thought { "thought" } else { "tool" },
+            div { class: "act-line",
             button {
                 r#type: "button",
                 class: "act-row",
@@ -1097,6 +1121,17 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                     span { class: "act-dur", "{duration}" }
                 }
             }
+            if let [file] = step.files.as_slice() {
+                StepDiff { file: file.clone(), text: "Open diff" }
+            }
+            }
+            if step.files.len() > 1 {
+                div { class: "act-files",
+                    for file in step.files.iter() {
+                        StepDiff { key: "{file.path}", file: file.clone(), text: file.label.clone() }
+                    }
+                }
+            }
             if step.open {
                 div { class: "act-detail",
                     match &step.detail {
@@ -1110,7 +1145,12 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                                 pre { class: "code act-output", "{call.input}" }
                             }
                             if let Some(output) = &call.output {
-                                pre { class: if call.is_error { "code act-output error" } else { "code act-output" }, "{output}" }
+                                if call.pending {
+                                    // The inner span keeps the box at its newest line.
+                                    pre { class: "code act-output act-live", span { "{output}" } }
+                                } else {
+                                    pre { class: if call.is_error { "code act-output error" } else { "code act-output" }, "{output}" }
+                                }
                             }
                         },
                     }
@@ -1146,6 +1186,22 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Opens the thread's changes at a file an edit step wrote.
+#[component]
+fn StepDiff(file: StepFileView, text: String) -> Element {
+    let path = file.path.clone();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn act-action act-diff",
+            aria_label: "{file.accessible_label}",
+            "data-tip": "{file.accessible_label}",
+            onclick: move |_| send(Intent::Changes { input: ChangesInput::RevealPath { path: path.clone() } }),
+            "{text}"
         }
     }
 }
@@ -1257,11 +1313,26 @@ fn Code(title: &'static str, text: String, error: bool) -> Element {
     }
 }
 
+/// The thread's one polite live region. It holds app-core's `announcement`, which says what is
+/// worth hearing and when. It is always drawn, so a screen reader is watching it before it
+/// changes. A window that is not in front ([`InFront`]) keeps what it last said.
+#[component]
+pub(crate) fn LiveStatus(text: String) -> Element {
+    let front = try_use_context::<InFront>();
+    let mut said = use_signal(String::new);
+    use_effect(use_reactive!(|text| {
+        if front.as_ref().is_none_or(InFront::get) {
+            said.set(text);
+        }
+    }));
+    rsx! {
+        span { class: "visually-hidden", role: "status", aria_live: "polite", "{said}" }
+    }
+}
+
 /// The thread's one live status (board 2), above the composer: a dot, the state, what the agent
 /// is doing now, the elapsed time, and Stop with its Esc hint. It keeps one height in every state,
-/// idle too, so nothing below it moves. The polite live region holds only app-core's
-/// `announcement`, which changes with the state alone, so a screen reader hears each change once
-/// and not every step or second.
+/// idle too, so nothing below it moves. It is not itself live: [`LiveStatus`] speaks.
 #[component]
 pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
     let state = match strip.state {
@@ -1273,8 +1344,7 @@ pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
     };
     rsx! {
         div { class: "status-strip", "data-state": state,
-            span { class: "visually-hidden", role: "status", aria_live: "polite", "{strip.announcement}" }
-            div { class: "status-strip-text", aria_hidden: "true",
+            div { class: "status-strip-text",
                 Dot { tone: strip.tone, active: strip.active }
                 span { class: "status-strip-state {tone_class(strip.tone)}", "{strip.label}" }
                 if let Some(doing) = &strip.doing {

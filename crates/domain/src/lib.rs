@@ -31,6 +31,7 @@ mod mcp_toolsets;
 mod message;
 mod note;
 mod output;
+mod output_tail;
 mod page_annotate;
 mod page_content;
 mod page_pick;
@@ -169,6 +170,7 @@ pub use mcp_toolsets::{McpToolset, McpToolsets, known_mcp_toolsets};
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
+pub use output_tail::{MAX_TAIL_BYTES, MAX_TAIL_LINES, OutputTail};
 pub use page_annotate::{ANNOTATE_SCRIPT, AnnotatedRegion, annotate_expression};
 pub use page_content::{UNTRUSTED_NOTE, untrusted, untrusted_from};
 pub use page_pick::{

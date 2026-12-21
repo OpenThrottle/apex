@@ -44,6 +44,12 @@ Every committed recording passes the recorder's leak check (`crates/agents/tests
 runs it over all of them). The check also refuses the recording host's login name (`$USER`,
 `$LOGNAME`) as a whole word; the sanitizer writes it as `<USER>` (an `ls -la` prints it).
 
+**`slow-command`** (2026-12-21; codex-cli 0.177.3, grok 1.0.116, copilot 1.0.129, goose 1.64.0 and
+the installed Claude Code, agy, cursor-agent, OpenCode and Pi) runs, with full access, a shell loop
+that prints `tick 1` to `tick 6` two seconds apart, to show which CLIs stream a running command's
+output: Copilot, Grok and Pi do. Cline and Hermes have none (the recording host's Cline refused the
+untrusted temp folder, and its Hermes had no provider).
+
 **Codex.** `codex exec [resume <thread_id>] --json --skip-git-repo-check`, with `--sandbox read-only`
 (default) or `workspace-write` (accept-edits) plus `-c approval_policy="never"`, `-c sandbox_mode="…"`
 on a resume (`exec resume` rejects `--sandbox` and `--add-dir`), or

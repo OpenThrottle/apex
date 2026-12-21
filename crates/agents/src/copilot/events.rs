@@ -15,6 +15,7 @@
 //! | `assistant.message` | a whole message (`content`, `phase`, `toolRequests`) |
 //! | `assistant.reasoning` | the whole reasoning summary (`content`) |
 //! | `tool.execution_start` | `toolCallId`, `toolName`, `arguments` |
+//! | `tool.shell_output` | `toolCallId`, `text`: only what is new |
 //! | `tool.execution_complete` | `success`, `result.content`, `error.message` and `error.code` (`denied`) |
 //! | `session.error` | `errorType` and `message` (an unknown model, a quota) |
 //! | `abort` | the run was cancelled (`reason`) |
@@ -43,6 +44,7 @@ impl Tagged for Event {
         "assistant.reasoning",
         "tool.execution_start",
         "tool.execution_complete",
+        "tool.shell_output",
         "session.error",
         "abort",
         "result",
@@ -58,6 +60,7 @@ impl Tagged for Event {
 pub const STATUS_TYPES: &[&str] = &[
     "agent.interrupted",
     "assistant.idle",
+    "prompt_cache_break",
     "assistant.message_start",
     "assistant.reasoning_delta",
     "assistant.tool_call_delta",
@@ -81,7 +84,6 @@ pub const STATUS_TYPES: &[&str] = &[
     "model.call_failure",
     "subagent.configured",
     "subagent.selected",
-    "tool.shell_output",
     "user.message",
 ];
 
@@ -141,6 +143,9 @@ pub enum Event {
     Reasoning(Data<Reasoning>),
     #[serde(rename = "tool.execution_start")]
     ToolStart(Data<ToolStart>),
+    /// The next piece of a running shell command's output.
+    #[serde(rename = "tool.shell_output")]
+    ShellOutput(Data<ShellOutput>),
     #[serde(rename = "tool.execution_complete")]
     ToolComplete(Data<ToolComplete>),
     #[serde(rename = "session.error")]
@@ -183,6 +188,14 @@ pub struct SubagentStart {
 #[serde(rename_all = "camelCase")]
 pub struct SubagentDone {
     pub tool_call_id: String,
+}
+
+/// `tool.shell_output`. Left out: the sequence number and which stream it was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellOutput {
+    pub tool_call_id: String,
+    pub text: String,
 }
 
 /// The `data` every event but `result` carries.

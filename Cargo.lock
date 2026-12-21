@@ -4928,6 +4928,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

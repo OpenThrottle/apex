@@ -370,6 +370,9 @@ pub struct ToastView {
 pub trait Platform: Send + Sync + 'static {
     /// Put `text` on the system clipboard.
     fn copy_text(&self, text: &str);
+    /// Put a PNG on the system clipboard, then report how it went with `Intent::ImageCopied`.
+    /// Only a UI that can copy images sends `Intent::CopyImage`, so the default drops it.
+    fn copy_image(&self, _png: Vec<u8>) {}
     /// Open `url` in the default browser. app-core only asks for a safe link.
     fn open_url(&self, url: &str);
     /// Open `url` in the browser that was the default before OpenThrottle (plan 01a27bad): a

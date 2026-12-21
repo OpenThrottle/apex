@@ -22,6 +22,7 @@ use crate::app::{Intent, ScreenView, Tab};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::control_tip::Control;
+use crate::conversation::ActivityVisibility;
 use crate::effect::Effect;
 use crate::feedback::FeedbackInput;
 use crate::model_fetch::ModelDownloadView;
@@ -749,6 +750,8 @@ pub(crate) enum Action {
     NewChat,
     ToggleSessionDetails,
     ToggleSidebar,
+    /// How much of a turn's work threads show.
+    Activity(ActivityVisibility),
     PairPhone,
     /// Open the login shell in a new terminal (plan 74423800).
     NewTerminal,
@@ -854,6 +857,7 @@ impl Action {
             Self::ReportBug,
             Self::RequestFeature,
         ]);
+        all.extend(ActivityVisibility::ALL.into_iter().map(Self::Activity));
         all
     }
 
@@ -873,6 +877,7 @@ impl Action {
             Self::NewChat => "new-chat".to_owned(),
             Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
+            Self::Activity(visibility) => format!("activity-{}", visibility.slug()),
             Self::PairPhone => "pair-phone".to_owned(),
             Self::NewTerminal => "new-terminal".to_owned(),
             Self::NewBrowserTab => "new-browser-tab".to_owned(),
@@ -900,6 +905,8 @@ pub(crate) struct Context<'a> {
     pub wide: bool,
     /// The navigation sidebar is hidden.
     pub sidebar_hidden: bool,
+    /// How much of a turn's work threads show now.
+    pub visibility: ActivityVisibility,
     /// The current repository's actions (plan 69db36ec), each a command of the Actions group.
     pub actions: Vec<ActionCommand>,
 }
@@ -1136,6 +1143,28 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Ok(()),
         );
     }
+    for visibility in ActivityVisibility::ALL {
+        add(
+            Action::Activity(visibility),
+            format!("Activity: {}", visibility.label()),
+            &[
+                "view",
+                "thread",
+                "tool calls",
+                "steps",
+                "thoughts",
+                "visibility",
+                "quiet",
+                "focus",
+            ],
+            Section::View,
+            if visibility == ctx.visibility {
+                Err("Already showing this".to_owned())
+            } else {
+                Ok(())
+            },
+        );
+    }
     add(
         Action::ToggleSidebar,
         if ctx.sidebar_hidden {
@@ -1256,6 +1285,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
+        Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
         Action::NewTerminal => vec![Intent::NewTerminal],
         Action::NewBrowserTab => vec![Intent::NewBrowserPage { url: None }],
         Action::ReportBug => vec![Intent::Feedback {
@@ -1310,6 +1340,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             sidebar_hidden: false,
+            visibility: ActivityVisibility::default(),
             actions: Vec::new(),
         })
     }
@@ -1324,6 +1355,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             sidebar_hidden: false,
+            visibility: ActivityVisibility::default(),
             actions: Vec::new(),
         })
         .into_iter()
@@ -1705,6 +1737,7 @@ mod tests {
             pair: Err("Pair from the Mac".to_owned()),
             wide: true,
             sidebar_hidden: false,
+            visibility: ActivityVisibility::default(),
             actions: Vec::new(),
         });
         let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
@@ -1786,6 +1819,7 @@ mod tests {
                 pair: Ok(()),
                 wide,
                 sidebar_hidden,
+                visibility: ActivityVisibility::default(),
                 actions: Vec::new(),
             })
             .into_iter()

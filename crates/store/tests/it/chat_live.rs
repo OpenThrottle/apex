@@ -1,7 +1,8 @@
 //! The chat live channel, the send/cancel writes and the paged turns.
 
 use ot_api::domain::{ChatAccess, ChatId, ChatTurnId, NewChat, NewChatTurn, TurnStatus};
-use ot_store::{ChatStreamItem, KIND_TEXT, Store};
+use ot_store::domain::{MAX_TAIL_BYTES, OutputTail};
+use ot_store::{ChatStreamItem, KIND_TEXT, LiveOutput, Store, TOOL_OUTPUT_EVERY};
 use serde_json::json;
 
 async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
@@ -272,5 +273,53 @@ async fn a_turns_events_are_written_with_the_change_in_causal_order() -> anyhow:
         }
     }
     assert_eq!(published, stored.iter().map(|e| e.id).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_noisy_command_is_sent_a_few_times_bounded_and_never_stored() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat_id = chat(&store).await?;
+    let turn_id = store.append_turn(turn(chat_id, "go")).await?.id;
+    let mut join = store.join_chat(chat_id).await;
+    let events_before = store.latest_chat_event_id(chat_id).await?;
+    let live = |output: String| LiveOutput {
+        chat_id,
+        turn_id,
+        call_id: "c1".to_owned(),
+        output,
+    };
+
+    let started = std::time::Instant::now();
+    let mut tail = OutputTail::default();
+    for n in 0..20_000 {
+        tail.push(&format!("line {n}\n"));
+        store.publish_tool_output(live(tail.text()));
+    }
+    tokio::time::sleep(TOOL_OUTPUT_EVERY).await;
+    store.flush_tool_output();
+
+    let mut sent = Vec::new();
+    while let Ok(ChatStreamItem::ToolOutput(output)) = join.rx.try_recv() {
+        sent.push(output.output);
+    }
+    // One at once, one per interval after it, and the flush: nowhere near one per line.
+    let most = started.elapsed().as_millis() / TOOL_OUTPUT_EVERY.as_millis() + 2;
+    assert!(sent.len() as u128 <= most, "{} updates", sent.len());
+    assert!(sent.iter().all(|output| output.len() <= MAX_TAIL_BYTES));
+    assert!(sent.last().is_some_and(|last| last.ends_with("line 19999")));
+
+    // A late subscriber gets the one current tail.
+    let late = store.join_chat(chat_id).await;
+    assert_eq!(late.outputs.len(), 1);
+    assert_eq!(late.outputs[0].output, tail.text());
+    assert_eq!(store.latest_chat_event_id(chat_id).await?, events_before);
+
+    // The call's result supersedes it.
+    let result = serde_json::json!({ "id": "c1", "output": "done", "isError": false });
+    store
+        .append_chat_event(chat_id, Some(turn_id), "toolResult", &result)
+        .await?;
+    assert!(store.join_chat(chat_id).await.outputs.is_empty());
     Ok(())
 }

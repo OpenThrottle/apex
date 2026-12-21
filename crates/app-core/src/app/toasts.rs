@@ -55,6 +55,16 @@ pub(crate) fn copy_text_effects(text: String, label: &str) -> Vec<Effect> {
     ]
 }
 
+/// Confirms a copied picture, or says why it was not.
+pub(crate) fn image_copied_toast(error: Option<String>) -> Toast {
+    match error {
+        None => Toast::success("Copied table image")
+            .with_key(COPIED_KEY)
+            .with_duration(ToastDuration::After(COPIED_FOR)),
+        Some(reason) => Toast::error("Table image not copied", reason).with_key("image-not-copied"),
+    }
+}
+
 /// How long a sample toast stays, so a screenshot catches it with its progress bar.
 const SAMPLE_FOR: Duration = Duration::from_secs(120);
 
@@ -258,6 +268,10 @@ impl App {
             WindowEvent::ShowToast(toast) => vec![Effect::Toast(toast)],
             WindowEvent::ChatPrefs(prefs) => {
                 self.composer.adopt_prefs(&prefs);
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.set_visibility(self.composer.activity_visibility());
+                    conversation.set_announcement_level(self.composer.announcements());
+                }
                 Vec::new()
             }
             WindowEvent::CommanderPrefs(prefs) => {

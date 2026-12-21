@@ -60,6 +60,78 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,shot:changes-tab",
     },
     Scenario {
+        name: "activity-visibility",
+        about: "a thread with a thought, commands (one failing) and text between them, under each \
+                activity choice: the View menu, Hide successful and its hidden-steps line opened, \
+                Hide all, Zen, and the choices in ⌘K",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{stepschat},sleep:5000,shot:show-all,\
+                 viewmenu,sleep:600,shot:view-menu,\
+                 viewmenuitem:2,sleep:800,shot:hide-successful,\
+                 hiddenline:1,sleep:800,shot:hidden-opened,\
+                 activity:hide-all,sleep:800,shot:hide-all,\
+                 activity:zen,sleep:800,shot:zen,\
+                 palettetype:Activity,sleep:1000,shot:palette",
+    },
+    Scenario {
+        name: "announcements",
+        about: "Settings › Appearance, Accessibility: the Announcements choice, then Everything \
+                picked and a running thread, whose live region only a screen reader hears",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:2,sleep:1500,reveal:[data-row=ap-announcements],sleep:800,shot:status-only,\
+                 announcements:everything,sleep:800,shot:everything,\
+                 tab:chats,sleep:1500,chat:{stepschat},sleep:5000,shot:thread",
+    },
+    Scenario {
+        name: "live-output",
+        about: "a running turn's commands, opened: one that has printed nothing, showing only its \
+                time, then one whose latest output lines follow it while it runs",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{slowchat},sleep:4000,\
+                 activityline:1,sleep:800,activitystep:1,sleep:800,shot:quiet-step,\
+                 sleep:24000,activitystep:2,sleep:1500,shot:live-output,\
+                 sleep:4000,shot:live-output-later",
+    },
+    Scenario {
+        name: "copy-table",
+        about: "a reply with two tables, one wider than the window: then \
+                each copied (this writes to the clipboard)",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{tableschat},sleep:5000,shot:tables,\
+                 tabletext:1,sleep:600,shot:copied-text,sleep:2500,\
+                 tableimage:2,sleep:700,shot:copied-image",
+    },
+    Scenario {
+        name: "step-diff",
+        about: "a thread whose agent edited files: each edit step's Open diff, one on an unchanged \
+                file saying so, then one of a Codex step's files opening the changes at it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,\
+                 activityline:1,sleep:800,shot:step-links,\
+                 stepdiff:4,sleep:1500,shot:no-change,\
+                 stepdiff:2,sleep:1500,shot:diff-open",
+    },
+    Scenario {
         name: "model-picker",
         about: "the composer's model picker, opened from the model chip on the Threads tab",
         open_task: false,
@@ -1251,6 +1323,22 @@ fn drive(
     if script.contains("{subagentchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-subagents")?;
         script = script.replace("{subagentchat}", &chat);
+    }
+    if script.contains("{stepschat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-steps")?;
+        script = script.replace("{stepschat}", &chat);
+    }
+    if script.contains("{slowchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-slow")?;
+        script = script.replace("{slowchat}", &chat);
+    }
+    if script.contains("{tableschat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-tables")?;
+        script = script.replace("{tableschat}", &chat);
+    }
+    if script.contains("{editschat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-edits")?;
+        script = script.replace("{editschat}", &chat);
     }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;

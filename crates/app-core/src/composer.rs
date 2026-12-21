@@ -26,6 +26,7 @@ use crate::commander::HighlightRange;
 use crate::common::{Clock, OFFLINE_REASON};
 use crate::composer_editor::{self, MentionToken};
 use crate::composer_popover::{Popover, PopoverAction, PopoverSlot};
+use crate::conversation::{ActivityVisibility, AnnouncementLevel};
 use crate::dictation::{self, DictationScreen, DictationView};
 use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
@@ -1142,6 +1143,35 @@ impl ComposerScreen {
     ) -> Vec<Effect> {
         let saved = (details != crate::chat_list::RowDetails::default()).then_some(details);
         self.prefs.set_row_details(saved);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// How much of a turn's work threads show.
+    pub(crate) fn activity_visibility(&self) -> ActivityVisibility {
+        self.prefs.activity_visibility
+    }
+
+    /// Remember the choice; the effect saves the file.
+    pub(crate) fn remember_activity_visibility(
+        &mut self,
+        visibility: ActivityVisibility,
+    ) -> Vec<Effect> {
+        self.prefs.set_activity_visibility(visibility);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// How much of a thread a screen reader is told.
+    pub(crate) fn announcements(&self) -> AnnouncementLevel {
+        self.prefs.announcements
+    }
+
+    /// Remember the choice; the effect saves the file.
+    pub(crate) fn remember_announcements(&mut self, level: AnnouncementLevel) -> Vec<Effect> {
+        self.prefs.set_announcements(level);
         vec![Effect::SaveChatPrefs {
             prefs: self.prefs.clone(),
         }]

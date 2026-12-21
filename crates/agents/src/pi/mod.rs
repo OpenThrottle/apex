@@ -65,7 +65,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ot_api::domain::{
     ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
-    ModelOption, TokenUsage,
+    ModelOption, OutputTail, TokenUsage,
 };
 use serde_json::{Map, Value, json};
 
@@ -793,6 +793,17 @@ impl PiDecoder {
                 name: start.tool_name,
                 input: start.args,
             }],
+            // Only the command tool's partial result is output.
+            Event::ToolExecutionUpdate(update) if update.tool_name == "bash" => {
+                let text = update.text();
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                vec![AgentEvent::ToolOutput {
+                    id: update.tool_call_id,
+                    output: OutputTail::of(&text).text(),
+                }]
+            }
             Event::ToolExecutionEnd(end) => self.tool_end(end),
             Event::AgentSettled(_) if self.finished => raw("agent_settled/after_finished"),
             Event::AgentSettled(settled) => vec![self.settled(settled.aborted)],
@@ -808,7 +819,7 @@ impl PiDecoder {
             | Event::TurnStart
             | Event::TurnEnd
             | Event::MessageStart
-            | Event::ToolExecutionUpdate
+            | Event::ToolExecutionUpdate(_)
             | Event::QueueUpdate
             | Event::EntryAppended
             | Event::SessionInfoChanged

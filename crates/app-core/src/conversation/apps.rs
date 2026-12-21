@@ -278,6 +278,23 @@ impl Apps {
         (surface.decided.clone(), pending)
     }
 
+    /// Every ask waiting on the user, oldest first: its id and what a screen reader is told.
+    pub(super) fn pending_asks(&self) -> Vec<(u64, String)> {
+        let mut asks: Vec<(u64, String)> = self
+            .surfaces
+            .values()
+            .flat_map(|surface| &surface.asks)
+            .map(|ask| {
+                (
+                    ask.id,
+                    format!("Allow {}? {}", ask.action.words(), ask.action.summary()),
+                )
+            })
+            .collect();
+        asks.sort_by_key(|(id, _)| *id);
+        asks
+    }
+
     /// The tool call whose app is shown full screen.
     pub(super) fn fullscreen(&self) -> Option<&str> {
         self.fullscreen.as_deref()

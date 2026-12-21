@@ -193,7 +193,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 add_dirs: vec![PathBuf::from("<EXTRA1>")],
                 ..request(&prompt)
             },
-            "full-access" | "subagents" => RunRequest {
+            "full-access" | "slow-command" | "subagents" => RunRequest {
                 permission: ot_api::domain::ChatAccess::FullAccess.into(),
                 ..request(&prompt)
             },
