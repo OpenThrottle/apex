@@ -20,6 +20,8 @@
 //!   handed to every other window, which picks it up. A window's older copy never undoes another's
 //!   change. Each window keeps its own layout (the drawer, the inspector and the dock).
 //!
+//! - **Where web links open** (`link-prefs.json`): a window's change is handed to the others.
+//!
 //! - **The offline queue** (`offline-queue.json`, [`crate::offline_queue`]) is one for all
 //!   windows: a thread settled in one shows so in the others, and one window at a time sends it.
 //! - **The open windows** (`window-tabs.json`): each window's tabs and sidebar as its driver
@@ -46,6 +48,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::app::{Event, TabTarget};
 use crate::chat_prefs::{self, ChatPrefs};
 use crate::commander_prefs::{self, CommanderPrefs};
+use crate::link_prefs::LinkPrefs;
 use crate::notifications::Notification;
 use crate::offline_queue::{Outbox, QueueChange};
 use crate::toasts::{Toast, ToastLink};
@@ -63,6 +66,8 @@ pub enum WindowEvent {
     /// The composer's preferences as the group now has them: take them, keeping this window's
     /// layout.
     ChatPrefs(ChatPrefs),
+    /// Another window changed where web links open.
+    LinkPrefs(LinkPrefs),
     /// The commander's recents as the group now has them.
     CommanderPrefs(CommanderPrefs),
     /// Another window changed the offline queue (`crate::offline_queue`), or sending it did.
@@ -574,6 +579,17 @@ impl WindowGroup {
         merged
     }
 
+    /// `from` changed where web links open: every other window takes it.
+    fn share_link_prefs(&self, from: u64, prefs: LinkPrefs) {
+        for member in &lock(&self.inner).members {
+            if member.window != from {
+                let _ = member
+                    .events
+                    .send(Event::Window(WindowEvent::LinkPrefs(prefs)));
+            }
+        }
+    }
+
     /// The same for the commander's recents.
     fn share_commander_prefs(
         &self,
@@ -730,6 +746,11 @@ impl WindowSeat {
         let merged = self.group.share_chat_prefs(self.window, &bases.chat, prefs);
         bases.chat = prefs.adopt(&merged);
         merged
+    }
+
+    /// This window's app changed where web links open.
+    pub(crate) fn share_link_prefs(&self, prefs: LinkPrefs) {
+        self.group.share_link_prefs(self.window, prefs);
     }
 
     /// The same for the commander's recents.

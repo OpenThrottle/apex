@@ -303,6 +303,12 @@ const INDEX: &[Indexed] = &[
     row(
         P::Browser,
         "Browser",
+        "Open links in",
+        "OpenThrottle or your system browser for web links you click.",
+    ),
+    row(
+        P::Browser,
+        "Browser",
         "Allowed sites",
         "The sites the agents' browser may open.",
     ),

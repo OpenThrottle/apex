@@ -876,6 +876,8 @@ fn IssueBody(
                 div {
                     class: "issue-body",
                     "data-quote-scope": "issue",
+                    // Over the body's own menu: a selection or a link there gets the text menu.
+                    "data-text-menu": "over",
                     oncontextmenu: {
                         let has_menu = has_menu(&detail.menu);
                         move |event: Event<MouseData>| {
@@ -1407,6 +1409,7 @@ fn Comment(comment: IssueCommentView) -> Element {
         section {
             class: if collapsed { "card pad issue-comment hidden" } else { "card pad issue-comment" },
             "data-quote-scope": "{comment.id}",
+            "data-text-menu": "over",
             oncontextmenu: move |event: Event<MouseData>| {
                 if with_menu {
                     event.prevent_default();

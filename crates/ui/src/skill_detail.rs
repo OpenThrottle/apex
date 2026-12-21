@@ -262,7 +262,7 @@ pub(crate) fn SkillFile(
         && content.rendered
         && !frontmatter.is_empty();
     rsx! {
-        section { class: "skill-file", aria_label: "{content.path}",
+        section { class: "skill-file", aria_label: "{content.path}", "data-text-menu": "true",
             div { class: "skill-file-head",
                 if !content.modes.is_empty() {
                     div { class: "seg-group", role: "group", aria_label: "{content.path}",

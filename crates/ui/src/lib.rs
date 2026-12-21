@@ -90,6 +90,7 @@ mod target_picker;
 mod task;
 mod task_rail;
 mod terminal;
+mod text_menu;
 mod text_scale;
 mod toasts;
 mod tooltip;
@@ -374,6 +375,7 @@ pub fn App(launch: Launch) -> Element {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
                 platform: Some(Arc::new(ChannelPlatform(platform_tx))),
+                default_browser: default_browser::status_probe(),
                 start_window: launch.start_window.clone(),
                 // A launcher with several windows names each: their drivers share one group.
                 window: try_consume_context::<AppWindow>().map(app_windows::seat),

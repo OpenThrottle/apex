@@ -17,6 +17,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::default_browser::DefaultBrowserStatus;
 pub use crate::memory::Demo;
 
 use crate::add_repository;
@@ -43,6 +44,7 @@ use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::issues_prefs;
+use crate::link_prefs;
 use crate::memory::MemoryDaemon;
 use crate::model_fetch;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
@@ -168,6 +170,9 @@ pub struct Options {
     /// Copies to the clipboard and opens links for `Effect::CopyText` and `Effect::OpenUrl`. With
     /// none the driver logs and drops them.
     pub platform: Option<Arc<dyn Platform>>,
+    /// Asks the system about its default browser, for a link that opens in the system browser
+    /// (`Settings › Browser`). `None` where it cannot be asked.
+    pub default_browser: Option<fn() -> DefaultBrowserStatus>,
     /// Start on these tabs (and sidebar) instead of the saved ones: a window New Window opens,
     /// or one the launcher restored (plan 01a2785b). Alone (no [`Options::window`]), a driver
     /// given these never writes the tabs file. `None`: alone, the tabs file's; in a window group,
@@ -189,6 +194,7 @@ impl std::fmt::Debug for Options {
             .field("dictation", &self.dictation.is_some())
             .field("notifier", &self.notifier.is_some())
             .field("platform", &self.platform.is_some())
+            .field("default_browser", &self.default_browser.is_some())
             .field("start_window", &self.start_window)
             .field("window", &self.window)
             .finish()
@@ -204,6 +210,7 @@ impl Default for Options {
             dictation: None,
             notifier: None,
             platform: None,
+            default_browser: None,
             start_window: None,
             window: None,
         }
@@ -1173,6 +1180,17 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            Effect::SaveLinkPrefs { prefs } => {
+                if let Some(seat) = &self.options.window {
+                    seat.share_link_prefs(prefs);
+                }
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        // A setting that cannot be written only costs the next launch's default.
+                        let _ = link_prefs::save(&dir, &prefs);
+                    });
+                }
+            }
             Effect::SaveIssuesPrefs { prefs } => {
                 if let Some(dir) = self.options.cache_dir.clone() {
                     tokio::task::spawn_blocking(move || {
@@ -1798,6 +1816,7 @@ async fn run<K: Connector>(
     let mut config = config;
     config.window_group = options.window.is_some();
     config.dictation_available = options.dictation.is_some();
+    config.default_browser = options.default_browser;
     config.notifications_available = true;
     config.notifications_log_only = options.notifier.is_none();
     let cache_dir = options.cache_dir.clone();
@@ -1809,6 +1828,7 @@ async fn run<K: Connector>(
         config.commander_prefs = commander_prefs::load(dir);
         config.issues_prefs = issues_prefs::load(dir);
         config.notify_prefs = notifications::load(dir);
+        config.link_prefs = link_prefs::load(dir);
         config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
         // In a window group the launcher read the file, and hands each window its own.
         if options.window.is_none() {

@@ -65,7 +65,7 @@ pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
         n => format!(" \u{b7} {n} waiting"),
     };
     rsx! {
-        section { class: "asks-dock", aria_label: "Needs you",
+        section { class: "asks-dock", aria_label: "Needs you", "data-text-menu": "true",
             div { class: "asks-strip", role: "status",
                 span { class: "asks-strip-label", "Needs you" }
                 span { class: "asks-strip-what", "{what}{more}" }

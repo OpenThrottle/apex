@@ -121,6 +121,7 @@ pub(crate) fn ProjectContext(view: ProjectContextView) -> Element {
     rsx! {
         section {
             class: zone.class("ctx"),
+            "data-text-menu": "true",
             aria_label: "Project context",
             // A file from Finder; a drag that began on one of the rows is a move, not this.
             ondragover: move |event: DragEvent| {

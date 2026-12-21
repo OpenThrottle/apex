@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::Control;
+use ot_app_core::OpenLinksIn;
 use ot_app_core::agent_preview::{
     AgentPreviewView, AgentTabChoice, AgentTabsInput, AgentTabsSlot, AgentTabsView, PreviewCorner,
 };
@@ -1636,6 +1637,9 @@ pub enum Intent {
     AskForScreenRecording,
     SetNotificationsEnabled {
         enabled: bool,
+    },
+    SetOpenLinksIn {
+        open_links_in: OpenLinksIn,
     },
     SetNotifyEveryRun {
         every_run: bool,
@@ -8819,6 +8823,13 @@ pub struct NotificationsView {
     pub delivery_note: Option<String>,
 }
 
+/// Where web links open: see `ot_app_core::OpenLinksIn`.
+#[uniffi::remote(Enum)]
+pub enum OpenLinksIn {
+    OpenThrottle,
+    SystemBrowser,
+}
+
 /// One page of Settings: see `ot_app_core::SettingsPage`.
 #[uniffi::remote(Enum)]
 pub enum SettingsPage {
@@ -8889,6 +8900,7 @@ pub struct SettingsView {
     pub permissions: Option<PermissionsView>,
     pub wake: Option<WakeView>,
     pub notifications: Option<NotificationsView>,
+    pub open_links_in: OpenLinksIn,
     pub agents: Vec<AgentRowView>,
     pub agents_loaded: bool,
     pub agents_refreshing: bool,

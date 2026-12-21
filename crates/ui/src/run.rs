@@ -28,7 +28,7 @@ pub fn RunScreen(view: RunView) -> Element {
         ("Offline", Tone::Warning)
     };
     rsx! {
-        div { class: "screen run",
+        div { class: "screen run", "data-text-menu": "true",
             div { class: "run-status",
                 Pill { label: view.run_status_label.clone(), tone: view.run_tone }
                 Pill { label: live_label, tone: live_tone }

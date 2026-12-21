@@ -78,7 +78,7 @@ pub fn DetailLayout(
                         send(Intent::SetInspectorFolded { folded: now });
                     }
                 },
-                div { class: "detail-main", "data-pan": "", {children} }
+                div { class: "detail-main", "data-pan": "", "data-text-menu": "true", {children} }
                 {dock}
             }
             if open {

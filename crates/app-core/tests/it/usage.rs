@@ -38,6 +38,7 @@ fn start(daemon: &MemoryDaemon) -> (Controller, Arc<Frames>) {
         persist_interval: Duration::from_millis(20),
         dictation: None,
         notifier: None,
+        default_browser: None,
         platform: None,
         start_window: None,
         window: None,

@@ -77,7 +77,11 @@
 //! waits until the recording is saved (and its file is in the composer).
 //!
 //! Opening in a new tab (plan 01a2785b), as page events the UI's own listeners handle:
-//! `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
+//! `linkmenu:<n>` and `linkmenukey:<n>` open the text menu on the transcript's nth link
+//! (right-click; ⇧F10), `selectmenu:<n>` and `selectmenukey:<n>` on its nth sent message, selected
+//! first. `paneltab:<n>` picks the task screen's nth output panel tab and `fullrun` opens the run
+//! from there. `pagelinkmenu:<n>`, `pageselectmenu:<n>` and `pagemenu:<n>` (nothing selected) do the
+//! same on another page's nth Markdown link, or its nth paragraph or run output line. `rowclick:<n>`, `rowtab:<n>` (⌘-click, Ctrl-click off macOS), `rowmiddle:<n>`, `rowmenu:<n>`
 //! (right-click) and `rowmenukey:<n>` (focus and ⇧F10) on the Threads list's nth row;
 //! `rangedrag:<from>-<to>` presses the quick button (Settle, Reactivate, Wake) of the Threads
 //! list's one row and drags to another, `rangeover:<n>` drags on to a row and `rangeout` out of the
@@ -107,6 +111,9 @@
 //! cannot hold a comma); `sendreview` sends the drafts; `reviewwait:<awaiting|requested|addressed>`
 //! waits until the task's review is at the gate, has changes requested, or has the agent's
 //! answer; `approve` lets the task through the gate.
+//!
+//! `selectpage` selects everything in the transcript on screen, or in the page's main column, so a
+//! screenshot shows which text is selectable.
 //!
 //! A project's context screen (plan 01a26736), with the intents its controls send: `ctxopen[:<name
 //! prefix>]` opens a project from the Projects list (the first without a prefix) and its Context
@@ -156,6 +163,12 @@ const QUICK_BUTTON: &str = ".chat-row .chat-row-quick";
 const PLAN_ROW: &str = ".plan-row";
 /// The open row menu's items.
 const MENU_ITEM: &str = ".context-menu [role^=menuitem]";
+const TRANSCRIPT_LINK: &str = ".thread-inner a[href]";
+const TRANSCRIPT_BUBBLE: &str = ".thread-inner .bubble";
+/// Reading text on a page outside the chats: a Markdown link, a paragraph (or a run's output
+/// line), and a paragraph of an issue's body or comments.
+const PAGE_LINK: &str = "[data-text-menu] .md a[href]";
+const PAGE_TEXT: &str = "[data-text-menu] .md p, .run-line";
 /// A narrow window's list of the tabs (`tabsbutton` opens it): its rows and their crosses.
 const NARROW_TAB_ROW: &str = ".wtab-narrow-list .wtab-all-open";
 const NARROW_TAB_CLOSE: &str = ".wtab-narrow-list .wtab-close";
@@ -224,6 +237,9 @@ pub enum PageStep {
     TranscriptShown,
     /// Scroll the plan page's Context section to its last item.
     PlanContextEnd,
+    /// Select everything in the transcript, or in the page's main column: what is highlighted is
+    /// what ⌘C would copy.
+    SelectPage,
     /// Click the first element matching this selector, as a tap does (`viewsheet`, `viewrow`).
     Click(String),
     /// Do `gesture` on the `nth` (from 1) element matching `selector` (plan 01a2785b's tab
@@ -281,6 +297,10 @@ pub enum Gesture {
     RangeMove,
     /// Release the held press where it is (`rangedrop`).
     RangeDrop,
+    /// Select the element's text, then right-click inside the selection (`selectmenu:<n>`).
+    SelectRightClick,
+    /// Select the element's text, then press ⇧F10 (`selectmenukey:<n>`).
+    SelectMenuKey,
 }
 
 /// What a UI does next.
@@ -489,6 +509,8 @@ enum Step {
     Scroll(Edge),
     /// Scroll the plan page's Context section to its end (`scrollcontext`).
     ScrollPlanContext,
+    /// Select the page's reading area as a drag across it would (`selectpage`).
+    SelectPage,
     Shown,
     Plan(String),
     /// Pick a tab of the plan on screen.
@@ -1055,6 +1077,18 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }
             one(Step::BrowserPageDefault(row, id.to_owned()))
         }
+        "openlinksin" => {
+            let option = match arg {
+                "openthrottle" => 1,
+                "system" => 2,
+                _ => return Err(format!("`{raw}`: openthrottle or system")),
+            };
+            one(Step::Gesture(
+                "[data-row=browser-open-links-in] .seg".to_owned(),
+                option,
+                Gesture::Click,
+            ))
+        }
         "profileadd" if !arg.is_empty() => one(Step::BrowserProfileAdd(arg.to_owned())),
         "profile" if !arg.is_empty() => one(Step::BrowserProfilePick(arg.to_owned())),
         "profilemenu" => one(Step::Gesture(".profile-chip".to_owned(), 1, Gesture::Click)),
@@ -1134,6 +1168,38 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::Gesture(MENU_ITEM.to_owned(), n, Gesture::Click)),
             _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
         },
+        // The text menu (`ot_app_core::text_menu`), on a transcript's nth link or message.
+        "linkmenu" | "linkmenukey" | "selectmenu" | "selectmenukey" | "pagelinkmenu"
+        | "pageselectmenu" | "pagemenu" => {
+            let (selector, gesture) = match verb {
+                "linkmenu" => (TRANSCRIPT_LINK, Gesture::RightClick),
+                "linkmenukey" => (TRANSCRIPT_LINK, Gesture::MenuKey),
+                "selectmenu" => (TRANSCRIPT_BUBBLE, Gesture::SelectRightClick),
+                "pagelinkmenu" => (PAGE_LINK, Gesture::RightClick),
+                "pageselectmenu" => (PAGE_TEXT, Gesture::SelectRightClick),
+                // A plain right-click, nothing selected.
+                "pagemenu" => (PAGE_TEXT, Gesture::RightClick),
+                _ => (TRANSCRIPT_BUBBLE, Gesture::SelectMenuKey),
+            };
+            match arg.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(selector.to_owned(), n, gesture)),
+                _ => Err(format!("`{raw}`: pick a {verb} target by its number, from 1")),
+            }
+        }
+        // The task screen's output panel: its nth tab, and the link to the whole run.
+        "paneltab" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".task-panel [role=tab]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a panel tab by its number, from 1")),
+        },
+        "fullrun" => one(Step::Gesture(
+            ".task-panel-bar > .link".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         // The snooze menu of the row whose menu is open: the submenu, then its nth preset.
         "snoozemenu" => one(Step::Gesture(
             ".chat-row .menu-snooze".to_owned(),
@@ -1475,6 +1541,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: scroll to `top` or `bottom`")),
         },
         "scrollcontext" => one(Step::ScrollPlanContext),
+        "selectpage" => one(Step::SelectPage),
         "shown" => one(Step::Shown),
         "plan" if !arg.is_empty() => one(Step::Plan(arg.to_owned())),
         "plantab" => one(Step::PlanTab(
@@ -2706,6 +2773,7 @@ impl Step {
                 None => not_yet(NO_CHAT),
             },
             Self::ScrollPlanContext => Act::Page(PageStep::PlanContextEnd),
+            Self::SelectPage => Act::Page(PageStep::SelectPage),
             Self::Plan(id) => Act::Send(
                 vec![Intent::OpenPlan {
                     plan_id: id.clone(),
@@ -4276,5 +4344,24 @@ mod tests {
             PageStep::Upload("/tmp/a.png".into()),
             PageStep::Upload(std::path::PathBuf::from("/tmp/a.png"))
         );
+    }
+
+    #[test]
+    fn text_menu_steps_name_their_target() {
+        let script = Script::parse("linkmenu:2,selectmenukey:1").expect("parses");
+        assert_eq!(
+            steps_of(&script),
+            [
+                &Step::Gesture(TRANSCRIPT_LINK.to_owned(), 2, Gesture::RightClick),
+                &Step::Gesture(TRANSCRIPT_BUBBLE.to_owned(), 1, Gesture::SelectMenuKey),
+            ]
+        );
+        assert!(Script::parse("linkmenu:0").is_err());
+    }
+
+    #[test]
+    fn selectpage_selects_the_page() {
+        let script = Script::parse("selectpage").expect("parses");
+        assert_eq!(steps_of(&script), [&Step::SelectPage]);
     }
 }

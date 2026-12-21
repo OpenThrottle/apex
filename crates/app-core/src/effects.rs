@@ -3475,6 +3475,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SaveChatPrefs { .. }
         | Effect::SaveIssuesPrefs { .. }
         | Effect::SaveNotifyPrefs { .. }
+        | Effect::SaveLinkPrefs { .. }
         | Effect::Notify { .. }
         | Effect::NewsToast(_)
         | Effect::OpenLink(_)

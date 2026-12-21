@@ -60,6 +60,47 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1500,shot:changes-tab",
     },
     Scenario {
+        name: "select-text",
+        about: "everything selected on the seeded plan and then in a thread with an agent reply: \
+                what is highlighted is what ⌘C copies, and app chrome stays unhighlighted",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,selectpage,sleep:800,shot:plan-selected,tab:chats,sleep:1500,\
+                 chat:{visualchat},sleep:6000,selectpage,sleep:800,shot:thread-selected",
+    },
+    Scenario {
+        name: "text-menu",
+        about: "the text context menu in a chat: on a link in a reply, on a selected prompt, and \
+                both opened with ⇧F10",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{linkchat},sleep:5000,linkmenu:2,sleep:800,\
+                 shot:link-menu,menuescape,sleep:500,selectmenu:1,sleep:800,shot:selection-menu,\
+                 menuescape,sleep:500,linkmenukey:2,sleep:800,shot:link-menu-keyboard,menuescape,\
+                 sleep:500,selectmenukey:1,sleep:800,shot:selection-menu-keyboard",
+    },
+    Scenario {
+        name: "text-menu-pages",
+        about: "the text context menu outside chats: on a link and a selection in a plan's \
+                description, on a link in a task's, and on a selected line of run output",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,pagelinkmenu:1,sleep:800,shot:plan-link-menu,menuescape,sleep:500,\
+                 pageselectmenu:1,sleep:800,shot:plan-selection-menu,menuescape,sleep:500,\
+                 task:1,sleep:2500,pagelinkmenu:1,sleep:800,shot:task-link-menu,menuescape,\
+                 sleep:500,paneltab:1,sleep:1500,fullrun,sleep:2500,pageselectmenu:1,sleep:800,\
+                 shot:run-output-menu",
+    },
+    Scenario {
         name: "activity-visibility",
         about: "a thread with a thought, commands (one failing) and text between them, under each \
                 activity choice: the View menu, Hide successful and its hidden-steps line opened, \
@@ -659,13 +700,15 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "default-browser",
-        about: "Settings › Browser's Default browser row in the dev-app bundle, with Make OpenThrottle the default browser while another browser is; then a link handed over as macOS does (`openedlink`) landing in a Browser page of its own",
+        about: "Settings › Browser's Default browser and Open links in rows in the dev-app bundle, the second switched to the system browser and back, with Make OpenThrottle the default browser while another browser is; then a link handed over as macOS does (`openedlink`) landing in a Browser page of its own",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: true,
         script: "tab:settings,sleep:1500,settingspage:8,sleep:2500,shot:default-browser,\
+                 openlinksin:system,sleep:1200,shot:links-in-system-browser,\
+                 openlinksin:openthrottle,sleep:1200,\
                  openedlink:{page},sleep:4000,shot:opened-link",
     },
     Scenario {
@@ -1339,6 +1382,15 @@ fn drive(
     if script.contains("{editschat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-edits")?;
         script = script.replace("{editschat}", &chat);
+    }
+    if script.contains("{linkchat}") {
+        let chat = scripted_chat(
+            root,
+            sandbox,
+            false,
+            "scripted-links https://example.com/docs/setup",
+        )?;
+        script = script.replace("{linkchat}", &chat);
     }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;

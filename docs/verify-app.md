@@ -35,6 +35,14 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `step-diff`: a thread whose agent edited files: the activity line opened (`activityline:1`) with
   Open diff on each edit step, one on a file left unchanged (`stepdiff:4`) saying so, then one of a
   two-file step's files (`stepdiff:2`) opening the changes at it.
+- `select-text`: everything selected (`selectpage`) on the seeded plan, then in a thread with an
+  agent reply: the highlight shows what ⌘C copies, with app chrome left out.
+- `text-menu`: the text context menu in a thread: on a link in a reply (`linkmenu:2`), on a
+  selected prompt (`selectmenu:1`), and both from the keyboard (`linkmenukey:2`,
+  `selectmenukey:1`). `{linkchat}` in a script starts that thread.
+- `text-menu-pages`: the same menu outside chats: on the seeded plan's description link
+  (`pagelinkmenu:1`) and text, its task's description link, and a line of the run's output
+  (`pageselectmenu:<n>` after `paneltab:1,fullrun`).
 - `push-hooks`: a repository with a `pre-push` hook: the permission card of an agent's
   `git push` naming it, then Ship all (`shipall`) asking before it runs.
 - `model-picker`: the Threads tab's composer with its model picker open (the `modelpicker` step).
@@ -104,7 +112,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   page in a window tab of its own, the local page opened in it, and the page again after another
   tab was selected.
 - `default-browser`: Settings › Browser's Default browser row, run from the `dev-app` bundle so it
-  has a bundle id, with Make OpenThrottle the default browser while another browser is; then a
+  has a bundle id, with Make OpenThrottle the default browser while another browser is, and Open
+  links in under it, switched to the system browser (`openlinksin:system`) and back; then a
   link handed over as macOS does (`openedlink:<url>`) landing in a Browser page of its own.
 - `opened-link-target`: from the `dev-app` bundle too: Settings › Browser's Links opened from
   other apps row, set to the focused thread's pane (`pagedefault:openedlinks:threadPane`); a link
@@ -174,7 +183,7 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
 commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
-`activityline:<n>` and `stepdiff:<n>` (open or close the nth activity line; press the nth Open diff button), `modelpicker`, `activitystep:<n>` (open or close the nth step row of an open activity line), `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
+`activityline:<n>` and `stepdiff:<n>` (open or close the nth activity line; press the nth Open diff button), `modelpicker`, `activitystep:<n>` (open or close the nth step row of an open activity line), `linkmenu:<n>`, `linkmenukey:<n>`, `selectmenu:<n>` and `selectmenukey:<n>` (the text menu on the nth transcript link or sent message), `selectpage` (select the transcript or the page's main column), `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
 `snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
 `rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a
 thread row's quick button and drag to another row, on to a row or out of the list, release, Esc),

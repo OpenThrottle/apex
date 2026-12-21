@@ -292,7 +292,8 @@ if (!window.__otPan) {
     return (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1;
   };
   const onText = (target, x, y) => {
-    if (getComputedStyle(target).userSelect === 'none') return false;
+    const style = getComputedStyle(target);
+    if ((style.webkitUserSelect || style.userSelect) === 'none') return false;
     let node = null;
     if (document.caretPositionFromPoint) {
       node = document.caretPositionFromPoint(x, y)?.offsetNode;
@@ -321,6 +322,7 @@ if (!window.__otPan) {
         if (Math.hypot(e.clientX - startX, e.clientY - startY) < THRESHOLD) return;
         panning = true;
         document.body.style.cursor = 'grabbing';
+        document.body.style.webkitUserSelect = 'none';
         document.body.style.userSelect = 'none';
         getSelection()?.removeAllRanges();
       }
@@ -333,6 +335,7 @@ if (!window.__otPan) {
       document.removeEventListener('pointercancel', end, true);
       if (!panning) return;
       document.body.style.cursor = '';
+      document.body.style.webkitUserSelect = '';
       document.body.style.userSelect = '';
       const swallow = (c) => { c.stopPropagation(); c.preventDefault(); };
       document.addEventListener('click', swallow, { capture: true, once: true });

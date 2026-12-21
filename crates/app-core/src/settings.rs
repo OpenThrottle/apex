@@ -41,6 +41,7 @@ use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
 use crate::issue_settings::{self, IssueSettings, IssueSettingsInput, IssueSettingsView};
+use crate::link_prefs::{LinkPrefs, OpenLinksIn};
 use crate::local_models_settings::{self, LocalModelsSettings, LocalModelsSettingsView};
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::model_fetch::{ModelDownloadView, ModelFetch};
@@ -438,6 +439,10 @@ pub enum Event {
     ScreenRecordingAskFailed {
         message: Option<String>,
     },
+    /// An "Open links in" option was tapped.
+    OpenLinksInTapped {
+        open_links_in: OpenLinksIn,
+    },
     /// The notifications switch was tapped.
     NotifyEnabledTapped {
         enabled: bool,
@@ -694,6 +699,8 @@ pub struct SettingsView {
     pub permissions: Option<PermissionsView>,
     /// Notifying about scheduled runs on this device. `None` when the app has no notifications.
     pub notifications: Option<NotificationsView>,
+    /// Where web links clicked in the app open on this device (Settings › Browser).
+    pub open_links_in: OpenLinksIn,
     /// The agent CLIs, in the daemon's order: version, login and the billed account.
     pub agents: Vec<AgentRowView>,
     /// The first read of the list has arrived.
@@ -817,6 +824,8 @@ pub struct SettingsScreen {
     /// Asked, and the re-check still said not granted.
     /// This device's notification setting; `None` when the app has no notifications.
     notify: Option<NotifyPrefs>,
+    /// Where web links open on this device.
+    links: LinkPrefs,
     /// Notifications are written to the log, not posted to the system.
     notify_log_only: bool,
     worktrees: WorktreesSettings,
@@ -885,6 +894,7 @@ impl SettingsScreen {
             permission_error: None,
             wake_error: None,
             notify: None,
+            links: LinkPrefs::default(),
             notify_log_only: false,
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
@@ -955,6 +965,15 @@ impl SettingsScreen {
 
     /// This device's notification setting; `None` when the app has none. `log_only`: they only
     /// reach the log.
+    /// The link setting as read at startup, or as another window saved it.
+    pub(crate) fn set_link_prefs(&mut self, prefs: LinkPrefs) {
+        self.links = prefs;
+    }
+
+    pub(crate) const fn open_links_in(&self) -> OpenLinksIn {
+        self.links.open_links_in
+    }
+
     pub(crate) fn set_notifications(&mut self, prefs: Option<NotifyPrefs>, log_only: bool) {
         self.notify = prefs;
         self.notify_log_only = log_only;
@@ -1313,6 +1332,13 @@ impl SettingsScreen {
                 self.permission_busy = false;
                 self.permission_error = message;
                 Vec::new()
+            }
+            Event::OpenLinksInTapped { open_links_in } => {
+                if self.links.open_links_in == open_links_in {
+                    return Vec::new();
+                }
+                self.links.open_links_in = open_links_in;
+                vec![Effect::SaveLinkPrefs { prefs: self.links }]
             }
             Event::NotifyEnabledTapped { enabled } => {
                 let Some(prefs) = self.notify.filter(|prefs| prefs.enabled != enabled) else {
@@ -1834,6 +1860,7 @@ impl SettingsScreen {
             permissions: self.permissions_view(),
             wake: self.wake_view(),
             notifications: self.notifications_view(),
+            open_links_in: self.links.open_links_in,
             agents: self
                 .agents
                 .as_deref()
