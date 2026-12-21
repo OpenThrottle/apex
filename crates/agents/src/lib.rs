@@ -44,7 +44,7 @@ pub use allowed_command::{AllowedCommandForm, express_allowed_command};
 pub use driver::{
     AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Outcome,
     PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, StagedImages,
-    SystemPrompt, UsageLimit, prefixed_prompt,
+    SubagentOutcome, SystemPrompt, UsageLimit, is_context_overflow, prefixed_prompt,
 };
 pub use drivers::Drivers;
 pub use guard::{

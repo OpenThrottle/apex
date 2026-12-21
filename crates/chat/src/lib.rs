@@ -27,6 +27,7 @@
 pub mod added_repositories;
 pub mod apps;
 mod brief;
+pub mod handoff;
 mod linked_issues;
 mod runner;
 pub mod scheduled_worktrees;

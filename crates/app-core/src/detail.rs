@@ -2078,6 +2078,7 @@ mod tests {
             no_tools: false,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 

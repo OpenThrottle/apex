@@ -221,3 +221,78 @@ async fn a_session_cannot_change_under_a_turn_in_flight() -> anyhow::Result<()> 
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_switch_begins_a_session_under_the_new_driver_and_never_resumes_the_old_id()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat()).await?;
+    let first = store.append_turn(turn(chat.id, true)).await?;
+    store.start_chat_turn(first.id).await?;
+    store
+        .set_chat_resume_session(chat.id, "claude-session")
+        .await?;
+
+    // Refused while the turn is in flight, and nothing changes.
+    assert!(matches!(
+        store.switch_agent_session(chat.id, "codex").await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        store.get_chat(chat.id).await?.expect("exists").driver,
+        "claude"
+    );
+    store
+        .finish_chat_turn(first.id, TurnStatus::Completed, None, None)
+        .await?;
+
+    let (ended, started) = store.switch_agent_session(chat.id, "codex").await?;
+    assert_eq!(ended.driver, "claude");
+    assert_eq!(ended.end_reason, Some(AgentSessionEnd::Switched));
+    assert_eq!(started.driver, "codex");
+    assert_eq!(started.session_id, None);
+    assert_eq!(started.after_turn_seq, first.seq);
+    let got = store.get_chat(chat.id).await?.expect("exists");
+    assert_eq!(got.driver, "codex");
+    assert_eq!(
+        got.resume_session_id, None,
+        "codex never resumes a Claude id"
+    );
+
+    // The new driver's id lands on the new session.
+    store
+        .set_chat_resume_session(chat.id, "codex-session")
+        .await?;
+    let sessions = store.agent_sessions(chat.id).await?;
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|s| (s.driver.as_str(), s.session_id.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("claude", Some("claude-session")),
+            ("codex", Some("codex-session"))
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_id_is_hidden_from_a_driver_that_did_not_make_it() -> anyhow::Result<()> {
+    let (dir, store) = store().await?;
+    let chat = store.create_chat(new_chat()).await?;
+    store
+        .set_chat_resume_session(chat.id, "claude-session")
+        .await?;
+    // A driver changed under a session, as a bug or a hand edit could leave it.
+    let pool = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(dir.path().join("otd.db")))
+        .await?;
+    sqlx::query("UPDATE chats SET driver = 'codex' WHERE id = ?1")
+        .bind(chat.id.to_string())
+        .execute(&pool)
+        .await?;
+    let got = store.get_chat(chat.id).await?.expect("exists");
+    assert_eq!(got.resume_session_id, None);
+    Ok(())
+}

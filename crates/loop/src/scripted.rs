@@ -20,6 +20,9 @@
 //! waits [`ASK_AGAIN_SECS`], asks again and stays running, so a sandbox has a permission card to
 //! answer and a second request for a saved rule to cover. Nothing runs either command.
 //! `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
+//!
+//! **A subagents turn** (OT plan 95d8cd91). The prompt `scripted-subagents` starts two subagents at
+//! once, each with its own steps, and ends them: a thread whose agent has subagents of its own.
 
 use std::sync::Arc;
 
@@ -57,6 +60,25 @@ pub(crate) const PUSH_COMMAND: &str = "git push origin main";
 
 /// How long after its first request an asking turn makes its second.
 pub(crate) const ASK_AGAIN_SECS: u32 = 30;
+
+/// What a subagents turn's prompt is.
+pub(crate) const SUBAGENTS_PROMPT: &str = "scripted-subagents";
+
+/// The lines a subagents turn prints: two subagents started together, their steps interleaved,
+/// then both ended. `subagent <verb> <id> <rest>`; the decoder below reads them.
+const SUBAGENT_LINES: &str = "session scripted-session
+subagent start folders List the files in this folder
+subagent start date Print today's date
+subagent tool folders tool-ls ls -la
+subagent tool date tool-date date
+subagent result folders tool-ls notes.md scripted.txt
+subagent result date tool-date Sun Dec 20 2026
+subagent text folders Two files: notes.md and scripted.txt.
+subagent text date Today is Sunday, December 20, 2026.
+subagent end folders
+subagent end date
+done
+";
 
 /// The HTML a visual turn's `show_visual` call carries. A sandbox that wants the call's visual
 /// kept (`visual.record`) records this same text.
@@ -191,6 +213,7 @@ impl AgentDriver for ScriptedDriver {
             no_tools: false,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -216,6 +239,17 @@ impl AgentDriver for ScriptedDriver {
                          sleep {BROWSE_HOLD_SECS}; printf 'done\\n'"
                     )
                     .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == SUBAGENTS_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf '%s' {}", quoted(SUBAGENT_LINES)).into(),
                 ],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
@@ -283,6 +317,7 @@ impl Decoder for ScriptedDecoder {
                 session_id: words.next().unwrap_or_default().to_owned(),
                 model: None,
             }],
+            Some("subagent") => decode_subagent(line),
             Some("tool") => {
                 let id = words.next().unwrap_or_default().to_owned();
                 let rest = line.trim_start().splitn(3, char::is_whitespace).nth(2);
@@ -326,5 +361,52 @@ impl Decoder for ScriptedDecoder {
             }],
             _ => Vec::new(),
         }
+    }
+}
+
+/// One `subagent <verb> <id> <rest>` line of a subagents turn.
+fn decode_subagent(line: &str) -> Vec<AgentEvent> {
+    let mut words = line.trim().splitn(4, ' ').skip(1);
+    let (Some(verb), Some(id)) = (words.next(), words.next()) else {
+        return Vec::new();
+    };
+    let id = id.to_owned();
+    let rest = words.next().unwrap_or_default().to_owned();
+    let step = |event: AgentEvent| {
+        vec![AgentEvent::Subagent {
+            id: id.clone(),
+            event: Box::new(event),
+        }]
+    };
+    match verb {
+        "start" => vec![AgentEvent::SubagentStarted {
+            id: id.clone(),
+            parent: None,
+            call_id: None,
+            prompt: Some(rest.clone()),
+            title: rest,
+        }],
+        "tool" => {
+            let (call, command) = rest.split_once(' ').unwrap_or((rest.as_str(), ""));
+            step(AgentEvent::ToolCall {
+                id: call.to_owned(),
+                name: "Bash".to_owned(),
+                input: serde_json::json!({ "command": command }),
+            })
+        }
+        "result" => {
+            let (call, output) = rest.split_once(' ').unwrap_or((rest.as_str(), ""));
+            step(AgentEvent::ToolResult {
+                id: call.to_owned(),
+                output: output.to_owned(),
+                is_error: false,
+            })
+        }
+        "text" => step(AgentEvent::Text(rest)),
+        "end" => vec![AgentEvent::SubagentEnded {
+            id,
+            outcome: ot_agents::SubagentOutcome::Completed,
+        }],
+        _ => Vec::new(),
     }
 }

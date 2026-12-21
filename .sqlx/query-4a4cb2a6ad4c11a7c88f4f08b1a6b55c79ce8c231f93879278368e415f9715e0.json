@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE below (id, depth) AS (\n                   SELECT id, 1 FROM chats WHERE parent_chat_id = ?1 AND native_subagent = 1\n                   UNION\n                   SELECT c.id, below.depth + 1 FROM chats c JOIN below ON c.parent_chat_id = below.id\n                   WHERE below.depth < 32 AND c.native_subagent = 1\n               )\n               SELECT t.id AS \"id!: String\" FROM below\n               JOIN chats c ON c.id = below.id\n               JOIN chat_turns t ON t.chat_id = below.id AND t.status IN ('RUNNING', 'QUEUED')\n               ORDER BY below.depth DESC, c.created_at, c.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4a4cb2a6ad4c11a7c88f4f08b1a6b55c79ce8c231f93879278368e415f9715e0"
+}

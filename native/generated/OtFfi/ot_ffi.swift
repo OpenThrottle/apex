@@ -5116,10 +5116,11 @@ public struct AgentRowView: Equatable, Hashable {
     public var accountNote: String?
     public var fix: String?
     public var install: AgentInstallView?
+    public var subagentsNote: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, installed: Bool, version: String?, path: String?, statusLabel: String, tone: Tone, account: String?, plan: String?, email: String?, accountNote: String?, fix: String?, install: AgentInstallView?) {
+    public init(id: String, name: String, installed: Bool, version: String?, path: String?, statusLabel: String, tone: Tone, account: String?, plan: String?, email: String?, accountNote: String?, fix: String?, install: AgentInstallView?, subagentsNote: String?) {
         self.id = id
         self.name = name
         self.installed = installed
@@ -5133,6 +5134,7 @@ public struct AgentRowView: Equatable, Hashable {
         self.accountNote = accountNote
         self.fix = fix
         self.install = install
+        self.subagentsNote = subagentsNote
     }
 
     
@@ -5163,7 +5165,8 @@ public struct FfiConverterTypeAgentRowView: FfiConverterRustBuffer {
                 email: FfiConverterOptionString.read(from: &buf), 
                 accountNote: FfiConverterOptionString.read(from: &buf), 
                 fix: FfiConverterOptionString.read(from: &buf), 
-                install: FfiConverterOptionTypeAgentInstallView.read(from: &buf)
+                install: FfiConverterOptionTypeAgentInstallView.read(from: &buf), 
+                subagentsNote: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -5181,6 +5184,7 @@ public struct FfiConverterTypeAgentRowView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.accountNote, into: &buf)
         FfiConverterOptionString.write(value.fix, into: &buf)
         FfiConverterOptionTypeAgentInstallView.write(value.install, into: &buf)
+        FfiConverterOptionString.write(value.subagentsNote, into: &buf)
     }
 }
 
@@ -11865,6 +11869,7 @@ public func FfiConverterTypeChatSortOptionView_lift(_ buf: RustBuffer) throws ->
 
 public struct ChatView: Equatable, Hashable {
     public var archived: ArchivedBarView?
+    public var nativeSubagent: NativeSubagentBarView?
     public var snoozed: SnoozedBarView?
     public var changes: ChangesView
     public var browser: BrowserPaneView
@@ -11910,8 +11915,9 @@ public struct ChatView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(archived: ArchivedBarView?, snoozed: SnoozedBarView?, changes: ChangesView, browser: BrowserPaneView, agentTabs: AgentTabsView, rewind: RewindView?, attachVisual: AttachVisualView?, threadRepositories: ThreadRepositoriesView, worktreePrompts: [WorktreePromptView], chatId: String?, title: String, isNew: Bool, turns: [TurnView], queued: [QueuedTurnView], queueNote: String?, queueHeader: QueueHeaderView?, phase: ChatPhase, phaseLabel: String, loading: Bool, canLoadEarlier: Bool, loadingEarlier: Bool, canStop: Bool, stopDisabledReason: String?, statusStrip: StatusStripView, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone, composer: ComposerView, copyActions: [CopyActionView], drawer: DrawerView?, drawerOpen: Bool, focusComposer: UInt64, trailingDivider: SessionDividerView?, actionRuns: [ActionRunNoteView], sessionActions: [SessionActionView], openLink: OpenLinkView?, linkedIssues: [LinkedIssueChipView], linkedIssuesHint: String?, status: ThreadStatusView?, toolbar: RouteToolbarView, stripVisible: Bool, newThread: NewThreadView?) {
+    public init(archived: ArchivedBarView?, nativeSubagent: NativeSubagentBarView?, snoozed: SnoozedBarView?, changes: ChangesView, browser: BrowserPaneView, agentTabs: AgentTabsView, rewind: RewindView?, attachVisual: AttachVisualView?, threadRepositories: ThreadRepositoriesView, worktreePrompts: [WorktreePromptView], chatId: String?, title: String, isNew: Bool, turns: [TurnView], queued: [QueuedTurnView], queueNote: String?, queueHeader: QueueHeaderView?, phase: ChatPhase, phaseLabel: String, loading: Bool, canLoadEarlier: Bool, loadingEarlier: Bool, canStop: Bool, stopDisabledReason: String?, statusStrip: StatusStripView, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone, composer: ComposerView, copyActions: [CopyActionView], drawer: DrawerView?, drawerOpen: Bool, focusComposer: UInt64, trailingDivider: SessionDividerView?, actionRuns: [ActionRunNoteView], sessionActions: [SessionActionView], openLink: OpenLinkView?, linkedIssues: [LinkedIssueChipView], linkedIssuesHint: String?, status: ThreadStatusView?, toolbar: RouteToolbarView, stripVisible: Bool, newThread: NewThreadView?) {
         self.archived = archived
+        self.nativeSubagent = nativeSubagent
         self.snoozed = snoozed
         self.changes = changes
         self.browser = browser
@@ -11973,6 +11979,7 @@ public struct FfiConverterTypeChatView: FfiConverterRustBuffer {
         return
             try ChatView(
                 archived: FfiConverterOptionTypeArchivedBarView.read(from: &buf), 
+                nativeSubagent: FfiConverterOptionTypeNativeSubagentBarView.read(from: &buf), 
                 snoozed: FfiConverterOptionTypeSnoozedBarView.read(from: &buf), 
                 changes: FfiConverterTypeChangesView.read(from: &buf), 
                 browser: FfiConverterTypeBrowserPaneView.read(from: &buf), 
@@ -12020,6 +12027,7 @@ public struct FfiConverterTypeChatView: FfiConverterRustBuffer {
 
     public static func write(_ value: ChatView, into buf: inout [UInt8]) {
         FfiConverterOptionTypeArchivedBarView.write(value.archived, into: &buf)
+        FfiConverterOptionTypeNativeSubagentBarView.write(value.nativeSubagent, into: &buf)
         FfiConverterOptionTypeSnoozedBarView.write(value.snoozed, into: &buf)
         FfiConverterTypeChangesView.write(value.changes, into: &buf)
         FfiConverterTypeBrowserPaneView.write(value.browser, into: &buf)
@@ -13056,6 +13064,9 @@ public struct ComposerView: Equatable, Hashable {
     public var drivers: [DriverChoiceView]
     public var canPickDriver: Bool
     public var driverDisabledReason: String?
+    public var switchNotice: String?
+    public var accessPickNeeded: Bool
+    public var newThread: Bool
     public var driverWarning: String?
     public var draft: String
     public var models: [ChoiceView]
@@ -13106,13 +13117,16 @@ public struct ComposerView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(worktree: WorktreePickerView, driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], browser: BrowserToggleView, browserProfile: BrowserProfilePickerView, targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, accessNote: String?, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, canDiscardDraft: Bool, sendDisabledReason: String?, sendLabel: String, sendHint: String, willQueue: Bool, placeholder: String, agentSummary: String, modelChip: ModelChipView, modelPicker: ModelPickerView, accessShield: AccessShieldView, sending: Bool, error: String?, dictation: DictationView, slashCommands: [SlashCommandView], fileMentions: [FileMentionView], mentionIndexing: Bool, popoverAnchor: UInt32?, draftCaret: UInt32, chatRefs: [ChatRefView], liveMarkdown: Bool, canLinkPastedIssues: Bool, attachments: [ComposerAttachmentView], pageChips: [PageChipView], attachVisible: Bool, canAttach: Bool, attachDisabledReason: String?, attachmentError: String?) {
+    public init(worktree: WorktreePickerView, driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, switchNotice: String?, accessPickNeeded: Bool, newThread: Bool, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], browser: BrowserToggleView, browserProfile: BrowserProfilePickerView, targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, accessNote: String?, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, canDiscardDraft: Bool, sendDisabledReason: String?, sendLabel: String, sendHint: String, willQueue: Bool, placeholder: String, agentSummary: String, modelChip: ModelChipView, modelPicker: ModelPickerView, accessShield: AccessShieldView, sending: Bool, error: String?, dictation: DictationView, slashCommands: [SlashCommandView], fileMentions: [FileMentionView], mentionIndexing: Bool, popoverAnchor: UInt32?, draftCaret: UInt32, chatRefs: [ChatRefView], liveMarkdown: Bool, canLinkPastedIssues: Bool, attachments: [ComposerAttachmentView], pageChips: [PageChipView], attachVisible: Bool, canAttach: Bool, attachDisabledReason: String?, attachmentError: String?) {
         self.worktree = worktree
         self.driverName = driverName
         self.driverId = driverId
         self.drivers = drivers
         self.canPickDriver = canPickDriver
         self.driverDisabledReason = driverDisabledReason
+        self.switchNotice = switchNotice
+        self.accessPickNeeded = accessPickNeeded
+        self.newThread = newThread
         self.driverWarning = driverWarning
         self.draft = draft
         self.models = models
@@ -13184,6 +13198,9 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
                 drivers: FfiConverterSequenceTypeDriverChoiceView.read(from: &buf), 
                 canPickDriver: FfiConverterBool.read(from: &buf), 
                 driverDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                switchNotice: FfiConverterOptionString.read(from: &buf), 
+                accessPickNeeded: FfiConverterBool.read(from: &buf), 
+                newThread: FfiConverterBool.read(from: &buf), 
                 driverWarning: FfiConverterOptionString.read(from: &buf), 
                 draft: FfiConverterString.read(from: &buf), 
                 models: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
@@ -13241,6 +13258,9 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeDriverChoiceView.write(value.drivers, into: &buf)
         FfiConverterBool.write(value.canPickDriver, into: &buf)
         FfiConverterOptionString.write(value.driverDisabledReason, into: &buf)
+        FfiConverterOptionString.write(value.switchNotice, into: &buf)
+        FfiConverterBool.write(value.accessPickNeeded, into: &buf)
+        FfiConverterBool.write(value.newThread, into: &buf)
         FfiConverterOptionString.write(value.driverWarning, into: &buf)
         FfiConverterString.write(value.draft, into: &buf)
         FfiConverterSequenceTypeChoiceView.write(value.models, into: &buf)
@@ -25875,6 +25895,64 @@ public func FfiConverterTypeModelRowView_lift(_ buf: RustBuffer) throws -> Model
 #endif
 @Sendable public func FfiConverterTypeModelRowView_lower(_ value: ModelRowView) -> RustBuffer {
     return FfiConverterTypeModelRowView.lower(value)
+}
+
+
+public struct NativeSubagentBarView: Equatable, Hashable {
+    public var message: String
+    public var actionLabel: String
+    public var parentChatId: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(message: String, actionLabel: String, parentChatId: String?) {
+        self.message = message
+        self.actionLabel = actionLabel
+        self.parentChatId = parentChatId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NativeSubagentBarView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNativeSubagentBarView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NativeSubagentBarView {
+        return
+            try NativeSubagentBarView(
+                message: FfiConverterString.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                parentChatId: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NativeSubagentBarView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.message, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterOptionString.write(value.parentChatId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNativeSubagentBarView_lift(_ buf: RustBuffer) throws -> NativeSubagentBarView {
+    return try FfiConverterTypeNativeSubagentBarView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNativeSubagentBarView_lower(_ value: NativeSubagentBarView) -> RustBuffer {
+    return FfiConverterTypeNativeSubagentBarView.lower(value)
 }
 
 
@@ -75115,6 +75193,10 @@ public enum SessionDividerKind: Equatable, Hashable {
     case cleared
     case restarted
     case compacted
+    case switched
+    case forked
+    case forkedWithHistory
+    case contextFull
 
 
 
@@ -75142,6 +75224,14 @@ public struct FfiConverterTypeSessionDividerKind: FfiConverterRustBuffer {
         
         case 3: return .compacted
         
+        case 4: return .switched
+        
+        case 5: return .forked
+        
+        case 6: return .forkedWithHistory
+        
+        case 7: return .contextFull
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -75160,6 +75250,22 @@ public struct FfiConverterTypeSessionDividerKind: FfiConverterRustBuffer {
         
         case .compacted:
             writeInt(&buf, Int32(3))
+        
+        
+        case .switched:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .forked:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .forkedWithHistory:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .contextFull:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -79327,6 +79433,8 @@ public enum TurnItemView: Equatable, Hashable {
     )
     case child(chatId: String, title: String, detail: String
     )
+    case subagent(chatId: String, title: String, detail: String
+    )
     case childAsk(childChatId: String, childTitle: String, childTurnId: String, requestId: String, label: String, summary: String, isQuestion: Bool, outcome: String?, inFlight: Bool, canRespond: Bool
     )
 
@@ -79389,7 +79497,10 @@ public struct FfiConverterTypeTurnItemView: FfiConverterRustBuffer {
         case 13: return .child(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf), detail: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .childAsk(childChatId: try FfiConverterString.read(from: &buf), childTitle: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), isQuestion: try FfiConverterBool.read(from: &buf), outcome: try FfiConverterOptionString.read(from: &buf), inFlight: try FfiConverterBool.read(from: &buf), canRespond: try FfiConverterBool.read(from: &buf)
+        case 14: return .subagent(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf), detail: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .childAsk(childChatId: try FfiConverterString.read(from: &buf), childTitle: try FfiConverterString.read(from: &buf), childTurnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), isQuestion: try FfiConverterBool.read(from: &buf), outcome: try FfiConverterOptionString.read(from: &buf), inFlight: try FfiConverterBool.read(from: &buf), canRespond: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -79501,8 +79612,15 @@ public struct FfiConverterTypeTurnItemView: FfiConverterRustBuffer {
             FfiConverterString.write(detail, into: &buf)
             
         
-        case let .childAsk(childChatId,childTitle,childTurnId,requestId,label,summary,isQuestion,outcome,inFlight,canRespond):
+        case let .subagent(chatId,title,detail):
             writeInt(&buf, Int32(14))
+            FfiConverterString.write(chatId, into: &buf)
+            FfiConverterString.write(title, into: &buf)
+            FfiConverterString.write(detail, into: &buf)
+            
+        
+        case let .childAsk(childChatId,childTitle,childTurnId,requestId,label,summary,isQuestion,outcome,inFlight,canRespond):
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(childChatId, into: &buf)
             FfiConverterString.write(childTitle, into: &buf)
             FfiConverterString.write(childTurnId, into: &buf)
@@ -83469,6 +83587,30 @@ fileprivate struct FfiConverterOptionTypeModelDownloadView: FfiConverterRustBuff
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeModelDownloadView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeNativeSubagentBarView: FfiConverterRustBuffer {
+    typealias SwiftType = NativeSubagentBarView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNativeSubagentBarView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNativeSubagentBarView.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

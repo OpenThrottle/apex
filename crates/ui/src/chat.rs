@@ -12,9 +12,9 @@ use ot_app_core::{
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
     AppSurfaceView, ArchivedBarView, ChatView, ComposerStyle, Intent, LinkedIssueChipView,
-    PermissionOutcome, QuestionOutcome, ScheduleGrantedView, SessionDividerView, SidePane,
-    SnoozeInput, SnoozedBarView, StatusStripView, StripState, ThreadPane, Tone, TurnItemView,
-    TurnView,
+    NativeSubagentBarView, PermissionOutcome, QuestionOutcome, ScheduleGrantedView,
+    SessionDividerView, SidePane, SnoozeInput, SnoozedBarView, StatusStripView, StripState,
+    ThreadPane, Tone, TurnItemView, TurnView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -198,7 +198,9 @@ pub(crate) fn ThreadFoot(
             SnoozedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
-        if let Some(bar) = &view.archived {
+        if let Some(bar) = &view.native_subagent {
+            NativeSubagentBar { bar: bar.clone() }
+        } else if let Some(bar) = &view.archived {
             ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         } else {
             Composer {
@@ -209,6 +211,24 @@ pub(crate) fn ThreadFoot(
                 style,
                 queued: view.queued.clone(),
                 queue_note: view.queue_note.clone(),
+            }
+        }
+    }
+}
+
+/// A subagent's thread has no composer (OT plan 95d8cd91): why, and a way to the thread that
+/// started it.
+#[component]
+fn NativeSubagentBar(bar: NativeSubagentBarView) -> Element {
+    let parent = bar.parent_chat_id.clone();
+    rsx! {
+        div { class: "archived-bar", role: "status",
+            span { class: "archived-bar-text", "{bar.message}" }
+            button {
+                class: "btn primary",
+                disabled: parent.is_none(),
+                onclick: move |_| open_chat(parent.clone()),
+                "{bar.action_label}"
             }
         }
     }
@@ -802,6 +822,13 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
         } => rsx! {
             ChildCard { chat_id, title, detail }
         },
+        TurnItemView::Subagent {
+            chat_id,
+            title,
+            detail,
+        } => rsx! {
+            SubagentCard { chat_id, title, detail }
+        },
         TurnItemView::ChildAsk {
             child_chat_id,
             child_turn_id,
@@ -1135,6 +1162,24 @@ fn ChildCard(chat_id: String, title: String, detail: String) -> Element {
             span { class: "child-card-text",
                 span { class: "child-card-title", "{title}" }
                 span { class: "caption", "{detail}" }
+            }
+            span { class: "caption", "Open" }
+        }
+    }
+}
+
+/// A subagent the agent started itself (OT plan 95d8cd91): a card that opens its read-only thread.
+#[component]
+fn SubagentCard(chat_id: String, title: String, detail: String) -> Element {
+    rsx! {
+        button {
+            class: "child-card",
+            aria_label: "Open subagent thread {title}",
+            onclick: move |_| open_chat(Some(chat_id.clone())),
+            Icon { d: ICON_AGENT, class: "tool-icon" }
+            span { class: "child-card-text",
+                span { class: "child-card-title", "{title}" }
+                span { class: "caption", "Subagent \u{b7} {detail}" }
             }
             span { class: "caption", "Open" }
         }

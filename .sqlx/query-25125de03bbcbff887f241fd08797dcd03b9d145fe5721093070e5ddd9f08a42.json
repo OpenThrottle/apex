@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE((SELECT native_subagent FROM chats WHERE id = ?1), 0) AS \"native!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "native!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "25125de03bbcbff887f241fd08797dcd03b9d145fe5721093070e5ddd9f08a42"
+}

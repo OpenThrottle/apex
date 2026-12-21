@@ -54,6 +54,7 @@ impl AgentDriver for Sh {
             no_tools: false,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 

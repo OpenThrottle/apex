@@ -19,7 +19,8 @@ use ot_client::domain::{
     ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
     ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, PermissionAnswer,
     PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, RuleSpec,
-    TurnStatus, Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
+    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus,
+    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -593,6 +594,14 @@ pub enum TurnItemView {
         /// "codex · gpt-6-luna · new worktree".
         detail: String,
     },
+    /// A subagent the agent started itself (OT plan 95d8cd91): a card with its title, state and
+    /// step count that opens its read-only thread.
+    Subagent {
+        chat_id: String,
+        title: String,
+        /// "Running", or "Done · 3 steps".
+        detail: String,
+    },
     /// A delegated chat asks for a tool's permission or a question's answer (plan 01a2344c),
     /// labelled with the child. A tool prompt is answered here with `Intent::AnswerChildPermission`;
     /// a question is answered in the child, which `child_chat_id` opens.
@@ -793,6 +802,9 @@ pub struct ChatView {
     /// The archived bar, in place of the composer, on an archived chat: `composer` cannot send
     /// then. `None` on every other chat.
     pub archived: Option<ArchivedBarView>,
+    /// The read-only bar, in place of the composer, on a subagent's thread (OT plan 95d8cd91):
+    /// `composer` cannot send then. `None` on every other chat.
+    pub native_subagent: Option<NativeSubagentBarView>,
     /// The line above the composer of a snoozed chat, with a Wake button; its composer works, and
     /// a send wakes it. Filled in by the app, which knows the time zone.
     pub snoozed: Option<crate::snooze::SnoozedBarView>,
@@ -882,6 +894,20 @@ pub struct ChatView {
     /// plan dock's), where the UI draws it in place of the empty conversation.
     pub new_thread: Option<crate::new_thread::NewThreadView>,
 }
+
+/// What replaces the composer on a native subagent's thread: why it is read-only, and a way to the
+/// thread that started it (`Intent::OpenChat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSubagentBarView {
+    pub message: String,
+    pub action_label: String,
+    /// The thread that started it; `None` when it has gone.
+    pub parent_chat_id: Option<String>,
+}
+
+/// The bar's text on a subagent's thread.
+pub const NATIVE_SUBAGENT_BAR_TEXT: &str =
+    "A subagent of this thread\u{2019}s agent \u{b7} read-only";
 
 /// What replaces the composer on an archived chat: "Archived · Unarchive to reply", with an
 /// Unarchive button (`Intent::UnarchiveChat`).
@@ -982,6 +1008,12 @@ enum Item {
         event_id: i64,
         started: ChildStarted,
     },
+    /// A subagent the agent started itself, with how it ended once it has.
+    Subagent {
+        event_id: i64,
+        started: SubagentStarted,
+        ended: Option<SubagentEnded>,
+    },
     ChildAsk {
         event_id: i64,
         child_chat_id: ChatId,
@@ -1008,6 +1040,7 @@ impl Item {
             | Self::Question { event_id, .. }
             | Self::Finished { event_id, .. }
             | Self::Child { event_id, .. }
+            | Self::Subagent { event_id, .. }
             | Self::ChildAsk { event_id, .. } => *event_id,
         }
     }
@@ -1285,6 +1318,31 @@ impl TurnState {
     fn push_child(&mut self, event_id: i64, started: ChildStarted) {
         let at = self.items.partition_point(|i| i.event_id() <= event_id);
         self.items.insert(at, Item::Child { event_id, started });
+    }
+
+    /// A subagent the agent started itself (OT plan 95d8cd91).
+    fn push_subagent(&mut self, event_id: i64, started: SubagentStarted) {
+        let at = self.items.partition_point(|i| i.event_id() <= event_id);
+        self.items.insert(
+            at,
+            Item::Subagent {
+                event_id,
+                started,
+                ended: None,
+            },
+        );
+    }
+
+    /// How a subagent ended: its card says so.
+    fn end_subagent(&mut self, done: SubagentEnded) {
+        for item in &mut self.items {
+            if let Item::Subagent { started, ended, .. } = item
+                && started.child_chat_id == done.child_chat_id
+            {
+                *ended = Some(done);
+                return;
+            }
+        }
     }
 
     /// A delegated chat's request or answer that bubbled up (plan 01a2344c).
@@ -1895,6 +1953,24 @@ impl ConversationScreen {
                     turn.push_child(event.id, started);
                 }
             }
+            SUBAGENT_STARTED_EVENT => {
+                if let (Ok(started), Some(turn_id)) = (
+                    serde_json::from_value::<SubagentStarted>(event.payload.clone()),
+                    event.turn_id,
+                ) && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.push_subagent(event.id, started);
+                }
+            }
+            SUBAGENT_ENDED_EVENT => {
+                if let (Ok(done), Some(turn_id)) = (
+                    serde_json::from_value::<SubagentEnded>(event.payload.clone()),
+                    event.turn_id,
+                ) && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.end_subagent(done);
+                }
+            }
             CHILD_REQUEST_EVENT => {
                 self.children_stale = true;
                 if let (Ok(request), Some(turn_id)) = (
@@ -1945,6 +2021,7 @@ impl ConversationScreen {
                                     end_reason: None,
                                     summary: None,
                                     compact_turn_seq: None,
+                                    driver: String::new(),
                                 });
                             }
                         }
@@ -3616,6 +3693,11 @@ impl ConversationScreen {
                     title: started.title.clone(),
                     detail: child_detail(started),
                 }),
+                Item::Subagent { started, ended, .. } => items.push(TurnItemView::Subagent {
+                    chat_id: started.child_chat_id.to_string(),
+                    title: started.title.clone(),
+                    detail: subagent_detail(ended.as_ref()),
+                }),
                 Item::ChildAsk {
                     child_chat_id,
                     child_title,
@@ -3803,11 +3885,26 @@ impl ConversationScreen {
     /// chat (a rename shows at once); `composer` is the composer's view.
     #[must_use]
     pub fn view(&self, list_title: Option<&str>, mut composer: ComposerView) -> ChatView {
-        let archived = self.archived().then(|| ArchivedBarView {
+        let native_subagent = self
+            .chat
+            .as_ref()
+            .filter(|chat| chat.native_subagent)
+            .map(|chat| NativeSubagentBarView {
+                message: NATIVE_SUBAGENT_BAR_TEXT.to_owned(),
+                action_label: "Open the thread that started it".to_owned(),
+                parent_chat_id: chat.parent_chat_id.map(|id| id.to_string()),
+            });
+        // Whatever its parent is (archived with it, say), a subagent's thread is only read.
+        let archived = (self.archived() && native_subagent.is_none()).then(|| ArchivedBarView {
             message: ARCHIVED_BAR_TEXT.to_owned(),
             action_label: "Unarchive".to_owned(),
         });
-        if archived.is_some() {
+        if native_subagent.is_some() {
+            composer.can_send = false;
+            composer.can_edit = false;
+            composer.send_disabled_reason = Some(NATIVE_SUBAGENT_BAR_TEXT.to_owned());
+            composer.error = None;
+        } else if archived.is_some() {
             composer.can_send = false;
             composer.can_edit = false;
             composer.send_disabled_reason = Some(ARCHIVED_BAR_TEXT.to_owned());
@@ -3909,6 +4006,7 @@ impl ConversationScreen {
         });
         ChatView {
             archived,
+            native_subagent,
             snoozed: None,
             chat_id: self.chat_id.map(|id| id.to_string()),
             title,
@@ -4099,6 +4197,19 @@ impl PermissionOutcome {
             Self::Interrupted => "Interrupted",
         }
     }
+}
+
+/// A subagent card's second line: running, or how it ended and the tool calls it made.
+fn subagent_detail(ended: Option<&SubagentEnded>) -> String {
+    let Some(done) = ended else {
+        return "Running".to_owned();
+    };
+    let steps = match done.steps {
+        0 => String::new(),
+        1 => " \u{b7} 1 step".to_owned(),
+        n => format!(" \u{b7} {n} steps"),
+    };
+    format!("{}{steps}", done.state.label())
 }
 
 /// The child card's second line: driver, model and where it works.
@@ -6574,6 +6685,7 @@ pub(crate) mod tests {
             end_reason: end,
             summary: None,
             compact_turn_seq: None,
+            driver: String::new(),
         }
     }
 

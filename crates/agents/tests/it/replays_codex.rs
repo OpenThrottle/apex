@@ -137,6 +137,13 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 session: Session::Resume(SESSION.to_owned()),
                 ..request(&prompt)
             },
+            "fork.turn-2" => RunRequest {
+                session: Session::Fork {
+                    from: SESSION.to_owned(),
+                    new: session,
+                },
+                ..request(&prompt)
+            },
             "question.turn-1" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
@@ -277,6 +284,12 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
         "the resumed turn reports the same thread"
     );
     assert_eq!(finished(&resumed).and_then(|f| f.1), Some("heron"));
+
+    // A fork reports a thread of its own and still remembers the source's context.
+    let source = decode(&recording("fork.turn-1")?);
+    let forked = decode(&recording("fork.turn-2")?);
+    assert_ne!(source[0], forked[0], "the fork reports a new thread");
+    assert_eq!(finished(&forked).and_then(|f| f.1), Some("heron"));
 
     let interrupted = decode(&recording("interrupt")?);
     assert_eq!(finished(&interrupted), None, "killed mid-run: no result");

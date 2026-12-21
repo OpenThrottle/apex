@@ -866,6 +866,12 @@ pub fn Composer(
             if let Some(warning) = &composer.driver_warning {
                 div { class: "composer-error", "{warning}" }
             }
+            if let Some(notice) = &composer.switch_notice {
+                div { class: "composer-warning switch-notice",
+                    Icon { d: ICON_WARN }
+                    "{notice}"
+                }
+            }
             if composer.browser.enabled && let Some(hint) = &composer.browser.hint {
                 div { class: "composer-warning",
                     Icon { d: ICON_WARN }
@@ -1250,7 +1256,7 @@ fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element
                         }
                     }
                     // A new thread's folder pickers, where the page has no setup strip for them.
-                    if where_ && composer.can_pick_driver {
+                    if where_ && composer.can_pick_driver && composer.new_thread {
                         div { class: "agent-row",
                             span { class: "bar-label", "Works in" }
                             Targets { composer: composer.clone(), disabled }

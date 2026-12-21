@@ -46,6 +46,9 @@ impl Tagged for Event {
         "session.error",
         "abort",
         "result",
+        "subagent.started",
+        "subagent.completed",
+        "subagent.failed",
     ];
 }
 
@@ -75,6 +78,9 @@ pub const STATUS_TYPES: &[&str] = &[
     "session.skills_loaded",
     "session.tools_updated",
     "session.usage_checkpoint",
+    "model.call_failure",
+    "subagent.configured",
+    "subagent.selected",
     "tool.shell_output",
     "user.message",
 ];
@@ -143,6 +149,40 @@ pub enum Event {
     Abort(Data<Value>),
     #[serde(rename = "result")]
     Result(RunResult),
+    /// A subagent the agent started (OT plan 95d8cd91). Its `agentId` is a top-level key, as on
+    /// every event the subagent itself causes.
+    #[serde(rename = "subagent.started")]
+    SubagentStarted(Data<SubagentStart>),
+    #[serde(rename = "subagent.completed")]
+    SubagentCompleted(Data<SubagentDone>),
+    #[serde(rename = "subagent.failed")]
+    SubagentFailed(Data<SubagentFailure>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentFailure {
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// `subagent.started`. Left out: the model, the execution mode and the interaction id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentStart {
+    /// The `task` call that started it.
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub agent_display_name: Option<String>,
+    #[serde(default)]
+    pub agent_description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDone {
+    pub tool_call_id: String,
 }
 
 /// The `data` every event but `result` carries.

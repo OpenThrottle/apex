@@ -4048,6 +4048,10 @@ impl App {
                     self.settings
                         .update(settings::Event::AgentsLoaded(agents.clone())),
                 );
+                effects.extend(
+                    self.settings
+                        .update(settings::Event::CapabilitiesLoaded(capabilities.clone())),
+                );
                 if let Some(path) = path {
                     effects.extend(self.settings.update(settings::Event::PathLoaded(path)));
                 }
@@ -11415,6 +11419,7 @@ mod tests {
                 no_tools: false,
                 mcp: true,
                 images: false,
+                native_subagents: false,
             }],
             checkouts,
             repositories: Vec::new(),
@@ -11523,6 +11528,7 @@ mod tests {
                 no_tools: false,
                 mcp: true,
                 images: false,
+                native_subagents: false,
             }],
             checkouts: vec![apex_main.clone(), docs_main.clone()],
             repositories: vec![apex.clone(), docs.clone()],

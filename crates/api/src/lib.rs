@@ -2319,9 +2319,18 @@ pub trait OtApi {
     async fn chat_mark_unread(&self, id: ChatId) -> RpcResult<Chat>;
 
     /// Fork a chat: a new chat with the same driver, model, effort, access and targets, titled
-    /// "Fork of <title>", that holds copies of the source's settled turns and events and whose
-    /// first turn forks the source's agent session. Refused unless the driver can fork and the
-    /// source has a session (its first turn has started).
+    /// "Fork of <title>", that holds copies of the source's settled turns and events. The source
+    /// and its agent session are left as they were. Works for every agent, in one of two ways, and
+    /// the fork's first divider (`agentSessionStarted`, end reason `forked` or
+    /// `forkedWithHistory`) says which:
+    /// - **Natively** (`forked`) when the driver's `fork` capability is true, the source has a
+    ///   driver session (its newest, so a thread that switched agents forks from the session it
+    ///   runs now) and the installed CLI can fork: the fork's first turn forks that session and
+    ///   has the whole context.
+    /// - **Through the handoff** (`forkedWithHistory`) otherwise: the first turn starts a new
+    ///   session carrying the thread's shortened handoff history (the original request, the
+    ///   newest turns and key outcomes, within a token budget).
+    /// Refused when the chat has no settled turn to carry and no session to fork.
     #[method(name = "chat.fork", param_kind = map)]
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat>;
 

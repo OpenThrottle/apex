@@ -379,6 +379,11 @@ pub struct DriverCapabilities {
     /// `chat.send` refuses attachments.
     #[serde(default)]
     pub images: bool,
+    /// Whether the driver's stream says which steps a subagent the agent started itself made, so
+    /// each gets a read-only child thread (Claude Code, and Copilot outside ACP). Without it
+    /// whatever the CLI reports of a subagent stays in the starting thread's timeline.
+    #[serde(default)]
+    pub native_subagents: bool,
 }
 
 impl DriverCapabilities {
@@ -410,6 +415,16 @@ impl DriverCapabilities {
             .into_iter()
             .find(|access| self.access_modes.contains(access))
             .unwrap_or_default()
+    }
+
+    /// The most access this driver offers that does not exceed `limit`, or none when every mode it
+    /// offers allows more. A thread moved to this driver never gets more access than it had.
+    #[must_use]
+    pub fn most_access_within(&self, limit: ChatAccess) -> Option<ChatAccess> {
+        ChatAccess::ALL
+            .into_iter()
+            .rev()
+            .find(|access| self.access_modes.contains(access) && !access.exceeds(limit))
     }
 }
 
@@ -510,6 +525,12 @@ pub struct Chat {
     /// child is an ordinary chat otherwise: its own timeline, and the user can type into it.
     #[serde(default)]
     pub parent_chat_id: Option<ChatId>,
+    /// Whether this chat is one of its parent's agent's own subagents (OT plan 95d8cd91, P8): a
+    /// read-only thread of what the CLI ran inside the parent's turn, not a delegated chat.
+    /// Nothing can be sent to it; it stays out of the thread list, the unread counts, the archive
+    /// guard and the settle sweep, and goes with its parent.
+    #[serde(default)]
+    pub native_subagent: bool,
     /// The plan this chat belongs to, when it is a plan's chat: one per plan, shared by the plan
     /// screen and all its task screens.
     #[serde(default)]
@@ -635,10 +656,30 @@ pub enum AgentSessionEnd {
     Restarted,
     /// `/compact`: the context was shrunk to a summary, natively or by reseeding a new session.
     Compacted,
+    /// The thread moved to another agent: the next session runs under a different driver and
+    /// starts from the thread's handoff history.
+    Switched,
+    /// The thread was forked from another by the agent's own fork: the fork's first session
+    /// starts from a copy of the source's whole context.
+    Forked,
+    /// The thread was forked from another whose agent cannot fork (or has no session to): the
+    /// fork's first session starts from the thread's handoff history, a shortened one.
+    ForkedWithHistory,
+    /// The conversation outgrew the model's context window: the next session starts from the
+    /// thread's handoff history, a shortened one.
+    ContextFull,
 }
 
 impl AgentSessionEnd {
-    pub const ALL: [Self; 3] = [Self::Cleared, Self::Restarted, Self::Compacted];
+    pub const ALL: [Self; 7] = [
+        Self::Cleared,
+        Self::Restarted,
+        Self::Compacted,
+        Self::Switched,
+        Self::Forked,
+        Self::ForkedWithHistory,
+        Self::ContextFull,
+    ];
 
     /// The stored form, `chat_sessions.end_reason`.
     #[must_use]
@@ -647,6 +688,10 @@ impl AgentSessionEnd {
             Self::Cleared => "cleared",
             Self::Restarted => "restarted",
             Self::Compacted => "compacted",
+            Self::Switched => "switched",
+            Self::Forked => "forked",
+            Self::ForkedWithHistory => "forkedWithHistory",
+            Self::ContextFull => "contextFull",
         }
     }
 }
@@ -688,6 +733,10 @@ pub struct AgentSession {
     /// The turn `chat.compact` sent to compact this session, while that is pending or once it ran.
     #[serde(default)]
     pub compact_turn_seq: Option<i64>,
+    /// The driver that runs this session (`claude`). A session id belongs to it alone: another
+    /// CLI never resumes it. Empty only in a value from an older daemon.
+    #[serde(default)]
+    pub driver: String,
 }
 
 /// A chat as the sidebar shows it: the row plus whether a turn is in flight and what it needs.
@@ -1105,6 +1154,35 @@ pub struct ChildRequest {
     pub event: ChatAgentEvent,
 }
 
+/// The event kind a chat's transcript gets when its agent starts a subagent of its own (OT plan
+/// 95d8cd91, P8): a card that opens the subagent's read-only thread. Its payload is a
+/// [`SubagentStarted`]. A subagent that starts another puts the card in the first one's thread.
+pub const SUBAGENT_STARTED_EVENT: &str = "subagentStarted";
+
+/// The payload of a `subagentStarted` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentStarted {
+    pub child_chat_id: ChatId,
+    /// The subagent's name, as its agent described the task.
+    pub title: String,
+}
+
+/// The event kind that closes the card of a [`SubagentStarted`]: how the subagent ended. Its
+/// payload is a [`SubagentEnded`].
+pub const SUBAGENT_ENDED_EVENT: &str = "subagentEnded";
+
+/// The payload of a `subagentEnded` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentEnded {
+    pub child_chat_id: ChatId,
+    /// `completed`, `failed` or `cancelled`.
+    pub state: ChildState,
+    /// The tool calls it made.
+    pub steps: u32,
+}
+
 /// One delegated child of a chat, as `chat.children` lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1322,6 +1400,10 @@ pub enum ChatRunOutcome {
     UsageLimited {
         window: Option<String>,
         resets_at: Option<i64>,
+    },
+    /// The conversation no longer fits the model's context window.
+    ContextOverflow {
+        message: String,
     },
 }
 

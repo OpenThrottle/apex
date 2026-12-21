@@ -21,6 +21,11 @@ pub(super) const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
 /// The most turns `get_chat` returns.
 const MAX_TURNS: u32 = 20;
 
+/// The size `toolsOfTurn` returns by default, at least and at most, in bytes.
+const DEFAULT_TOOL_BYTES: usize = 20_000;
+const MIN_TOOL_BYTES: usize = 1_000;
+const MAX_TOOL_BYTES: usize = 100_000;
+
 pub(crate) fn tools() -> Vec<ToolDef> {
     vec![
         tool::<List, _, _>(
@@ -244,16 +249,27 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Get {
     /// The chat's UUID or its openthrottle://chat/<uuid> link.
     id: String,
     #[serde(default)]
     turns: Option<u32>,
+    /// A previous result's `earlier`: read the turns before that turn number.
+    #[serde(default)]
+    before: Option<i64>,
+    /// A turn number: return that turn's tool calls and results instead of the turns.
+    #[serde(default)]
+    tools_of_turn: Option<i64>,
+    /// The most bytes of tool calls `toolsOfTurn` returns (default 20000, 1000 to 100000).
+    #[serde(default)]
+    max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TurnSummary {
+    seq: i64,
     prompt: String,
     status: String,
     reply: String,
@@ -276,12 +292,36 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
         .chat_get(chat_id)
         .await?
         .ok_or_else(|| ToolError::new(format!("chat not found: {chat_id}")))?;
+    if let Some(seq) = args.tools_of_turn {
+        let page = client
+            .chat_turns(chat_id, Some(seq.saturating_add(1)), Some(1))
+            .await?;
+        let turn = page
+            .turns
+            .iter()
+            .find(|turn| turn.turn.seq == seq)
+            .ok_or_else(|| ToolError::new(format!("chat {chat_id} has no turn {seq}")))?;
+        let max = args
+            .max_bytes
+            .unwrap_or(DEFAULT_TOOL_BYTES)
+            .clamp(MIN_TOOL_BYTES, MAX_TOOL_BYTES);
+        let (body, shown, total) = tool_calls_text(&turn.events, max);
+        let text = format!(
+            "Chat: {} ({})\nTool calls of turn {seq}: {shown} of {total} shown\n\n{body}",
+            item.chat.title, chat_id
+        );
+        return Ok(Outcome::new(
+            text,
+            json!({ "turn": seq, "toolCalls": total, "shown": shown, "text": body }),
+        ));
+    }
     let limit = args.turns.unwrap_or(5).clamp(1, MAX_TURNS);
-    let page = client.chat_turns(chat_id, None, Some(limit)).await?;
+    let page = client.chat_turns(chat_id, args.before, Some(limit)).await?;
     let turns: Vec<TurnSummary> = page
         .turns
         .iter()
         .map(|turn| TurnSummary {
+            seq: turn.turn.seq,
             prompt: turn.turn.prompt.clone(),
             status: serde_json::to_value(turn.turn.status)
                 .ok()
@@ -301,13 +341,15 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
             .map(|m| format!(" · {m}"))
             .unwrap_or_default(),
     );
-    if page.earlier.is_some() {
-        text.push_str("(earlier turns omitted)\n");
+    if let Some(earlier) = page.earlier {
+        text.push_str(&format!(
+            "(earlier turns omitted: pass before={earlier} for the turns before these)\n"
+        ));
     }
-    for (n, turn) in turns.iter().enumerate() {
+    for turn in &turns {
         text.push_str(&format!(
             "\n## Turn {} ({})\n\nUser:\n{}\n\nAgent:\n{}\n",
-            n + 1,
+            turn.seq,
             turn.status,
             turn.prompt,
             if turn.reply.is_empty() {
@@ -324,13 +366,125 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
             "running": item.running,
             "turns": to_json(&turns)?,
             "hasEarlierTurns": page.earlier.is_some(),
+            "earlier": page.earlier,
         }),
     ))
 }
 
+/// The tool calls of a turn as text, within `max` bytes: each call with its input and its
+/// result, in order. Returns the text, how many calls it shows and how many the turn has.
+fn tool_calls_text(events: &[ot_client::domain::ChatEvent], max: usize) -> (String, usize, usize) {
+    use ot_client::domain::ChatAgentEvent;
+    // A single input or result is cut to this much, so one huge output does not hide the rest.
+    const EACH: usize = 4_000;
+    let mut calls: Vec<(String, String, Option<String>)> = Vec::new();
+    for event in events {
+        let Ok(parsed) = serde_json::from_value::<ChatAgentEvent>(event.payload.clone()) else {
+            continue;
+        };
+        match parsed {
+            ChatAgentEvent::ToolCall { id, name, input } => {
+                calls.push((
+                    id,
+                    format!("{name} {}", clip(&input.to_string(), EACH)),
+                    None,
+                ));
+            }
+            ChatAgentEvent::ToolResult {
+                id,
+                output,
+                is_error,
+            } => {
+                if let Some(call) = calls.iter_mut().find(|call| call.0 == id) {
+                    let kind = if is_error { "error" } else { "result" };
+                    call.2 = Some(format!("{kind}: {}", clip(&output, EACH)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let total = calls.len();
+    let mut out = String::new();
+    let mut shown = 0;
+    for (n, (_, call, result)) in calls.iter().enumerate() {
+        let entry = format!(
+            "{}. {call}\n   {}\n",
+            n + 1,
+            result.as_deref().unwrap_or("(no result)")
+        );
+        if out.len() + entry.len() > max {
+            break;
+        }
+        out.push_str(&entry);
+        shown += 1;
+    }
+    if shown < total {
+        out.push_str(&format!(
+            "({} more not shown; raise maxBytes to read them)\n",
+            total - shown
+        ));
+    }
+    (out, shown, total)
+}
+
+/// `text` cut to `max` bytes at a character boundary, saying so.
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [{} bytes cut]", &text[..end], text.len() - end)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::chat_id;
+    use super::{chat_id, tool_calls_text};
+    use ot_client::domain::{ChatAgentEvent, ChatEvent, ChatId, UnixMillis};
+
+    fn event(id: i64, e: &ChatAgentEvent) -> ChatEvent {
+        ChatEvent {
+            id,
+            chat_id: ChatId::new_v7(),
+            turn_id: None,
+            kind: e.kind().to_owned(),
+            payload: serde_json::to_value(e).unwrap_or_default(),
+            at: UnixMillis(0),
+        }
+    }
+
+    #[test]
+    fn a_turns_tool_calls_are_read_within_a_size_limit() {
+        let mut events = Vec::new();
+        for n in 0..10 {
+            events.push(event(
+                n * 2,
+                &ChatAgentEvent::ToolCall {
+                    id: format!("c{n}"),
+                    name: "Bash".into(),
+                    input: serde_json::json!({"command": format!("echo {n}")}),
+                },
+            ));
+            events.push(event(
+                n * 2 + 1,
+                &ChatAgentEvent::ToolResult {
+                    id: format!("c{n}"),
+                    output: "x".repeat(50_000),
+                    is_error: n == 3,
+                },
+            ));
+        }
+        let (text, shown, total) = tool_calls_text(&events, 9_000);
+        assert_eq!(total, 10);
+        assert!((1..10).contains(&shown));
+        assert!(text.len() <= 9_000 + 100);
+        assert!(text.contains("echo 0") && text.contains("bytes cut"));
+        assert!(text.contains("more not shown"));
+        let (_, shown, _) = tool_calls_text(&events, 100_000);
+        assert_eq!(shown, 10);
+    }
 
     #[test]
     fn takes_an_id_or_a_link() {

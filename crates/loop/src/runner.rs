@@ -3419,7 +3419,7 @@ impl Inner {
                         reported = Some(latest);
                     }
                 }
-                Outcome::Error { message } => {
+                Outcome::Error { message } | Outcome::ContextOverflow { message } => {
                     let reason = format!("the agent failed: {}", message.trim());
                     return self.block(ctx, task, session.id, &reason).await;
                 }
@@ -6354,7 +6354,7 @@ impl Inner {
         result.cost_usd = turn.cost_usd;
         match &turn.outcome {
             Outcome::Success => {}
-            Outcome::Error { message } => {
+            Outcome::Error { message } | Outcome::ContextOverflow { message } => {
                 return Err(format!("the agent failed: {}", message.trim()));
             }
             Outcome::UsageLimited(_) => return Err("usage limit reached".to_owned()),

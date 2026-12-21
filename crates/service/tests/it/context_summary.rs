@@ -72,6 +72,7 @@ impl AgentDriver for ReplayDriver {
             no_tools: true,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 

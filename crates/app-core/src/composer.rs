@@ -457,8 +457,16 @@ pub struct ComposerView {
     pub drivers: Vec<DriverChoiceView>,
     /// The picker works: a new chat, online. Otherwise show `driver_name` as a fixed label.
     pub can_pick_driver: bool,
-    /// Why the picker is fixed: "A thread keeps its driver once it has started".
+    /// Why the picker is fixed: no agent change while a turn runs, or offline.
     pub driver_disabled_reason: Option<String>,
+    /// What changing this thread's agent will do, shown beside the picker: the session ends,
+    /// the new agent starts from the thread's history, and what it cannot carry over.
+    pub switch_notice: Option<String>,
+    /// The new agent offers no access at or below the thread's: pick one of `access_modes` to
+    /// send. Sending is blocked until then.
+    pub access_pick_needed: bool,
+    /// The composer is for a thread not started yet.
+    pub new_thread: bool,
     /// The chat's driver cannot run now, with the fix (also why send is disabled).
     pub driver_warning: Option<String>,
     pub draft: String,
@@ -843,6 +851,12 @@ pub struct ComposerScreen {
     /// Files dropped on the row of the open thread, waiting for it to be synced.
     pending_drop: Vec<FileInput>,
     driver: String,
+    /// The existing chat as the daemon last said it: what switching its agent starts from and
+    /// what picking the same agent again restores.
+    origin: Option<Chat>,
+    /// After a switch to an agent that offers no access at or below the thread's: what it offers.
+    /// The thread's access never goes up by itself, so sending waits until a mode is picked.
+    access_pick: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     access: ChatAccess,
@@ -1046,6 +1060,8 @@ impl ComposerScreen {
             chat_id: None,
             synced: true,
             pending_drop: Vec::new(),
+            origin: None,
+            access_pick: None,
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
@@ -1449,7 +1465,97 @@ impl ComposerScreen {
         self.targets.clone_from(&chat.targets);
         self.targets_default = None;
         self.remember = remember;
+        self.origin = Some(chat.clone());
+        self.access_pick = None;
         self.normalize();
+    }
+
+    /// Move an existing thread's pickers to another agent. The model and effort fall back to the
+    /// new agent's defaults when it lacks them; access is the most it offers that does not exceed
+    /// the thread's, or must be picked when it offers nothing at or below.
+    fn switch_agent(&mut self, id: &str) {
+        let Some(origin) = self.origin.clone() else {
+            return;
+        };
+        if id == origin.driver {
+            self.apply_chat(&origin);
+            return;
+        }
+        let limit = if is_elevated(origin.access) && !self.remember {
+            ChatAccess::Supervised
+        } else {
+            origin.access
+        };
+        self.driver = id.to_owned();
+        self.model = None;
+        self.effort = origin.effort.clone();
+        self.normalize();
+        let Some(caps) = self.caps().cloned() else {
+            return;
+        };
+        match caps.most_access_within(limit) {
+            Some(access) => {
+                self.access = access;
+                self.access_pick = None;
+            }
+            None => {
+                self.access = caps.least_access();
+                let offered = caps
+                    .access_modes
+                    .iter()
+                    .map(|mode| access_text(*mode).0)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.access_pick = Some(format!(
+                    "{} offers only {offered}, which allows more than this thread has now. \
+                     Pick the access to switch.",
+                    caps.name
+                ));
+            }
+        }
+    }
+
+    /// What switching this thread to the picked agent does, when it is not the one it is on.
+    fn switch_notice(&self) -> Option<String> {
+        let origin = self.origin.as_ref()?;
+        let caps = self.caps()?;
+        if self.chat_id.is_none() || origin.driver == caps.id {
+            return None;
+        }
+        let mut notice = format!(
+            "Switching to {}: it starts a new session from this thread's history.",
+            caps.name
+        );
+        if origin
+            .effort
+            .as_ref()
+            .is_some_and(|e| !caps.efforts.contains(e))
+        {
+            notice.push_str(" Its effort levels differ, so it uses its default.");
+        }
+        if origin.browser && self.browser_unsupported() {
+            notice.push_str(" It cannot use the browser: the browser goes off.");
+        }
+        if self.access != origin.access && self.access_pick.is_none() {
+            notice.push_str(&format!(
+                " It has no {} mode, so it runs in {}.",
+                access_text(origin.access).0,
+                access_text(self.access).0
+            ));
+        }
+        let had_subagent_threads = self
+            .capabilities
+            .iter()
+            .any(|c| c.id == origin.driver && c.native_subagents);
+        if had_subagent_threads && !caps.native_subagents {
+            notice.push_str(
+                " Its own subagents get no threads: their work shows in this thread's timeline.",
+            );
+        }
+        if self.attachments.iter().any(|a| a.has_image()) && !caps.images {
+            notice.push_str(" It cannot take the attached images.");
+        }
+        Some(notice)
     }
 
     /// Make every choice one the driver offers, filling in its defaults.
@@ -2064,6 +2170,19 @@ impl ComposerScreen {
             }
             Event::DriverSelected(id) => {
                 let offered = self.capabilities.iter().any(|c| c.id == id);
+                if self.chat_id.is_some()
+                    && self.sending.is_none()
+                    && self.online
+                    && offered
+                    && !self.read_only()
+                    && agents::unusable_reason(&self.agents, &id).is_none()
+                {
+                    // An existing thread moves to another agent on its next send.
+                    if self.driver != id {
+                        self.switch_agent(&id);
+                    }
+                    return Vec::new();
+                }
                 if self.chat_id.is_none()
                     && self.sending.is_none()
                     && self.online
@@ -2144,6 +2263,9 @@ impl ComposerScreen {
                     self.apply_chat(&chat);
                     self.synced = true;
                 } else if Some(chat.id) == self.chat_id {
+                    if chat.driver == self.driver {
+                        self.origin = Some(chat.clone());
+                    }
                     self.browser = chat.browser;
                     self.browser_profile = chat.browser_profile_id;
                     self.browser_profile_saved = chat.browser_profile_id;
@@ -2262,6 +2384,7 @@ impl ComposerScreen {
                         self.access_from = None;
                         self.access_unmet = None;
                     }
+                    self.access_pick = None;
                     return self.remember_choices();
                 }
                 Vec::new()
@@ -2398,7 +2521,16 @@ impl ComposerScreen {
                     token: self.token,
                     chat_id: self.chat_id,
                     prompt: self.send_prompt(),
-                    driver: self.chat_id.is_none().then(|| self.driver.clone()),
+                    driver: self
+                        .chat_id
+                        .is_none()
+                        .then(|| self.driver.clone())
+                        .or_else(|| {
+                            self.origin
+                                .as_ref()
+                                .filter(|origin| origin.driver != self.driver)
+                                .map(|_| self.driver.clone())
+                        }),
                     settings: TurnSettings {
                         subject: self.subject,
                         model: self.model.clone(),
@@ -2436,6 +2568,10 @@ impl ComposerScreen {
                     self.chat_id = Some(chat.id);
                     self.synced = true;
                     self.worktree_repositories.clear();
+                    if chat.driver == self.driver {
+                        self.origin = Some(chat.clone());
+                        self.access_pick = None;
+                    }
                 }
                 Vec::new()
             }
@@ -2758,6 +2894,9 @@ impl ComposerScreen {
         }
         if self.access_unmet.is_some() {
             return self.access_note().map(Blocker::Reason);
+        }
+        if let Some(reason) = &self.access_pick {
+            return Some(Blocker::Reason(reason.clone()));
         }
         if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.page.is_some()) {
             return Some(Blocker::Empty);
@@ -3125,14 +3264,21 @@ impl ComposerScreen {
                 &self.agents,
                 caps.map_or(self.driver.as_str(), |c| c.id.as_str()),
             ),
-            can_pick_driver: new_chat && self.online && self.setup_loaded && self.sending.is_none(),
-            driver_disabled_reason: if !new_chat {
-                Some("A thread keeps its driver once it has started".to_owned())
-            } else if !self.online {
+            can_pick_driver: self.online
+                && self.setup_loaded
+                && self.sending.is_none()
+                && !(busy && !new_chat)
+                && !self.read_only(),
+            driver_disabled_reason: if !self.online {
                 Some(OFFLINE_REASON.to_owned())
+            } else if busy && !new_chat {
+                Some("Wait for the running turn to finish to switch agent".to_owned())
             } else {
                 None
             },
+            switch_notice: self.switch_notice(),
+            access_pick_needed: self.access_pick.is_some(),
+            new_thread: new_chat,
             driver_warning: self.driver_warning(),
             driver_name: driver_name.clone(),
             draft: self.draft.clone(),
@@ -3197,8 +3343,8 @@ impl ComposerScreen {
                 recent: &self.prefs.recent_models,
                 new_thread_default: self.prefs.new_thread_default.as_ref(),
                 can_edit: self.online && self.setup_loaded && !self.read_only(),
-                switch_reason: if !new_chat {
-                    Some("A thread keeps its agent once it has started".to_owned())
+                switch_reason: if busy && !new_chat {
+                    Some("Wait for the running turn to finish to switch agent".to_owned())
                 } else if !self.online {
                     Some(OFFLINE_REASON.to_owned())
                 } else if self.sending.is_some() {
@@ -3667,6 +3813,7 @@ mod tests {
             no_tools: false,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -5526,6 +5673,7 @@ mod tests {
             no_tools: false,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -5753,7 +5901,112 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_chat_keeps_its_driver_and_the_picker_is_fixed() {
+    fn an_existing_chat_switches_driver_on_its_next_send_and_access_never_rises() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut existing = chat("old", 1, false);
+        existing.driver = "claude".to_owned();
+        existing.access = ChatAccess::Supervised;
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+            plan_id: None,
+        });
+        let v = screen.view(false);
+        assert!(v.can_pick_driver);
+        assert_eq!(v.driver_id, "claude");
+        assert_eq!(v.switch_notice, None);
+        screen.update(Event::DriverSelected("codex".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(v.driver_id, "codex");
+        assert!(v.switch_notice.is_some_and(|n| n.contains("Codex")));
+        assert!(
+            !screen
+                .view(false)
+                .switch_notice
+                .unwrap_or_default()
+                .contains("subagents"),
+            "nothing is lost when neither driver had subagent threads"
+        );
+        for caps in &mut screen.capabilities {
+            caps.native_subagents = caps.id == "claude";
+        }
+        assert!(
+            screen
+                .view(false)
+                .switch_notice
+                .is_some_and(|n| n.contains("subagents get no threads"))
+        );
+        screen.update(Event::DraftChanged("go on".to_owned()));
+        let effects = screen.update(Event::SendTapped);
+        assert!(matches!(
+            effects.last(),
+            Some(Effect::SendChat { driver: Some(d), .. }) if d == "codex"
+        ));
+    }
+
+    #[test]
+    fn a_switch_to_an_agent_offering_only_more_access_waits_for_a_pick() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut full_only = other_caps("goose", "Goose", "m");
+        full_only.access_modes = vec![ChatAccess::FullAccess];
+        let mut capabilities = vec![caps(), full_only];
+        capabilities.truncate(2);
+        screen.update(Event::SetupLoaded {
+            capabilities,
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        screen.update(Event::AgentsLoaded(vec![
+            crate::agents::tests::status("claude", true, LoginStatus::Authenticated),
+            crate::agents::tests::status("goose", true, LoginStatus::Unknown),
+        ]));
+        let mut existing = chat("old", 1, false);
+        existing.access = ChatAccess::Supervised;
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+            plan_id: None,
+        });
+        screen.update(Event::DriverSelected("goose".to_owned()));
+        screen.update(Event::DraftChanged("go on".to_owned()));
+        let v = screen.view(false);
+        assert!(v.access_pick_needed);
+        assert!(!v.can_send, "sending waits for an explicit mode");
+        assert!(
+            v.send_disabled_reason
+                .is_some_and(|reason| reason.contains("Goose"))
+        );
+        screen.update(Event::AccessSelected(ChatAccess::FullAccess));
+        let v = screen.view(false);
+        assert!(!v.access_pick_needed);
+        assert!(v.can_send);
+        // Picking the thread's own agent again puts everything back.
+        screen.update(Event::DriverSelected("claude".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(v.driver_id, "claude");
+        assert!(v.switch_notice.is_none());
+    }
+
+    #[test]
+    fn an_existing_chat_cannot_switch_while_a_turn_runs() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let existing = chat("old", 1, false);
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+            plan_id: None,
+        });
+        let v = screen.view(true);
+        assert!(!v.can_pick_driver);
+        assert!(v.driver_disabled_reason.is_some());
+        screen.update(Event::ModelPickerOpened);
+        screen.update(Event::ModelPickerQueryChanged("gpt".to_owned()));
+        let v = screen.view(true);
+        assert!(!v.model_picker.groups[0].models[0].can_pick);
+    }
+
+    #[test]
+    fn an_existing_chat_on_a_started_driver_shows_no_switch_reason_until_busy() {
         let mut screen = three_drivers(ChatPrefs::default());
         let mut existing = chat("old", 1, false);
         existing.driver = "codex".to_owned();
@@ -5763,17 +6016,8 @@ mod tests {
             plan_id: None,
         });
         let v = screen.view(false);
-        assert!(!v.can_pick_driver);
-        assert_eq!(
-            v.driver_disabled_reason.as_deref(),
-            Some("A thread keeps its driver once it has started")
-        );
         assert_eq!(v.driver_id, "codex");
-        assert_eq!(
-            screen.update(Event::DriverSelected("claude".to_owned())),
-            []
-        );
-        assert_eq!(screen.view(false).driver_id, "codex");
+        assert!(v.driver_disabled_reason.is_none());
 
         // A started chat of the new-chat composer is fixed too, once its send lands.
         screen.update(Event::Opened {
@@ -7138,31 +7382,6 @@ mod tests {
 
         screen.update(Event::ModelPickerClosed);
         assert!(!screen.view(false).model_picker.open);
-    }
-
-    #[test]
-    fn a_started_thread_lists_other_agents_models_but_keeps_its_agent() {
-        let mut screen = three_drivers(ChatPrefs::default());
-        let started = chat("started", 1, false);
-        screen.update(Event::Opened {
-            chat_id: Some(started.id),
-            chat: Some(started),
-            plan_id: None,
-        });
-        screen.update(Event::ModelPickerOpened);
-        screen.update(Event::ModelPickerQueryChanged("gpt".to_owned()));
-        let v = screen.view(false);
-        let row = &v.model_picker.groups[0].models[0];
-        assert!(!row.can_pick);
-        assert_eq!(
-            row.disabled_reason.as_deref(),
-            Some("A thread keeps its agent once it has started")
-        );
-        screen.update(Event::ModelPicked {
-            driver: "codex".to_owned(),
-            model: "gpt-6-luna".to_owned(),
-        });
-        assert_eq!(screen.view(false).driver_id, "claude");
     }
 
     #[test]

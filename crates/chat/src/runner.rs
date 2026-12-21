@@ -8,13 +8,14 @@ use ot_agents::mcp::{BROWSER_SYSTEM_PROMPT, McpContext, PreparedMcp};
 use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
-    RunRequest, Session,
+    RunRequest, Session, SubagentOutcome,
 };
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    DriverCapabilities, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId,
+    ChildState, DriverCapabilities, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId,
+    RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted,
     TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
@@ -89,6 +90,47 @@ pub struct ChatRunner {
     issues: IssueReader,
 }
 
+/// What [`ChatRunner::recover_from_overflow`] knows about the run that overflowed.
+struct Fresh {
+    /// A fresh session can help: the run continued an earlier session and nothing was retried yet.
+    possible: bool,
+    /// The run was already the retry.
+    retried: bool,
+    /// The run called a tool that may have changed something.
+    changed: bool,
+}
+
+/// What to do about a run that overflowed the context window.
+enum Recovery {
+    /// `request` now starts a fresh session: run it again.
+    Retry,
+    /// Do not run it again; the turn fails with this text.
+    Stop(String),
+}
+
+/// Whether a tool only reads. Anything not listed counts as one that may change something, so a
+/// run's prompt is never sent again after an unknown tool.
+fn is_read_only_tool(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "read"
+            | "grep"
+            | "glob"
+            | "ls"
+            | "webfetch"
+            | "websearch"
+            | "todowrite"
+            | "toolsearch"
+            | "read_file"
+            | "list_dir"
+            | "view"
+            | "find"
+            | "search"
+            | "web_search"
+            | "fetch"
+    )
+}
+
 /// How the agent process stopped being watched.
 enum Ended {
     Exited(Result<process::Exit, RunError>),
@@ -112,6 +154,26 @@ struct Seen {
     unrecorded: Vec<String>,
     /// The pull request the turn opened, from its events so far.
     pr: TurnPrUrl,
+    /// Whether the run called a tool that may have changed something: an edit, a command, an MCP
+    /// call, or any tool this does not know to be read-only. A context overflow after one is
+    /// never answered by sending the prompt again on its own.
+    changed: bool,
+    /// The subagents the agent started itself, by the id its driver gave them (OT plan 95d8cd91).
+    subagents: std::collections::HashMap<String, NativeThread>,
+    /// The subagent each of its tool calls belongs to, so a permission request is labelled.
+    call_owner: std::collections::HashMap<String, String>,
+}
+
+/// One native subagent's thread while its turn runs.
+struct NativeThread {
+    chat: ChatId,
+    turn: ChatTurnId,
+    /// The chat whose transcript holds its card, and that chat's turn.
+    card_chat: ChatId,
+    card_turn: ChatTurnId,
+    title: String,
+    steps: u32,
+    ended: bool,
 }
 
 impl ChatRunner {
@@ -369,6 +431,7 @@ impl ChatRunner {
         let seed = latest
             .filter(|session| session.session_id.is_none())
             .and_then(|session| session.summary.clone());
+        let seed_wanted = seed.is_none() && wants_handoff(&sessions);
         let compacting = latest.and_then(|session| session.compact_turn_seq) == Some(started.seq);
         let request = match self.request(&chat, fork_from, &started, seed).await {
             Ok(request) => request,
@@ -423,6 +486,21 @@ impl ChatRunner {
                     .await;
                 return Ok(());
             }
+        }
+        // A session begun mid-thread with no summary to start from is told what came before.
+        if seed_wanted
+            && let Some(history) = self
+                .handoff_history(
+                    &chat,
+                    &started,
+                    &driver.capabilities(),
+                    &request.prompt,
+                    false,
+                )
+                .await
+        {
+            request.append_system_prompt =
+                join_system_prompts(request.append_system_prompt.take(), Some(history));
         }
         request.permission_prompts = driver.capabilities().permission_prompts
             && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
@@ -528,81 +606,123 @@ impl ChatRunner {
                 return Ok(());
             }
         };
-        let mut spec = match driver.command(&request) {
-            Ok(spec) => spec,
-            Err(message) => {
-                self.settle(&started, TurnStatus::Failed, Some(&message), None)
-                    .await;
-                return Ok(());
-            }
-        };
-        // The turn has started and its prompt carries them: they are sent.
-        if let Err(err) = self
-            .store
-            .mark_chat_issue_links_sent(started.chat_id, &linked)
-            .await
-        {
-            tracing::warn!(turn = %started.id, error = %err, "could not mark linked issues sent");
-        }
-        spec.env.extend(mcp.env_extras());
-        spec.env.push((
-            crate::CHAT_ID_ENV.into(),
-            started.chat_id.to_string().into(),
-        ));
-        spec.env.push((
-            crate::CHAT_TURN_ID_ENV.into(),
-            started.id.to_string().into(),
-        ));
-
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        // The sender stays here for the whole run: dropping it would close the agent's stdin.
-        let (answers, later) = mpsc::unbounded_channel();
-        // A driver that asks the app over its stdin always starts with a prelude (Claude's
-        // prompt, ACP's `initialize`). One that has none for this run (a full-access agy turn
-        // in its headless mode) keeps the closed stdin its CLI needs.
-        let initial = driver.stdin_prelude(&request);
-        let input =
-            (request.permission_prompts && !initial.is_empty()).then(|| Input { initial, later });
+        // A run that overflowed the context window may be run again, once, in a fresh session.
+        let mut resumed = matches!(request.session, Session::Resume(_) | Session::Fork { .. });
+        let mut retried = false;
+        // What the turn says when its run overflowed and was not, or could not be, run again.
+        let mut overflow: Option<String> = None;
+        let mut total_cost: Option<f64> = None;
         let mut seen = Seen::default();
-        let ended = {
-            // Dropping this future at the end of the block kills the child.
-            let run = process::run_request(&*driver, &request, spec, tx, input);
-            tokio::pin!(run);
-            let mut tick = tokio::time::interval(self.config.cancel_poll);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    res = &mut run => break Ended::Exited(res),
-                    Some(event) = rx.recv() => self.record(&started, event, &mut seen).await,
-                    _ = tick.tick() => {
-                        if self.cancel_requested(started.id).await {
-                            break Ended::Cancelled;
+        let ended = loop {
+            let mut spec = match driver.command(&request) {
+                Ok(spec) => spec,
+                Err(message) => {
+                    self.settle(&started, TurnStatus::Failed, Some(&message), total_cost)
+                        .await;
+                    return Ok(());
+                }
+            };
+            // The turn has started and its prompt carries them: they are sent.
+            if !retried
+                && let Err(err) = self
+                    .store
+                    .mark_chat_issue_links_sent(started.chat_id, &linked)
+                    .await
+            {
+                tracing::warn!(turn = %started.id, error = %err, "could not mark linked issues sent");
+            }
+            spec.env.extend(mcp.env_extras());
+            spec.env.push((
+                crate::CHAT_ID_ENV.into(),
+                started.chat_id.to_string().into(),
+            ));
+            spec.env.push((
+                crate::CHAT_TURN_ID_ENV.into(),
+                started.id.to_string().into(),
+            ));
+
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            // The sender stays here for the whole run: dropping it would close the agent's stdin.
+            let (answers, later) = mpsc::unbounded_channel();
+            // A driver that asks the app over its stdin always starts with a prelude (Claude's
+            // prompt, ACP's `initialize`). One that has none for this run (a full-access agy turn
+            // in its headless mode) keeps the closed stdin its CLI needs.
+            let initial = driver.stdin_prelude(&request);
+            let input = (request.permission_prompts && !initial.is_empty())
+                .then(|| Input { initial, later });
+            let ended = {
+                // Dropping this future at the end of the block kills the child.
+                let run = process::run_request(&*driver, &request, spec, tx, input);
+                tokio::pin!(run);
+                let mut tick = tokio::time::interval(self.config.cancel_poll);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        res = &mut run => break Ended::Exited(res),
+                        Some(event) = rx.recv() => self.record(&started, event, &mut seen).await,
+                        _ = tick.tick() => {
+                            if self.cancel_requested(started.id).await {
+                                break Ended::Cancelled;
+                            }
+                            self.deliver_answers(&*driver, &started, &mut seen, &answers).await;
                         }
-                        self.deliver_answers(&*driver, &started, &mut seen, &answers).await;
+                        () = cancel.cancelled() => break Ended::LeaseLost,
                     }
-                    () = cancel.cancelled() => break Ended::LeaseLost,
+                }
+            };
+            // Whatever the agent said before it stopped is kept.
+            while let Ok(event) = rx.try_recv() {
+                self.record(&started, event, &mut seen).await;
+            }
+
+            // A request still open now will never be answered to the agent.
+            let unanswered = match ended {
+                Ended::Cancelled => PermissionResolvedBy::Cancel,
+                Ended::LeaseLost | Ended::Exited(_) => PermissionResolvedBy::Interrupted,
+            };
+            self.resolve_pending(started.id, unanswered).await;
+            drop(answers);
+
+            self.remember_pr(&started, &seen).await;
+            // Both attempts' cost counts.
+            if let Some((_, Some(cost))) = &seen.finished {
+                total_cost = Some(total_cost.unwrap_or(0.0) + cost);
+            }
+            // A cancel, or a lost lease, during either attempt ends the turn: nothing is retried.
+            let overflowed = matches!(ended, Ended::Exited(Ok(_)))
+                && matches!(seen.finished, Some((Outcome::ContextOverflow { .. }, _)));
+            if overflowed && !compacting {
+                let recovery = self
+                    .recover_from_overflow(
+                        &chat,
+                        &started,
+                        &*driver,
+                        &mut request,
+                        Fresh {
+                            possible: resumed && !retried,
+                            retried,
+                            changed: seen.changed,
+                        },
+                    )
+                    .await;
+                match recovery {
+                    Recovery::Retry => {
+                        retried = true;
+                        resumed = false;
+                        seen = Seen::default();
+                        continue;
+                    }
+                    Recovery::Stop(message) => overflow = Some(message),
                 }
             }
+            break ended;
         };
         // Before the turn settles, so whoever sees it settled finds the images gone.
         drop(staged);
         // The agent is gone, and so are its browser server's tabs.
         drop(browser_grant);
-        // Whatever the agent said before it stopped is kept.
-        while let Ok(event) = rx.try_recv() {
-            self.record(&started, event, &mut seen).await;
-        }
 
-        // A request still open now will never be answered to the agent.
-        let unanswered = match ended {
-            Ended::Cancelled => PermissionResolvedBy::Cancel,
-            Ended::LeaseLost | Ended::Exited(_) => PermissionResolvedBy::Interrupted,
-        };
-        self.resolve_pending(started.id, unanswered).await;
-        drop(answers);
-
-        self.remember_pr(&started, &seen).await;
-        let cost = seen.finished.as_ref().and_then(|(_, cost)| *cost);
+        let cost = total_cost;
         match ended {
             Ended::Cancelled => {
                 self.settle(&started, TurnStatus::Cancelled, None, cost)
@@ -627,6 +747,9 @@ impl ChatRunner {
                 let (status, outcome) = match seen.finished.map(|(outcome, _)| outcome) {
                     Some(Outcome::Success) => (TurnStatus::Completed, None),
                     Some(Outcome::Error { message }) => (TurnStatus::Failed, Some(message)),
+                    Some(Outcome::ContextOverflow { message }) => {
+                        (TurnStatus::Failed, Some(overflow.take().unwrap_or(message)))
+                    }
                     Some(Outcome::UsageLimited(limit)) => (
                         TurnStatus::Failed,
                         Some(format!(
@@ -916,6 +1039,113 @@ impl ChatRunner {
         })
     }
 
+    /// The history block a fresh session is told (plan 95d8cd91): the thread's first turn and its
+    /// newest ones before `turn`, within the budget the model's window and the new `prompt` leave.
+    /// None when there is nothing to carry or no room, and when the thread cannot be read: the
+    /// turn then runs without it.
+    async fn handoff_history(
+        &self,
+        chat: &Chat,
+        turn: &ChatTurn,
+        capabilities: &ot_store::domain::DriverCapabilities,
+        prompt: &str,
+        smaller: bool,
+    ) -> Option<String> {
+        let newest = match self
+            .store
+            .page_chat_turns(chat.id, Some(turn.seq), ot_api::CHAT_TURNS_MAX)
+            .await
+        {
+            Ok(page) => page,
+            Err(err) => {
+                tracing::warn!(turn = %turn.id, %err, "could not read the thread for a handoff");
+                return None;
+            }
+        };
+        let mut turns = Vec::new();
+        if newest.earlier.is_some() {
+            // The window starts after the first turn: the original request is read on its own.
+            match self.store.page_chat_turns(chat.id, Some(2), 1).await {
+                Ok(first) => turns.extend(first.turns),
+                Err(err) => {
+                    tracing::warn!(turn = %turn.id, %err, "could not read the first turn");
+                }
+            }
+        }
+        turns.extend(newest.turns);
+        let turns: Vec<ot_api::ChatTurnEvents> = turns
+            .into_iter()
+            .map(|(turn, events)| ot_api::ChatTurnEvents { turn, events })
+            .collect();
+        let window = turn
+            .model
+            .as_ref()
+            .or(chat.model.as_ref())
+            .and_then(|id| capabilities.models.iter().find(|model| &model.id == id))
+            .and_then(|model| model.context_window);
+        crate::handoff::build(&crate::handoff::Input {
+            chat_id: chat.id,
+            turns: &turns,
+            prompt,
+            context_window: window,
+            mcp: capabilities.mcp,
+            smaller,
+        })
+    }
+
+    /// A run overflowed the model's context window. When a fresh session can help (`fresh.possible`:
+    /// the run continued a session, and this is its first overflow), end the open session as
+    /// `contextFull` and begin one. Then, if the run had changed nothing, point `request` at the
+    /// fresh session with a smaller handoff history and say to run it again; otherwise say why the
+    /// prompt was not sent again, leaving the fresh session for the user's next message.
+    async fn recover_from_overflow(
+        &self,
+        chat: &Chat,
+        turn: &ChatTurn,
+        driver: &dyn AgentDriver,
+        request: &mut RunRequest,
+        fresh: Fresh,
+    ) -> Recovery {
+        if !fresh.possible {
+            return Recovery::Stop(if fresh.retried {
+                "The context was full again in a fresh session, so this was not tried a third time. The message may be too large for the model's context window.".to_owned()
+            } else {
+                "The message and what came with it do not fit the model's context window."
+                    .to_owned()
+            });
+        }
+        let history = if fresh.changed {
+            None
+        } else {
+            self.handoff_history(chat, turn, &driver.capabilities(), &request.prompt, true)
+                .await
+        };
+        let retry = !fresh.changed && history.is_some();
+        let started = self
+            .store
+            .start_session_after_overflow(chat.id, retry.then_some(turn.seq))
+            .await;
+        if let Err(err) = started {
+            return Recovery::Stop(format!(
+                "The context was full, and a fresh session could not be started: {err}"
+            ));
+        }
+        match history {
+            Some(history) if retry => {
+                request.session = Session::New(uuid::Uuid::now_v7());
+                request.append_system_prompt =
+                    join_system_prompts(request.append_system_prompt.take(), Some(history));
+                Recovery::Retry
+            }
+            _ if fresh.changed => Recovery::Stop(
+                "The context was full after the agent had already changed something, so the message was not sent again. A fresh session is ready with the thread's history: send your message again to continue in it.".to_owned(),
+            ),
+            _ => Recovery::Stop(
+                "The context was full, and no history could be carried over. A fresh session is ready: send your message again.".to_owned(),
+            ),
+        }
+    }
+
     /// Put the chat's unsent linked issues, each read afresh, ahead of the prompt the driver
     /// receives (the stored turn keeps the prompt as typed). Returns the links it sent.
     async fn linked_issues(
@@ -1152,6 +1382,25 @@ impl ChatRunner {
     /// Deltas go live only; each complete event is stored, then published by the store.
     async fn record(&self, turn: &ChatTurn, event: AgentEvent, seen: &mut Seen) {
         let stored = match event {
+            AgentEvent::SubagentStarted {
+                id,
+                parent,
+                title,
+                prompt,
+                ..
+            } => {
+                self.native_started(turn, seen, id, parent, title, prompt)
+                    .await;
+                return;
+            }
+            AgentEvent::Subagent { id, event } => {
+                self.native_step(seen, &id, *event).await;
+                return;
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                self.native_ended(seen, &id, &outcome).await;
+                return;
+            }
             AgentEvent::TextDelta(text) => {
                 self.store.publish_delta(turn.chat_id, turn.id, &text);
                 return;
@@ -1168,8 +1417,23 @@ impl ChatRunner {
                 input,
                 description,
                 blocked_path,
-                ..
+                tool_use_id,
             } => {
+                // A request from a subagent reaches this thread, labelled with the subagent.
+                let description = match tool_use_id
+                    .as_ref()
+                    .and_then(|call| seen.call_owner.get(call))
+                    .and_then(|owner| seen.subagents.get(owner))
+                {
+                    Some(thread) => Some(match description {
+                        Some(text) => format!("Subagent \u{201c}{}\u{201d}: {text}", thread.title),
+                        None => format!(
+                            "Subagent \u{201c}{}\u{201d} asks to run {tool}",
+                            thread.title
+                        ),
+                    }),
+                    None => description,
+                };
                 match self
                     .store
                     .record_permission_request(
@@ -1216,6 +1480,7 @@ impl ChatRunner {
             }
             AgentEvent::Thinking(text) => ChatAgentEvent::Thinking { text },
             AgentEvent::ToolCall { id, name, input } => {
+                seen.changed |= !is_read_only_tool(&name);
                 ChatAgentEvent::ToolCall { id, name, input }
             }
             AgentEvent::ToolResult {
@@ -1270,6 +1535,9 @@ impl ChatRunner {
                         window: limit.window.clone(),
                         resets_at: limit.resets_at,
                     },
+                    Outcome::ContextOverflow { message } => ChatRunOutcome::ContextOverflow {
+                        message: message.clone(),
+                    },
                 };
                 seen.finished = Some((outcome, cost_usd));
                 if result
@@ -1301,6 +1569,241 @@ impl ChatRunner {
                 }
             }
             Err(err) => tracing::error!(%err, "could not encode a chat event"),
+        }
+    }
+
+    /// A subagent of the agent's own began: its read-only thread, and its card where the agent
+    /// that started it (the run's, or a subagent's) shows its turn.
+    async fn native_started(
+        &self,
+        turn: &ChatTurn,
+        seen: &mut Seen,
+        id: String,
+        parent: Option<String>,
+        title: String,
+        prompt: Option<String>,
+    ) {
+        if seen.subagents.contains_key(&id) {
+            return;
+        }
+        let (card_chat, card_turn) = match parent.as_ref().and_then(|p| seen.subagents.get(p)) {
+            Some(thread) => (thread.chat, thread.turn),
+            None => (turn.chat_id, turn.id),
+        };
+        let title = if title.trim().is_empty() {
+            "Subagent".to_owned()
+        } else {
+            title
+        };
+        let prompt = prompt.unwrap_or_else(|| title.clone());
+        let (chat, child_turn) = match self
+            .store
+            .create_native_subagent(card_chat, &title, &prompt)
+            .await
+        {
+            Ok(created) => created,
+            Err(err) => {
+                tracing::warn!(%err, chat = %card_chat, "could not store a subagent's thread");
+                return;
+            }
+        };
+        let started = SubagentStarted {
+            child_chat_id: chat.id,
+            title: title.clone(),
+        };
+        self.append_subagent_event(card_chat, card_turn, SUBAGENT_STARTED_EVENT, &started)
+            .await;
+        seen.subagents.insert(
+            id,
+            NativeThread {
+                chat: chat.id,
+                turn: child_turn.id,
+                card_chat,
+                card_turn,
+                title,
+                steps: 0,
+                ended: false,
+            },
+        );
+    }
+
+    /// One step of a subagent, in its own thread.
+    async fn native_step(&self, seen: &mut Seen, id: &str, event: AgentEvent) {
+        let Some(thread) = seen.subagents.get_mut(id).filter(|t| !t.ended) else {
+            tracing::debug!(subagent = id, "a step of a subagent that is not open");
+            return;
+        };
+        let stored = match event {
+            AgentEvent::Text(text) => ChatAgentEvent::Text { text },
+            AgentEvent::Thinking(text) => ChatAgentEvent::Thinking { text },
+            AgentEvent::ToolCall {
+                id: call,
+                name,
+                input,
+            } => {
+                thread.steps += 1;
+                seen.call_owner.insert(call.clone(), id.to_owned());
+                ChatAgentEvent::ToolCall {
+                    id: call,
+                    name,
+                    input,
+                }
+            }
+            AgentEvent::ToolResult {
+                id: call,
+                output,
+                is_error,
+            } => ChatAgentEvent::ToolResult {
+                id: call,
+                output,
+                is_error,
+            },
+            _ => return,
+        };
+        match serde_json::to_value(&stored) {
+            Ok(payload) => {
+                if let Err(err) = self
+                    .store
+                    .append_chat_event(thread.chat, Some(thread.turn), stored.kind(), &payload)
+                    .await
+                {
+                    tracing::warn!(%err, chat = %thread.chat, "could not store a subagent's step");
+                }
+            }
+            Err(err) => tracing::error!(%err, "could not encode a subagent's step"),
+        }
+    }
+
+    /// A subagent ended on its own.
+    async fn native_ended(&self, seen: &mut Seen, id: &str, outcome: &SubagentOutcome) {
+        let Some(thread) = seen.subagents.get_mut(id).filter(|t| !t.ended) else {
+            return;
+        };
+        thread.ended = true;
+        let (status, state, message) = match outcome {
+            SubagentOutcome::Completed => (TurnStatus::Completed, ChildState::Completed, None),
+            SubagentOutcome::Failed { message } => (
+                TurnStatus::Failed,
+                ChildState::Failed,
+                Some(
+                    message
+                        .clone()
+                        .unwrap_or_else(|| "the subagent failed".to_owned()),
+                ),
+            ),
+            SubagentOutcome::Stopped => (TurnStatus::Cancelled, ChildState::Cancelled, None),
+        };
+        self.close_native(
+            thread.turn,
+            thread.card_chat,
+            thread.card_turn,
+            thread.chat,
+            status,
+            state,
+            message.as_deref(),
+            thread.steps,
+        )
+        .await;
+    }
+
+    /// Settle a subagent's turn and tell the transcript that holds its card.
+    #[allow(clippy::too_many_arguments)]
+    async fn close_native(
+        &self,
+        turn: ChatTurnId,
+        card_chat: ChatId,
+        card_turn: ChatTurnId,
+        chat: ChatId,
+        status: TurnStatus,
+        state: ChildState,
+        outcome: Option<&str>,
+        steps: u32,
+    ) {
+        if let Err(err) = self
+            .store
+            .finish_chat_turn(turn, status, outcome, None)
+            .await
+        {
+            tracing::warn!(%err, %chat, "could not settle a subagent's turn");
+        }
+        let ended = SubagentEnded {
+            child_chat_id: chat,
+            state,
+            steps,
+        };
+        self.append_subagent_event(card_chat, card_turn, SUBAGENT_ENDED_EVENT, &ended)
+            .await;
+    }
+
+    async fn append_subagent_event<T: serde::Serialize>(
+        &self,
+        chat: ChatId,
+        turn: ChatTurnId,
+        kind: &str,
+        payload: &T,
+    ) {
+        match serde_json::to_value(payload) {
+            Ok(payload) => {
+                if let Err(err) = self
+                    .store
+                    .append_chat_event(chat, Some(turn), kind, &payload)
+                    .await
+                {
+                    tracing::warn!(%err, %chat, kind, "could not store a subagent's card");
+                }
+            }
+            Err(err) => tracing::error!(%err, "could not encode a subagent's card"),
+        }
+    }
+
+    /// The agent's turn ends, so its subagents do too, deepest first: one that never reported its
+    /// end completed with a clean turn, and was otherwise interrupted or stopped with it.
+    async fn end_native_subagents(&self, turn: &ChatTurn, status: TurnStatus) {
+        let open = match self.store.open_native_subagent_turns(turn.chat_id).await {
+            Ok(open) => open,
+            Err(err) => {
+                tracing::warn!(%err, chat = %turn.chat_id, "could not read a turn's subagents");
+                return;
+            }
+        };
+        let (child_status, state) = match status {
+            TurnStatus::Completed => (TurnStatus::Completed, ChildState::Completed),
+            TurnStatus::Cancelled => (TurnStatus::Cancelled, ChildState::Cancelled),
+            _ => (TurnStatus::Interrupted, ChildState::Failed),
+        };
+        for child_turn in open {
+            let chat = match self.store.get_chat(child_turn.chat_id).await {
+                Ok(Some(chat)) => chat,
+                _ => continue,
+            };
+            let Some(card_chat) = chat.parent_chat_id else {
+                continue;
+            };
+            let card_turn = match self.store.active_chat_turn(card_chat).await {
+                Ok(Some(card_turn)) => card_turn.id,
+                _ => turn.id,
+            };
+            let steps = self
+                .store
+                .chat_events_after(chat.id, 0, 100_000)
+                .await
+                .map(|events| {
+                    u32::try_from(events.iter().filter(|e| e.kind == "toolCall").count())
+                        .unwrap_or(u32::MAX)
+                })
+                .unwrap_or_default();
+            self.close_native(
+                child_turn.id,
+                card_chat,
+                card_turn,
+                chat.id,
+                child_status,
+                state,
+                (child_status == TurnStatus::Interrupted)
+                    .then_some("the agent's turn ended before it did"),
+                steps,
+            )
+            .await;
         }
     }
 
@@ -1452,6 +1955,7 @@ impl ChatRunner {
         cost_usd: Option<f64>,
         reply: Option<&str>,
     ) {
+        self.end_native_subagents(turn, status).await;
         match self
             .store
             .finish_chat_turn(turn.id, status, outcome, cost_usd)
@@ -1588,6 +2092,26 @@ fn join_system_prompts(subject: Option<String>, seed: Option<String>) -> Option<
     }
 }
 
+/// Whether the chat's newest session begins mid-thread with nothing carried over: no driver
+/// session to resume, no compaction summary, and it did not follow a `/clear`, which asks for a
+/// blank start, or a fork by the agent itself, which brings its own context. Such a session is handed the thread's history ([`crate::handoff`]).
+fn wants_handoff(sessions: &[ot_store::domain::AgentSession]) -> bool {
+    use ot_store::domain::AgentSessionEnd;
+    let [.., before, latest] = sessions else {
+        return false;
+    };
+    latest.session_id.is_none()
+        && latest.summary.is_none()
+        && latest.after_turn_seq > 0
+        && !matches!(
+            before.end_reason,
+            // A native fork carries the whole context in the agent's own session.
+            None | Some(
+                AgentSessionEnd::Cleared | AgentSessionEnd::Restarted | AgentSessionEnd::Forked
+            )
+        )
+}
+
 /// What a session reseeded by a compaction is told before its first turn.
 fn seeded_system_prompt(summary: &str) -> String {
     format!(
@@ -1616,4 +2140,54 @@ pub fn working_directories(
     }
     let mut targets = targets.into_iter();
     (targets.next(), targets.collect())
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::wants_handoff;
+    use ot_store::domain::{AgentSession, AgentSessionEnd, ChatId, UnixMillis};
+
+    fn session(seq: i64, after: i64, end: Option<AgentSessionEnd>) -> AgentSession {
+        AgentSession {
+            chat_id: ChatId::new_v7(),
+            seq,
+            session_id: None,
+            after_turn_seq: after,
+            started_at: UnixMillis(0),
+            ended_at: end.map(|_| UnixMillis(0)),
+            end_reason: end,
+            summary: None,
+            compact_turn_seq: None,
+            driver: "claude".to_owned(),
+        }
+    }
+
+    #[test]
+    fn only_a_session_begun_mid_thread_without_a_clear_or_summary_wants_history() {
+        assert!(!wants_handoff(&[session(1, 0, None)]));
+        let compacted = Some(AgentSessionEnd::Compacted);
+        assert!(wants_handoff(&[
+            session(1, 0, compacted),
+            session(2, 3, None)
+        ]));
+        let cleared = Some(AgentSessionEnd::Cleared);
+        assert!(!wants_handoff(&[
+            session(1, 0, cleared),
+            session(2, 3, None)
+        ]));
+        // A fork by the agent brings its context; a fork through the handoff needs the history.
+        let native = Some(AgentSessionEnd::Forked);
+        assert!(!wants_handoff(&[
+            session(1, 0, native),
+            session(2, 3, None)
+        ]));
+        let history = Some(AgentSessionEnd::ForkedWithHistory);
+        assert!(wants_handoff(&[
+            session(1, 0, history),
+            session(2, 3, None)
+        ]));
+        let mut seeded = session(2, 3, None);
+        seeded.summary = Some("s".to_owned());
+        assert!(!wants_handoff(&[session(1, 0, compacted), seeded]));
+    }
 }

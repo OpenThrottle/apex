@@ -72,11 +72,13 @@ async fn timed<T>(
 
 impl Service {
     async fn rewind_turn(&self, chat_id: ChatId, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
-        self.store
+        let chat = self
+            .store
             .get_chat(chat_id)
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound(format!("chat {chat_id}")))?;
+        crate::rpc::refuse_native(&chat)?;
         let turn = self
             .store
             .get_chat_turn(turn_id)

@@ -13,12 +13,13 @@ use serde_json::{Value, json};
 
 use self::events::{
     ApiStreamEvent, Content, ContentBlock, ControlRequest, ControlRequestBody, Delta, LimitStatus,
-    Line, ModelUsage, StreamJson, System, Tagged, parse_line, shape_error,
+    Line, MessageEvent, ModelUsage, StreamEventEnvelope, StreamJson, System, Tagged, parse_line,
+    shape_error,
 };
 use crate::{
     AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, HostEnv, Install,
     Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session, StagedImages,
-    UsageLimit,
+    SubagentOutcome, UsageLimit,
 };
 
 /// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
@@ -58,6 +59,9 @@ impl ClaudeDriver {
         if request.partial {
             args.push("--include-partial-messages".to_owned());
         }
+        // A subagent's text and thinking, as messages that name the call that started it, so they
+        // go to its own thread (OT plan 95d8cd91); its tool calls come without the flag.
+        args.push("--forward-subagent-text".to_owned());
         args.push("--verbose".to_owned());
         match &request.session {
             Session::New(id) => args.extend(["--session-id".to_owned(), id.to_string()]),
@@ -346,6 +350,7 @@ impl AgentDriver for ClaudeDriver {
             no_tools: true,
             mcp: true,
             images: true,
+            native_subagents: true,
         }
     }
 
@@ -446,6 +451,12 @@ pub struct ClaudeDecoder {
     last_call: Option<TokenUsage>,
     /// A `compact_boundary` whose summary message has not come yet: `(pre, post)` tokens.
     compacting: Option<(Option<u64>, Option<u64>)>,
+    /// The subagents the run started, by the `Agent` call that started each (their id), open or
+    /// ended (OT plan 95d8cd91).
+    subagents: BTreeMap<String, bool>,
+    /// The subagent each of its tool calls belongs to, so a subagent started by another goes
+    /// under it.
+    call_owner: BTreeMap<String, String>,
 }
 
 /// The summary Claude Code writes after `/compact`: the text after its `Summary:` line, or the
@@ -550,6 +561,59 @@ impl ClaudeDecoder {
             .collect()
     }
 
+    /// A subagent began (`task_started`, or its first message): the event that opens its thread.
+    fn start_subagent(
+        &mut self,
+        call: String,
+        title: String,
+        prompt: Option<String>,
+    ) -> Vec<AgentEvent> {
+        if self.subagents.contains_key(&call) {
+            return Vec::new();
+        }
+        self.subagents.insert(call.clone(), true);
+        vec![AgentEvent::SubagentStarted {
+            parent: self.call_owner.get(&call).cloned(),
+            id: call.clone(),
+            call_id: Some(call),
+            title,
+            prompt,
+        }]
+    }
+
+    /// A message a subagent wrote (`parent_tool_use_id` names the `Agent` call that started it).
+    /// Its blocks are its own steps, not the run's; its prompt (a `user` text block) is already
+    /// the thread's first line.
+    fn subagent_message(&mut self, event: MessageEvent) -> Vec<AgentEvent> {
+        let Some(call) = event.parent_tool_use_id.clone() else {
+            return Vec::new();
+        };
+        let mut out = if self.subagents.contains_key(&call) {
+            Vec::new()
+        } else {
+            let title = event
+                .task_description
+                .clone()
+                .unwrap_or_else(|| "Subagent".to_owned());
+            self.start_subagent(call.clone(), title, None)
+        };
+        let from_user = event.message.role == "user";
+        for step in Self::blocks(&event.message.content) {
+            match &step {
+                AgentEvent::Text(_) if from_user => continue,
+                AgentEvent::ToolCall { id, .. } => {
+                    self.call_owner.insert(id.clone(), call.clone());
+                }
+                _ => {}
+            }
+            out.push(AgentEvent::Subagent {
+                id: call.clone(),
+                event: Box::new(step),
+            });
+        }
+        out
+    }
+
     fn event(&mut self, event: StreamJson) -> Vec<AgentEvent> {
         match event {
             StreamJson::System(Open::Known(System::Init(init))) => {
@@ -584,6 +648,51 @@ impl ClaudeDecoder {
                     post_tokens,
                 }]
             }
+            StreamJson::System(Open::Known(System::TaskStarted(task))) => {
+                // A background command is a task too; only an `Agent` call's subagent is shown.
+                let (Some(call), true) = (
+                    task.tool_use_id.clone(),
+                    task.task_type.as_deref() == Some("local_agent")
+                        || task.subagent_type.is_some(),
+                ) else {
+                    return vec![other("system", System::TaskStarted(task))];
+                };
+                let title = task
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "Subagent".to_owned());
+                self.start_subagent(call, title, task.prompt)
+            }
+            StreamJson::System(Open::Known(System::TaskNotification(task))) => {
+                let ended = task
+                    .tool_use_id
+                    .as_ref()
+                    .is_some_and(|call| self.subagents.get(call) == Some(&true));
+                match (ended, task.tool_use_id.clone()) {
+                    (true, Some(call)) => {
+                        self.subagents.insert(call.clone(), false);
+                        let outcome = match task.status.as_str() {
+                            "completed" => SubagentOutcome::Completed,
+                            "stopped" | "killed" | "cancelled" => SubagentOutcome::Stopped,
+                            other => SubagentOutcome::Failed {
+                                message: Some(
+                                    task.summary
+                                        .clone()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| other.to_owned()),
+                                ),
+                            },
+                        };
+                        vec![AgentEvent::SubagentEnded { id: call, outcome }]
+                    }
+                    _ => vec![other("system", System::TaskNotification(task))],
+                }
+            }
+            StreamJson::System(Open::Known(
+                system @ (System::TaskProgress(_)
+                | System::TaskUpdated(_)
+                | System::BackgroundTasksChanged(_)),
+            )) => vec![other("system", system)],
             StreamJson::System(Open::Known(
                 system @ (System::Status(_)
                 | System::ThinkingTokens(_)
@@ -596,6 +705,16 @@ impl ClaudeDecoder {
             StreamJson::System(Open::Unknown(raw)) => {
                 vec![unknown_or_malformed::<System>("unknown/system", &raw)]
             }
+            StreamJson::Assistant(event) | StreamJson::User(event)
+                if event.parent_tool_use_id.is_some() =>
+            {
+                self.subagent_message(event)
+            }
+            // A subagent's partial text is not the run's: its whole messages carry it.
+            StreamJson::StreamEvent(StreamEventEnvelope {
+                parent_tool_use_id: Some(_),
+                ..
+            }) => Vec::new(),
             StreamJson::Assistant(event) | StreamJson::User(event) => {
                 // A subagent's calls have their own context; only the main thread counts.
                 if event.parent_tool_use_id.is_none()
@@ -692,6 +811,15 @@ impl ClaudeDecoder {
                         window: None,
                         resets_at: None,
                     }))
+                } else if result.is_error
+                    && result
+                        .result
+                        .as_deref()
+                        .is_some_and(crate::driver::is_context_overflow)
+                {
+                    Outcome::ContextOverflow {
+                        message: result.result.clone().unwrap_or_default(),
+                    }
                 } else if result.is_error {
                     Outcome::Error {
                         message: result
@@ -753,6 +881,32 @@ mod tests {
 
     fn args(request: &RunRequest) -> Vec<String> {
         ClaudeDriver::args(request)
+    }
+
+    fn outcome_of(result_line: &str) -> Outcome {
+        match ClaudeDecoder::default().decode(result_line).pop() {
+            Some(AgentEvent::Finished { outcome, .. }) => outcome,
+            other => panic!("no finish: {other:?}"),
+        }
+    }
+
+    /// Claude Code ends a turn whose conversation no longer fits as an error result whose text is
+    /// "Prompt is too long" (its own wording); written by hand, no such run could be recorded.
+    #[test]
+    fn a_prompt_too_long_result_is_a_context_overflow() {
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"duration_ms":10,"num_turns":1,"result":"Prompt is too long","session_id":"s","total_cost_usd":0}"#;
+        assert!(matches!(outcome_of(line), Outcome::ContextOverflow { .. }));
+        for other in [
+            "You've hit your limit · resets 5pm",
+            "API Error: Claude's response exceeded the 32000 output token maximum.",
+            "API Error: Unable to connect to API (ECONNREFUSED)",
+        ] {
+            let line = serde_json::json!({"type":"result","subtype":"success","is_error":true,"api_error_status":null,"duration_ms":10,"num_turns":1,"result":other,"session_id":"s"}).to_string();
+            assert!(
+                matches!(outcome_of(&line), Outcome::Error { .. }),
+                "{other}"
+            );
+        }
     }
 
     fn pairs(args: &[String], flag: &str) -> Vec<String> {

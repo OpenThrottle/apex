@@ -31,6 +31,8 @@
 //! `newthread` opens a new thread and `accessmenu` the composer's access popover.
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
 //! several scopes opens them), and `permissionkey:<k>` answers with number key `k`.
+//! `opensubagent:<title>` opens the subagent thread whose card in the open thread starts with it (OT plan 95d8cd91);
+//! `forkchat:<title>` forks the Threads list's row that starts with it; `agent:<id>` picks that agent for the open thread's composer (a switch, on a started thread);
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
 //! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
@@ -322,6 +324,8 @@ enum Step {
     ModelPicker,
     /// Ship all in the open thread's changes, as its button does.
     ShipAll,
+    /// Pick this agent for the open thread's composer, as the model picker's agent rail does.
+    Agent(String),
     /// Show this under the open thread's header, as its switch and split button do.
     Pane(crate::chat_changes::ThreadPane),
     /// Open this address in a new tab of the thread's Browser pane, once the pane shows, or of
@@ -461,6 +465,10 @@ enum Step {
     /// Drop the last item of the first group with two or more before its `n`th (1-based).
     CtxDrop(usize),
     /// Open the attach dialog for the thread whose title starts with this (the first when empty).
+    /// Fork the Threads list's row whose title starts with this.
+    ForkChat(String),
+    /// Open the subagent thread whose card in the open thread's transcript starts with this.
+    OpenSubagent(String),
     CtxAttach(String),
     /// Pick the project in the attach dialog whose name starts with this (the first when empty).
     CtxAttachPick(String),
@@ -860,6 +868,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
         "shipall" => one(Step::ShipAll),
+        "agent" if !arg.is_empty() => one(Step::Agent(arg.to_owned())),
         "pane" => {
             use crate::chat_changes::{SidePane, ThreadPane};
             let pane = match arg {
@@ -1377,6 +1386,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "`{raw}`: drop before an item by its number, from 1"
             )),
         },
+        "forkchat" => one(Step::ForkChat(arg.to_owned())),
+        "opensubagent" => one(Step::OpenSubagent(arg.to_owned())),
         "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
         "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
         "ctxattachconfirm" => one(Step::CtxAttachConfirm),
@@ -1943,6 +1954,12 @@ impl Step {
                 ),
                 _ => Act::NotYet("the open thread has nothing to ship".to_owned()),
             },
+            Self::Agent(driver) => Act::Send(
+                vec![Intent::SetChatDriver {
+                    driver: driver.clone(),
+                }],
+                None,
+            ),
             Self::Pane(pane) => match open_thread(view) {
                 Some(chat) if chat.changes.visible => Act::Send(
                     vec![Intent::Changes {
@@ -2483,6 +2500,54 @@ impl Step {
                 },
                 None => not_yet("the project's Context tab is not on screen"),
             },
+            Self::OpenSubagent(prefix) => {
+                let Some(chat) = open_chat(view) else {
+                    return not_yet("no thread is open");
+                };
+                let card =
+                    chat.turns
+                        .iter()
+                        .flat_map(|turn| &turn.items)
+                        .find_map(|item| match item {
+                            crate::TurnItemView::Subagent { chat_id, title, .. }
+                                if title.starts_with(prefix.as_str()) =>
+                            {
+                                Some(chat_id.clone())
+                            }
+                            _ => None,
+                        });
+                match card {
+                    Some(chat_id) => Act::Send(
+                        vec![Intent::OpenChat {
+                            chat_id: Some(chat_id.clone()),
+                        }],
+                        Some(Check::ChatOpen(chat_id)),
+                    ),
+                    None => Act::NotYet(format!("no subagent card titled `{prefix}…` is drawn")),
+                }
+            }
+            Self::ForkChat(prefix) => {
+                let Some(list) = chat_list(view) else {
+                    return not_yet("the Threads list is not on screen");
+                };
+                let row = list
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .find(|row| row.title.starts_with(prefix.as_str()));
+                match row {
+                    Some(row) => Act::Send(
+                        vec![Intent::ChatRowAction {
+                            chat_id: row.id.clone(),
+                            action: crate::chat_list::RowAction::Fork,
+                        }],
+                        None,
+                    ),
+                    None => {
+                        Act::NotYet(format!("no thread titled `{prefix}…` in the Threads list"))
+                    }
+                }
+            }
             Self::CtxAttach(prefix) => {
                 let Some(list) = chat_list(view) else {
                     return not_yet("the Threads list is not on screen");
@@ -3119,6 +3184,10 @@ mod tests {
         assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
         let script = Script::parse("modelpicker").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::ModelPicker);
+        let script = Script::parse("agent:scripted-b").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(script.steps[0].1, Step::Agent("scripted-b".to_owned()));
+        let fork = Script::parse("forkchat:Fixture").unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(fork.steps[0].1, Step::ForkChat("Fixture".to_owned()));
     }
 
     #[test]

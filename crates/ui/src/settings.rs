@@ -1752,6 +1752,9 @@ fn AgentRow(agent: AgentRowView) -> Element {
                 if let Some(fix) = &agent.fix {
                     div { class: "caption warn", "{fix}" }
                 }
+                if let Some(note) = &agent.subagents_note {
+                    div { class: "caption", "{note}" }
+                }
                 if let Some(install) = &agent.install {
                     div { class: "install",
                         button {

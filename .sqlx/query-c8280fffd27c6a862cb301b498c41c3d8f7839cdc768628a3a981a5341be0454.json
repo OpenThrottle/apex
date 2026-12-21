@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\" FROM chats\n                       WHERE deleted_at IS NULL AND archived_at IS NULL",
+  "query": "SELECT id AS \"id!\" FROM chats\n                       WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "c9e32d96fc26353e93d19186fff1922287ace50819f9417a4f53c43e6e9acab6"
+  "hash": "c8280fffd27c6a862cb301b498c41c3d8f7839cdc768628a3a981a5341be0454"
 }

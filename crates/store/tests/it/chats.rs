@@ -842,3 +842,49 @@ async fn auto_is_stored_on_a_chat_and_its_turn_and_a_child_is_capped_at_it() -> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_fork_records_its_kind_and_leaves_the_source_alone() -> anyhow::Result<()> {
+    use ot_api::domain::AgentSessionEnd;
+
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("source")).await?;
+    // Nothing to carry yet: a fork through the handoff is refused.
+    assert!(store.fork_chat_with_history(chat.id).await.is_err());
+
+    let sent = store.send_chat_turn(turn(chat.id, "first", true)).await?;
+    store.start_chat_turn(sent.id).await?;
+    store
+        .finish_chat_turn(sent.id, TurnStatus::Completed, Some("done"), None)
+        .await?;
+    let before = store.agent_sessions(chat.id).await?;
+
+    // No driver session: through the handoff, with no session to fork.
+    let history = store.fork_chat_with_history(chat.id).await?;
+    assert_eq!(store.chat_fork_session(history.id).await?, None);
+    let sessions = store.agent_sessions(history.id).await?;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(
+        sessions[0].end_reason,
+        Some(AgentSessionEnd::ForkedWithHistory)
+    );
+    assert_eq!(sessions[1].after_turn_seq, 1);
+    assert_eq!(sessions[1].session_id, None);
+
+    // With a session: the agent's own fork, which still starts no session of its own.
+    store.set_chat_resume_session(chat.id, "session-1").await?;
+    let native = store.fork_chat(chat.id).await?;
+    assert_eq!(
+        store.chat_fork_session(native.id).await?.as_deref(),
+        Some("session-1")
+    );
+    let sessions = store.agent_sessions(native.id).await?;
+    assert_eq!(sessions[0].end_reason, Some(AgentSessionEnd::Forked));
+
+    // The source's session is as it was.
+    let after = store.agent_sessions(chat.id).await?;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].session_id.as_deref(), Some("session-1"));
+    assert!(before.len() <= 1);
+    Ok(())
+}

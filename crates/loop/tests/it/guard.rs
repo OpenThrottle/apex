@@ -60,6 +60,7 @@ fn capabilities(id: &str, permission_prompts: bool) -> DriverCapabilities {
         no_tools: false,
         mcp: false,
         images: false,
+        native_subagents: false,
     }
 }
 

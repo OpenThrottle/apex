@@ -75,6 +75,14 @@ pub enum SessionDividerKind {
     Cleared,
     Restarted,
     Compacted,
+    /// The thread moved to another agent.
+    Switched,
+    /// A fork by the agent itself: the whole context came along.
+    Forked,
+    /// A fork through the handoff: a shortened history came along.
+    ForkedWithHistory,
+    /// The conversation outgrew the model's context window.
+    ContextFull,
 }
 
 /// A line across the thread where a new agent session begins.
@@ -87,18 +95,65 @@ pub struct SessionDividerView {
     pub summary: Option<String>,
 }
 
+/// The name a driver id is shown under in a divider; an id this build does not know shows as is.
+#[must_use]
+pub fn driver_label(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "copilot" => "GitHub Copilot",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        "cline" => "Cline",
+        "local" => "Local models",
+        "pi" => "Pi",
+        "hermes" => "Hermes",
+        "goose" => "Goose",
+        "" => "the previous agent",
+        other => other,
+    }
+}
+
 impl SessionDividerView {
-    /// The divider before `started`, the session that followed one that ended for `reason`.
+    /// The divider before `started`, the session that followed `ended` (which ended for `reason`).
     #[must_use]
-    pub fn new(reason: AgentSessionEnd, started: &AgentSession) -> Self {
+    pub fn new(reason: AgentSessionEnd, ended: &AgentSession, started: &AgentSession) -> Self {
         let (kind, label) = match reason {
-            AgentSessionEnd::Cleared => (SessionDividerKind::Cleared, "Context cleared"),
-            AgentSessionEnd::Restarted => (SessionDividerKind::Restarted, "Session restarted"),
-            AgentSessionEnd::Compacted => (SessionDividerKind::Compacted, "Context compacted"),
+            AgentSessionEnd::Cleared => (SessionDividerKind::Cleared, "Context cleared".to_owned()),
+            AgentSessionEnd::Restarted => (
+                SessionDividerKind::Restarted,
+                "Session restarted".to_owned(),
+            ),
+            AgentSessionEnd::Compacted => (
+                SessionDividerKind::Compacted,
+                "Context compacted".to_owned(),
+            ),
+            AgentSessionEnd::Switched => (
+                SessionDividerKind::Switched,
+                format!(
+                    "Switched from {} to {}",
+                    driver_label(&ended.driver),
+                    driver_label(&started.driver)
+                ),
+            ),
+            AgentSessionEnd::Forked => (
+                SessionDividerKind::Forked,
+                "Forked with the whole context".to_owned(),
+            ),
+            AgentSessionEnd::ForkedWithHistory => (
+                SessionDividerKind::ForkedWithHistory,
+                "Forked with a shortened history".to_owned(),
+            ),
+            AgentSessionEnd::ContextFull => (
+                SessionDividerKind::ContextFull,
+                "Context was full, so this continues in a fresh session".to_owned(),
+            ),
         };
         Self {
             kind,
-            label: label.to_owned(),
+            label,
             summary: started
                 .summary
                 .clone()
@@ -124,7 +179,7 @@ pub fn place_dividers(
             let reason = pair[0].end_reason?;
             Some((
                 pair[1].after_turn_seq,
-                SessionDividerView::new(reason, &pair[1]),
+                SessionDividerView::new(reason, &pair[0], &pair[1]),
             ))
         })
         .collect();
@@ -171,6 +226,7 @@ mod tests {
             end_reason: end,
             summary: summary.map(str::to_owned),
             compact_turn_seq: None,
+            driver: String::new(),
         }
     }
 

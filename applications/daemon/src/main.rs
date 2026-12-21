@@ -473,9 +473,12 @@ async fn run(
         } else {
             TextGenMode::Automatic
         },
-        drivers: args
-            .scripted_driver
-            .then(|| Drivers::standard().with("scripted", ScriptedDriver::shared("scripted"))),
+        drivers: args.scripted_driver.then(|| {
+            // A second one, so a thread can switch agents with no real CLI.
+            Drivers::standard()
+                .with("scripted", ScriptedDriver::shared("scripted"))
+                .with("scripted-b", ScriptedDriver::shared("scripted-b"))
+        }),
         ..Config::default()
     };
     let config = match args.cookie_import_home {

@@ -461,6 +461,7 @@ impl AgentDriver for PiDriver {
             no_tools: true,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 

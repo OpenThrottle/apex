@@ -26,6 +26,7 @@ mod local_models;
 mod loops_rpc;
 mod mcp_secrets;
 mod model_fetch;
+mod native_subagents;
 mod permissions;
 mod repository_rules;
 mod scheduler;

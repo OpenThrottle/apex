@@ -352,6 +352,19 @@ pub fn scenarios() -> Vec<Scenario> {
                 ],
             )
         },
+        Scenario {
+            drivers: &["claude", "copilot"],
+            ..Scenario::new(
+                "subagents",
+                "A turn that starts two subagents at once, with full access: each one's start, title, steps, text and end (OT plan 95d8cd91).",
+                vec![Turn {
+                    permission: PermissionMode::Bypass,
+                    ..Turn::new(
+                        "Start two subagents in parallel, and wait for both to finish before you reply (do not run them in the background): one lists the files in this folder, one prints today's date. Then reply 'done'.",
+                    )
+                }],
+            )
+        },
         Scenario::new(
             "full-access",
             "Full access in chat: a shell command writes a file without approval.",
@@ -617,10 +630,11 @@ mod tests {
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
         // 28, then the Auto live tests: two turns for each of seven drivers, and Claude's
-        // prompting one.
-        assert_eq!(stems.len(), 43, "{stems:?}");
+        // prompting one; then subagents.
+        assert_eq!(stems.len(), 44, "{stems:?}");
         assert!(stems.contains(&"auto-review.turn-2".to_owned()));
         assert!(stems.contains(&"auto-review-prompt".to_owned()));
+        assert!(stems.contains(&"subagents".to_owned()));
         assert!(stems.contains(&"automation-denied".to_owned()));
         assert!(stems.contains(&"mcp-strict".to_owned()));
         assert!(stems.contains(&"command-denied".to_owned()));

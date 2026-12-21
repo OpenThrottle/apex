@@ -26,6 +26,7 @@ struct SessionRow {
     end_reason: Option<String>,
     summary: Option<String>,
     compact_turn_seq: Option<i64>,
+    driver: String,
 }
 
 impl TryFrom<SessionRow> for AgentSession {
@@ -46,6 +47,7 @@ impl TryFrom<SessionRow> for AgentSession {
                 .map_err(StoreError::corrupt)?,
             summary: row.summary,
             compact_turn_seq: row.compact_turn_seq,
+            driver: row.driver,
         })
     }
 }
@@ -59,7 +61,7 @@ pub(crate) async fn agent_sessions_in(
         SessionRow,
         r#"SELECT chat_id AS "chat_id!", seq AS "seq!", session_id,
                   after_turn_seq AS "after_turn_seq!", started_at AS "started_at!", ended_at,
-                  end_reason, summary, compact_turn_seq
+                  end_reason, summary, compact_turn_seq, driver AS "driver!"
            FROM chat_sessions WHERE chat_id = ?1 ORDER BY seq"#,
         chat_id,
     )
@@ -77,8 +79,8 @@ async fn latest_in(conn: &mut SqliteConnection, chat_id: &str) -> Result<AgentSe
     }
     let now = UnixMillis::now().0;
     sqlx::query!(
-        "INSERT INTO chat_sessions (chat_id, seq, after_turn_seq, started_at)
-         VALUES (?1, 1, 0, ?2)",
+        "INSERT INTO chat_sessions (chat_id, seq, after_turn_seq, started_at, driver)
+         SELECT ?1, 1, 0, ?2, driver FROM chats WHERE id = ?1",
         chat_id,
         now,
     )
@@ -118,9 +120,9 @@ impl Store {
             return Err(StoreError::NotFound("chat"));
         }
         sqlx::query!(
-            "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at)
-             SELECT ?1, 1, ?2, 0, ?3
-             WHERE NOT EXISTS (SELECT 1 FROM chat_sessions WHERE chat_id = ?1)",
+            "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at, driver)
+             SELECT ?1, 1, ?2, 0, ?3, driver FROM chats
+             WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM chat_sessions WHERE chat_id = ?1)",
             id,
             session_id,
             now,
@@ -156,8 +158,30 @@ impl Store {
         carry_session: bool,
         summary: Option<&str>,
     ) -> Result<(AgentSession, AgentSession), StoreError> {
-        self.next_agent_session(chat_id, reason, carry_session, summary, true)
+        self.next_agent_session(chat_id, reason, carry_session, summary, true, None, None)
             .await
+    }
+
+    /// Move the chat to another agent: set its driver to `driver`, end the open session as
+    /// `switched` and begin one under the new driver, which resumes nothing. Returns
+    /// `(ended, started)` like [`Store::begin_agent_session`], with the same event and the same
+    /// refusal while a turn is in flight. The caller has already checked the new driver against
+    /// the chat's settings.
+    pub async fn switch_agent_session(
+        &self,
+        chat_id: ChatId,
+        driver: &str,
+    ) -> Result<(AgentSession, AgentSession), StoreError> {
+        self.next_agent_session(
+            chat_id,
+            AgentSessionEnd::Switched,
+            false,
+            None,
+            true,
+            Some(driver),
+            None,
+        )
+        .await
     }
 
     /// End the chat's open session as `compacted` and begin the next, from inside the turn that
@@ -176,6 +200,30 @@ impl Store {
             carry_session,
             summary,
             false,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// End the chat's open session as `contextFull` and begin one that resumes nothing, from
+    /// inside the turn whose run overflowed the model's context window (so, like a compaction,
+    /// without the in-flight refusal). With `retry_turn` (that turn's `seq`, which is being run
+    /// again) the new session begins right before it, so the divider is drawn above the answer;
+    /// without, it begins after the turn, which stays failed, and the next one runs in it.
+    pub async fn start_session_after_overflow(
+        &self,
+        chat_id: ChatId,
+        retry_turn: Option<i64>,
+    ) -> Result<(AgentSession, AgentSession), StoreError> {
+        self.next_agent_session(
+            chat_id,
+            AgentSessionEnd::ContextFull,
+            false,
+            None,
+            false,
+            None,
+            retry_turn,
         )
         .await
     }
@@ -233,6 +281,7 @@ impl Store {
         Ok(turn)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn next_agent_session(
         &self,
         chat_id: ChatId,
@@ -240,6 +289,8 @@ impl Store {
         carry_session: bool,
         summary: Option<&str>,
         refuse_in_flight: bool,
+        new_driver: Option<&str>,
+        before_turn: Option<i64>,
     ) -> Result<(AgentSession, AgentSession), StoreError> {
         let id = chat_id.to_string();
         let mut tx = self.begin().await?;
@@ -251,7 +302,14 @@ impl Store {
                 "a turn is in flight; wait for it or cancel it first".to_owned(),
             ));
         }
+        // The open session is read first, so a chat that never ran has its first one written under
+        // the driver it had until now.
         let latest = latest_in(&mut tx, &id).await?;
+        if let Some(driver) = new_driver {
+            sqlx::query!("UPDATE chats SET driver = ?2 WHERE id = ?1", id, driver)
+                .execute(&mut *tx)
+                .await?;
+        }
         let now = UnixMillis::now().0;
         let end_reason = reason.as_str();
         sqlx::query!(
@@ -264,19 +322,21 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let after_turn_seq = sqlx::query_scalar!(
+        let latest_turn_seq = sqlx::query_scalar!(
             r#"SELECT COALESCE(MAX(seq), 0) AS "seq!: i64" FROM chat_turns
                WHERE chat_id = ?1 AND status != 'QUEUED'"#,
             id,
         )
         .fetch_one(&mut *tx)
         .await?;
+        // A session that begins inside a turn (an overflow retry) starts right before it.
+        let after_turn_seq = before_turn.map_or(latest_turn_seq, |seq| (seq - 1).max(0));
         let next = latest.seq + 1;
         let carried = latest.session_id.as_deref().filter(|_| carry_session);
         sqlx::query!(
             "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at,
-                                        summary)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                        summary, driver)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, driver FROM chats WHERE id = ?1",
             id,
             next,
             carried,

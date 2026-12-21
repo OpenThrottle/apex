@@ -1258,12 +1258,14 @@ async fn chats(
             .await?;
         if let Some(resume) = &resume {
             sqlx::query(
-                "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at)
-                 VALUES (?1, 1, ?2, 0, ?3)",
+                "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at,
+                                            driver)
+                 VALUES (?1, 1, ?2, 0, ?3, ?4)",
             )
             .bind(&conversation.id)
             .bind(resume)
             .bind(conversation.created_at)
+            .bind(&driver)
             .execute(&mut *conn)
             .await
             .with_context(|| format!("chat {} session", conversation.id))?;

@@ -1,4 +1,4 @@
-//! `chat.fork` is refused unless the chat's driver can fork and the chat has a session.
+//! `chat.fork` on a driver that cannot fork goes through the handoff history, and needs a turn.
 
 use std::sync::Arc;
 
@@ -52,7 +52,8 @@ fn params(value: serde_json::Value) -> anyhow::Result<ObjectParams> {
 }
 
 #[tokio::test]
-async fn a_driver_that_cannot_fork_refuses_even_a_chat_with_a_session() -> anyhow::Result<()> {
+async fn a_driver_that_cannot_fork_forks_through_the_handoff_once_a_turn_ran() -> anyhow::Result<()>
+{
     let dir = tempfile::tempdir()?;
     let config = Config {
         model_dir: dir.path().join("no-model"),
@@ -91,22 +92,60 @@ async fn a_driver_that_cannot_fork_refuses_even_a_chat_with_a_session() -> anyho
         .set_chat_resume_session(chat.id, "some-session")
         .await?;
 
-    let refused = module
-        .call::<_, Chat>("chat.fork", params(json!({"chatId": chat.id}))?)
-        .await;
-    let message = refused.err().map(|err| err.to_string()).unwrap_or_default();
+    // A session but no turn: nothing to carry, so no fork.
     assert!(
-        message.contains("cannot fork"),
-        "expected a refusal naming the driver, got {message:?}"
+        module
+            .call::<_, Chat>("chat.fork", params(json!({"chatId": chat.id}))?)
+            .await
+            .is_err()
     );
-    // The store refuses a chat with no session on its own, whatever the driver says.
+    let turn = service
+        .store()
+        .send_chat_turn(ot_api::domain::NewChatTurn {
+            chat_id: chat.id,
+            prompt: "first".to_owned(),
+            model: None,
+            effort: None,
+            access: chat.access,
+            targets: chat.targets.clone(),
+            enqueue: true,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?;
+    service.store().start_chat_turn(turn.id).await?;
+    service
+        .store()
+        .finish_chat_turn(
+            turn.id,
+            ot_api::domain::TurnStatus::Completed,
+            Some("ok"),
+            None,
+        )
+        .await?;
+    let fork: Chat = module
+        .call("chat.fork", params(json!({"chatId": chat.id}))?)
+        .await?;
+    assert_eq!(service.store().chat_fork_session(fork.id).await?, None);
+    let sessions = service.store().agent_sessions(fork.id).await?;
+    assert_eq!(
+        sessions[0].end_reason,
+        Some(ot_api::domain::AgentSessionEnd::ForkedWithHistory)
+    );
+    // The source still holds its own session.
+    let source = service.store().get_chat(chat.id).await?;
+    assert_eq!(
+        source.and_then(|c| c.resume_session_id).as_deref(),
+        Some("some-session")
+    );
+    // A chat that never ran has nothing to fork, whatever the driver says.
     let fresh: Chat = module
         .call("chat.create", params(json!({"targets": [checkout.id]}))?)
         .await?;
     assert!(service.store().fork_chat(fresh.id).await.is_err());
-    // And nothing was created by the refusals.
+    // The source, the fork and the fresh chat; the refusals made none.
     let page: ot_api::Page<ot_api::domain::ChatListItem> =
         module.call("chat.list", params(json!({}))?).await?;
-    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items.len(), 3);
     Ok(())
 }

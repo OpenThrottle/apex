@@ -369,6 +369,7 @@ impl AgentDriver for Probe {
             no_tools: false,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 

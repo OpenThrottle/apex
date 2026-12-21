@@ -314,7 +314,7 @@ impl Store {
             SearchSource::Chat => {
                 sqlx::query_scalar!(
                     r#"SELECT id AS "id!" FROM chats
-                       WHERE deleted_at IS NULL AND archived_at IS NULL"#
+                       WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0"#
                 )
                 .fetch_all(&self.pool)
                 .await?

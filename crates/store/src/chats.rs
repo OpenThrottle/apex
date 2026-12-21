@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AgentAccountIdentity, Chat, ChatAccess, ChatActivity, ChatAttention, ChatChild, ChatCounts,
-    ChatEvent, ChatId, ChatListItem, ChatListView, ChatPlace, ChatRowDetail, ChatSettledBy,
-    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat,
-    NewChatTurn, PlanId, ProjectId, RepositoryId, TurnEdit, TurnStatus, UnixMillis,
+    AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatActivity, ChatAttention,
+    ChatChild, ChatCounts, ChatEvent, ChatId, ChatListItem, ChatListView, ChatPlace, ChatRowDetail,
+    ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState,
+    JobId, NewChat, NewChatTurn, PlanId, ProjectId, RepositoryId, TurnEdit, TurnStatus, UnixMillis,
     WorktreeRequest,
 };
 use sqlx::SqliteConnection;
@@ -119,6 +119,7 @@ struct ChatRow {
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
+    native_subagent: bool,
     plan_id: Option<String>,
     group_id: Option<String>,
     created_at: i64,
@@ -184,6 +185,7 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
+            native_subagent: row.native_subagent,
             plan_id: row
                 .plan_id
                 .map(|id| id.parse())
@@ -357,10 +359,10 @@ pub(crate) async fn get_chat_in(
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
                   pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                   access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -645,6 +647,19 @@ pub(crate) async fn chat_attention_in(
     ))
 }
 
+/// Whether the chat is a native subagent's thread (OT plan 95d8cd91).
+pub(crate) async fn chat_is_native_in(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT COALESCE((SELECT native_subagent FROM chats WHERE id = ?1), 0) AS "native!: bool""#,
+        chat_id,
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
 /// Settle an open turn on `conn`, and move the chat's `updated_at`. When a scheduled run wraps the
 /// turn, it settles in the same transaction, and its change is returned for the caller to publish
 /// once the transaction commits.
@@ -677,17 +692,20 @@ async fn settle_turn_in(
     )
     .execute(&mut *conn)
     .await?;
-    crate::events::record_feed(
-        conn,
-        &ot_api::FeedItem::TurnSettled {
-            chat_id: turn.chat_id,
-            turn_id: turn.id,
-            status,
-            outcome: outcome.map(str::to_owned),
-        },
-        UnixMillis(now),
-    )
-    .await?;
+    // A native subagent's turn is not news: its parent's turn is (OT plan 95d8cd91).
+    if !chat_is_native_in(conn, &chat_id).await? {
+        crate::events::record_feed(
+            conn,
+            &ot_api::FeedItem::TurnSettled {
+                chat_id: turn.chat_id,
+                turn_id: turn.id,
+                status,
+                outcome: outcome.map(str::to_owned),
+            },
+            UnixMillis(now),
+        )
+        .await?;
+    }
     let run_change = crate::schedule_runs::settle_run_in(conn, turn, status, outcome).await?;
     let turn = get_turn_in(conn, &id)
         .await?
@@ -830,10 +848,10 @@ impl Store {
         let key = chat.to_string();
         let ids = sqlx::query_scalar!(
             r#"WITH RECURSIVE below (id, depth) AS (
-                   SELECT id, 1 FROM chats WHERE parent_chat_id = ?1
+                   SELECT id, 1 FROM chats WHERE parent_chat_id = ?1 AND native_subagent = 0
                    UNION
                    SELECT c.id, below.depth + 1 FROM chats c JOIN below ON c.parent_chat_id = below.id
-                   WHERE below.depth < 32
+                   WHERE below.depth < 32 AND c.native_subagent = 0
                )
                SELECT id AS "id!: String" FROM below GROUP BY id ORDER BY MIN(depth), id"#,
             key,
@@ -888,7 +906,7 @@ impl Store {
         let parent_key = parent.to_string();
         let ids = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM chats
-               WHERE parent_chat_id = ?1 AND deleted_at IS NULL
+               WHERE parent_chat_id = ?1 AND deleted_at IS NULL AND native_subagent = 0
                ORDER BY created_at, id"#,
             parent_key,
         )
@@ -945,7 +963,7 @@ impl Store {
     pub async fn count_chats(&self) -> Result<u32, StoreError> {
         let count = sqlx::query_scalar!(
             r#"SELECT COUNT(*) AS "count!: i64" FROM chats
-               WHERE deleted_at IS NULL AND archived_at IS NULL"#
+               WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0"#
         )
         .fetch_one(&self.pool)
         .await?;
@@ -1045,13 +1063,13 @@ impl Store {
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                       WHERE deleted_at IS NULL
+                       WHERE deleted_at IS NULL AND native_subagent = 0
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1099,13 +1117,13 @@ impl Store {
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                       WHERE deleted_at IS NULL
+                       WHERE deleted_at IS NULL AND native_subagent = 0
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1145,13 +1163,13 @@ impl Store {
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", pin_order, driver AS "driver!", model, effort,
                           access AS "access!", targets AS "targets!", thread_folder,
-                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
-                       WHERE deleted_at IS NULL
+                       WHERE deleted_at IS NULL AND native_subagent = 0
                          AND (CASE ?5
                                 WHEN 'archived' THEN archived_at IS NOT NULL
                                 WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL
@@ -1239,7 +1257,7 @@ impl Store {
                    COALESCE(SUM(c.archived_at IS NOT NULL), 0) AS "archived!: i64"
                FROM chats c
                JOIN chat_states s ON s.chat_id = c.id
-               WHERE c.deleted_at IS NULL
+               WHERE c.deleted_at IS NULL AND c.native_subagent = 0
                  AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\')
                  AND (?2 IS NULL OR EXISTS (
                        SELECT 1 FROM json_each(c.targets) j
@@ -1625,6 +1643,15 @@ impl Store {
         .execute(&mut *conn)
         .await?
         .rows_affected();
+        // Its agent's own subagents go with it (OT plan 95d8cd91).
+        sqlx::query!(
+            "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2)
+             WHERE parent_chat_id = ?1 AND native_subagent = 1",
+            id,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?;
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
@@ -1639,6 +1666,12 @@ impl Store {
             .execute(&mut *conn)
             .await?
             .rows_affected();
+        sqlx::query!(
+            "UPDATE chats SET deleted_at = NULL WHERE parent_chat_id = ?1 AND native_subagent = 1",
+            id,
+        )
+        .execute(&mut *conn)
+        .await?;
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
@@ -1662,6 +1695,14 @@ impl Store {
         .execute(&mut *conn)
         .await?
         .rows_affected();
+        sqlx::query!(
+            "UPDATE chats SET archived_at = COALESCE(archived_at, ?2)
+             WHERE parent_chat_id = ?1 AND native_subagent = 1",
+            id,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?;
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
@@ -1676,6 +1717,12 @@ impl Store {
             .execute(&mut *conn)
             .await?
             .rows_affected();
+        sqlx::query!(
+            "UPDATE chats SET archived_at = NULL WHERE parent_chat_id = ?1 AND native_subagent = 1",
+            id,
+        )
+        .execute(&mut *conn)
+        .await?;
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
@@ -1928,6 +1975,7 @@ impl Store {
             r#"SELECT id AS "id!" FROM chats
                WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
                  AND snoozed_at IS NULL
+                 AND native_subagent = 0
                  AND pinned = 0 AND auto_settle = 1
                  AND max(updated_at, coalesce(unsettled_at, 0), coalesce(woke_at, 0)) < ?1
                  AND NOT EXISTS (SELECT 1 FROM chat_turns
@@ -1969,6 +2017,7 @@ impl Store {
             r#"SELECT id AS "id!" FROM chats
                WHERE deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL
                  AND snoozed_at IS NULL
+                 AND native_subagent = 0
                  AND auto_settle = 1
                  AND EXISTS (SELECT 1 FROM chat_pull_requests WHERE chat_id = chats.id)
                  AND max(coalesce(unsettled_at, 0), coalesce(woke_at, 0))
@@ -2022,15 +2071,32 @@ impl Store {
     /// turn to fork. Refused (`Invalid`) when the source has no `resume_session_id`. Turns that
     /// are `QUEUED` or `RUNNING` are not copied.
     pub async fn fork_chat(&self, source: ChatId) -> Result<Chat, StoreError> {
+        self.fork_chat_as(source, true).await
+    }
+
+    /// Fork a chat whose agent cannot fork, or has no session to: the same copy as
+    /// [`Store::fork_chat`], with no session to fork. The fork's first turn starts a new agent
+    /// session that carries the thread's handoff history. Refused (`Invalid`) when the source has
+    /// no settled turn to carry.
+    pub async fn fork_chat_with_history(&self, source: ChatId) -> Result<Chat, StoreError> {
+        self.fork_chat_as(source, false).await
+    }
+
+    async fn fork_chat_as(&self, source: ChatId, native: bool) -> Result<Chat, StoreError> {
         let source_id = source.to_string();
         let mut tx = self.begin().await?;
         let src = get_chat_in(&mut tx, &source_id)
             .await?
             .ok_or(StoreError::NotFound("chat"))?;
-        let Some(session) = src.resume_session_id.clone() else {
-            return Err(StoreError::Invalid(
-                "the chat has no session to fork yet".to_owned(),
-            ));
+        let session = if native {
+            let Some(session) = src.resume_session_id.clone() else {
+                return Err(StoreError::Invalid(
+                    "the chat has no session to fork yet".to_owned(),
+                ));
+            };
+            Some(session)
+        } else {
+            None
         };
         let new_id = ChatId::new_v7();
         let new_key = new_id.to_string();
@@ -2076,6 +2142,12 @@ impl Store {
         )
         .fetch_all(&mut *tx)
         .await?;
+        if !native && old_turns.is_empty() {
+            return Err(StoreError::Invalid(
+                "the chat has no turns to carry into a fork yet".to_owned(),
+            ));
+        }
+        let last_seq = old_turns.iter().map(|turn| turn.seq).max().unwrap_or(0);
         for turn in old_turns {
             let new_turn = ChatTurnId::new_v7().to_string();
             sqlx::query!(
@@ -2156,6 +2228,37 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
+        // The fork's two sessions: an empty one that ended as the fork, so the divider says which
+        // kind it was, and the open one the first turn runs in. Neither has a driver session id:
+        // a native fork's first turn forks `fork_session_id` into one, and a fork through the
+        // handoff starts a fresh one.
+        let reason = if native {
+            AgentSessionEnd::Forked
+        } else {
+            AgentSessionEnd::ForkedWithHistory
+        };
+        let reason = reason.as_str();
+        sqlx::query!(
+            "INSERT INTO chat_sessions (chat_id, seq, after_turn_seq, started_at, ended_at,
+                                        end_reason, driver)
+             VALUES (?1, 1, 0, ?2, ?2, ?3, ?4)",
+            new_key,
+            now,
+            reason,
+            src.driver,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO chat_sessions (chat_id, seq, after_turn_seq, started_at, driver)
+             VALUES (?1, 2, ?2, ?3, ?4)",
+            new_key,
+            last_seq,
+            now,
+            src.driver,
+        )
+        .execute(&mut *tx)
+        .await?;
         let chat = get_chat_in(&mut tx, &new_key)
             .await?
             .ok_or(StoreError::NotFound("chat"))?;
@@ -2465,15 +2568,19 @@ impl Store {
             )));
         }
         let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
-        // Whatever the way it ended, there is something new to look at.
         let chat_key = turn.chat_id.to_string();
-        sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
-            .execute(&mut *tx)
-            .await?;
+        // A native subagent's thread is read-only and never asks for a look (OT plan 95d8cd91).
+        let native = chat_is_native_in(&mut tx, &chat_key).await?;
+        // Whatever the way it ended, there is something new to look at.
+        if !native {
+            sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
+                .execute(&mut *tx)
+                .await?;
+        }
         // A turn that ends in an error needs the user, so it brings a settled or snoozed chat back,
         // and wakes the snoozed chats above it; one that finishes or is cancelled leaves them be.
         // `publish_turn_changed` below republishes every ancestor, the woken ones among them.
-        if status == TurnStatus::Failed {
+        if status == TurnStatus::Failed && !native {
             reactivate_in(&mut tx, turn.chat_id).await?;
             wake_ancestors_in(&mut tx, turn.chat_id).await?;
         }
@@ -3062,7 +3169,9 @@ impl Store {
         // is marked.
         self.wake_search();
         match self.get_chat_item(id).await {
-            Ok(Some(item)) => self.chat_hub.publish_list(item),
+            // A native subagent's thread is in no list (OT plan 95d8cd91).
+            Ok(Some(item)) if !item.chat.native_subagent => self.chat_hub.publish_list(item),
+            Ok(Some(_)) => {}
             Ok(None) => {}
             Err(err) => tracing::warn!(%err, chat = %id, "could not publish a chat change"),
         }

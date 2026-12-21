@@ -41,6 +41,7 @@ mod loop_commands;
 mod loops;
 mod mcp;
 mod messages;
+mod native_subagents;
 mod notes;
 mod oauth_clients;
 mod output;
