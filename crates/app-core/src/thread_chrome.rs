@@ -140,6 +140,10 @@ pub struct ToolbarInput<'a> {
     pub session_actions: &'a [SessionActionView],
     pub repositories: &'a ThreadRepositoriesView,
     pub archived: bool,
+    /// Regenerate title can run: a turn has finished and the daemon is reachable.
+    pub can_regenerate_title: bool,
+    /// A new title is being written.
+    pub regenerating_title: bool,
 }
 
 /// The thread's title-bar toolbar.
@@ -222,6 +226,24 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
         }
         more.push(add);
     }
+    // Regenerate title: the open thread's own menu, next to the row's (shortcut `E`).
+    let mut regenerate = ToolbarActionView::new(
+        if input.regenerating_title {
+            "Regenerating title…"
+        } else {
+            RowAction::RegenerateTitle.label()
+        },
+        Intent::ChatRowAction {
+            chat_id: chat_id.to_owned(),
+            action: RowAction::RegenerateTitle,
+        },
+    );
+    if input.regenerating_title {
+        regenerate = regenerate.disabled("Writing a new title");
+    } else if !input.can_regenerate_title {
+        regenerate = regenerate.disabled("Needs a finished turn");
+    }
+    more.push(regenerate);
     more.push(ToolbarActionView::new(
         RowAction::AddToContext.label(),
         Intent::ChatRowAction {
@@ -611,6 +633,8 @@ mod tests {
             session_actions: actions,
             repositories,
             archived: false,
+            can_regenerate_title: true,
+            regenerating_title: false,
         }
     }
 
@@ -822,6 +846,7 @@ mod tests {
                 "Compact context",
                 "Restart agent session",
                 "Add repositories",
+                "Regenerate title",
                 "Add to project context…",
                 "Archive"
             ]

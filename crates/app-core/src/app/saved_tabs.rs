@@ -253,6 +253,7 @@ impl App {
                 tabs,
                 active,
                 sidebar_hidden: self.sidebar_hidden,
+                sidebar_width: self.sidebar_width,
                 split,
                 ..SavedWindow::default()
             }],
@@ -307,6 +308,7 @@ impl App {
             return;
         };
         self.sidebar_hidden = window.sidebar_hidden;
+        self.sidebar_width = window.sidebar_width.map(super::clamp_sidebar_width);
         let mut tabs: Vec<WindowTab> = (1..)
             .zip(&window.tabs)
             .map(|(id, saved)| load_tab(id, saved))
@@ -723,5 +725,26 @@ mod tests {
         assert!(again.view().sidebar_hidden);
         let shown = launch(Some(one_tab(vec![SavedRoute::Plans])));
         assert!(!shown.view().sidebar_hidden);
+    }
+
+    #[test]
+    fn the_sidebar_width_is_saved_per_window_and_comes_back_within_its_limits() {
+        let mut app = launch(None);
+        intent(&mut app, Intent::SetSidebarWidth { width: Some(300) });
+        let saved = app
+            .take_tabs_to_save()
+            .expect("a new width is a change to save");
+        assert_eq!(saved.windows[0].sidebar_width, Some(300));
+        assert_eq!(launch(Some(saved)).view().sidebar_width, Some(300));
+        let mut wild = one_tab(vec![SavedRoute::Plans]);
+        wild.windows[0].sidebar_width = Some(5000);
+        assert_eq!(
+            launch(Some(wild)).view().sidebar_width,
+            Some(crate::app::SIDEBAR_MAX)
+        );
+        // A file from before the width existed has none.
+        let old: crate::window_tabs_file::SavedWindow =
+            serde_json::from_str(r#"{"tabs":[],"active":0}"#).unwrap();
+        assert_eq!(old.sidebar_width, None);
     }
 }

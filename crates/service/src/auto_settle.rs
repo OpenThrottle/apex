@@ -4,6 +4,9 @@
 //! Two passes, each with its own cadence (`Config::auto_settle_idle_every` and
 //! `auto_settle_pr_every`; both also run once at startup):
 //!
+//! Neither pass settles a chat while a chat below it (one it delegated, at any depth) has a turn
+//! running (plan 01a29439); `Store::auto_settle_chat` re-tests that too.
+//!
 //! - **Idle**: an active, unpinned chat with `auto_settle` on, no turn running and `updated_at`
 //!   (and `unsettled_at`, when it was brought back, and `woke_at`, when its snooze ran out) older than `Config::auto_settle_idle_after`
 //!   settles as `idle`, so a reactivated chat gets a fresh idle period.
@@ -140,6 +143,14 @@ impl Service {
             Ok(true) => return false,
             Err(err) => {
                 tracing::warn!(%err, chat = %chat.id, "could not tell if a chat is running");
+                return false;
+            }
+        }
+        match self.store.running_descendants(chat.id).await {
+            Ok(running) if running.is_empty() => {}
+            Ok(_) => return false,
+            Err(err) => {
+                tracing::warn!(%err, chat = %chat.id, "could not tell if a chat below it is running");
                 return false;
             }
         }

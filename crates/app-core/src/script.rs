@@ -42,6 +42,17 @@
 //! `viewportrotate` rotates it and `viewportsize:<w>x<h>` drags a freeform one to that size.
 //! `attachvisual` clicks Attach to plan… on the open thread's first visual, and `attachpick:<n>`
 //! the nth plan of the picker it opens (plan 01a27cfe).
+//! `pinrow:<n>` and `unpinrow:<n>` pin or unpin the threads list's nth drawn row, and
+//! `placerow:<n>:<m>` drops the nth on the mth (a pinned one takes its place, plan 01a29439).
+//! `rowdetails` opens the Row details checklist and `rowdetailitem:<n>` toggles its nth line (the
+//! tenth is Reset to default),
+//! `dropfiles:<n>` drops a .md, a .rs and a PNG on the threads list's nth drawn row (plan 01a29439).
+//! `newgroup:<name>` makes a thread group, `rowgroup:<n>:<g>` puts the nth drawn row into the gth
+//! group, `pingroup:<g>` pins or unpins it, `groupmenu:<g>` opens its header menu,
+//! `groupmenuitem:<n>` picks the menu's nth item and `grouparchiveconfirm` answers Archive all's
+//! question (plan 01a29439).
+//! `grouping:<yourGroups|status|project>` picks the threads list's grouping and
+//! `projecttoggle:<n>` collapses or opens its nth project section (plan 01a29439).
 //! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
 //! the open thread's composer, as the element picker and region annotations will.
@@ -392,6 +403,37 @@ enum Step {
     Pick {
         n: usize,
         range: bool,
+    },
+    /// Pin (`pinned`) or unpin the threads list's `n`th drawn row (1-based), as its menu does.
+    PinRow {
+        n: usize,
+        pinned: bool,
+    },
+    /// Drop sample files on the threads list's `n`th drawn row (1-based).
+    DropFiles {
+        n: usize,
+    },
+    /// Make a thread group named so.
+    NewGroup(String),
+    /// Move the threads list's `n`th drawn row into the `g`th group section.
+    RowToGroup {
+        n: usize,
+        g: usize,
+    },
+    /// Pin or unpin the `g`th group section.
+    PinGroup(usize),
+    /// Set the sidebar's width (`sidebarwidth:<points>`, or `default`).
+    SidebarWidth(Option<u32>),
+    /// Hide or show the sidebar (`sidebar:hide`, `sidebar:show`).
+    SidebarHidden(bool),
+    /// Group the threads list by `key` (`yourGroups`, `status` or `project`).
+    Grouping(crate::chat_list::ChatGrouping),
+    /// Answer Archive all's question with Archive.
+    ConfirmGroupArchive,
+    /// Drop the threads list's `n`th drawn row on its `onto`th, as a drag does.
+    PlaceRow {
+        n: usize,
+        onto: usize,
     },
     /// Open the project named by this prefix (the first listed when empty) from the Projects list.
     CtxProject(String),
@@ -1179,6 +1221,98 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }),
             _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
         },
+        "pinrow" | "unpinrow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::PinRow {
+                n,
+                pinned: verb == "pinrow",
+            }),
+            _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+        },
+        "dropfiles" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::DropFiles { n }),
+            _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
+        },
+        "newgroup" if !arg.is_empty() => one(Step::NewGroup(arg.to_owned())),
+        "rowgroup" => match arg.split_once(':') {
+            Some((n, g)) => match (n.parse::<usize>(), g.parse::<usize>()) {
+                (Ok(n), Ok(g)) if n > 0 && g > 0 => one(Step::RowToGroup { n, g }),
+                _ => Err(format!("`{raw}`: use `rowgroup:<row>:<group>`, from 1")),
+            },
+            None => Err(format!("`{raw}`: use `rowgroup:<row>:<group>`, from 1")),
+        },
+        "pingroup" => match arg.parse::<usize>() {
+            Ok(g) if g > 0 => one(Step::PinGroup(g)),
+            _ => Err(format!("`{raw}`: pick a group by its number, from 1")),
+        },
+        "groupmenu" => match arg.parse::<usize>() {
+            Ok(g) if g > 0 => one(Step::Gesture(
+                ".chat-group-menu-btn".to_owned(),
+                g,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a group by its number, from 1")),
+        },
+        "groupmenuitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".chat-group-menu [role=menuitem]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a menu item by its number, from 1")),
+        },
+        "rowdetails" => one(Step::Gesture(
+            ".chat-row-details-btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "rowdetailitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".chat-row-details-menu [role=menuitemcheckbox], .chat-row-details-menu [role=menuitem]"
+                    .to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a checklist item by its number, from 1")),
+        },
+        "grouping" => match crate::chat_list::ChatGrouping::from_key(arg) {
+            Some(grouping) => one(Step::Grouping(grouping)),
+            None => Err(format!(
+                "`{raw}`: use `grouping:yourGroups`, `status` or `project`"
+            )),
+        },
+        "projecttoggle" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".chat-project .chat-group-toggle".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a project by its number, from 1")),
+        },
+        "sidebarwidth" => match arg {
+            "default" => one(Step::SidebarWidth(None)),
+            _ => match arg.parse::<u32>() {
+                Ok(points) => one(Step::SidebarWidth(Some(points))),
+                Err(_) => Err(format!("`{raw}`: use `sidebarwidth:<points>` or `default`")),
+            },
+        },
+        "sidebar" => match arg {
+            "hide" => one(Step::SidebarHidden(true)),
+            "show" => one(Step::SidebarHidden(false)),
+            _ => Err(format!("`{raw}`: use `sidebar:hide` or `sidebar:show`")),
+        },
+        "sidebarrestore" => one(Step::Gesture(
+            ".sidebar-restore".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "grouparchiveconfirm" => one(Step::ConfirmGroupArchive),
+        "placerow" => match arg.split_once(':') {
+            Some((n, onto)) => match (n.parse::<usize>(), onto.parse::<usize>()) {
+                (Ok(n), Ok(onto)) if n > 0 && onto > 0 => one(Step::PlaceRow { n, onto }),
+                _ => Err(format!("`{raw}`: use `placerow:<n>:<onto>`, rows from 1")),
+            },
+            None => Err(format!("`{raw}`: use `placerow:<n>:<onto>`, rows from 1")),
+        },
         "ctxopen" => Ok(vec![
             (raw.to_owned(), Step::CtxProject(arg.to_owned())),
             ("ctxopen (context tab)".to_owned(), Step::CtxTab),
@@ -1511,6 +1645,31 @@ fn open_chat(view: &AppView) -> Option<&ChatView> {
         | ScreenView::Chat { view: chat, .. } => Some(chat),
         _ => None,
     }
+}
+
+/// The ids of the threads list's drawn rows, top to bottom.
+fn drawn_row_ids(view: &AppView) -> Vec<String> {
+    chat_list(view)
+        .map(|list| {
+            list.sections
+                .iter()
+                .filter(|section| !section.collapsed)
+                .flat_map(|section| section.rows.iter().map(|row| row.id.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The group sections the threads list draws, in order.
+fn group_ids(view: &AppView) -> Vec<String> {
+    chat_list(view)
+        .map(|list| {
+            list.sections
+                .iter()
+                .filter_map(|section| section.group_id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn chat_list(view: &AppView) -> Option<&ChatListView> {
@@ -2100,6 +2259,76 @@ impl Step {
                         "the threads list shows {} rows, not {n}",
                         rows.len()
                     )),
+                }
+            }
+            Self::PinRow { n, pinned } => match drawn_row_ids(view).get(n - 1) {
+                Some(id) => Act::Send(
+                    vec![Intent::PinChat {
+                        chat_id: id.clone(),
+                        pinned: *pinned,
+                    }],
+                    None,
+                ),
+                None => Act::NotYet(format!("the threads list has no row {n}")),
+            },
+            Self::DropFiles { n } => match drawn_row_ids(view).get(n - 1) {
+                Some(id) => Act::Send(
+                    vec![Intent::AttachFilesToChat {
+                        chat_id: id.clone(),
+                        files: sample_files(),
+                    }],
+                    None,
+                ),
+                None => Act::NotYet(format!("the threads list has no row {n}")),
+            },
+            Self::NewGroup(name) => {
+                Act::Send(vec![Intent::CreateChatGroup { name: name.clone() }], None)
+            }
+            Self::SidebarWidth(width) => {
+                Act::Send(vec![Intent::SetSidebarWidth { width: *width }], None)
+            }
+            Self::SidebarHidden(hidden) => {
+                Act::Send(vec![Intent::SetSidebarHidden { hidden: *hidden }], None)
+            }
+            Self::Grouping(grouping) => Act::Send(
+                vec![Intent::SetChatGrouping {
+                    grouping: *grouping,
+                }],
+                None,
+            ),
+            Self::PinGroup(g) => match group_ids(view).get(g - 1) {
+                Some(id) => Act::Send(
+                    vec![Intent::PinChatGroup {
+                        group_id: id.clone(),
+                    }],
+                    None,
+                ),
+                None => Act::NotYet(format!("the threads list has no group {g}")),
+            },
+            Self::RowToGroup { n, g } => {
+                match (drawn_row_ids(view).get(n - 1), group_ids(view).get(g - 1)) {
+                    (Some(chat_id), Some(group_id)) => Act::Send(
+                        vec![Intent::MoveChatToGroup {
+                            chat_id: chat_id.clone(),
+                            group_id: Some(group_id.clone()),
+                        }],
+                        None,
+                    ),
+                    _ => Act::NotYet(format!("the threads list has no row {n} or group {g}")),
+                }
+            }
+            Self::ConfirmGroupArchive => Act::Send(vec![Intent::ConfirmGroupArchive], None),
+            Self::PlaceRow { n, onto } => {
+                let ids = drawn_row_ids(view);
+                match (ids.get(n - 1), ids.get(onto - 1)) {
+                    (Some(chat_id), Some(target_id)) => Act::Send(
+                        vec![Intent::PlaceChat {
+                            chat_id: chat_id.clone(),
+                            target_id: target_id.clone(),
+                        }],
+                        None,
+                    ),
+                    _ => Act::NotYet(format!("the threads list has no rows {n} and {onto}")),
                 }
             }
             Self::CtxProject(prefix) => {
@@ -3170,6 +3399,25 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_steps_parse() {
+        let script =
+            Script::parse("sidebarwidth:300,sidebarwidth:default,sidebar:hide,sidebar:show")
+                .expect("parses");
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::SidebarWidth(Some(300)),
+                &Step::SidebarWidth(None),
+                &Step::SidebarHidden(true),
+                &Step::SidebarHidden(false),
+            ]
+        );
+        assert!(Script::parse("sidebarwidth:wide").is_err());
+        assert!(Script::parse("sidebar:half").is_err());
+    }
+
+    #[test]
     fn the_tab_steps_take_a_position_from_one() {
         let script =
             Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2,browsertabmenu:1")
@@ -3277,6 +3525,53 @@ mod tests {
                 other => panic!("{step}: expected a failure, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn dropfiles_names_a_row_from_one() {
+        assert_eq!(
+            Script::parse("dropfiles:2")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::DropFiles { n: 2 }
+        );
+        assert!(Script::parse("dropfiles:0").is_err());
+    }
+
+    #[test]
+    fn pinrow_unpinrow_and_placerow_name_rows_from_one() {
+        let script =
+            Script::parse("pinrow:2,unpinrow:1,placerow:1:3").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps,
+            [
+                &Step::PinRow { n: 2, pinned: true },
+                &Step::PinRow {
+                    n: 1,
+                    pinned: false
+                },
+                &Step::PlaceRow { n: 1, onto: 3 }
+            ]
+        );
+        assert!(Script::parse("pinrow:0").is_err());
+        assert!(Script::parse("placerow:1").is_err());
+    }
+
+    #[test]
+    fn group_steps_name_groups_and_rows_from_one() {
+        let script = Script::parse(
+            "newgroup:Work,rowgroup:2:1,pingroup:1,groupmenu:1,groupmenuitem:3,grouparchiveconfirm",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(steps[0], &Step::NewGroup("Work".to_owned()));
+        assert_eq!(steps[1], &Step::RowToGroup { n: 2, g: 1 });
+        assert_eq!(steps[2], &Step::PinGroup(1));
+        assert_eq!(steps[5], &Step::ConfirmGroupArchive);
+        assert!(Script::parse("rowgroup:1").is_err());
+        assert!(Script::parse("pingroup:0").is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The built-in `ot-mcp` toolsets a chat's turns get (`chat_mcp_toolsets`, migration 0109; plan
+//! The built-in `ot-mcp` toolsets a chat's turns get (`chat_mcp_toolsets`, migration 0110; plan
 //! 01a28f12). A chat with no parent (a thread, a scheduled run's chat) gets every set. A delegated
 //! chat gets the core tools only, plus what `delegate_chat` / `delegate_task` gave it, which is
 //! stored here and never exceeds what its parent had.

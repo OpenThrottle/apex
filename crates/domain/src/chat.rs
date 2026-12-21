@@ -355,6 +355,10 @@ pub struct Chat {
     /// Once true, the title is no longer derived from the first prompt.
     pub title_set_by_user: bool,
     pub pinned: bool,
+    /// Where a pinned chat sits among the pinned ones, smallest first; none when it is not pinned
+    /// (and for a pin from before the order existed, which sorts last).
+    #[serde(default)]
+    pub pin_order: Option<i64>,
     /// The agent driver, such as `claude`.
     pub driver: String,
     pub model: Option<String>,
@@ -478,6 +482,12 @@ pub struct ChatGroup {
     /// Trimmed, 1 to [`CHAT_GROUP_NAME_MAX`] characters.
     pub name: String,
     pub sort_order: i64,
+    /// A pinned group sorts before every unpinned one; `sort_order` orders within each part.
+    #[serde(default)]
+    pub pinned: bool,
+    /// How many threads show in the group (not settled, archived or deleted), as of this answer.
+    #[serde(default)]
+    pub thread_count: u32,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }
@@ -893,6 +903,10 @@ impl ChatActivity {
 pub struct ChatPlace {
     #[serde(default)]
     pub project: Option<String>,
+    /// The project holding that repository (the first by name when several do); none when no
+    /// project does. `project` is a display name and can repeat, so group by this.
+    #[serde(default)]
+    pub project_id: Option<crate::ProjectId>,
     #[serde(default)]
     pub branch: Option<String>,
 }
@@ -912,6 +926,10 @@ pub struct ChatRowDetail {
     /// (no mark, or a mark of an older version of the file). Zero for a chat with none.
     #[serde(default)]
     pub unreviewed_files: u32,
+    /// How many chats below this one (delegated by it, or by them, up to 32 levels) have a turn
+    /// in flight. Not the chat's own turn: [`ChatListItem::running`] is that.
+    #[serde(default)]
+    pub running_below: u32,
 }
 
 impl ChatRowDetail {
@@ -922,6 +940,7 @@ impl ChatRowDetail {
             && self.activity.is_none()
             && self.place.is_none()
             && self.unreviewed_files == 0
+            && self.running_below == 0
     }
 }
 

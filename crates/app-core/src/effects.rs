@@ -1887,11 +1887,50 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_list::Event::Updated { chat }
             })));
         }
+        Effect::RegenerateTitle { chat_id } => {
+            let event = match client.chat_regenerate_title(chat_id).await {
+                Ok(chat) => chat_list::Event::TitleRegenerated { chat },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::TitleRegenerateFailed {
+                        chat_id,
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::ChatList(event));
+        }
         Effect::PinChat { chat_id, pinned } => {
             let result = client.chat_pin(chat_id, pinned).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
-                chat_list::Event::Updated { chat }
+                if pinned {
+                    chat_list::Event::Updated { chat }
+                } else {
+                    chat_list::Event::Unpinned { chat }
+                }
             })));
+        }
+        Effect::PlacePins { token, pin, ids } => {
+            if let Some(chat_id) = pin
+                && let Err(failure) = client.chat_pin(chat_id, true).await
+            {
+                out.send(Event::ChatList(group_failed(out, token, &failure)));
+                return;
+            }
+            let event = match client.chat_pin_reorder(ids).await {
+                Ok(_) => chat_list::Event::PinsReordered { token },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::RepinChat { chat_id, ids } => {
+            let result = client.chat_pin(chat_id, true).await;
+            let event = chat_action(out, result, |chat| chat_list::Event::Repinned { chat });
+            let pinned = matches!(event, chat_list::Event::Repinned { .. });
+            out.send(Event::ChatList(event));
+            if pinned && let Err(failure) = client.chat_pin_reorder(ids).await {
+                out.failed(&failure);
+            }
         }
         Effect::LoadChatGroups => {
             let event = match client.chat_groups().await {
@@ -1935,6 +1974,17 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::ReorderChatGroups { token, ids } => {
             let event = match client.chat_group_reorder(ids).await {
                 Ok(groups) => chat_list::Event::GroupsReordered { token, groups },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::PinChatGroup {
+            token,
+            group_id,
+            pinned,
+        } => {
+            let event = match client.chat_group_pin(group_id, pinned).await {
+                Ok(group) => chat_list::Event::GroupPinned { token, group },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
@@ -2054,8 +2104,12 @@ pub(crate) async fn perform<C: AppClient>(
             action,
             group_id,
             until,
+            from_group_id,
         } => {
-            let event = match client.chat_bulk(ids, action, group_id, until).await {
+            let event = match client
+                .chat_bulk(ids, action, group_id, until, from_group_id)
+                .await
+            {
                 Ok(result) => chat_list::Event::BulkDone { action, result },
                 Err(failure) => {
                     out.failed(&failure);
@@ -2102,7 +2156,7 @@ pub(crate) async fn perform<C: AppClient>(
                 Ok((chat, page)) => conversation::Event::Loaded {
                     generation,
                     before,
-                    chat,
+                    chat: chat.map(Box::new),
                     page,
                 },
                 Err(failure) => {
@@ -2680,7 +2734,7 @@ pub(crate) async fn perform<C: AppClient>(
                         out.failed(failure);
                     }
                     project_editor::Event::Saved {
-                        summary,
+                        summary: Box::new(summary),
                         avatar_failure,
                     }
                 }

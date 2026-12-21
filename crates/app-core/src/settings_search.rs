@@ -244,6 +244,12 @@ const INDEX: &[Indexed] = &[
         "Provider",
         "The API provider that writes background text, and its key.",
     ),
+    row(
+        P::Models,
+        "Background text",
+        "Title style",
+        "How generated thread titles read, such as: start with the ticket number. A project can set its own.",
+    ),
     card(
         P::Models,
         "Local models",

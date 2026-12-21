@@ -532,6 +532,16 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
                     oninput: |event| textgen(TextGenInput::SetModel { text: event.value() }),
                 }
             }
+            label { class: "field-label", "Title style" }
+            input {
+                class: "field",
+                value: "{view.title_style}",
+                placeholder: "e.g. sentence case, under six words",
+                maxlength: "{view.title_style_max}",
+                disabled: !editable,
+                oninput: |event| textgen(TextGenInput::SetTitleStyle { text: event.value() }),
+            }
+            div { class: "caption", "How new thread titles read. A project can set its own in its editor." }
             if view.show_provider {
                 label { class: "field-label", "API key" }
                 div { class: "caption", "{view.key_status}" }

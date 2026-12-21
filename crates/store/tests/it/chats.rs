@@ -615,7 +615,8 @@ async fn deleting_a_group_ungroups_its_chats_without_moving_them() -> anyhow::Re
         store.get_chat(outside.id).await?.expect("exists").group_id,
         Some(other.id)
     );
-    assert_eq!(store.list_chat_groups().await?, vec![other.clone()]);
+    let left = store.list_chat_groups().await?;
+    assert_eq!(left.iter().map(|g| g.id).collect::<Vec<_>>(), [other.id]);
     // The affected chat, and only it, is announced again.
     match rx.recv().await? {
         ot_store::ChatStreamItem::ListChanged(item) => {
@@ -702,5 +703,114 @@ async fn a_chat_for_an_unknown_plan_is_refused() -> anyhow::Result<()> {
         .create_plan_chat(new_chat("orphan"), PlanId::new_v7())
         .await;
     assert!(matches!(result, Err(StoreError::NotFound("plan"))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pins_keep_an_order_that_reorder_rewrites_and_unpinning_clears() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        ids.push(store.create_chat(new_chat(&format!("chat {n}"))).await?.id);
+        tick().await;
+    }
+    // Each pin goes to the top.
+    for id in &ids[..3] {
+        store.pin_chat(*id, true).await?;
+    }
+    let order = |chats: Vec<Chat>| {
+        let mut pinned: Vec<_> = chats.into_iter().filter(|c| c.pinned).collect();
+        pinned.sort_by_key(|c| c.pin_order);
+        pinned.into_iter().map(|c| c.id).collect::<Vec<_>>()
+    };
+    let all = |store: &Store| {
+        let store = store.clone();
+        async move {
+            store
+                .page_chats(None, 10, ChatListView::Active)
+                .await
+                .map(|p| p.items)
+        }
+    };
+    assert_eq!(order(all(&store).await?), vec![ids[2], ids[1], ids[0]]);
+
+    // Unknown, repeated and unpinned ids are skipped; the pin left out follows.
+    let answer = store
+        .reorder_pinned_chats(&[ids[0], ChatId::new_v7(), ids[0], ids[3], ids[1]])
+        .await?;
+    assert_eq!(answer, vec![ids[0], ids[1], ids[2]]);
+    assert_eq!(order(all(&store).await?), vec![ids[0], ids[1], ids[2]]);
+
+    // Pinning again keeps the place; unpinning clears it.
+    let again = store.pin_chat(ids[1], true).await?;
+    assert_eq!(again.pin_order, Some(2000));
+    let unpinned = store.pin_chat(ids[1], false).await?;
+    assert_eq!(unpinned.pin_order, None);
+    assert_eq!(order(all(&store).await?), vec![ids[0], ids[2]]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pinned_group_sorts_first_and_a_reorder_never_crosses_the_boundary() -> anyhow::Result<()>
+{
+    let (_dir, store) = store().await?;
+    let a = store.create_chat_group("A").await?;
+    let b = store.create_chat_group("B").await?;
+    let c = store.create_chat_group("C").await?;
+
+    let pinned = store.pin_chat_group(c.id, true).await?;
+    assert!(pinned.pinned);
+    let order =
+        |groups: Vec<ot_api::domain::ChatGroup>| groups.iter().map(|g| g.id).collect::<Vec<_>>();
+    assert_eq!(order(store.list_chat_groups().await?), [c.id, a.id, b.id]);
+
+    // Dragging an unpinned group to the top is not a pin: the pinned one stays first.
+    let moved = store.reorder_chat_groups(&[b.id, a.id, c.id]).await?;
+    assert_eq!(order(moved), [c.id, b.id, a.id]);
+
+    // Unpinning puts it back among the others by its own sort_order.
+    store.pin_chat_group(c.id, false).await?;
+    assert_eq!(order(store.list_chat_groups().await?), [c.id, b.id, a.id]);
+    assert!(matches!(
+        store
+            .pin_chat_group(ot_api::domain::ChatGroupId::new_v7(), true)
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delegated_chat_joins_its_parents_group_once() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let one = store.create_chat_group("One").await?;
+    let two = store.create_chat_group("Two").await?;
+    let parent = store.create_chat(new_chat("parent")).await?;
+    let loose = store
+        .create_child_chat(new_chat("loose child"), parent.id)
+        .await?;
+    assert_eq!(loose.group_id, None);
+
+    store.set_chat_group(parent.id, Some(one.id)).await?;
+    let child = store
+        .create_child_chat(new_chat("child"), parent.id)
+        .await?;
+    assert_eq!(child.group_id, Some(one.id));
+    let grandchild = store
+        .create_child_chat(new_chat("grandchild"), child.id)
+        .await?;
+    assert_eq!(grandchild.group_id, Some(one.id));
+
+    // Moving the parent later leaves the children where they are.
+    store.set_chat_group(parent.id, Some(two.id)).await?;
+    let child = store.get_chat(child.id).await?.expect("child");
+    assert_eq!(child.group_id, Some(one.id));
+
+    // A pinned parent has no group, so its child has none.
+    store.pin_chat(parent.id, true).await?;
+    let pinned_child = store
+        .create_child_chat(new_chat("pinned child"), parent.id)
+        .await?;
+    assert_eq!(pinned_child.group_id, None);
     Ok(())
 }

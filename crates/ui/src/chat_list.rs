@@ -15,19 +15,22 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    BulkAction, ChatBulkView, ChatDropTarget, ChatGrouping, ChatListView, ChatRowView,
-    ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView, Intent, PickMode,
-    SnoozeDialogView, SnoozeInput, SnoozePreset, SnoozePresetView, Tone, UndoView,
+    BulkAction, ChatBulkView, ChatDropTarget, ChatGrouping, ChatListView, ChatRowState,
+    ChatRowView, ChatSectionKind, ChatSectionView, GroupBulkAction, GroupTargetKind,
+    GroupTargetView, Intent, PickMode, SnoozeDialogView, SnoozeInput, SnoozePreset,
+    SnoozePresetView, Tone, UndoView,
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
+use crate::badge::{Badge, BadgeSize};
 use crate::common::{Banner, Disclosure, Dot, Empty, Icon, Modal, Wide, control_tip, send, tone};
+use crate::drop_zone::{attach_to_chat, use_drop_zone};
 use crate::list_toolbar::{ListToolbar, ViewSetting, ViewSheet, changed_count};
 use crate::needs_you::NeedsYouPanel;
 use crate::open_in_tab::{ContextMenu, OpenItemsFor, tab_attr};
 use crate::popover_list::UnderlineTabs;
 use crate::tooltip::Tooltip;
-use ot_app_core::{ChatInlineAction, ChatTab, Control, ScopedChatsView, Tip};
+use ot_app_core::{ChatInlineAction, ChatTab, Control, RowDetailOptionView, ScopedChatsView, Tip};
 use ot_app_core::{ChatRangeInput, ChatRangeView};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
@@ -35,6 +38,7 @@ const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 /// Group: stacked layers.
 const ICON_GROUP: &str = "M12 3 2 8l10 5 10-5zM2 13l10 5 10-5";
 /// Sort: an arrow up beside an arrow down.
+const ICON_ROW_DETAILS: &str = "M4 6h16M4 12h10M4 18h13";
 const ICON_SORT: &str = "M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4";
 /// New group: a folder with a plus.
 const ICON_NEW_GROUP: &str =
@@ -66,6 +70,8 @@ enum Drag {
 const UNGROUPED: &str = "ungrouped";
 /// The Pinned section's drop key.
 const PINNED: &str = "pinned";
+/// The drop key prefix of a pinned row; the row's id follows.
+const PIN_ROW: &str = "pinrow:";
 /// The Settled section's drop key.
 const SETTLED: &str = "settled";
 /// The Snoozed section's drop key.
@@ -168,6 +174,10 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                         }
                                     }
                                 },
+                            }
+                            RowDetailsButton {
+                                options: view.row_details.clone(),
+                                active: view.row_details_active,
                             }
                             IconChoiceButton {
                                 label: "Sort",
@@ -296,6 +306,29 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 over,
                             }
                         }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Project) {
+                            ProjectSection {
+                                key: "{section.project_id.clone().unwrap_or_default()}",
+                                section: section.clone(),
+                                renaming_id: renaming_id.clone(),
+                                can_write: can_edit,
+                                can_rest,
+                                menu,
+                                drag,
+                            }
+                        }
+                        for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::NoProject) {
+                            SectionRows {
+                                key: "{section.title}",
+                                section: section.clone(),
+                                renaming_id: renaming_id.clone(),
+                                can_write: can_edit,
+                                can_rest,
+                                menu,
+                                drag,
+                                over,
+                            }
+                        }
                         div {
                             class: if over.read().as_deref() == Some(UNGROUPED) { "chat-ungrouped drop-over" } else { "chat-ungrouped" },
                             ondragover: move |event| {
@@ -310,7 +343,7 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                                 drop_on(drag, over, None);
                             },
                             // The Active header (no rows) and the date buckets after it, or the status sections.
-                            for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned | ChatSectionKind::Settled | ChatSectionKind::Snoozed)) {
+                            for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Project | ChatSectionKind::NoProject | ChatSectionKind::Pinned | ChatSectionKind::Settled | ChatSectionKind::Snoozed)) {
                                 SectionRows {
                                     key: "{section.title}",
                                     section: section.clone(),
@@ -378,6 +411,23 @@ pub fn ChatListScreen(view: ChatListView) -> Element {
                 RangePill { range }
             } else if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
+            }
+            if let Some(confirm) = view.group_confirm.clone() {
+                Modal {
+                    title: confirm.title.clone(),
+                    small: true,
+                    focus: ".btn.danger".to_owned(),
+                    onclose: move |()| send(Intent::CancelGroupArchive),
+                    footer: rsx! {
+                        button { class: "btn", onclick: move |_| send(Intent::CancelGroupArchive), "Cancel" }
+                        button {
+                            class: "btn danger",
+                            onclick: move |_| send(Intent::ConfirmGroupArchive),
+                            "{confirm.confirm_label}"
+                        }
+                    },
+                    p { "{confirm.message}" }
+                }
             }
             if let Some(confirm) = view.bulk.as_ref().and_then(|bulk| bulk.confirm_delete.clone()) {
                 Modal {
@@ -726,6 +776,67 @@ fn IconChoiceButton(
     }
 }
 
+/// The Row details toolbar button: a checklist of what each thread row shows, with Reset to
+/// default. A tick applies at once and keeps the menu open, so several can be changed in a row.
+#[component]
+fn RowDetailsButton(options: Vec<RowDetailOptionView>, active: bool) -> Element {
+    let mut open = use_signal(|| false);
+    let class = if active {
+        "btn toolbar-btn icon chat-tool chat-row-details-btn active"
+    } else {
+        "btn toolbar-btn icon chat-tool chat-row-details-btn"
+    };
+    rsx! {
+        div { class: "plans-sort",
+            button {
+                class,
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                aria_label: "Row details",
+                "data-tip": "Row details",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_ROW_DETAILS }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu chat-tool-menu chat-row-details-menu",
+                    role: "menu",
+                    aria_label: "Row details",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            open.set(false);
+                        }
+                    },
+                    div { class: "menu-heading", "Row details" }
+                    for option in options.iter() {
+                        button {
+                            key: "{option.label}",
+                            role: "menuitemcheckbox",
+                            aria_checked: "{option.on}",
+                            onclick: {
+                                let (detail, on) = (option.detail, !option.on);
+                                move |_| send(Intent::SetRowDetail { detail, on })
+                            },
+                            span { class: "menu-label", "{option.label}" }
+                            if option.on {
+                                span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "chat-row-details-reset",
+                        role: "menuitem",
+                        disabled: !active,
+                        onclick: move |_| send(Intent::ResetRowDetails),
+                        span { class: "menu-label", "Reset to default" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The filter field. By default every keystroke is `SetChatTitleFilter` (the daemon filters, so
 /// every page matches). The Titles / Messages chip inside it switches the same field to a full-text
 /// search of the threads' messages (`SetChatFilter`), which shows the matches with their snippets;
@@ -881,7 +992,7 @@ fn SectionRows(
             }
             if !section.rows.is_empty() {
                 ul { class: "chat-rows",
-                    for row in section.rows.iter() {
+                    for (at, row) in section.rows.iter().enumerate() {
                         ChatRow {
                             key: "{row.id}",
                             row: row.clone(),
@@ -889,12 +1000,42 @@ fn SectionRows(
                             draggable: can_rest,
                             menu,
                             drag,
+                            over: pinned.then_some(over),
+                            pin_line: pin_line(&section, at, drag, over),
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// The insertion line a pinned row shows while a row is dragged over it: below it when the held
+/// row sits above it in the section (it will take its place), above it otherwise (a row from
+/// outside is pinned just before it).
+fn pin_line(
+    section: &ChatSectionView,
+    at: usize,
+    drag: DragState,
+    over: OverState,
+) -> Option<&'static str> {
+    if section.kind != ChatSectionKind::Pinned {
+        return None;
+    }
+    let over = over.read();
+    let target = over.as_deref()?.strip_prefix(PIN_ROW)?;
+    if section.rows.get(at)?.id != target {
+        return None;
+    }
+    let held_at = match &*drag.read() {
+        Some(Drag::Chat(held)) => section.rows.iter().position(|row| row.id == *held),
+        _ => None,
+    };
+    Some(if held_at.is_some_and(|held| held < at) {
+        "pin-below"
+    } else {
+        "pin-above"
+    })
 }
 
 /// A drop of a held row on `target`.
@@ -1050,6 +1191,8 @@ fn GroupSection(
         class.push_str(" drop-over");
     }
     let count = section.rows.len();
+    let mut open = use_signal(|| false);
+    let actions = section.actions.clone();
     rsx! {
         section {
             class: "{class}",
@@ -1110,6 +1253,68 @@ fn GroupSection(
                         span { class: "chat-group-count", "{count}" }
                     }
                     button {
+                        class: if section.pinned { "icon-btn chat-group-action chat-group-pinned" } else { "icon-btn chat-group-action" },
+                        aria_label: if section.pinned { "Unpin group" } else { "Pin group" },
+                        aria_pressed: "{section.pinned}",
+                        "data-tip": if section.pinned { "Unpin group" } else { "Pin group" },
+                        disabled: !can_write,
+                        onclick: {
+                            let group_id = group_id.clone();
+                            move |_| send(Intent::PinChatGroup { group_id: group_id.clone() })
+                        },
+                        Icon { d: ICON_PIN }
+                    }
+                    if let Some(actions) = actions {
+                        div { class: "plans-sort",
+                            button {
+                                class: "icon-btn chat-group-action chat-group-menu-btn",
+                                aria_haspopup: "menu",
+                                aria_expanded: "{open()}",
+                                aria_label: "Group actions",
+                                "data-tip": "Group actions",
+                                disabled: !can_write,
+                                onclick: move |_| open.toggle(),
+                                Icon { d: ICON_MORE }
+                            }
+                            if open() {
+                                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                                div {
+                                    class: "menu chat-tool-menu chat-group-menu",
+                                    role: "menu",
+                                    aria_label: "Group actions",
+                                    onkeydown: move |event| {
+                                        if event.key() == Key::Escape {
+                                            event.stop_propagation();
+                                            open.set(false);
+                                        }
+                                    },
+                                    div { class: "menu-heading", "{actions.note}" }
+                                    for (label, icon, action) in [
+                                        ("Mark all read", ICON_READ, GroupBulkAction::MarkRead),
+                                        ("Settle all", ICON_SETTLE, GroupBulkAction::Settle),
+                                        ("Archive all…", ICON_ARCHIVE, GroupBulkAction::Archive),
+                                    ] {
+                                        button {
+                                            key: "{label}",
+                                            role: "menuitem",
+                                            disabled: !actions.enabled,
+                                            "data-tip": actions.disabled_reason.clone(),
+                                            onclick: {
+                                                let group_id = group_id.clone();
+                                                move |_| {
+                                                    open.set(false);
+                                                    send(Intent::ChatGroupAction { group_id: group_id.clone(), action });
+                                                }
+                                            },
+                                            Icon { d: icon }
+                                            span { class: "menu-label", "{label}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
                         class: "icon-btn chat-group-action",
                         aria_label: "Rename group",
                         "data-tip": "Rename group",
@@ -1147,6 +1352,75 @@ fn GroupSection(
                                 menu,
                                 drag,
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A project's section under the Project grouping: a header with its badge, the loaded count and
+/// a New thread button, then its rows. The header collapses it. It takes no drops: a thread's
+/// project comes from its checkout.
+#[component]
+fn ProjectSection(
+    section: ChatSectionView,
+    renaming_id: Option<String>,
+    can_write: bool,
+    can_rest: bool,
+    menu: Signal<Option<String>>,
+    drag: DragState,
+) -> Element {
+    let project_id = section.project_id.clone().unwrap_or_default();
+    let mut class = String::from("chat-group chat-project");
+    if !section.collapsed {
+        class.push_str(" open");
+    }
+    let count = section.rows.len();
+    rsx! {
+        section { class: "{class}",
+            div { class: "chat-group-head",
+                button {
+                    class: "chat-group-toggle",
+                    aria_expanded: "{!section.collapsed}",
+                    "data-tip": if section.collapsed { "Show threads" } else { "Hide threads" },
+                    onclick: {
+                        let project_id = project_id.clone();
+                        move |_| send(Intent::ToggleChatProject { project_id: project_id.clone() })
+                    },
+                    Icon { d: ICON_CHEVRON, class: "chevron" }
+                    if let Some(badge) = section.badge.clone() {
+                        Badge { badge, size: BadgeSize::Small }
+                    }
+                    h3 { class: "chat-section", "{section.title}" }
+                    span { class: "chat-group-count", "{count}" }
+                }
+                button {
+                    class: "icon-btn chat-group-action chat-project-new",
+                    aria_label: "New thread in {section.title}",
+                    "data-tip": "New thread in this project",
+                    disabled: !can_write,
+                    onclick: {
+                        let project_id = project_id.clone();
+                        move |_| send(Intent::NewThreadIn {
+                            repository_id: None,
+                            project_id: Some(project_id.clone()),
+                        })
+                    },
+                    Icon { d: ICON_NEW }
+                }
+            }
+            if !section.collapsed && !section.rows.is_empty() {
+                ul { class: "chat-rows",
+                    for row in section.rows.iter() {
+                        ChatRow {
+                            key: "{row.id}",
+                            row: row.clone(),
+                            renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                            draggable: can_rest,
+                            menu,
+                            drag,
                         }
                     }
                 }
@@ -1209,8 +1483,15 @@ fn ChatRow(
     #[props(default)] hide_badge: bool,
     menu: Signal<Option<String>>,
     drag: DragState,
+    /// Set on a pinned row: a dragged row can be dropped on it, to take its place.
+    #[props(default)]
+    over: Option<OverState>,
+    /// The insertion line to draw, while a row is dragged over this one.
+    #[props(default)]
+    pin_line: Option<&'static str>,
 ) -> Element {
     let id = row.id.clone();
+    let zone = use_drop_zone();
     let menu_open = menu.read().as_deref() == Some(row.id.as_str());
     // Where a right-click opened the menu; `None` when the ⋯ button did, which anchors it to the row.
     let mut menu_at = use_signal(|| None::<(f64, f64)>);
@@ -1218,7 +1499,11 @@ fn ChatRow(
     let open_intent = Intent::OpenChat {
         chat_id: Some(id.clone()),
     };
-    let mut class = String::from("chat-row pickable");
+    // Files, not a dragged row, open the thread with them attached; an archived thread or an
+    // offline app takes none.
+    let accepts_files =
+        draggable && !renaming && row.state != ChatRowState::Archived && drag.read().is_none();
+    let mut class = zone.class("chat-row pickable");
     if row.selected {
         class.push_str(" selected");
     }
@@ -1231,6 +1516,11 @@ fn ChatRow(
     if menu_open {
         class.push_str(" menu-open");
     }
+    if let Some(line) = pin_line {
+        class.push(' ');
+        class.push_str(line);
+    }
+    let pin_key = format!("{PIN_ROW}{id}");
     use_effect(use_reactive!(|menu_open, pointer_menu| {
         if menu_open && pointer_menu.is_none() {
             document::eval(FIT_MENU);
@@ -1248,6 +1538,52 @@ fn ChatRow(
                 move |_| drag.set(Some(Drag::Chat(id.clone())))
             },
             ondragend: move |_| drag.set(None),
+            ondragover: {
+                let (id, pin_key) = (id.clone(), pin_key.clone());
+                move |event| {
+                    if accepts_files {
+                        // Files stay on this row: no section reads them as a dragged row.
+                        zone.over(&event, true);
+                        event.stop_propagation();
+                        return;
+                    }
+                    let Some(over) = over else { return };
+                    if matches!(&*drag.read(), Some(Drag::Chat(held)) if *held != id) {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        set_over(over, &pin_key);
+                    }
+                }
+            },
+            ondragleave: {
+                let pin_key = pin_key.clone();
+                move |_| {
+                    zone.leave();
+                    if let Some(over) = over {
+                        clear_over(over, &pin_key);
+                    }
+                }
+            },
+            ondrop: {
+                let id = id.clone();
+                move |event| {
+                    if accepts_files {
+                        event.stop_propagation();
+                        if let Some(files) = zone.dropped(&event, true) {
+                            attach_to_chat(id.clone(), files);
+                        }
+                        return;
+                    }
+                    let Some(mut over) = over else { return };
+                    let held = drag.write().take();
+                    if let Some(Drag::Chat(chat_id)) = held {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        over.set(None);
+                        send(Intent::PlaceChat { chat_id, target_id: id.clone() });
+                    }
+                }
+            },
             onclick: {
                 let id = id.clone();
                 move |event: MouseEvent| {
@@ -1406,6 +1742,22 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                         }
                     }
                 }
+                if let Some(branch) = &row.details.branch {
+                    span { class: "chat-row-detail chat-row-branch", title: "Branch: {branch}", "{branch}" }
+                }
+                if let Some(agent) = &row.details.agent {
+                    span { class: "chat-row-detail chat-row-agent", title: "{agent}", "{agent}" }
+                }
+                if let Some(pr) = &row.details.pull_request {
+                    span {
+                        class: if pr.merged { "chat-row-detail chat-row-pr merged" } else { "chat-row-detail chat-row-pr" },
+                        title: "{pr.url}",
+                        "{pr.label}"
+                    }
+                }
+                if let Some(activity) = &row.details.activity {
+                    span { class: "chat-row-detail chat-row-activity", title: "{activity}", "{activity}" }
+                }
                 if row.settled && row.caption.is_none() && !hide_badge {
                     span { class: "settled-badge", "Settled" }
                 }
@@ -1427,12 +1779,21 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                 }
             }
         }
+        // The cell stays when the status is turned off, so the columns line up; a failed, lost or
+        // needs-you status is never off (`details.show_status`).
         span { class: "chat-row-status {status_class}",
-            Dot { tone: row.tone, active: row.running }
-            span { class: "chat-row-status-label", "{row.status}" }
+            if row.details.show_status {
+                Dot { tone: row.tone, active: row.running }
+                span { class: "chat-row-status-label", "{row.status}" }
+            }
         }
-        // Empty when the time is not known (a search hit for a thread the list has not loaded).
-        span { class: "chat-row-time", "{row.last_activity}" }
+        // Empty when the time is not known (a search hit for a thread the list has not loaded), or
+        // turned off.
+        span { class: "chat-row-time",
+            if row.details.show_time {
+                "{row.last_activity}"
+            }
+        }
     }
 }
 

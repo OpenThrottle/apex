@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE up (id, depth) AS (\n                   SELECT parent_chat_id, 1 FROM chats WHERE id = ?1 AND parent_chat_id IS NOT NULL\n                   UNION\n                   SELECT c.parent_chat_id, up.depth + 1 FROM chats c JOIN up ON c.id = up.id\n                   WHERE c.parent_chat_id IS NOT NULL AND up.depth < 32\n               )\n               SELECT id AS \"id!: String\" FROM up GROUP BY id ORDER BY MIN(depth)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "parent_chat_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "784101397135cf2c0bea02847f4702ae942ede0ac7c4608e9ba674441c9e8530"
+}

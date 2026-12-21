@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM chat_groups ORDER BY sort_order, id",
+  "query": "INSERT INTO chat_groups (id, name, sort_order, created_at, updated_at)\n               VALUES (?1, ?2, (SELECT COALESCE(MAX(sort_order), 0) + ?4 FROM chat_groups), ?3, ?3)\n               RETURNING id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\", pinned AS \"pinned!: bool\",\n                         0 AS \"thread_count!: i64\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,25 @@
         }
       },
       {
-        "name": "created_at!",
+        "name": "pinned!: bool",
         "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_groups",
+            "name": "pinned"
+          }
+        }
+      },
+      {
+        "name": "thread_count!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -49,7 +66,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 4,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,9 +77,11 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 4
     },
     "nullable": [
+      false,
+      false,
       false,
       false,
       false,
@@ -70,5 +89,5 @@
       false
     ]
   },
-  "hash": "fbd9699ae290f65bfa1b8bdb2d131de2c2802f669e691eadbeb05f32eb4d5f7f"
+  "hash": "fe42fdf678bfb642074d7d69cef0d7710ac0b0e8f6d2ed0950d3a39a2a2fcacb"
 }

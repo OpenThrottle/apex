@@ -162,6 +162,43 @@ button:disabled, [aria-disabled=true] { cursor: not-allowed; }
 .settings-nav-empty { padding: var(--ot-space-xs) var(--ot-space-md); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 /* The narrow window's page picker; the Settings sidebar lists the pages on a wide one. */
 .segmented.settings-pages { display: none; }
+/* Resizing the sidebar (sidebar_resize.rs): the window's own width, stored unscaled and set on
+   .app as --sidebar-width; a narrow window keeps its bottom tab bar and shows no handle. */
+.tabs { position: relative; }
+.sidebar-grip, .sidebar-restore { display: none; }
+@media (min-width: 1024px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) {
+  .app.sized > .tabs { width: var(--sidebar-width); max-width: none; }
+  .sidebar-grip {
+    display: block;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--ot-space-sm);
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 2;
+  }
+  .sidebar-grip::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; }
+  .sidebar-grip:hover::after, .tabs.resizing .sidebar-grip::after, .sidebar-grip:focus-visible::after { background: var(--ot-color-tone-active); }
+  .sidebar-grip:focus-visible { outline: none; }
+  .tabs.will-hide { opacity: 0.5; }
+  .sidebar-dragging { cursor: col-resize; user-select: none; }
+  /* Hidden: a strip of its own at the left edge, below the window controls, so it covers nothing. */
+  .app.sidebar-hidden > .sidebar-restore {
+    display: block;
+    flex: none;
+    align-self: stretch;
+    width: var(--ot-space-sm);
+    margin-top: var(--ot-layout-window-tab-strip);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    touch-action: none;
+  }
+  .sidebar-restore:hover, .sidebar-restore:focus-visible { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); outline: none; }
+}
 /* Cmd+B hides the sidebar; a narrow window keeps its bottom tab bar. */
 @media (min-width: 1024px), (min-width: 701px) and (pointer: fine), (min-width: 701px) and (pointer: none) { .app.sidebar-hidden .tabs { display: none; } }
 
@@ -553,6 +590,9 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-group-action { flex: none; width: calc(22px * var(--ot-text-scale)); height: calc(22px * var(--ot-text-scale)); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); opacity: 0; }
 .chat-group-head:hover .chat-group-action, .chat-group-action:focus-visible { opacity: 1; }
 .chat-group-action:hover:not(:disabled) { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-text); }
+.chat-project-new { opacity: 1; }
+.chat-project .badge { flex: none; }
+.chat-group-pinned { opacity: 1; color: var(--ot-color-text); }
 .chat-group-action .icon { width: calc(13px * var(--ot-text-scale)); height: calc(13px * var(--ot-text-scale)); }
 @media (hover: none) { .chat-group-action { opacity: 1; } }
 .chat-group-empty { margin: 0 var(--ot-space-lg) var(--ot-space-xs); }
@@ -561,6 +601,9 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-rows { list-style: none; margin: 0; padding: 0; }
 /* One line per thread: the title over its repository and plan, the status (a dot and its label) in the row's tone, last activity, then the inline action and the menu. */
 .chat-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) calc(112px * var(--ot-text-scale)) calc(72px * var(--ot-text-scale)) calc(168px * var(--ot-text-scale)); align-items: center; column-gap: var(--ot-space-md); padding: var(--ot-space-sm) var(--ot-space-lg); border-bottom: 1px solid var(--ot-color-border); cursor: pointer; }
+.chat-row.pin-above { box-shadow: inset 0 2px 0 var(--ot-color-tone-active); }
+.chat-row.pin-below { box-shadow: inset 0 -2px 0 var(--ot-color-tone-active); }
+.chat-row.dropping, .live-plan.dropping { outline: 1px dashed var(--ot-color-tone-active); outline-offset: calc(var(--ot-space-xs) * -1); background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), transparent); }
 .chat-row:hover { background: color-mix(in srgb, var(--ot-color-border) 40%, transparent); }
 .chat-row:hover .chat-row-title { color: var(--ot-color-tone-active); }
 .chat-row.selected { background: color-mix(in srgb, var(--ot-color-border) 60%, transparent); }
@@ -573,6 +616,9 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-row-title .pin { width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); color: var(--ot-color-text-muted); }
 .chat-row-sub { display: flex; align-items: center; gap: var(--ot-space-sm); min-width: 0; overflow: hidden; white-space: nowrap; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .chat-row-meta { flex: 0 0 auto; max-width: 50%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-row-detail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-row-activity { flex: 1 1 0; }
+.chat-row-pr.merged { color: var(--ot-color-tone-success); }
 .chat-row-plan { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-row-status { display: flex; align-items: center; gap: var(--ot-space-xs); min-width: 0; color: var(--tone); white-space: nowrap; }
 .chat-row-status.t-neutral { color: var(--ot-color-text-muted); }
@@ -3681,3 +3727,4 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .ap-head .ap-control .icon { width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); }
 .run-agent-tabs { flex: none; padding: 0 var(--ot-space-md) var(--ot-space-sm); }
 .run-agent-tabs .agent-docked { max-width: calc(640px * var(--ot-text-scale)); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); }
+.chat-group-menu-btn { opacity: 1; }

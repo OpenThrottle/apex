@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE projects SET\n                 name = coalesce(?2, name),\n                 description = CASE WHEN ?3 THEN ?4 ELSE description END,\n                 abbreviation = CASE WHEN ?5 THEN ?6 ELSE abbreviation END,\n                 color = coalesce(?7, color),\n                 title_style = CASE WHEN ?9 THEN ?10 ELSE title_style END,\n                 updated_at = ?8\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "e3280a3224089638a201b6f14f8316c46b5ac696a535e5c16418cd3bcea12e8c"
+}

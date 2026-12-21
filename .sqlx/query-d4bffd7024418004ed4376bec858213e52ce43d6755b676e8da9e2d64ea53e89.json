@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END,\n                              pin_order = CASE WHEN NOT ?2 THEN NULL\n                                               WHEN pinned = 1 AND pin_order IS NOT NULL THEN pin_order\n                                               ELSE (SELECT COALESCE(MIN(p.pin_order), 1000) - 1000\n                                                     FROM chats p WHERE p.pinned = 1) END,\n                              unsettled_at = CASE WHEN ?2 AND settled_at IS NOT NULL THEN ?3\n                                                  ELSE unsettled_at END,\n                              settled_at = CASE WHEN ?2 THEN NULL ELSE settled_at END,\n                              settled_by = CASE WHEN ?2 THEN NULL ELSE settled_by END\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d4bffd7024418004ed4376bec858213e52ce43d6755b676e8da9e2d64ea53e89"
+}

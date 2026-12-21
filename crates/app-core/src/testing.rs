@@ -154,6 +154,7 @@ pub(crate) fn catalog_with_project(names: &[&str], linked: usize) -> (Catalog, V
                 abbreviation: None,
                 color: ot_client::domain::project_color_for("Project"),
                 avatar_version: None,
+                title_style: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
             },

@@ -392,6 +392,22 @@ async fn seed_context(
         )
         .await
         .context("adding the agent's spec")?;
+    // Older than the fixture thread, so it stays the first row; the pin-order scenario needs
+    // three threads to pin.
+    for title in ["Older thread B", "Older thread A"] {
+        client
+            .chat_create(
+                Some(title.to_owned()),
+                None,
+                None,
+                None,
+                None,
+                Some(vec![checkout]),
+            )
+            .await
+            .context("creating a thread to pin")?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     client
         .chat_create(
             Some("Fixture thread".to_owned()),

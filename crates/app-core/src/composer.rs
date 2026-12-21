@@ -206,6 +206,13 @@ pub enum Event {
         files: Vec<FileInput>,
         paste_has_text: bool,
     },
+    /// Files dropped on a thread's row, after the thread was opened (`Intent::AttachFilesToChat`).
+    /// They wait until the thread's own settings and the agents are known, so the checks run
+    /// against that thread and not the one open before, then are attached as
+    /// [`Event::FilesAttached`] does, to the draft the thread already has.
+    FilesDropped {
+        files: Vec<FileInput>,
+    },
     /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
     /// chip whose crop, if any, uploads as an image does. It is added whatever the driver, which
     /// then gets its text alone when it cannot take images. Ignored while sending or read-only.
@@ -479,6 +486,8 @@ pub struct ComposerView {
     /// The pickers and the draft can be changed.
     pub can_edit: bool,
     pub can_send: bool,
+    /// "Discard draft" is offered: there is text or an attachment to throw away.
+    pub can_discard_draft: bool,
     pub send_disabled_reason: Option<String>,
     /// "Send", or "Queue" while a turn runs.
     pub send_label: String,
@@ -822,6 +831,8 @@ pub struct ComposerScreen {
     chat_id: Option<ChatId>,
     /// The settings came from the chat's own row (or there is no row to wait for).
     synced: bool,
+    /// Files dropped on the row of the open thread, waiting for it to be synced.
+    pending_drop: Vec<FileInput>,
     driver: String,
     model: Option<String>,
     effort: Option<String>,
@@ -994,6 +1005,7 @@ impl ComposerScreen {
             prefs,
             chat_id: None,
             synced: true,
+            pending_drop: Vec::new(),
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
@@ -1044,6 +1056,35 @@ impl ComposerScreen {
     /// window's layout. The next new thread starts on them; what is on screen stays as it is.
     pub(crate) fn adopt_prefs(&mut self, shared: &ChatPrefs) {
         self.prefs = self.prefs.adopt(shared);
+    }
+
+    /// Remember the thread list's grouping and collapsed projects: the effect saves the file.
+    pub(crate) fn remember_chat_list(
+        &mut self,
+        grouping: &str,
+        collapsed_projects: Vec<String>,
+    ) -> Vec<Effect> {
+        self.prefs.set_chat_list(grouping, collapsed_projects);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// The details thread rows show on this device.
+    pub(crate) fn row_details(&self) -> crate::chat_list::RowDetails {
+        self.prefs.row_details()
+    }
+
+    /// Remember the details thread rows show; the effect saves the file.
+    pub(crate) fn remember_row_details(
+        &mut self,
+        details: crate::chat_list::RowDetails,
+    ) -> Vec<Effect> {
+        let saved = (details != crate::chat_list::RowDetails::default()).then_some(details);
+        self.prefs.set_row_details(saved);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -1884,7 +1925,7 @@ impl ComposerScreen {
                 self.setup_error = None;
                 self.normalize();
                 self.resolve_default_targets();
-                Vec::new()
+                self.attach_pending_drop()
             }
             Event::SetupFailed { failure } => {
                 self.setup_loading = false;
@@ -1926,6 +1967,7 @@ impl ComposerScreen {
                 // A transcript belongs to the chat it was spoken in.
                 let mut effects = self.dictation.cancel();
                 self.note_dictation_cancelled(&mut effects);
+                self.pending_drop.clear();
                 if self.chat_id != chat_id {
                     effects.extend(self.settle_pending(Some(false)));
                 }
@@ -1976,7 +2018,11 @@ impl ComposerScreen {
                     self.browser_profile = chat.browser_profile_id;
                     self.browser_profile_saved = chat.browser_profile_id;
                 }
-                Vec::new()
+                self.attach_pending_drop()
+            }
+            Event::FilesDropped { files } => {
+                self.pending_drop = files;
+                self.attach_pending_drop()
             }
             Event::DraftChanged(text) => {
                 // The caret stays where the edit left it until `CaretMoved` says: a reset to the
@@ -2623,6 +2669,19 @@ impl ComposerScreen {
         self.caps().is_some() && !self.read_only()
     }
 
+    /// Attach the files dropped on the open thread's row once its settings and the agents are
+    /// known; until then they wait.
+    fn attach_pending_drop(&mut self) -> Vec<Effect> {
+        if self.pending_drop.is_empty() || !self.synced || !self.setup_loaded {
+            return Vec::new();
+        }
+        let files = std::mem::take(&mut self.pending_drop);
+        self.update(Event::FilesAttached {
+            files,
+            paste_has_text: false,
+        })
+    }
+
     /// Why files cannot be attached now; `None` when they can.
     fn attach_blocker(&self) -> Option<String> {
         if !self.attach_visible() {
@@ -2954,6 +3013,9 @@ impl ComposerScreen {
             setup_error: self.setup_error.clone(),
             can_edit: self.online,
             can_send: blocker.is_none(),
+            can_discard_draft: self.online
+                && self.sending.is_none()
+                && (!self.draft.is_empty() || !self.attachments.is_empty()),
             send_disabled_reason: match blocker {
                 Some(Blocker::Reason(reason)) => Some(reason),
                 _ => None,
@@ -3317,6 +3379,95 @@ impl ComposerScreen {
     pub fn draft(&self) -> &str {
         &self.draft
     }
+
+    /// Throw away the open draft, text and attachments both, and return what it held so the undo
+    /// can put it back. `None` when there was nothing to discard (or a send is under way).
+    /// Attachments still uploading are dropped without a trace: their chip could never finish.
+    pub(crate) fn discard_draft(&mut self) -> Option<DiscardedDraft> {
+        if self.sending.is_some() || (self.draft.is_empty() && self.attachments.is_empty()) {
+            return None;
+        }
+        let attachments: Vec<DraftAttachment> = std::mem::take(&mut self.attachments)
+            .into_iter()
+            .filter(|a| !matches!(a.upload, Upload::InFlight))
+            .collect();
+        let discarded = DiscardedDraft {
+            chat_id: self.chat_id,
+            plan_id: self.plan_id,
+            text: std::mem::take(&mut self.draft),
+            attachments,
+        };
+        self.caret = None;
+        self.attachment_error = None;
+        self.error = None;
+        self.mention.clear();
+        self.slash.clear();
+        Some(discarded)
+    }
+
+    /// Put a discarded draft back where it came from, a part at a time and only where that part
+    /// is empty now, so nothing typed or attached since is overwritten. Returns whether anything
+    /// came back.
+    pub(crate) fn restore_draft(&mut self, discarded: DiscardedDraft) -> bool {
+        let DiscardedDraft {
+            chat_id,
+            plan_id,
+            text,
+            attachments,
+        } = discarded;
+        let open = self.chat_id == chat_id && (chat_id.is_some() || self.plan_id == plan_id);
+        let mut restored = false;
+        if open {
+            if self.draft.is_empty() && !text.is_empty() {
+                self.draft = text;
+                self.caret = None;
+                restored = true;
+            }
+            if self.attachments.is_empty() && !attachments.is_empty() {
+                self.attachments = attachments;
+                restored = true;
+            }
+            return restored;
+        }
+        if !text.is_empty() {
+            let free = match chat_id {
+                Some(id) => !self.drafts.contains_key(&id),
+                None => !self.new_drafts.contains_key(&plan_id),
+            };
+            if free {
+                match chat_id {
+                    Some(id) => self.drafts.insert(id, text),
+                    None => self.new_drafts.insert(plan_id, text),
+                };
+                restored = true;
+            }
+        }
+        if !attachments.is_empty() {
+            let free = match chat_id {
+                Some(id) => !self.stored_attachments.contains_key(&id),
+                None => !self.new_attachments.contains_key(&plan_id),
+            };
+            if free {
+                match chat_id {
+                    Some(id) => self.stored_attachments.insert(id, attachments),
+                    None => self.new_attachments.insert(plan_id, attachments),
+                };
+                restored = true;
+            }
+        }
+        restored
+    }
+}
+
+/// What a discarded draft held, and whose it was: kept for its undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiscardedDraft {
+    /// The thread it was written in; `None` for a new thread's.
+    chat_id: Option<ChatId>,
+    /// The plan whose dock a new thread's draft was in.
+    plan_id: Option<PlanId>,
+    text: String,
+    attachments: Vec<DraftAttachment>,
 }
 
 #[cfg(test)]
@@ -6280,6 +6431,39 @@ mod tests {
     }
 
     #[test]
+    fn files_dropped_on_a_loading_thread_wait_for_it_and_join_its_draft() {
+        let mut screen = imaging();
+        let mut existing = chat("old", 1, false);
+        existing.driver = "claude".to_owned();
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: None,
+            plan_id: None,
+        });
+        screen.update(Event::DraftChanged("half a thought".to_owned()));
+        let effects = screen.update(Event::FilesDropped {
+            files: vec![png("shot.png")],
+        });
+        assert!(effects.is_empty(), "the thread is not loaded yet");
+        assert!(screen.view(false).attachments.is_empty());
+        let effects = screen.update(Event::ChatLoaded(existing.clone()));
+        assert!(
+            matches!(effects.as_slice(), [Effect::UploadAttachment { .. }]),
+            "{effects:?}"
+        );
+        let v = screen.view(false);
+        assert_eq!(v.draft, "half a thought");
+        assert_eq!(v.attachments.len(), 1);
+        // Another thread opened first: the drop does not follow.
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+            plan_id: None,
+        });
+        assert!(screen.view(false).attachments.is_empty());
+    }
+
+    #[test]
     fn an_attached_image_uploads_as_a_chip_and_send_waits_for_it() {
         let mut screen = imaging();
         let effects = screen.update(Event::FilesAttached {
@@ -6607,6 +6791,68 @@ mod tests {
             plan_id: None,
         });
         assert_eq!(states(&screen), [AttachmentState::Ready]);
+    }
+
+    #[test]
+    fn discarding_a_draft_clears_text_and_images_and_the_undo_never_overwrites_new_typing() {
+        let mut screen = imaging();
+        screen.update(Event::DraftChanged(String::new()));
+        assert!(!screen.view(false).can_discard_draft);
+        screen.update(Event::DraftChanged("half a thought".to_owned()));
+        let locals = attach(&mut screen, vec![png("a.png")]);
+        let (done, _) = uploaded(locals[0]);
+        screen.update(done);
+        assert!(screen.view(false).can_discard_draft);
+
+        let discarded = screen.discard_draft().expect("something to discard");
+        let view = screen.view(false);
+        assert!(view.draft.is_empty() && view.attachments.is_empty() && !view.can_discard_draft);
+        assert!(screen.discard_draft().is_none(), "nothing left to discard");
+
+        // Undone into an empty composer: both come back.
+        assert!(screen.restore_draft(discarded.clone()));
+        let view = screen.view(false);
+        assert_eq!(view.draft, "half a thought");
+        assert_eq!(view.attachments.len(), 1);
+
+        // Discarded again, then something new is typed: the text stays as typed, the image
+        // still returns because no image was attached since.
+        let discarded = screen.discard_draft().expect("again");
+        screen.update(Event::DraftChanged("new words".to_owned()));
+        assert!(screen.restore_draft(discarded.clone()));
+        let view = screen.view(false);
+        assert_eq!(view.draft, "new words");
+        assert_eq!(view.attachments.len(), 1);
+        // Nothing is left to bring back once both parts are filled.
+        assert!(!screen.restore_draft(discarded));
+        assert_eq!(screen.view(false).draft, "new words");
+    }
+
+    #[test]
+    fn a_draft_discarded_in_one_thread_is_restored_into_that_thread_from_another() {
+        let mut screen = imaging();
+        let first = ChatId::new_v7();
+        screen.update(Event::Opened {
+            chat_id: Some(first),
+            chat: None,
+            plan_id: None,
+        });
+        screen.update(Event::DraftChanged("for the first".to_owned()));
+        let discarded = screen.discard_draft().expect("text");
+        screen.update(Event::Opened {
+            chat_id: Some(ChatId::new_v7()),
+            chat: None,
+            plan_id: None,
+        });
+        screen.update(Event::DraftChanged("for the second".to_owned()));
+        assert!(screen.restore_draft(discarded));
+        assert_eq!(screen.view(false).draft, "for the second");
+        screen.update(Event::Opened {
+            chat_id: Some(first),
+            chat: None,
+            plan_id: None,
+        });
+        assert_eq!(screen.view(false).draft, "for the first");
     }
 
     fn picker_names(v: &ComposerView) -> Vec<String> {

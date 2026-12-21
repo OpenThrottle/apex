@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE below (root, id, depth) AS (\n               SELECT p.value, c.id, 1 FROM json_each(?1) p\n               JOIN chats c ON c.parent_chat_id = p.value\n               UNION\n               SELECT below.root, c.id, below.depth + 1 FROM chats c\n               JOIN below ON c.parent_chat_id = below.id\n               WHERE below.depth < 32\n           )\n           SELECT below.root AS \"root!: String\", COUNT(DISTINCT below.id) AS \"running!: i64\"\n           FROM below\n           WHERE EXISTS (SELECT 1 FROM chat_turns t\n                         WHERE t.chat_id = below.id\n                           AND (t.status = 'RUNNING'\n                                OR (t.status = 'QUEUED' AND t.job_id IS NOT NULL)))\n           GROUP BY below.root",
+  "describe": {
+    "columns": [
+      {
+        "name": "root!: String",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "below",
+            "name": "root"
+          }
+        }
+      },
+      {
+        "name": "running!: i64",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "16f6a1637066cea2341b834f4cf3518b40618f199989b4c446bd607d85701b4c"
+}

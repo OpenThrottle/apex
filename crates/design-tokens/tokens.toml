@@ -106,6 +106,8 @@ md = 10
 [layout]
 dot = 8
 sidebar = 188
+# The greatest width a drag gives the sidebar (the least is `sidebar`).
+sidebar-max = 420
 list = 272
 reading = 820
 # The least height of a sidebar tab row, the same in both apps (the 2026-12-05 Sidebar mock).

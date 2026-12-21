@@ -275,6 +275,7 @@ async fn update_project(shared: Arc<Shared>, args: UpdateProject) -> ToolResult 
         color: non_blank(args.color)
             .map(|text| parse_color(&text))
             .transpose()?,
+        ..ProjectPatch::default()
     };
     let client = shared.client().await?;
     let summary = client.project_update(project_id, patch).await?;

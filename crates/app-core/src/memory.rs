@@ -3627,6 +3627,11 @@ impl AppClient for MemoryDaemon {
         if let Some(color) = patch.color {
             project.color = color;
         }
+        match patch.title_style {
+            Patch::Keep => {}
+            Patch::Clear => project.title_style = None,
+            Patch::Set(style) => project.title_style = Some(style),
+        }
         project.updated_at = UnixMillis::now();
         Self::publish(&mut state, Change::ProjectChanged(id));
         let state = &*state;
@@ -4529,6 +4534,11 @@ impl AppClient for MemoryDaemon {
         self.chat_issue_links_now(chat_id)
     }
 
+    async fn chat_regenerate_title(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_regenerate_title_now(id)
+    }
+
     async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {
         self.reach()?;
         self.chat_rename_now(id, title)
@@ -4537,6 +4547,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         self.reach()?;
         self.chat_pin_now(id, pinned)
+    }
+
+    async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> Fallible<Vec<ChatId>> {
+        self.reach()?;
+        Ok(self.chat_pin_reorder_now(&ids))
     }
 
     async fn chat_groups(&self) -> Fallible<Vec<ChatGroup>> {
@@ -4562,6 +4577,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> Fallible<Vec<ChatGroup>> {
         self.reach()?;
         Ok(self.chat_group_reorder_now(&ids))
+    }
+
+    async fn chat_group_pin(&self, id: ChatGroupId, pinned: bool) -> Fallible<ChatGroup> {
+        self.reach()?;
+        self.chat_group_pin_now(id, pinned)
     }
 
     async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> Fallible<Chat> {
@@ -4637,8 +4657,13 @@ impl AppClient for MemoryDaemon {
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
         until: Option<UnixMillis>,
+        from_group_id: Option<ChatGroupId>,
     ) -> Fallible<ChatBulkResult> {
         self.reach()?;
+        let ids = match from_group_id {
+            Some(from) => self.chat_group_members_now(from)?,
+            None => ids,
+        };
         let mut seen = std::collections::HashSet::new();
         let mut result = ChatBulkResult::default();
         for id in ids {
@@ -5623,6 +5648,7 @@ fn new_project(new: NewProject, id: ProjectId) -> Project {
             .color
             .unwrap_or_else(|| project_color_for(&id.to_string())),
         avatar_version: None,
+        title_style: None,
         created_at: now,
         updated_at: now,
     }

@@ -49,6 +49,9 @@ pub struct SavedWindow {
     /// The sidebar was hidden (⌘B).
     #[serde(default, skip_serializing_if = "is_false")]
     pub sidebar_hidden: bool,
+    /// The sidebar's width in unscaled points, when the user set one; `None`: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
     /// Where the window was and its size, as it is when not maximized; `None`: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<SavedFrame>,
@@ -319,6 +322,7 @@ mod tests {
             }],
             active: 0,
             sidebar_hidden: true,
+            sidebar_width: Some(300),
             frame: Some(SavedFrame {
                 x: -1400,
                 y: 100,

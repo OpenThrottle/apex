@@ -553,3 +553,169 @@ async fn each_sort_pages_with_its_own_cursor_pinned_first() -> anyhow::Result<()
     drop(touched);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_parent_waiting_on_a_running_descendant_is_working_until_the_last_one_ends()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let new = |title: &str| NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: false,
+        driver: "claude".to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+    };
+    let top = chat(&store, "top", Vec::new()).await?;
+    let mid = store.create_child_chat(new("mid"), top.id).await?;
+    let leaf = store.create_child_chat(new("leaf"), mid.id).await?;
+    // Every one of them ran once and ended; they read as idle.
+    let state_of = |id: ChatId| {
+        let store = store.clone();
+        async move {
+            let page = store
+                .query_chats(ChatPageQuery {
+                    limit: 50,
+                    state: Some(ChatState::Working),
+                    ..ChatPageQuery::default()
+                })
+                .await?;
+            anyhow::Ok(page.items.iter().any(|chat| chat.id == id))
+        }
+    };
+    let detail = |id: ChatId| {
+        let store = store.clone();
+        async move {
+            let item = store.get_chat_item(id).await?.expect("chat");
+            anyhow::Ok(item)
+        }
+    };
+    assert!(!state_of(top.id).await?);
+
+    // The grandchild runs: the chat and both above it are Working, in the list and the counts.
+    let mut events = store.subscribe_chat_list();
+    let leaf_turn = turn(&store, leaf.id).await?;
+    store.start_chat_turn(leaf_turn.id).await?;
+    for id in [top.id, mid.id, leaf.id] {
+        assert!(state_of(id).await?, "{id} is working");
+    }
+    assert_eq!(store.count_chat_states(None, None, None).await?.working, 3);
+    let top_item = detail(top.id).await?;
+    assert_eq!(top_item.detail.running_below, 1);
+    assert_eq!(detail(mid.id).await?.detail.running_below, 1);
+    assert_eq!(detail(leaf.id).await?.detail.running_below, 0);
+    // The parent's own turn is not running: Stop and the composer stay as for an idle thread.
+    assert!(!top_item.running);
+    assert!(!store.chat_is_running(top.id).await?);
+    // Its ancestors were published when the child's turn started.
+    let mut published = Vec::new();
+    while let Ok(item) = events.try_recv() {
+        if let ot_store::ChatStreamItem::ListChanged(item) = item {
+            published.push(item.chat.id);
+        }
+    }
+    assert!(published.contains(&top.id) && published.contains(&mid.id));
+
+    // The grandchild asks: the whole chain needs the user, which beats working.
+    store
+        .record_permission_request(
+            leaf_turn.id,
+            "q1",
+            "Bash",
+            &json!({"command": "rm x"}),
+            None,
+            None,
+        )
+        .await?;
+    let needs = store
+        .query_chats(ChatPageQuery {
+            limit: 50,
+            state: Some(ChatState::NeedsYou),
+            ..ChatPageQuery::default()
+        })
+        .await?;
+    assert_eq!(needs.items.len(), 3);
+    assert!(!state_of(top.id).await?);
+
+    // It ends: the parents go back to their own state, and say so through an event.
+    let mut events = store.subscribe_chat_list();
+    store
+        .finish_chat_turn(leaf_turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    assert!(!state_of(top.id).await?);
+    assert_eq!(detail(top.id).await?.detail.running_below, 0);
+    let mut published = Vec::new();
+    while let Ok(item) = events.try_recv() {
+        if let ot_store::ChatStreamItem::ListChanged(item) = item {
+            published.push(item.chat.id);
+        }
+    }
+    assert!(published.contains(&top.id) && published.contains(&mid.id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chats_title_style_is_its_projects_and_none_outside_one() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut checkouts = Vec::new();
+    for (n, name) in ["apex", "web"].into_iter().enumerate() {
+        let repository = store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                ..NewRepository::default()
+            })
+            .await?;
+        let checkout = store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: format!("/w/{n}"),
+                branch: Some(format!("branch-{n}")),
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        checkouts.push((repository, checkout));
+    }
+    let project: ProjectId = store
+        .create_project(NewProject {
+            name: "Platform".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    store.link_repository(project, checkouts[0].0.id).await?;
+    let apex = chat(&store, "apex work", vec![checkouts[0].1.id]).await?;
+    let web = chat(&store, "web work", vec![checkouts[1].1.id]).await?;
+
+    assert_eq!(store.chat_title_style(apex.id).await?, None, "none set yet");
+    store
+        .update_project(
+            project,
+            ot_api::domain::ProjectPatch {
+                title_style: ot_api::domain::Patch::Set("start with the ticket".to_owned()),
+                ..ot_api::domain::ProjectPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        store.chat_title_style(apex.id).await?.as_deref(),
+        Some("start with the ticket")
+    );
+    assert_eq!(store.chat_title_style(web.id).await?, None, "in no project");
+    store
+        .update_project(
+            project,
+            ot_api::domain::ProjectPatch {
+                title_style: ot_api::domain::Patch::Clear,
+                ..ot_api::domain::ProjectPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(store.chat_title_style(apex.id).await?, None, "cleared");
+    Ok(())
+}

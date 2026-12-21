@@ -329,3 +329,74 @@ async fn chat_bulk_marks_read_and_moves_to_a_group() -> anyhow::Result<()> {
     assert!(read.changed.iter().all(|c| !c.unread));
     Ok(())
 }
+
+#[tokio::test]
+async fn chat_bulk_from_a_group_settles_every_active_thread_past_one_page() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let group: ot_api::domain::ChatGroup =
+        rig.call("chat.groupCreate", json!({"name": "Big"})).await?;
+    let other: ot_api::domain::ChatGroup = rig
+        .call("chat.groupCreate", json!({"name": "Other"}))
+        .await?;
+    let store = rig.service.store();
+    let mut members = Vec::new();
+    for n in 0..120 {
+        let chat = store
+            .create_chat(ot_api::domain::NewChat {
+                id: None,
+                title: format!("thread {n}"),
+                title_set_by_user: false,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ot_api::domain::ChatAccess::Supervised,
+                targets: vec![rig.checkout],
+            })
+            .await?;
+        store.set_chat_group(chat.id, Some(group.id)).await?;
+        members.push(chat.id);
+    }
+    let outsider = store
+        .create_chat(ot_api::domain::NewChat {
+            id: None,
+            title: "outsider".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ot_api::domain::ChatAccess::Supervised,
+            targets: vec![rig.checkout],
+        })
+        .await?;
+    store.set_chat_group(outsider.id, Some(other.id)).await?;
+
+    let result: ot_api::domain::ChatBulkResult = rig
+        .call(
+            "chat.bulk",
+            json!({"ids": [], "action": "settle", "fromGroupId": group.id}),
+        )
+        .await?;
+    assert_eq!(result.changed.len(), 120, "{:?}", result.failed);
+    for id in members {
+        assert!(rig.settled_at(id).await?);
+    }
+    assert!(!rig.settled_at(outsider.id).await?);
+
+    // Settling keeps the group but the chats no longer show in it: a second pass has nothing to do.
+    let again: ot_api::domain::ChatBulkResult = rig
+        .call(
+            "chat.bulk",
+            json!({"ids": [], "action": "archive", "fromGroupId": group.id}),
+        )
+        .await?;
+    assert!(again.changed.is_empty() && again.failed.is_empty());
+
+    let missing = rig
+        .call::<ot_api::domain::ChatBulkResult>(
+            "chat.bulk",
+            json!({"ids": [], "action": "settle", "fromGroupId": ot_api::domain::ChatGroupId::new_v7()}),
+        )
+        .await;
+    assert!(missing.is_err());
+    Ok(())
+}

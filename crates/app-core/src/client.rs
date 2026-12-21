@@ -1475,7 +1475,15 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<Vec<ChatIssueLink>>> + Send;
     fn chat_rename(&self, id: ChatId, title: String)
     -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Write the chat's title again (`chat.regenerateTitle`); fails with why it could not.
+    fn chat_regenerate_title(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Put the pinned chats in the order of `ids`; returns the pinned ids in their new order
+    /// (`chat.pinReorder`).
+    fn chat_pin_reorder(
+        &self,
+        ids: Vec<ChatId>,
+    ) -> impl Future<Output = Fallible<Vec<ChatId>>> + Send;
     /// The sidebar's groups, in display order (`chat.groups`).
     fn chat_groups(&self) -> impl Future<Output = Fallible<Vec<ChatGroup>>> + Send;
     fn chat_group_create(&self, name: String) -> impl Future<Output = Fallible<ChatGroup>> + Send;
@@ -1489,6 +1497,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         ids: Vec<ChatGroupId>,
     ) -> impl Future<Output = Fallible<Vec<ChatGroup>>> + Send;
+    /// Pin or unpin a group (`chat.groupPin`).
+    fn chat_group_pin(
+        &self,
+        id: ChatGroupId,
+        pinned: bool,
+    ) -> impl Future<Output = Fallible<ChatGroup>> + Send;
     /// Move a chat into a group, or out of its group with `None` (`chat.setGroup`).
     fn chat_set_group(
         &self,
@@ -1553,6 +1567,7 @@ pub trait AppClient: Send + Sync + 'static {
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
         until: Option<UnixMillis>,
+        from_group_id: Option<ChatGroupId>,
     ) -> impl Future<Output = Fallible<ChatBulkResult>> + Send;
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
@@ -4029,8 +4044,20 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn chat_regenerate_title(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_regenerate_title(self, id)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         OtApiClient::chat_pin(self, id, pinned)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> Fallible<Vec<ChatId>> {
+        OtApiClient::chat_pin_reorder(self, ids)
             .await
             .map_err(failure)
     }
@@ -4059,6 +4086,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> Fallible<Vec<ChatGroup>> {
         OtApiClient::chat_group_reorder(self, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_group_pin(&self, id: ChatGroupId, pinned: bool) -> Fallible<ChatGroup> {
+        OtApiClient::chat_group_pin(self, id, pinned)
             .await
             .map_err(failure)
     }
@@ -4148,8 +4181,9 @@ impl AppClient for ot_client::Client {
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
         until: Option<UnixMillis>,
+        from_group_id: Option<ChatGroupId>,
     ) -> Fallible<ChatBulkResult> {
-        OtApiClient::chat_bulk(self, ids, action, group_id, until)
+        OtApiClient::chat_bulk(self, ids, action, group_id, until, from_group_id)
             .await
             .map_err(failure)
     }

@@ -6,7 +6,7 @@
 //! and never shown again, only whether one is saved. "Test" generates one title with the draft, so
 //! a choice can be tried before it is saved.
 
-use ot_client::domain::AgentStatus;
+use ot_client::domain::{AgentStatus, MAX_TITLE_STYLE};
 use ot_client::{TextGenConfig, TextGenKey, TextGenMode, TextGenState, TextGenTest, TextGenUpdate};
 
 use crate::client::ClientFailure;
@@ -37,6 +37,10 @@ pub enum TextGenInput {
         text: String,
     },
     SetModel {
+        text: String,
+    },
+    /// The title style field changed (blank is none).
+    SetTitleStyle {
         text: String,
     },
     /// The API key field changed.
@@ -125,6 +129,10 @@ pub struct TextGenSettingsView {
     pub model: String,
     /// The default model, or "Required".
     pub model_placeholder: String,
+    /// How generated thread titles read, for every project that has no style of its own.
+    pub title_style: String,
+    /// The most characters it may have.
+    pub title_style_max: u32,
     /// The typed, unsaved key; never a saved one.
     pub key: String,
     /// "A key is saved in the Keychain", "No key saved", or "No key needed".
@@ -214,6 +222,7 @@ fn same(a: &TextGenConfig, b: &TextGenConfig) -> bool {
             c.provider.as_deref().and_then(some),
             c.base_url.as_deref().and_then(some),
             c.model.as_deref().and_then(some),
+            c.title_style.as_deref().and_then(some),
         )
     };
     norm(a) == norm(b)
@@ -323,6 +332,10 @@ impl TextGenSettings {
             }
             TextGenInput::SetBaseUrl { text } => self.draft.base_url = some(&text),
             TextGenInput::SetModel { text } => self.draft.model = some(&text),
+            TextGenInput::SetTitleStyle { text } => {
+                self.draft.title_style =
+                    some(&text.chars().take(MAX_TITLE_STYLE).collect::<String>());
+            }
             TextGenInput::SetKey { text } => self.key = text,
             TextGenInput::Revert => {
                 self.draft = self.saved();
@@ -484,6 +497,8 @@ impl TextGenSettings {
             show_model: matches!(draft.mode, TextGenMode::Agent | TextGenMode::Api),
             model: draft.model.clone().unwrap_or_default(),
             model_placeholder,
+            title_style: draft.title_style.clone().unwrap_or_default(),
+            title_style_max: u32::try_from(MAX_TITLE_STYLE).unwrap_or(300),
             key: self.key.clone(),
             key_status,
             can_save_key: can_act && some(&self.key).is_some(),

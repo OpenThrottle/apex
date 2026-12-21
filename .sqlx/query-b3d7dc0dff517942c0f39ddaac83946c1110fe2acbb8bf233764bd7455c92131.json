@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET title = ?4, title_set_by_user = 0\n             WHERE id = ?1 AND title = ?2 AND title_set_by_user = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "b3d7dc0dff517942c0f39ddaac83946c1110fe2acbb8bf233764bd7455c92131"
+}

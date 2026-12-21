@@ -2136,9 +2136,24 @@ pub trait OtApi {
     #[method(name = "chat.rename", param_kind = map)]
     async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat>;
 
+    /// Write the chat's title again from its first exchange and its latest one, with the saved
+    /// generator and the title style in force (the project's, else the global one). It replaces a
+    /// title the user typed, which then counts as generated again; a rename made while it
+    /// generates wins. Fails, leaving the title, when text generation is off, no agent is signed
+    /// in, the chat has no finished turn, or nothing usable came back. Does not change `updatedAt`.
+    #[method(name = "chat.regenerateTitle", param_kind = map)]
+    async fn chat_regenerate_title(&self, id: ChatId) -> RpcResult<Chat>;
+
     /// Pin or unpin a chat. Pinning takes it out of its group and brings a settled chat back to the active list. Does not change its `updatedAt`.
     #[method(name = "chat.pin", param_kind = map)]
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
+
+    /// Put the pinned chats in the order of `ids` (first is topmost). Ids that are unknown,
+    /// repeated or no longer pinned are skipped and pinned chats left out follow in their
+    /// existing order. Returns the pinned chats' ids in their new order; each chat whose place
+    /// changed is sent again on `chat.subscribeList` with its new `pinOrder`.
+    #[method(name = "chat.pinReorder", param_kind = map)]
+    async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> RpcResult<Vec<ChatId>>;
 
     /// The sidebar's groups, in display order (`sortOrder` ascending).
     #[method(name = "chat.groups")]
@@ -2161,6 +2176,11 @@ pub trait OtApi {
     /// in their existing order. Returns every group in its new order.
     #[method(name = "chat.groupReorder", param_kind = map)]
     async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> RpcResult<Vec<ChatGroup>>;
+
+    /// Pin or unpin a group. Pinned groups come before the others in `chat.groups`, each part in
+    /// `sortOrder`; `chat.groupReorder` never moves a group across that boundary. Returns the group.
+    #[method(name = "chat.groupPin", param_kind = map)]
+    async fn chat_group_pin(&self, id: ChatGroupId, pinned: bool) -> RpcResult<ChatGroup>;
 
     /// Move a chat into a group, or out of its group with `groupId` null. Moving in unpins the
     /// chat (pinned and grouped are exclusive; `chat.pin` with `true` likewise ungroups it). Does
@@ -2215,6 +2235,8 @@ pub trait OtApi {
     /// delegated chats, `chat.settle`, `chat.unsettle`, `chat.snooze` with `until`, `chat.wake`, `chat.setGroup`
     /// with `groupId`, `chat.markRead`, `chat.delete`), in order, and one refusal does not stop the rest. The answer lists the
     /// chats changed and, with the reason, those left unchanged. A repeated id is handled once.
+    /// With `fromGroupId`, `ids` is ignored and the daemon takes every chat showing in that group
+    /// (not settled, snoozed, archived or deleted), loaded by the client or not; `NOT_FOUND` for an unknown group.
     #[method(name = "chat.bulk", param_kind = map)]
     async fn chat_bulk(
         &self,
@@ -2222,6 +2244,7 @@ pub trait OtApi {
         action: ChatBulkAction,
         group_id: Option<ChatGroupId>,
         until: Option<UnixMillis>,
+        from_group_id: Option<ChatGroupId>,
     ) -> RpcResult<ChatBulkResult>;
 
     /// Bring a settled chat back to the active list. Does not change its `updatedAt`. For

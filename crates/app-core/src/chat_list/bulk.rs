@@ -49,6 +49,25 @@ pub enum BulkAction {
     Delete,
 }
 
+/// What a group's menu does to every thread showing in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GroupBulkAction {
+    MarkRead,
+    Settle,
+    /// Opens the confirmation; nothing is archived until [`Event::GroupArchiveConfirmed`].
+    Archive,
+}
+
+/// A group menu's group-wide actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupActionsView {
+    /// Which threads Mark all read, Settle all and Archive all mean.
+    pub note: String,
+    /// They work (online and nothing in flight).
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
 /// The one question Delete asks for the whole selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatBulkConfirmView {
@@ -214,7 +233,8 @@ fn restore_steps(kind: UndoKind, prior: &Prior, now: i64) -> Vec<RestoreStep> {
         UndoKind::Unsettle => vec![RestoreStep::Settle],
         UndoKind::Snooze if prior.settled => vec![RestoreStep::Settle],
         UndoKind::Snooze | UndoKind::Wake => vec![snooze.unwrap_or(RestoreStep::Wake)],
-        UndoKind::Delete | UndoKind::Unarchive => Vec::new(),
+        // Unpins are never batched.
+        UndoKind::Delete | UndoKind::Unarchive | UndoKind::Unpin => Vec::new(),
     }
 }
 
@@ -239,6 +259,7 @@ impl ChatListScreen {
 
     /// Forget the selection, as when the list shows something else.
     pub(super) fn clear_picks(&mut self) {
+        self.group_confirm = None;
         self.picks.picked.clear();
         self.picks.anchor = None;
         self.picks.confirming = false;
@@ -306,6 +327,32 @@ impl ChatListScreen {
             }
             Event::BulkDeleteCancelled => {
                 self.picks.confirming = false;
+                Vec::new()
+            }
+            Event::GroupActionTapped { group_id, action } => {
+                if self.group(group_id).is_none() {
+                    return Vec::new();
+                }
+                match action {
+                    GroupBulkAction::MarkRead => {
+                        self.send_group_bulk(group_id, ChatBulkAction::MarkRead)
+                    }
+                    GroupBulkAction::Settle => {
+                        self.send_group_bulk(group_id, ChatBulkAction::Settle)
+                    }
+                    GroupBulkAction::Archive => {
+                        self.group_confirm = Some(group_id);
+                        // The count in the question comes from the daemon, not the loaded page.
+                        vec![Effect::LoadChatGroups]
+                    }
+                }
+            }
+            Event::GroupArchiveConfirmed => match self.group_confirm.take() {
+                Some(group_id) => self.send_group_bulk(group_id, ChatBulkAction::Archive),
+                None => Vec::new(),
+            },
+            Event::GroupArchiveCancelled => {
+                self.group_confirm = None;
                 Vec::new()
             }
             Event::BulkDone { action, result } => self.bulk_done(action, result),
@@ -396,7 +443,81 @@ impl ChatListScreen {
             action,
             group_id,
             until,
+            from_group_id: None,
         }]
+    }
+
+    /// One `chat.bulk` over a group: the daemon takes the members, loaded here or not.
+    fn send_group_bulk(&mut self, group_id: ChatGroupId, action: ChatBulkAction) -> Vec<Effect> {
+        if !self.online || self.bulk_busy() {
+            return Vec::new();
+        }
+        // The loaded members, for the undo; the daemon may change more, which undo as from active.
+        let before = self
+            .rows
+            .iter()
+            .filter(|row| row.chat.group_id == Some(group_id))
+            .map(|row| (row.chat.id, Prior::of(&row.chat)))
+            .collect();
+        self.picks.sent = Some(Sent {
+            before,
+            picked: false,
+        });
+        vec![Effect::BulkChats {
+            ids: Vec::new(),
+            action,
+            group_id: None,
+            until: None,
+            from_group_id: Some(group_id),
+        }]
+    }
+
+    /// The group menu's group-wide actions.
+    pub(super) fn group_actions(&self) -> GroupActionsView {
+        let disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.bulk_busy() {
+            Some("Working on the selection…".to_owned())
+        } else {
+            None
+        };
+        GroupActionsView {
+            note: "Acts on the threads showing in this group. Settled and snoozed threads keep their group and are left alone.".to_owned(),
+            enabled: disabled_reason.is_none(),
+            disabled_reason,
+        }
+    }
+
+    /// How many threads Archive all would archive: what the daemon last counted, or the loaded
+    /// ones when that is more.
+    fn group_showing(&self, group_id: ChatGroupId) -> usize {
+        let loaded = self
+            .rows
+            .iter()
+            .filter(|item| {
+                item.chat.group_id == Some(group_id)
+                    && item.chat.settled_at.is_none()
+                    && item.chat.archived_at.is_none()
+            })
+            .count();
+        let counted = self.group(group_id).map_or(0, |group| {
+            usize::try_from(group.thread_count).unwrap_or(usize::MAX)
+        });
+        loaded.max(counted)
+    }
+
+    /// Archive all's question, naming the count.
+    pub(super) fn group_confirm_view(&self) -> Option<ChatBulkConfirmView> {
+        let group = self.group(self.group_confirm?)?;
+        let n = threads(self.group_showing(group.id));
+        Some(ChatBulkConfirmView {
+            title: format!("Archive {n}?"),
+            message: format!(
+                "Archives every thread showing in “{}”, including any not loaded here.",
+                group.name
+            ),
+            confirm_label: format!("Archive {n}"),
+        })
     }
 
     fn bulk_done(&mut self, action: ChatBulkAction, result: ChatBulkResult) -> Vec<Effect> {
@@ -445,7 +566,7 @@ impl ChatListScreen {
                 }
                 self.drop_hit(chat.id);
                 self.remove(chat.id);
-            } else {
+            } else if self.chat(chat.id).is_some() {
                 let (running, attention, detail) = self.state_of(chat.id);
                 self.upsert(ChatListItem {
                     chat,
@@ -497,6 +618,10 @@ impl ChatListScreen {
             effects.push(self.state_count_effect());
         }
         effects.extend(self.read_open_chat());
+        // A group action changed threads that may not be loaded: the counts come from the daemon.
+        if changed > 0 {
+            effects.push(Effect::LoadChatGroups);
+        }
         effects
     }
 
@@ -506,10 +631,14 @@ impl ChatListScreen {
             chats, kind, token, ..
         } = self.undo.as_ref()?;
         let now = self.clock.now_ms();
+        // A pin goes on top of the pinned ones, so the chats are pinned again from the lowest one
+        // up (one with no order sorts last): they come back in the order they had.
+        let mut chats: Vec<&UndoChat> = chats.iter().collect();
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.prior.pin_order.unwrap_or(i64::MAX)));
         Some(Effect::RestoreChats {
             token: *token,
             chats: chats
-                .iter()
+                .into_iter()
                 .map(|chat| ChatRestore {
                     chat_id: chat.chat_id,
                     steps: restore_steps(*kind, &chat.prior, now),
@@ -627,7 +756,7 @@ impl ChatListScreen {
 mod tests {
     use ot_client::domain::{ChatBulkFailure, ChatListItem};
 
-    use super::super::tests::{item, load, screen};
+    use super::super::tests::{NOW, item, load, screen};
     use super::*;
     use crate::snooze::SnoozePreset;
 
@@ -714,6 +843,42 @@ mod tests {
         pick(&mut screen, 0, PickMode::Toggle);
         pick(&mut screen, 2, PickMode::Range);
         assert_eq!(picked(&screen), order[0..=2].to_vec());
+    }
+
+    #[test]
+    fn range_skips_collapsed_projects() {
+        use crate::ChatGrouping;
+        use ot_client::domain::{ChatPlace, ProjectId};
+        let (a, b) = (ProjectId::new_v7(), ProjectId::new_v7());
+        let mut screen = screen();
+        let mk = |title: &str, at: i64, id: ProjectId, name: &str| {
+            let mut row = item(title, at, false, false);
+            row.detail.place = Some(ChatPlace {
+                project: Some(name.to_owned()),
+                project_id: Some(id),
+                branch: None,
+            });
+            row
+        };
+        load(
+            &mut screen,
+            vec![
+                mk("a1", NOW - 1000, a, "Alpha"),
+                mk("b1", NOW - 2000, b, "Beta"),
+                mk("b2", NOW - 3000, b, "Beta"),
+                mk("c1", NOW - 4000, a, "Alpha"),
+            ],
+            None,
+        );
+        screen.update(Event::GroupingChanged(ChatGrouping::Project));
+        screen.update(Event::ProjectToggled { project_id: b });
+        // Alpha's two rows are listed; Beta's are hidden.
+        let order = ids(&screen);
+        assert_eq!(order.len(), 2);
+        pick(&mut screen, 0, PickMode::Toggle);
+        pick(&mut screen, 1, PickMode::Range);
+        assert_eq!(picked(&screen), order);
+        assert_eq!(screen.picks.picked.len(), 2);
     }
 
     #[test]
@@ -904,6 +1069,7 @@ mod tests {
             pinned,
             settled,
             snoozed,
+            pin_order: None,
         };
         let plain = prior(false, false, None);
         let parked = prior(false, true, None);

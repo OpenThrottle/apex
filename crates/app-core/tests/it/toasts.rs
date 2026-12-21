@@ -517,6 +517,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             title: "Fix it".to_owned(),
             title_set_by_user: false,
             pinned: false,
+            pin_order: None,
             driver: "claude".to_owned(),
             model: None,
             effort: None,

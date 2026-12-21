@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE chat_groups SET name = ?2, updated_at = ?3 WHERE id = ?1\n               RETURNING id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "query": "UPDATE chat_groups SET name = ?2, updated_at = ?3 WHERE id = ?1\n               RETURNING id AS \"id!\", name AS \"name!\", sort_order AS \"sort_order!\", pinned AS \"pinned!: bool\",\n                         0 AS \"thread_count!: i64\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
   "describe": {
     "columns": [
       {
@@ -37,8 +37,25 @@
         }
       },
       {
-        "name": "created_at!",
+        "name": "pinned!: bool",
         "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_groups",
+            "name": "pinned"
+          }
+        }
+      },
+      {
+        "name": "thread_count!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -49,7 +66,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 4,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -67,8 +84,10 @@
       false,
       false,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "87957ef7f7fc2f56c4c2d547a8bec91e3dbd429c6f66555ef8f7c912959fb49b"
+  "hash": "027b4b1f07f13eea7b84a93dad048d14d61b9826bafb2a835c459f6eb3933103"
 }

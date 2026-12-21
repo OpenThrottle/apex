@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 /// The longest chat title kept, in characters.
 pub const MAX_TITLE: usize = 60;
+/// The most characters of a title style sent to a model.
+const STYLE_MAX: usize = 300;
 /// The longest generated branch slug, in characters (the caller adds its prefix and suffix).
 pub const MAX_BRANCH: usize = 40;
 /// The longest commit or pull request header kept, in characters (commitlint's limit here).
@@ -159,6 +161,10 @@ pub struct TextContext {
     /// free-form, in the style of the examples in `details`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free_form: bool,
+    /// The user's own instruction for how a title reads ("sentence case, under six words"),
+    /// added to the title's instructions. Ignored by every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 impl TextContext {
@@ -173,6 +179,7 @@ impl TextContext {
             subject: subject.into(),
             details: None,
             free_form: false,
+            style: None,
         }
     }
 
@@ -180,6 +187,15 @@ impl TextContext {
     #[must_use]
     pub fn with_free_form(mut self, free_form: bool) -> Self {
         self.free_form = free_form;
+        self
+    }
+
+    /// A title style; blank is none.
+    #[must_use]
+    pub fn with_style(mut self, style: Option<String>) -> Self {
+        self.style = style
+            .map(|style| style.trim().to_owned())
+            .filter(|style| !style.is_empty());
         self
     }
 
@@ -215,9 +231,17 @@ pub struct Prompt {
 impl Prompt {
     #[must_use]
     pub fn new(kind: TextKind, context: &TextContext) -> Self {
+        let mut system = kind.instructions_for(context.free_form).to_owned();
+        if let Some(style) = context.style.as_deref().filter(|_| kind == TextKind::Title) {
+            system.push_str(&format!(
+                " The user wants titles written in this style, which wins over the rules above \
+                 about length and wording (still plain text, one line): {}",
+                cut_chars(style.trim(), STYLE_MAX)
+            ));
+        }
         Self {
             kind,
-            system: kind.instructions_for(context.free_form).to_owned(),
+            system,
             user: context.prompt(),
         }
     }
@@ -586,5 +610,28 @@ mod tests {
                 assert!(instructions.contains(needed), "{kind:?}: {needed}");
             }
         }
+    }
+
+    #[test]
+    fn a_title_style_joins_the_title_instructions_and_no_others() {
+        let styled = TextContext::new("fix login").with_style(Some(" sentence case ".to_owned()));
+        let title = Prompt::new(TextKind::Title, &styled);
+        assert!(title.system.starts_with(TextKind::Title.instructions()));
+        assert!(title.system.ends_with("sentence case"), "{}", title.system);
+        let branch = Prompt::new(TextKind::BranchName, &styled);
+        assert_eq!(branch.system, TextKind::BranchName.instructions());
+        // No style, or a blank one, changes nothing.
+        let plain = Prompt::new(
+            TextKind::Title,
+            &TextContext::new("x").with_style(Some("  ".into())),
+        );
+        assert_eq!(plain.system, TextKind::Title.instructions());
+    }
+
+    #[test]
+    fn a_styled_title_is_still_cleaned_and_cut() {
+        let long = "word ".repeat(40);
+        let cleaned = clean(TextKind::Title, &format!("\"{long}\"")).unwrap_or_default();
+        assert!(cleaned.chars().count() <= MAX_TITLE);
     }
 }
