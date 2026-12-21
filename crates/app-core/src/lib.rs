@@ -290,11 +290,12 @@ pub use conversation::{
     ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
     ActivityStepView, AlwaysInRepositoryView, AnswerRowView, AppAskView, AppDecidedView,
     AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView,
-    OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOptionView,
-    QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY,
-    RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView,
-    StatusStripView, StripState, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
-    WorktreePromptView, app_ask_card, permission_card,
+    NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
+    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
+    QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
+    ScheduleGrantedView, ScheduleScopeView, StatusStripView, StripState, ToolCallView,
+    ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
+    permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,

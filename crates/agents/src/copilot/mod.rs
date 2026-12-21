@@ -377,6 +377,7 @@ impl AgentDriver for CopilotDriver {
             no_tools: true,
             mcp: true,
             images: false,
+            native_subagents: true,
         }
     }
 
@@ -489,6 +490,8 @@ pub struct CopilotDecoder {
     aborted: bool,
     /// `assistant.turn_start`s: model calls.
     calls: u32,
+    /// The prompt of each `task` call, by call id: what a subagent it starts was asked.
+    task_prompts: HashMap<String, String>,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -669,6 +672,12 @@ impl CopilotDecoder {
             Event::Reasoning(reasoning) => vec![AgentEvent::Thinking(reasoning.data.content)],
             Event::ToolStart(start) => {
                 let start = start.data;
+                if start.tool_name == "task"
+                    && let Some(prompt) = start.arguments.get("prompt").and_then(Value::as_str)
+                {
+                    self.task_prompts
+                        .insert(start.tool_call_id.clone(), prompt.to_owned());
+                }
                 self.tools
                     .insert(start.tool_call_id.clone(), start.tool_name.clone());
                 vec![AgentEvent::ToolCall {
@@ -687,8 +696,95 @@ impl CopilotDecoder {
                 vec![other("abort", raw)]
             }
             Event::Result(result) => self.finish(&result, raw),
+            Event::SubagentStarted(start) => {
+                let start = start.data;
+                let Some(id) = agent_id(raw) else {
+                    return vec![other("subagent.started", raw)];
+                };
+                let title = start
+                    .agent_description
+                    .filter(|t| !t.trim().is_empty())
+                    .or(start.agent_display_name)
+                    .unwrap_or_else(|| "Subagent".to_owned());
+                vec![AgentEvent::SubagentStarted {
+                    id,
+                    parent: None,
+                    prompt: self.task_prompts.get(&start.tool_call_id).cloned(),
+                    call_id: Some(start.tool_call_id),
+                    title,
+                }]
+            }
+            Event::SubagentFailed(failed) => match agent_id(raw) {
+                Some(id) => vec![AgentEvent::SubagentEnded {
+                    id,
+                    outcome: crate::SubagentOutcome::Failed {
+                        message: failed.data.error,
+                    },
+                }],
+                None => vec![other("subagent.failed", raw)],
+            },
+            Event::SubagentCompleted(_) => match agent_id(raw) {
+                Some(id) => vec![AgentEvent::SubagentEnded {
+                    id,
+                    outcome: crate::SubagentOutcome::Completed,
+                }],
+                None => vec![other("subagent.completed", raw)],
+            },
         }
     }
+
+    /// An event a subagent caused (its `agentId`): its steps are the subagent's, and none of
+    /// them is the run's answer, model call or token count.
+    fn subagent_event(&mut self, id: String, event: Event, raw: &Value) -> Vec<AgentEvent> {
+        let steps = match event {
+            Event::Message(message) => {
+                let text = message.data.content.trim();
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                vec![AgentEvent::Text(text.to_owned())]
+            }
+            Event::Reasoning(reasoning) if !reasoning.data.content.trim().is_empty() => {
+                vec![AgentEvent::Thinking(reasoning.data.content)]
+            }
+            Event::ToolStart(start) => {
+                let start = start.data;
+                self.tools
+                    .insert(start.tool_call_id.clone(), start.tool_name.clone());
+                vec![AgentEvent::ToolCall {
+                    id: start.tool_call_id,
+                    name: start.tool_name,
+                    input: start.arguments,
+                }]
+            }
+            Event::ToolComplete(done) => self.tool_complete(done.data),
+            Event::SubagentCompleted(_) | Event::SubagentFailed(_) | Event::SubagentStarted(_) => {
+                return self.event(event, raw);
+            }
+            // Its model calls, deltas and turn marks are not the run's.
+            _ => return Vec::new(),
+        };
+        steps
+            .into_iter()
+            .map(|step| match step {
+                AgentEvent::Text(_)
+                | AgentEvent::Thinking(_)
+                | AgentEvent::ToolCall { .. }
+                | AgentEvent::ToolResult { .. } => AgentEvent::Subagent {
+                    id: id.clone(),
+                    event: Box::new(step),
+                },
+                other => other,
+            })
+            .collect()
+    }
+}
+
+/// The subagent an event belongs to: its top-level `agentId`.
+fn agent_id(raw: &Value) -> Option<String> {
+    raw.get("agentId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 impl Decoder for CopilotDecoder {
@@ -701,7 +797,10 @@ impl Decoder for CopilotDecoder {
                 Open::Unknown(raw) => vec![unknown_or_malformed::<Event>("unknown/event", &raw)],
                 Open::Known(event) => {
                     let raw = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
-                    self.event(event, &raw)
+                    match agent_id(&raw) {
+                        Some(id) => self.subagent_event(id, event, &raw),
+                        None => self.event(event, &raw),
+                    }
                 }
             },
         }

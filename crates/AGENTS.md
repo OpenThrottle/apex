@@ -45,6 +45,30 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   tests `tests/it/live_<driver>.rs` run the real CLI and spend a little usage (see *Live driver tests*
   below). A usage limit cannot be
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
+  A run whose conversation no longer fits the model's context window ends as `Outcome::ContextOverflow`
+  (`ChatRunOutcome::ContextOverflow`); `is_context_overflow` is the one narrow matcher, and a usage limit, an
+  output-token limit or a network error never match. Recognised: `claude` (an error result reading "Prompt is too long"),
+  `codex` (`turn.failed` or `error` with "ran out of room in the model's context window" or `context_window_exceeded`) and
+  `opencode` (`ContextOverflowError`, "exceeds the context window"). Every other agent is not recognised: its error stays
+  an `Outcome::Error`, and a thread on it fails until the user clears or compacts. Some CLIs compact on their own and never
+  report one. The chat runner answers an overflow of a resumed session once, in a fresh session (`contextFull`) with a
+  half-size handoff history, unless the run already called a tool that may change something (every tool not known to only
+  read): then it starts the fresh session and fails the turn, and the user's next message runs in it. Loop runs keep their own rules.
+  A subagent the agent starts itself (OT plan 95d8cd91, P8) is carried as `AgentEvent::SubagentStarted { id, parent,
+  call_id, title, prompt }`, `AgentEvent::Subagent { id, event }` (its text, thinking, tool calls and results, never
+  the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports only what its CLI's stream says:
+  `claude` (the `Agent` call's `task_started` and `task_notification`, and the messages with `parent_tool_use_id`
+  that `--forward-subagent-text` adds text and thinking to; a subagent started by another goes under it) and `copilot`
+  (`subagent.started`, `.completed` and `.failed`, and every event with an `agentId`). `codex`, `grok`, `antigravity`,
+  `cursor` and `opencode` show a subagent's start, or its end, and nothing of its steps, so they report none; `pi` has
+  no subagents, `cline` started none in its run, and `goose` and `hermes` are unchecked. `DriverCapabilities::native_subagents`
+  is true for `claude` and `copilot` only, and Settings › Agents and the composer's switch notice say so for the
+  rest. A Copilot run that asks the app goes over ACP, whose decoder reports no subagents either. The chat runner stores each as a read-only child thread (`chats.native_subagent`,
+  `parent_chat_id` its starter) with one turn and no job: its events are the subagent's own, the starter's transcript
+  gets a `subagentStarted` and a `subagentEnded` card event, and the thread ends with its starter's turn. otd refuses
+  `chat.send`, `fork`, `clear`, `compact`, `restart`, `rewind` and `delegate` on it (`refuse_native`); the thread list,
+  the counts, the unread flag, the archive guard, the settle sweeps and delegated-child lookups skip it, and archive and
+  delete of the starter reach it. Its tokens are in the run's one `result` cost; the thread's turn has none.
   A driver whose models depend on the CLI's logins (`pi`, `goose`) names the command that lists them
   (`models_command`); each status probe runs it and hands the output back (`models_listed`).
   A driver whose CLI leaves something the events need out of its stream (`goose`, `cline`, `hermes`: the session id) reads it from the

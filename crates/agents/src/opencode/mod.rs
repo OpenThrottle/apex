@@ -499,6 +499,7 @@ impl OpencodeDriver {
             no_tools: true,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -832,6 +833,10 @@ impl OpencodeDecoder {
                 window: None,
                 resets_at: None,
             })
+        } else if crate::driver::is_context_overflow(&message)
+            || crate::driver::is_context_overflow(&error.error.to_string())
+        {
+            Outcome::ContextOverflow { message }
         } else {
             Outcome::Error { message }
         };
@@ -1352,6 +1357,29 @@ mod tests {
     fn a_spent_quota_is_a_usage_limit() {
         let line = r#"{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"You exceeded your current quota, please check your plan and billing details.","statusCode":429}}}"#;
         assert_usage_limited(&mut OpencodeDecoder::default(), &[line]);
+    }
+
+    /// opencode names its own overflow error `ContextOverflowError` (its source); the line is
+    /// written by hand, no overflowing run could be recorded.
+    #[test]
+    fn a_context_overflow_error_is_a_context_overflow() {
+        let line = r#"{"type":"error","sessionID":"ses_1","error":{"name":"ContextOverflowError","data":{"message":"Input exceeds context window of this model"}}}"#;
+        let events = OpencodeDecoder::default().decode(line);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Finished {
+                outcome: Outcome::ContextOverflow { .. },
+                ..
+            })
+        ));
+        let output = r#"{"type":"error","sessionID":"ses_1","error":{"name":"MessageOutputLengthError","data":{}}}"#;
+        assert!(!matches!(
+            OpencodeDecoder::default().decode(output).last(),
+            Some(AgentEvent::Finished {
+                outcome: Outcome::ContextOverflow { .. },
+                ..
+            })
+        ));
     }
 
     #[test]

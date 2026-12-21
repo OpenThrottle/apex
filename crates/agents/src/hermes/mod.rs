@@ -566,6 +566,7 @@ impl AgentDriver for HermesDriver {
             no_tools: false,
             mcp: true,
             images: false,
+            native_subagents: false,
         }
     }
 

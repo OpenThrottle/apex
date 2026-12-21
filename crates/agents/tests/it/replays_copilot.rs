@@ -133,7 +133,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" => RunRequest {
+            "multi-tool" | "full-access" | "subagents" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
@@ -252,5 +252,73 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
         let done = replay_through_process(scenario).await?;
         assert_eq!(count_finished(&done), 1, "{scenario}");
     }
+    Ok(())
+}
+
+/// OT plan 95d8cd91: two subagents at once. Copilot names each by `agentId`, and its failures
+/// (the recording's `subagent.failed`, a model the plan does not serve) end a subagent as failed.
+#[test]
+fn two_subagents_keep_separate_timelines() -> anyhow::Result<()> {
+    let events = decode(&recording("subagents")?);
+    let mut started: Vec<(String, String)> = Vec::new();
+    let mut ended: Vec<(String, ot_agents::SubagentOutcome)> = Vec::new();
+    let mut steps: std::collections::BTreeMap<String, Vec<&AgentEvent>> = Default::default();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                title,
+                call_id,
+                prompt,
+                ..
+            } => {
+                assert!(call_id.is_some(), "{title}: the task call that started it");
+                assert!(prompt.is_some(), "{title}: what it was asked");
+                started.push((id.clone(), title.clone()));
+            }
+            AgentEvent::SubagentEnded { id, outcome } => ended.push((id.clone(), outcome.clone())),
+            AgentEvent::Subagent { id, event } => steps.entry(id.clone()).or_default().push(event),
+            _ => {}
+        }
+    }
+    // The recording holds a first try whose two subagents failed, and a second that completed.
+    assert_eq!(started.len(), 4, "{started:?}");
+    let ids: std::collections::BTreeSet<&String> = started.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 4, "every subagent has its own id");
+    assert_eq!(ended.len(), 4, "{ended:?}");
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|(_, o)| matches!(o, ot_agents::SubagentOutcome::Failed { message: Some(_) }))
+            .count(),
+        2
+    );
+    assert_eq!(
+        ended
+            .iter()
+            .filter(|(_, o)| *o == ot_agents::SubagentOutcome::Completed)
+            .count(),
+        2
+    );
+    // The two that completed ran their own shell command and answered; neither is the parent's.
+    for (id, own) in &steps {
+        let calls = own
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ToolCall { .. }))
+            .count();
+        assert!(calls <= 1, "{id}: {calls} calls");
+    }
+    assert_eq!(steps.len(), 2, "only the second try's subagents have steps");
+    let own_calls: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCall { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        own_calls.iter().all(|name| *name == "task"),
+        "{own_calls:?}"
+    );
     Ok(())
 }

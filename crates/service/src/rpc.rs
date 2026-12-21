@@ -99,6 +99,17 @@ fn invalid<T>(why: &str) -> RpcResult<T> {
     Err(ApiError::Invalid(why.to_owned()).into())
 }
 
+/// A native subagent's thread is read-only (OT plan 95d8cd91, P8): nothing is sent to it, forked,
+/// switched, rewound, cleared, compacted or restarted. Refused here, not just hidden by the apps.
+pub(crate) fn refuse_native(chat: &Chat) -> RpcResult<()> {
+    if chat.native_subagent {
+        return invalid(
+            "this is a subagent its agent started; its thread is read-only. Use the thread that started it",
+        );
+    }
+    Ok(())
+}
+
 /// The commit a failed run's recovered work ended on: the head of the run's worktree, where the
 /// work was finished by hand. `Err` says why it cannot be told.
 async fn recovered_head(run: &PlanRun) -> Result<String, String> {
@@ -3842,18 +3853,24 @@ impl OtApiServer for Service {
 
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat> {
         let source = self.require_chat(chat_id).await?;
-        let caps = self.driver_caps(&source.driver).await?;
-        if !caps.fork {
-            return invalid(&format!("{} cannot fork a chat", caps.name));
-        }
-        if source.resume_session_id.is_none() {
-            return invalid("the chat has no session to fork yet; send a prompt first");
-        }
-        self.store.fork_chat(chat_id).await.map_err(store_error)
+        refuse_native(&source)?;
+        let caps = self.chat_driver_caps(&source).await?;
+        // The agent's own fork keeps the whole context. It needs a driver that forks (on a CLI
+        // that can) and a session to fork; any other thread with turns forks through the handoff
+        // history, which the fork's first divider says.
+        let native = caps.fork
+            && source.resume_session_id.is_some()
+            && self.drivers.fork_refusal(&source.driver).await.is_none();
+        let fork = if native {
+            self.store.fork_chat(chat_id).await
+        } else {
+            self.store.fork_chat_with_history(chat_id).await
+        };
+        fork.map_err(store_error)
     }
 
     async fn chat_clear(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
-        self.require_chat(chat_id).await?;
+        refuse_native(&self.require_chat(chat_id).await?)?;
         let (ended, started) = self
             .store
             .begin_agent_session(chat_id, AgentSessionEnd::Cleared, false, None)
@@ -3864,6 +3881,7 @@ impl OtApiServer for Service {
 
     async fn chat_compact(&self, chat_id: ChatId) -> RpcResult<ChatTurn> {
         let chat = self.require_chat(chat_id).await?;
+        refuse_native(&chat)?;
         if chat.deleted_at.is_some() {
             return invalid("the chat is deleted; restore it first");
         }
@@ -3894,6 +3912,7 @@ impl OtApiServer for Service {
 
     async fn chat_restart(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
         let chat = self.require_chat(chat_id).await?;
+        refuse_native(&chat)?;
         if chat.resume_session_id.is_none() {
             return invalid("the chat has no agent session to restart yet; send a prompt first");
         }
@@ -3985,6 +4004,7 @@ impl OtApiServer for Service {
         let existing = match chat_id {
             Some(id) => {
                 let chat = self.require_chat(id).await?;
+                refuse_native(&chat)?;
                 if chat.deleted_at.is_some() {
                     return invalid("the chat is deleted; restore it first");
                 }
@@ -3993,24 +4013,27 @@ impl OtApiServer for Service {
                         ApiError::Conflict(Conflict::ChatArchived { chat_id: chat.id }).into(),
                     );
                 }
-                if driver.as_deref().is_some_and(|named| named != chat.driver) {
-                    return invalid("a chat keeps its driver");
-                }
                 Some(chat)
             }
             None => None,
         };
-        let driver = existing.as_ref().map_or_else(
-            || driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
-            |chat| chat.driver.clone(),
-        );
+        // Naming another driver on an existing chat switches its agent (below).
+        let switching = existing
+            .as_ref()
+            .zip(driver.as_deref())
+            .is_some_and(|(chat, named)| named != chat.driver);
+        let driver = match (&existing, driver) {
+            (Some(_), Some(named)) if switching => named,
+            (Some(chat), _) => chat.driver.clone(),
+            (None, named) => named.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
+        };
         if driver == ot_agents::local::ID {
             // The models are the endpoint's: check the turn against what it serves now.
             self.refresh_local_models(false).await;
         }
         let caps = match &existing {
-            Some(chat) => self.chat_driver_caps(chat).await?,
-            None => self.driver_caps(&driver).await?,
+            Some(chat) if !switching => self.chat_driver_caps(chat).await?,
+            _ => self.driver_caps(&driver).await?,
         };
         // Only images need a driver that takes them: a text file goes into the prompt.
         let has_images = !attachments.is_empty()
@@ -4034,16 +4057,58 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?;
         }
-        let mut settings = self
-            .resolve_chat_settings(&caps, given, existing.as_ref())
-            .await?;
+        let mut lost = Vec::new();
+        let mut settings = match existing.as_ref().filter(|_| switching) {
+            Some(chat) => {
+                let ceiling = self.access_ceiling(chat.id).await?;
+                let (base, notes) = switch_base(chat, &caps, &given, ceiling)?;
+                lost = notes;
+                self.resolve_chat_settings(&caps, given, Some(&base))
+                    .await?
+            }
+            None => {
+                self.resolve_chat_settings(&caps, given, existing.as_ref())
+                    .await?
+            }
+        };
         if let Some(chat) = &existing {
             let ceiling = self.access_ceiling(chat.id).await?;
             settings.access = Self::under_ceiling(settings.access, explicit_access, ceiling)?;
+            if switching && !caps.access_modes.contains(&settings.access) {
+                return invalid(&format!(
+                    "{} cannot keep this delegated chat under its parent's access",
+                    caps.name
+                ));
+            }
+        }
+        if existing
+            .as_ref()
+            .is_some_and(|chat| switching && chat.browser)
+            && !caps.mcp
+        {
+            lost.push(format!(
+                "{} cannot take MCP servers, so the browser is off for this thread.",
+                caps.name
+            ));
         }
 
         // Validated: now write. A chat made for this send is dropped again if the send fails.
         let created = existing.is_none();
+        // A switch ends the agent session and begins one under the new driver; the store refuses
+        // it while a turn is in flight, before anything else is written.
+        let previous_driver = existing.as_ref().map(|chat| chat.driver.clone());
+        if let Some(chat) = existing.as_ref().filter(|_| switching) {
+            self.store
+                .switch_agent_session(chat.id, &driver)
+                .await
+                .map_err(store_error)?;
+            if chat.browser && !caps.mcp {
+                self.store
+                    .set_chat_browser(chat.id, false)
+                    .await
+                    .map_err(store_error)?;
+            }
+        }
         let chat = match existing {
             Some(chat) => self
                 .store
@@ -4136,6 +4201,11 @@ impl OtApiServer for Service {
         };
         if let Some(message) = replaced {
             self.chat_warning(&turn, message).await;
+        }
+        if previous_driver.is_some() {
+            for message in lost {
+                self.chat_warning(&turn, message).await;
+            }
         }
         // The first prompt names a chat that is still called by its default title.
         let chat = if turn.seq == 1 {
@@ -4242,6 +4312,7 @@ impl OtApiServer for Service {
             );
         }
         let parent = self.require_chat(parent_chat_id).await?;
+        refuse_native(&parent)?;
         if parent.deleted_at.is_some() {
             return invalid("the parent chat is deleted; restore it first");
         }
@@ -6459,6 +6530,76 @@ fn check_turn_attachments(ids: &[AttachmentId]) -> RpcResult<()> {
     Ok(())
 }
 
+/// The chat as the settings of a switch to `caps` start from: what the new agent cannot carry is
+/// left out (a model it lacks, an effort level it has no name for), and access is the most it
+/// offers that does not exceed the thread's, or its parent's ceiling when that is lower. Access
+/// never goes up by itself (P7): when the new agent offers nothing at or below, the caller must
+/// name a mode (`given.access`), and is told what the agent offers when it did not.
+/// Returns the base and what the switch lost, as the warnings the first turn carries.
+fn switch_base(
+    chat: &Chat,
+    caps: &DriverCapabilities,
+    given: &TurnSettings,
+    ceiling: Option<ChatAccess>,
+) -> RpcResult<(Chat, Vec<String>)> {
+    let mut base = chat.clone();
+    let mut lost = Vec::new();
+    base.model = None;
+    if given.model.is_none() {
+        lost.push(format!(
+            "Switched to {}: this thread runs on its default model.",
+            caps.name
+        ));
+    }
+    if let Some(effort) = chat.effort.as_ref().filter(|e| !caps.efforts.contains(e)) {
+        base.effort = None;
+        if given.effort.is_none() {
+            lost.push(format!(
+                "{} has no effort level {effort:?}, so it uses its own default.",
+                caps.name
+            ));
+        }
+    }
+    let limit = ceiling.map_or(chat.access, |ceiling| chat.access.capped_at(ceiling));
+    match caps.most_access_within(limit) {
+        Some(access) => {
+            if access != chat.access && given.access.is_none() {
+                lost.push(format!(
+                    "{} offers no {} mode, so this thread runs in {}.",
+                    caps.name,
+                    chat.access.as_str(),
+                    access.as_str()
+                ));
+            }
+            base.access = access;
+        }
+        None if given.access.is_some() => {}
+        None => {
+            let offered = caps
+                .access_modes
+                .iter()
+                .map(|mode| mode.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return invalid(&match ceiling {
+                Some(ceiling) => format!(
+                    "{} offers only {offered}, all above its parent's {}, so a delegated chat \
+                     cannot move to it",
+                    caps.name,
+                    ceiling.as_str()
+                ),
+                None => format!(
+                    "{} offers only {offered}, all above this thread's {}: pick one of them to \
+                     switch (it gives the agent more access than the thread has now)",
+                    caps.name,
+                    chat.access.as_str()
+                ),
+            });
+        }
+    }
+    Ok((base, lost))
+}
+
 /// What an agent may do with `chat.send` (plan 01a23a7f): message a chat that exists, choosing at
 /// most its model and effort. Access, targets, a worktree, a plan or a subject stay the user's:
 /// an agent could otherwise raise a chat above the access the user gave it, or point it at
@@ -6526,5 +6667,71 @@ mod tests {
             ..TurnSettings::default()
         };
         assert!(agent_send_allowed(chat, None, Some(&retargeted)).is_err());
+    }
+
+    fn caps_offering(modes: &[ChatAccess]) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "goose".to_owned(),
+            name: "Goose".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: modes.to_vec(),
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+            permission_prompts: false,
+            native_compact: false,
+            allowed_commands: false,
+            hide_skills: false,
+            no_tools: false,
+            mcp: false,
+            images: false,
+            native_subagents: false,
+        }
+    }
+
+    fn chat_with(access: ChatAccess) -> Chat {
+        let created = UnixMillis(0);
+        serde_json::from_value(serde_json::json!({
+            "id": ChatId::new_v7(), "title": "t", "titleSetByUser": false, "pinned": false,
+            "driver": "claude", "model": null, "effort": "max", "access": access,
+            "targets": [], "browser": false, "unread": false,
+            "createdAt": created, "updatedAt": created,
+        }))
+        .expect("a chat")
+    }
+
+    #[test]
+    fn a_switch_never_raises_access_unless_the_user_names_a_mode() {
+        let full_only = caps_offering(&[ChatAccess::FullAccess]);
+        let chat = chat_with(ChatAccess::Supervised);
+        let none = TurnSettings::default();
+        assert!(switch_base(&chat, &full_only, &none, None).is_err());
+        let picked = TurnSettings {
+            access: Some(ChatAccess::FullAccess),
+            ..TurnSettings::default()
+        };
+        assert!(switch_base(&chat, &full_only, &picked, None).is_ok());
+
+        // Otherwise the most it offers within what the thread had.
+        let two = caps_offering(&[ChatAccess::Supervised, ChatAccess::FullAccess]);
+        let loose = chat_with(ChatAccess::AutoAcceptEdits);
+        let (base, lost) = switch_base(&loose, &two, &none, None).expect("switches");
+        assert_eq!(base.access, ChatAccess::Supervised);
+        assert!(lost.iter().any(|note| note.contains("supervised")));
+        // The effort level this agent lacks is dropped, and said.
+        assert_eq!(base.effort, None);
+        assert!(lost.iter().any(|note| note.contains("effort")));
+    }
+
+    #[test]
+    fn a_delegated_chat_cannot_move_to_an_agent_above_its_parents_access() {
+        let full_only = caps_offering(&[ChatAccess::FullAccess]);
+        let chat = chat_with(ChatAccess::FullAccess);
+        let none = TurnSettings::default();
+        let refused = switch_base(&chat, &full_only, &none, Some(ChatAccess::Supervised));
+        assert!(refused.is_err());
+        assert!(switch_base(&chat, &full_only, &none, None).is_ok());
     }
 }

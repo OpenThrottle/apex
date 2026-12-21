@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET archived_at = NULL WHERE parent_chat_id = ?1 AND native_subagent = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "43838f8391fb6aafc1e00909acb9c7e8054bc41ba7321fdb4e4611cc2117ce4a"
+}

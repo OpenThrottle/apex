@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT chat_id AS \"chat_id!\", seq AS \"seq!\", session_id,\n                  after_turn_seq AS \"after_turn_seq!\", started_at AS \"started_at!\", ended_at,\n                  end_reason, summary, compact_turn_seq\n           FROM chat_sessions WHERE chat_id = ?1 ORDER BY seq",
+  "query": "SELECT chat_id AS \"chat_id!\", seq AS \"seq!\", session_id,\n                  after_turn_seq AS \"after_turn_seq!\", started_at AS \"started_at!\", ended_at,\n                  end_reason, summary, compact_turn_seq, driver AS \"driver!\"\n           FROM chat_sessions WHERE chat_id = ?1 ORDER BY seq",
   "describe": {
     "columns": [
       {
@@ -101,6 +101,17 @@
             "name": "compact_turn_seq"
           }
         }
+      },
+      {
+        "name": "driver!",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "driver"
+          }
+        }
       }
     ],
     "parameters": {
@@ -115,8 +126,9 @@
       true,
       true,
       true,
-      true
+      true,
+      false
     ]
   },
-  "hash": "dce427b47c14779e9b2cdb51e759aadf5808de75aebac802c4a097bf467614e1"
+  "hash": "87e17fa8f262ec8dc74045f57ce1f77d03100efbc9e4c73820d2a33335483d7e"
 }

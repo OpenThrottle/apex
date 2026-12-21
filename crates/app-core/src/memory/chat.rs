@@ -293,6 +293,7 @@ impl ChatState {
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            native_subagent: false,
             plan_id: None,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),
@@ -369,6 +370,7 @@ impl ChatState {
                 end_reason: None,
                 summary: None,
                 compact_turn_seq: None,
+                driver: chat.driver.clone(),
             });
         }
         let Some(ended) = sessions.last_mut() else {
@@ -390,6 +392,7 @@ impl ChatState {
             end_reason: None,
             summary,
             compact_turn_seq: None,
+            driver: ended.driver.clone(),
         };
         sessions.push(started.clone());
         if let Some(record) = self.chats.iter_mut().find(|c| c.id == chat_id) {
@@ -522,6 +525,7 @@ impl ChatState {
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            native_subagent: false,
             plan_id: None,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),
@@ -898,6 +902,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         // Like the real drivers: Codex takes MCP servers, the others not yet.
         mcp: id == "codex",
         images: false,
+        native_subagents: false,
     }
 }
 
@@ -940,6 +945,7 @@ fn capabilities() -> DriverCapabilities {
         no_tools: false,
         mcp: true,
         images: true,
+        native_subagents: false,
     }
 }
 
@@ -1051,6 +1057,7 @@ impl MemoryDaemon {
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
+                native_subagent: false,
                 plan_id: None,
                 pull_requests: Vec::new(),
                 pending_repository_ids: Vec::new(),
@@ -1670,6 +1677,7 @@ impl MemoryDaemon {
                         end_reason: Some(AgentSessionEnd::Compacted),
                         summary: None,
                         compact_turn_seq: None,
+                        driver: record.driver.clone(),
                     },
                     AgentSession {
                         chat_id: record.id,
@@ -1686,6 +1694,7 @@ impl MemoryDaemon {
                                 .to_owned(),
                         ),
                         compact_turn_seq: None,
+                        driver: record.driver.clone(),
                     },
                 ],
             );
@@ -2211,6 +2220,7 @@ impl MemoryDaemon {
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            native_subagent: false,
             plan_id: None,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),
@@ -2700,6 +2710,7 @@ impl MemoryDaemon {
             unread: false,
             forked_from_chat_id: Some(source.id),
             parent_chat_id: None,
+            native_subagent: false,
             plan_id: None,
             created_at: now,
             updated_at: now,
@@ -2887,6 +2898,7 @@ impl MemoryDaemon {
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,
+                        native_subagent: false,
                         plan_id: settings.plan_id,
                         pull_requests: Vec::new(),
                         pending_repository_ids: Vec::new(),

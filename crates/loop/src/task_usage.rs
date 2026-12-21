@@ -114,7 +114,7 @@ pub(crate) fn turn_outcome(outcome: &Outcome, cancelled: bool, timed_out: bool) 
     }
     match outcome {
         Outcome::Success => TurnOutcome::Success,
-        Outcome::Error { .. } => TurnOutcome::Error,
+        Outcome::Error { .. } | Outcome::ContextOverflow { .. } => TurnOutcome::Error,
         Outcome::UsageLimited(_) => TurnOutcome::UsageLimited,
     }
 }

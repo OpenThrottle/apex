@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2)\n             WHERE parent_chat_id = ?1 AND native_subagent = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2e1a66ec670aa44622e0c752cb1336f29f476efe1a2c860a65e4d0c036060353"
+}

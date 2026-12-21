@@ -1356,7 +1356,8 @@ pub struct ChatListScreen {
     renaming: Option<ChatId>,
     /// The chats whose title is being written again.
     regenerating: HashSet<ChatId>,
-    /// The drivers that can fork a chat.
+    /// The drivers this build has: a chat of any of them can fork, natively or through the
+    /// handoff history.
     fork_drivers: HashSet<String>,
     /// Each driver's name as the composer shows it, by id.
     agent_names: HashMap<String, String>,
@@ -1822,13 +1823,15 @@ impl ChatListScreen {
         }
     }
 
-    /// Which drivers can fork, from `chat.capabilities`.
+    /// Whether the chat has a session or a turn to fork from.
+    fn has_begun(item: &ChatListItem) -> bool {
+        item.chat.resume_session_id.is_some() || item.detail.latest_turn.is_some()
+    }
+
+    /// Which drivers there are, from `chat.capabilities`. Every one can fork a chat that has begun:
+    /// by its own fork where it has one, else through the handoff history.
     pub(crate) fn set_capabilities(&mut self, capabilities: &[DriverCapabilities]) {
-        self.fork_drivers = capabilities
-            .iter()
-            .filter(|c| c.fork)
-            .map(|c| c.id.clone())
-            .collect();
+        self.fork_drivers = capabilities.iter().map(|c| c.id.clone()).collect();
         self.agent_names = capabilities
             .iter()
             .map(|c| (c.id.clone(), c.name.clone()))
@@ -1887,8 +1890,7 @@ impl ChatListScreen {
             group_targets: Vec::new(),
             snooze_presets: Vec::new(),
         };
-        let can_fork =
-            self.fork_drivers.contains(&item.chat.driver) && item.chat.resume_session_id.is_some();
+        let can_fork = self.fork_drivers.contains(&item.chat.driver) && Self::has_begun(item);
         let mut actions = Vec::new();
         if !self.archived {
             let id = if item.chat.pinned {
@@ -3790,7 +3792,7 @@ impl ChatListScreen {
                 Some(row)
                     if self.online
                         && self.fork_drivers.contains(&row.chat.driver)
-                        && row.chat.resume_session_id.is_some() =>
+                        && Self::has_begun(row) =>
                 {
                     vec![Effect::ForkChat { chat_id }]
                 }
@@ -4771,6 +4773,7 @@ pub(crate) mod tests {
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            native_subagent: false,
             plan_id: None,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),
@@ -5369,6 +5372,7 @@ pub(crate) mod tests {
             no_tools: false,
             mcp: true,
             images: false,
+            native_subagents: false,
         }]);
     }
 

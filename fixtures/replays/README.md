@@ -262,3 +262,9 @@ run in the default posture asked to run `touch marker.txt`: the CLI refuses the 
 what a schedule's run history flags (the run is `COMPLETED` with a permission-denial count).
 `claude/command-allowed` is the same prompt with `--allowedTools "Bash(touch marker.txt)"`, one
 argument value per rule: the command runs and nothing is denied. Claude only (`allowed_commands`).
+
+**Subagents.** `claude/subagents.ndjson` (Claude Code 2.1.353) and `copilot/subagents.ndjson` (Copilot 1.0.129) were
+recorded on 2026-12-21 by the recorder's `subagents` scenario: a turn that starts two subagents at once with full access
+(OT plan 95d8cd91). The Claude recording carries `--forward-subagent-text`. The Copilot one holds a first try whose two
+subagents failed (`subagent.failed`: its default sub-agent model was refused on the free plan) and a second that completed;
+its streamed reasoning and tool-input deltas were cut to keep the file small.

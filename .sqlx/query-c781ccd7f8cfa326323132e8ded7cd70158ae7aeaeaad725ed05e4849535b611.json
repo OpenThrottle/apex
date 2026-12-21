@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET archived_at = COALESCE(archived_at, ?2)\n             WHERE parent_chat_id = ?1 AND native_subagent = 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c781ccd7f8cfa326323132e8ded7cd70158ae7aeaeaad725ed05e4849535b611"
+}

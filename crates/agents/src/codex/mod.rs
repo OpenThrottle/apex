@@ -90,6 +90,9 @@ const DEFAULT_EFFORT: &str = "medium";
 const DEFAULT_MODEL: &str = "gpt-6-luna";
 /// The working directory plus three `--add-dir`s, as for Claude.
 const MAX_TARGETS: u32 = 4;
+
+/// The first release line known to have `codex exec fork` (seen in 0.177.3).
+const FORK_SINCE: (u32, u32) = (0, 177);
 /// `context_window` of the visible models in `codex debug models`.
 const CONTEXT_WINDOW: u64 = 272_000;
 
@@ -226,10 +229,14 @@ impl CodexDriver {
     /// both.
     #[must_use]
     pub fn args(request: &RunRequest) -> Vec<String> {
-        let resume = matches!(request.session, Session::Resume(_));
+        // `exec fork` takes the same options as `exec resume`: neither has `--sandbox` or
+        // `--add-dir` (0.177.3), so a fork pins the policy through `-c` too.
+        let resume = matches!(request.session, Session::Resume(_) | Session::Fork { .. });
         let mut args: Vec<String> = vec!["exec".to_owned()];
-        if resume {
-            args.push("resume".to_owned());
+        match request.session {
+            Session::Resume(_) => args.push("resume".to_owned()),
+            Session::Fork { .. } => args.push("fork".to_owned()),
+            _ => {}
         }
         args.extend(["--json", "--skip-git-repo-check"].map(str::to_owned));
         let mode = match request.permission {
@@ -309,7 +316,8 @@ impl CodexDriver {
         }
         // `--` ends the options: a prompt starting with `-` is still a prompt.
         args.push("--".to_owned());
-        if let Session::Resume(id) = &request.session {
+        // A fork is told which thread to fork; it reports its own id in `thread.started`.
+        if let Session::Resume(id) | Session::Fork { from: id, .. } = &request.session {
             args.push(id.clone());
         }
         args.push(request.prompt.clone());
@@ -327,6 +335,25 @@ impl AgentDriver for CodexDriver {
 
     fn id(&self) -> &'static str {
         "codex"
+    }
+
+    fn fork_version_gated(&self) -> bool {
+        true
+    }
+
+    /// `exec fork` is in 0.177.3 and was not looked for in earlier releases, so an older (or
+    /// unreadable) CLI is taken not to have it: the chat forks through the handoff instead.
+    fn fork_unsupported(&self, version: &str) -> Option<String> {
+        let found = version.split_whitespace().find_map(|word| {
+            let mut parts = word.split('.').map(|p| p.parse::<u32>().ok());
+            Some((parts.next()??, parts.next()??))
+        });
+        (found < Some(FORK_SINCE)).then(|| {
+            format!(
+                "this Codex has no `exec fork` (needs {}.{} or newer)",
+                FORK_SINCE.0, FORK_SINCE.1
+            )
+        })
     }
 
     fn capabilities(&self) -> DriverCapabilities {
@@ -351,8 +378,8 @@ impl AgentDriver for CodexDriver {
             access_modes: ChatAccess::ALL.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
-            // No forked session is built for this CLI yet, so `chat.fork` refuses its chats.
-            fork: false,
+            // `codex exec fork <id>` (0.177.3), on a CLI new enough: see `fork_unsupported`.
+            fork: true,
             permission_prompts: false,
             native_compact: false,
             allowed_commands: false,
@@ -360,6 +387,7 @@ impl AgentDriver for CodexDriver {
             no_tools: false,
             mcp: true,
             images: true,
+            native_subagents: false,
         }
     }
 
@@ -517,6 +545,12 @@ impl CodexDecoder {
                 window: None,
                 resets_at: resets_at(raw),
             })
+        } else if crate::driver::is_context_overflow(message)
+            || crate::driver::is_context_overflow(&raw.to_string())
+        {
+            Outcome::ContextOverflow {
+                message: message.to_owned(),
+            }
         } else {
             Outcome::Error {
                 message: if message.is_empty() {
@@ -985,6 +1019,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_is_a_resume_with_the_fork_subcommand() {
+        let fork = RunRequest {
+            session: Session::Fork {
+                from: "thread-1".to_owned(),
+                new: Uuid::nil(),
+            },
+            ..resumed()
+        };
+        let mut expected = args(&resumed());
+        expected[1] = "fork".to_owned();
+        assert_eq!(args(&fork), expected);
+    }
+
+    #[test]
+    fn only_a_cli_with_exec_fork_forks() {
+        let driver = CodexDriver::default();
+        assert!(driver.fork_unsupported("codex-cli 0.177.3").is_none());
+        assert!(driver.fork_unsupported("codex-cli 0.172.0").is_some());
+        assert!(driver.fork_unsupported("codex-cli 1.0.0").is_none());
+        assert!(driver.fork_unsupported("unreadable").is_some());
+    }
+
+    #[test]
     fn a_resumed_turn_pins_the_sandbox_with_config_and_leads_with_the_thread() {
         assert_eq!(
             args(&resumed()),
@@ -1279,6 +1336,47 @@ mod tests {
         let coded = json!({"type": "turn.failed", "error": {"message": "stopped", "codex_error_info": "usage_limit_exceeded", "resets_at": 1_800_000_000}}).to_string();
         let limit = assert_usage_limited(&mut CodexDecoder::default(), &[&coded]);
         assert_eq!(limit.resets_at, Some(1_800_000_000));
+    }
+
+    /// codex-rs words `ContextWindowExceeded` "Codex ran out of room in the model's context
+    /// window. Start a new thread or clear earlier history before retrying." (its source); no
+    /// overflowing run could be recorded, so the lines are written by hand.
+    #[test]
+    fn a_full_context_window_is_a_context_overflow() {
+        let message = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+        let failed = json!({"type": "turn.failed", "error": {"message": message}}).to_string();
+        let events = CodexDecoder::default().decode(&failed);
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Finished {
+                outcome: Outcome::ContextOverflow { .. },
+                ..
+            })
+        ));
+        // A structured code counts too; a usage limit and a network error do not.
+        let coded = json!({"type": "turn.failed", "error": {"message": "stopped", "codex_error_info": "context_window_exceeded"}}).to_string();
+        assert!(matches!(
+            CodexDecoder::default().decode(&coded).last(),
+            Some(AgentEvent::Finished {
+                outcome: Outcome::ContextOverflow { .. },
+                ..
+            })
+        ));
+        for other in [
+            "You've hit your usage limit.",
+            "stream disconnected before completion: error sending request for url",
+            "exceeded retry limit, last status: 429 Too Many Requests",
+        ] {
+            let failed = json!({"type": "turn.failed", "error": {"message": other}}).to_string();
+            let events = CodexDecoder::default().decode(&failed);
+            assert!(!matches!(
+                events.last(),
+                Some(AgentEvent::Finished {
+                    outcome: Outcome::ContextOverflow { .. },
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

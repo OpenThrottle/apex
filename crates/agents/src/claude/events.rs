@@ -183,6 +183,17 @@ pub enum System {
     /// has judged it (`done`). Its verdict is not here: a denial is in the `result`'s
     /// `permission_denials` and the tool's error (OT plan 01a29438).
     PermissionCheckStatus(PermissionCheckStatus),
+    /// Claude Code 2.1.3xx: a task began; a subagent the agent started is one with a `tool_use_id`
+    /// (the `Agent` call that started it) and `task_type: local_agent` (OT plan 95d8cd91).
+    TaskStarted(TaskStarted),
+    /// A task's progress line and counters.
+    TaskProgress(TaskProgress),
+    /// A task's state changed (`patch`).
+    TaskUpdated(TaskUpdated),
+    /// A task ended.
+    TaskNotification(TaskNotification),
+    /// The set of background tasks changed.
+    BackgroundTasksChanged(BackgroundTasksChanged),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +201,56 @@ pub struct PermissionCheckStatus {
     pub tool_use_id: String,
     /// `checking` or `done`.
     pub status: String,
+    pub session_id: String,
+}
+
+/// `task_started`. Left out: `run_id`, `spawn_depth`, `is_backgrounded`, `accepts_messages`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskStarted {
+    pub task_id: String,
+    /// The tool call that started the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_type: Option<String>,
+    /// `local_agent` for a subagent; a background command is another type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskUpdated {
+    pub task_id: String,
+    pub session_id: String,
+}
+
+/// `task_notification`: how a task ended. `status` is `completed`, `failed`, `stopped` …
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskNotification {
+    pub task_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundTasksChanged {
     pub session_id: String,
 }
 
@@ -275,6 +336,9 @@ pub struct MessageEvent {
     pub session_id: String,
     #[serde(default)]
     pub parent_tool_use_id: Option<String>,
+    /// The subagent's own description, on a message a subagent wrote (`--forward-subagent-text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_description: Option<String>,
     /// Set on an assistant message the CLI wrote itself to report a failure (`model_not_found`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

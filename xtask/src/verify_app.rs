@@ -482,6 +482,41 @@ const SCENARIOS: &[Scenario] = &[
                  ctxtitle:Mockup,ctxsave,sleep:800,shot:saved",
     },
     Scenario {
+        name: "agent-switch",
+        about: "a started thread moved to another agent (the second scripted driver): the notice beside the composer, then the sent turn under a 'Switched from … to …' divider",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,shot:before,agent:scripted-b,\
+                 sleep:800,shot:picked,send:What did we do in the first turn?,sleep:6000,shot:switched",
+    },
+    Scenario {
+        name: "subagents",
+        about: "a thread whose agent started two subagents at once (the scripted driver): one card each in the transcript with its title, state and step count, then a subagent's own read-only thread, with no composer",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{subagentchat},sleep:6000,shot:parent,\
+                 opensubagent:List the files,sleep:1500,shot:folders,\
+                 chat:{subagentchat},sleep:1500,opensubagent:Print today,sleep:1500,shot:date",
+    },
+    Scenario {
+        name: "fork-thread",
+        about: "a started thread on an agent that cannot fork (the scripted driver) forked from the Threads list: the Fork action offered, the fork opened with its 'Forked with a shortened history' divider, and its first turn",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,tab:chats,sleep:1000,shot:list,\
+                 forkchat:scripted-visual,sleep:1500,opentab:1,sleep:800,selecttab:2,sleep:1500,shot:forked,send:What did we do in the first turn?,\
+                 sleep:6000,shot:first-turn",
+    },
+    Scenario {
         name: "attach-visual",
         about: "a thread's visual with its Attach to plan… button, the plan picker (the thread's project's plans first), a toast linking to the plan, the same visual attached again (already attached), then the plan's Context holding it",
         open_task: false,
@@ -1212,6 +1247,10 @@ fn drive(
     if script.contains("{pushchat}") {
         let chat = push_chat(root, sandbox)?;
         script = script.replace("{pushchat}", &chat);
+    }
+    if script.contains("{subagentchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-subagents")?;
+        script = script.replace("{subagentchat}", &chat);
     }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;

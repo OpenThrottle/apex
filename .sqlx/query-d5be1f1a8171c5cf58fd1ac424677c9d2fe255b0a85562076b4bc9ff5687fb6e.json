@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", pin_order, driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", thread_folder,\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS \"auto_settle!: bool\", browser AS \"browser!: bool\", browser_profile_id, unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, plan_id, group_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                       WHERE deleted_at IS NULL\n                         AND (CASE ?5\n                                WHEN 'archived' THEN archived_at IS NOT NULL\n                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL\n                                WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL\n                                ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)\n                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))\n                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\\')\n                         AND (?8 IS NULL OR EXISTS (\n                               SELECT 1 FROM json_each(chats.targets) j\n                               JOIN repository_checkouts k ON k.id = j.value\n                               JOIN project_repositories pr ON pr.repository_id = k.repository_id\n                               WHERE pr.project_id = ?8))\n                         AND (?9 IS NULL OR EXISTS (\n                               SELECT 1 FROM json_each(chats.targets) j\n                               JOIN repository_checkouts k ON k.id = j.value\n                               WHERE k.repository_id = ?9))\n                         AND (?1 > (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) OR ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) = ?1 AND (lower(title), id) > (lower(?2), ?3)))\n                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, lower(title) ASC, id ASC\n                       LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", pin_order, driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", thread_folder,\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS \"auto_settle!: bool\", browser AS \"browser!: bool\", browser_profile_id, unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, native_subagent AS \"native_subagent!: bool\", plan_id, group_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                       WHERE deleted_at IS NULL AND native_subagent = 0\n                         AND (CASE ?5\n                                WHEN 'archived' THEN archived_at IS NOT NULL\n                                WHEN 'settled' THEN archived_at IS NULL AND settled_at IS NOT NULL\n                                WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL\n                                ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)\n                         AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))\n                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\\')\n                         AND (?8 IS NULL OR EXISTS (\n                               SELECT 1 FROM json_each(chats.targets) j\n                               JOIN repository_checkouts k ON k.id = j.value\n                               JOIN project_repositories pr ON pr.repository_id = k.repository_id\n                               WHERE pr.project_id = ?8))\n                         AND (?9 IS NULL OR EXISTS (\n                               SELECT 1 FROM json_each(chats.targets) j\n                               JOIN repository_checkouts k ON k.id = j.value\n                               WHERE k.repository_id = ?9))\n                         AND ((CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END), (CASE ?5\n                                WHEN 'active' THEN max(updated_at, coalesce(woke_at, 0))\n                                WHEN 'snoozed' THEN -coalesce(snoozed_until, 9223372036854775807)\n                                WHEN 'settled' THEN settled_at\n                                ELSE updated_at END), id) < (?1, ?2, ?3)\n                       ORDER BY (CASE WHEN ?5 = 'active' THEN pinned ELSE 0 END) DESC, (CASE ?5\n                                WHEN 'active' THEN max(updated_at, coalesce(woke_at, 0))\n                                WHEN 'snoozed' THEN -coalesce(snoozed_until, 9223372036854775807)\n                                WHEN 'settled' THEN settled_at\n                                ELSE updated_at END) DESC, id DESC\n                       LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -290,8 +290,19 @@
         }
       },
       {
-        "name": "plan_id",
+        "name": "native_subagent!: bool",
         "ordinal": 26,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "native_subagent"
+          }
+        }
+      },
+      {
+        "name": "plan_id",
+        "ordinal": 27,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -302,7 +313,7 @@
       },
       {
         "name": "group_id",
-        "ordinal": 27,
+        "ordinal": 28,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -313,7 +324,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 28,
+        "ordinal": 29,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -324,7 +335,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 29,
+        "ordinal": 30,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -364,11 +375,12 @@
       false,
       true,
       true,
+      false,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "ce77c39a9745c2e5df7041d4fa9f205da369fae2df9a89aa89705d93c620aebe"
+  "hash": "d5be1f1a8171c5cf58fd1ac424677c9d2fe255b0a85562076b4bc9ff5687fb6e"
 }

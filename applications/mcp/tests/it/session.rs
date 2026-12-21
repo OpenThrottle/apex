@@ -1734,6 +1734,15 @@ async fn every_tool() -> anyhow::Result<()> {
         .ok("get_chat", json!({ "id": chat.id.to_string(), "turns": 1 }))
         .await?;
     assert_eq!(by_id["chat"]["id"], by_link["chat"]["id"]);
+    // A cursor pages back; with no turns there is nothing before it and no earlier cursor.
+    let paged = s
+        .ok(
+            "get_chat",
+            json!({ "id": chat.id.to_string(), "before": 5 }),
+        )
+        .await?;
+    assert!(paged["earlier"].is_null());
+    assert!(array_at(&paged, "/turns")?.is_empty());
     let group = direct.chat_group_create("Flaky".to_owned()).await?;
     direct.chat_set_group(chat.id, Some(group.id)).await?;
     let second = direct
@@ -2736,8 +2745,10 @@ async fn every_tool() -> anyhow::Result<()> {
         )
         .await?;
     // The shell may not have drawn anything yet, and a blank screen reads back as no text, so
-    // poll until the marker shows, within a deadline.
-    let screen = tokio::time::timeout(Duration::from_secs(20), async {
+    // poll until the marker shows, within a deadline. The deadline is generous: it includes the
+    // user's shell starting, on a machine the rest of the suite is loading.
+    let mut last = String::new();
+    let screen = tokio::time::timeout(Duration::from_secs(90), async {
         let mut poll = tokio::time::interval(Duration::from_millis(50));
         loop {
             poll.tick().await;
@@ -2752,7 +2763,8 @@ async fn every_tool() -> anyhow::Result<()> {
                 "read_terminal failed: {}",
                 text_of(&read)
             );
-            if text_of(&read).is_empty() {
+            last = text_of(&read);
+            if last.is_empty() {
                 continue;
             }
             let screen = read
@@ -2767,7 +2779,9 @@ async fn every_tool() -> anyhow::Result<()> {
         }
     })
     .await
-    .context("read_terminal showed no `mk-42` within 20s")??;
+    .with_context(|| {
+        format!("read_terminal showed no `mk-42` within 90s; last read: {last:?}")
+    })??;
     let lines = array_at(&screen, "/lines")?;
     assert!(
         lines.iter().any(|l| l.as_str() == Some("mk-42")),

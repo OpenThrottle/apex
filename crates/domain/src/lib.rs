@@ -105,7 +105,8 @@ pub use chat::{
     ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
     DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
     PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
-    QuestionOption, RepositoryAccessDefault, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    QuestionOption, RepositoryAccessDefault, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
+    SubagentEnded, SubagentStarted, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{

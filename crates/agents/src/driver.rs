@@ -354,6 +354,42 @@ pub enum Outcome {
         message: String,
     },
     UsageLimited(UsageLimit),
+    /// The conversation no longer fits the model's context window. The CLI refuses every later
+    /// turn of the session the same way until it is cleared or compacted, so the host can start a
+    /// fresh session. `message` is the CLI's text, for people.
+    ContextOverflow {
+        message: String,
+    },
+}
+
+/// Whether `text` is a provider's or CLI's own "the conversation does not fit the context window"
+/// error. Narrow on purpose: a usage limit, an output-token limit and a network error are worded
+/// differently and never match. Every phrase is one a CLI or provider prints for exactly this:
+///
+/// - Claude Code: `Prompt is too long`; the API's "input length and max_tokens exceed context limit";
+/// - Codex: `Codex ran out of room in the model's context window` (and `context_window_exceeded`);
+/// - OpenAI and OpenCode: `context_length_exceeded`, `ContextOverflowError`, `exceeds the context window`,
+///   `maximum context length`.
+///
+/// Checked on 2026-12-20 against the installed CLIs: `Prompt is too long` is in Claude Code
+/// 2.1.353, `context_window_exceeded` in Codex 0.177.3, and `ContextOverflowError` and
+/// `context_length_exceeded` in OpenCode 2.4.1. No overflowing run has been recorded yet.
+#[must_use]
+pub fn is_context_overflow(text: &str) -> bool {
+    let text = text.replace('\u{2019}', "'").to_lowercase();
+    [
+        "prompt is too long",
+        "exceed context limit",
+        "ran out of room in the model's context window",
+        "context_window_exceeded",
+        "context_length_exceeded",
+        "contextoverflowerror",
+        "exceeds the context window",
+        "exceeds context window",
+        "maximum context length",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
 }
 
 /// What happened in a run, in terms every CLI shares. The loop and the UI see only these.
@@ -432,12 +468,49 @@ pub enum AgentEvent {
         /// The context window of the run's model, when the CLI reports it.
         context_window: Option<u64>,
     },
+    /// The agent started a subagent of its own (OT plan 95d8cd91): a helper the CLI runs inside this
+    /// run, not a task OT delegated. `id` names it in terms the driver chooses, stable for the run
+    /// and the same on every [`AgentEvent::Subagent`] and the [`AgentEvent::SubagentEnded`] that
+    /// belong to it.
+    SubagentStarted {
+        id: String,
+        /// The subagent that started this one, when it is nested; `None` for the run's own agent.
+        parent: Option<String>,
+        /// The run's own tool call that started it, as the timeline shows that call.
+        call_id: Option<String>,
+        /// A name for people: the CLI's description of the task.
+        title: String,
+        /// What it was asked to do, when the CLI says.
+        prompt: Option<String>,
+    },
+    /// One step of a subagent: its text, thinking, tool call or tool result, never anything else.
+    /// It is not the run's own, so it leaves the run's timeline and goes to the subagent's.
+    Subagent {
+        id: String,
+        event: Box<AgentEvent>,
+    },
+    /// A subagent is done.
+    SubagentEnded {
+        id: String,
+        outcome: SubagentOutcome,
+    },
     /// An event the driver parsed but has no shared meaning for (status pings, token estimates),
     /// or one the model does not know. Kept so nothing is silently dropped; logged, not shown.
     Other {
         kind: String,
         raw: Value,
     },
+}
+
+/// How a subagent ended (OT plan 95d8cd91).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubagentOutcome {
+    Completed,
+    Failed {
+        message: Option<String>,
+    },
+    /// The CLI stopped it, or the user did.
+    Stopped,
 }
 
 /// The host's answer to an [`AgentEvent::PermissionRequested`]. There is no "allow always": the
@@ -494,6 +567,18 @@ pub trait AgentDriver: Send + Sync {
     /// ([`crate::Drivers::version_refusal`]). `false` by default: nothing is spawned for it.
     fn version_gated(&self) -> bool {
         false
+    }
+
+    /// Whether only some versions of the CLI can fork a session, so [`Self::fork_unsupported`] is
+    /// asked. `false` by default.
+    fn fork_version_gated(&self) -> bool {
+        false
+    }
+
+    /// Why the installed CLI, by the version line it printed, cannot fork a session, for people;
+    /// `None` (the default) when it can. The chat then forks through the handoff history.
+    fn fork_unsupported(&self, _version: &str) -> Option<String> {
+        None
     }
 
     /// The arguments that make the CLI list the models its logins offer, for a driver that does

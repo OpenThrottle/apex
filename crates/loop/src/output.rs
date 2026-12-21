@@ -93,6 +93,10 @@ impl Lines {
             | AgentEvent::ToolResult { .. }
             | AgentEvent::PermissionRequested { .. }
             | AgentEvent::QuestionAsked { .. }
+            // A subagent's own steps are not the task's: the loop log keeps the agent's.
+            | AgentEvent::SubagentStarted { .. }
+            | AgentEvent::Subagent { .. }
+            | AgentEvent::SubagentEnded { .. }
             | AgentEvent::Other { .. } => {}
         }
         lines
@@ -115,7 +119,9 @@ impl Lines {
 fn outcome_text(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Success => "success".to_owned(),
-        Outcome::Error { message } => format!("error: {}", cut(message.trim(), MAX_DETAIL)),
+        Outcome::Error { message } | Outcome::ContextOverflow { message } => {
+            format!("error: {}", cut(message.trim(), MAX_DETAIL))
+        }
         Outcome::UsageLimited(_) => "usage limit reached".to_owned(),
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\" FROM chats\n               WHERE parent_chat_id = ?1 AND deleted_at IS NULL\n               ORDER BY created_at, id",
+  "query": "SELECT id AS \"id!\" FROM chats\n               WHERE parent_chat_id = ?1 AND deleted_at IS NULL AND native_subagent = 0\n               ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "6188f9e56a9ab72d8c7049305de7f6855c6458dc7a90cf47b7a6da465b51cbdb"
+  "hash": "d2a0e841912beea4b7d113432dc7e8dc937e50fe40e99952695c85dcd5cf2cc2"
 }

@@ -130,6 +130,7 @@ impl AgentDriver for Fake {
             no_tools: false,
             mcp: self.mcp,
             images: false,
+            native_subagents: false,
         }
     }
 

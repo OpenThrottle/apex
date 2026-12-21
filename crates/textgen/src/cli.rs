@@ -152,7 +152,9 @@ impl CliGenerator {
             Some((Outcome::Success, result)) => Ok(result
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or_else(|| texts.join("\n"))),
-            Some((Outcome::Error { message }, _)) => Err(GenError::Failed(message)),
+            Some((Outcome::Error { message } | Outcome::ContextOverflow { message }, _)) => {
+                Err(GenError::Failed(message))
+            }
             Some((Outcome::UsageLimited(_), _)) => Err(GenError::Failed(
                 "the agent's usage limit is reached".to_owned(),
             )),

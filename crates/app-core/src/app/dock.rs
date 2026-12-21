@@ -412,6 +412,7 @@ mod tests {
                 no_tools: false,
                 mcp: true,
                 images: false,
+                native_subagents: false,
             }],
             checkouts,
             repositories: Vec::new(),

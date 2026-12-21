@@ -199,6 +199,7 @@ impl AgentDriver for GrokDriver {
             no_tools: true,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 

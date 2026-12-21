@@ -69,7 +69,13 @@ pub struct AgentRowView {
     pub fix: Option<String>,
     /// How to install the CLI: set only on a "Not installed" row.
     pub install: Option<AgentInstallView>,
+    /// Set on an installed agent whose own subagents get no threads of their own.
+    pub subagents_note: Option<String>,
 }
+
+/// What Settings › Agents says of a driver without `native_subagents`.
+const NO_SUBAGENT_THREADS: &str = "Its own subagents get no threads of their own: whatever it \
+                                   reports of their work shows in the parent's timeline.";
 
 /// Install help for a missing agent CLI. Every string is final copy: both UIs draw it as is, open
 /// `url` in the browser from the link and put a command on the clipboard from its Copy button.
@@ -255,9 +261,10 @@ pub(crate) fn capitalized(text: &str) -> String {
     })
 }
 
-/// Settings' rows, in the order the daemon lists them.
+/// Settings' rows, in the order the daemon lists them. A driver `capabilities` does not list (not
+/// loaded yet) gets no subagent note.
 #[must_use]
-pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
+pub fn rows(agents: &[AgentStatus], capabilities: &[DriverCapabilities]) -> Vec<AgentRowView> {
     agents
         .iter()
         .map(|agent| {
@@ -312,6 +319,11 @@ pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
                 account_note: account_note.filter(|_| agent.installed),
                 fix,
                 install,
+                subagents_note: capabilities
+                    .iter()
+                    .find(|c| c.id == agent.id)
+                    .filter(|c| agent.installed && !c.native_subagents)
+                    .map(|_| NO_SUBAGENT_THREADS.to_owned()),
             }
         })
         .collect()
@@ -489,7 +501,7 @@ pub(crate) mod tests {
             Some("Local models unavailable"),
             "a picker's option is a few words; the reason is its tooltip"
         );
-        let rows = rows(&agents);
+        let rows = rows(&agents, &[]);
         assert_eq!(rows[0].status_label, "Unavailable");
         assert_eq!(rows[0].tone, Tone::Danger);
         assert!(
@@ -501,13 +513,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_agent_without_subagent_threads_says_where_their_work_shows() {
+        let agents = [
+            status("claude", true, LoginStatus::Authenticated),
+            status("codex", true, LoginStatus::Authenticated),
+            status("pi", false, LoginStatus::Unknown),
+        ];
+        let caps = |id: &str, native_subagents| DriverCapabilities {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: Vec::new(),
+            max_targets: 1,
+            target_required: true,
+            fork: false,
+            permission_prompts: false,
+            native_compact: false,
+            allowed_commands: false,
+            hide_skills: false,
+            no_tools: false,
+            mcp: false,
+            images: false,
+            native_subagents,
+        };
+        let rows = rows(
+            &agents,
+            &[
+                caps("claude", true),
+                caps("codex", false),
+                caps("pi", false),
+            ],
+        );
+        assert_eq!(rows[0].subagents_note, None);
+        assert_eq!(rows[1].subagents_note.as_deref(), Some(NO_SUBAGENT_THREADS));
+        assert_eq!(rows[2].subagents_note, None, "not installed");
+    }
+
+    #[test]
     fn the_rows_say_version_state_and_the_billed_account() {
         let agents = [
             status("claude", true, LoginStatus::Authenticated),
             status("codex", false, LoginStatus::Unknown),
             status("antigravity", true, LoginStatus::Unauthenticated),
         ];
-        let rows = rows(&agents);
+        let rows = rows(&agents, &[]);
         assert_eq!(rows[0].status_label, "Ready");
         assert_eq!(rows[0].version.as_deref(), Some("1.0"));
         assert_eq!(

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_sessions (chat_id, seq, after_turn_seq, started_at, driver)\n         SELECT ?1, 1, 0, ?2, driver FROM chats WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3c47ab210b073e344fc7737e26b9bd36e9891d860b57cf26464237370a3c1ff8"
+}

@@ -193,7 +193,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 add_dirs: vec![PathBuf::from("<EXTRA1>")],
                 ..request(&prompt)
             },
-            "full-access" => RunRequest {
+            "full-access" | "subagents" => RunRequest {
                 permission: ot_api::domain::ChatAccess::FullAccess.into(),
                 ..request(&prompt)
             },
@@ -245,9 +245,17 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
             },
             _ => request(&prompt),
         };
+        // Recordings made before the flag that forwards a subagent's text lack it.
         let mut args = ClaudeDriver::args(&expected);
         swap_args(&mut args, turn_swaps("claude", &recording.header.scenario))
             .map_err(anyhow::Error::msg)?;
+        if !recording
+            .argv
+            .iter()
+            .any(|a| a == "--forward-subagent-text")
+        {
+            args.retain(|a| a != "--forward-subagent-text");
+        }
         assert_eq!(args, recording.argv, "{}", recording.header.scenario);
     }
     Ok(())
@@ -928,4 +936,110 @@ fn a_native_compaction_decodes_to_compacted_with_its_summary() -> anyhow::Result
     let after = decode(&recording("compact.turn-3")?);
     assert!(after.contains(&AgentEvent::Text("heron".to_owned())));
     Ok(())
+}
+
+/// A subagent's id, title and the steps it ran, from a decoded run.
+fn subagent_steps(events: &[AgentEvent]) -> BTreeMap<String, (String, Vec<&AgentEvent>)> {
+    let mut by_id: BTreeMap<String, (String, Vec<&AgentEvent>)> = BTreeMap::new();
+    for event in events {
+        match event {
+            AgentEvent::SubagentStarted { id, title, .. } => {
+                by_id.insert(id.clone(), (title.clone(), Vec::new()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                by_id
+                    .get_mut(id)
+                    .unwrap_or_else(|| panic!("a step of {id}, which never started"))
+                    .1
+                    .push(event);
+            }
+            _ => {}
+        }
+    }
+    by_id
+}
+
+/// OT plan 95d8cd91: a turn that starts two subagents at once. Each one starts under its own `Agent`
+/// call, runs its own steps and ends; none of its steps is the parent's.
+#[test]
+fn two_subagents_keep_separate_timelines() -> anyhow::Result<()> {
+    let events = decode(&recording("subagents")?);
+    let steps = subagent_steps(&events);
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    let titles: BTreeSet<&str> = steps.values().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(titles.len(), 2, "each has its own title: {titles:?}");
+    for (id, (title, own)) in &steps {
+        // Its own Bash call and its answer, and nothing of the other's.
+        let calls: Vec<&str> = own
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCall { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !calls.is_empty() && calls.iter().all(|c| *c == "Bash"),
+            "{title}: {calls:?}"
+        );
+        assert!(
+            own.iter()
+                .any(|e| matches!(e, AgentEvent::ToolResult { .. })),
+            "{title}"
+        );
+        assert!(
+            own.iter().any(|e| matches!(e, AgentEvent::Text(_))),
+            "{title}: its text"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::SubagentStarted { id: i, call_id: Some(call), parent: None, .. }
+                    if i == id && call == id
+            )),
+            "{title}: starts under its Agent call"
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::SubagentEnded { id: i, outcome: ot_agents::SubagentOutcome::Completed }
+                    if i == id
+            )),
+            "{title}: ends"
+        );
+    }
+    // The parent's own timeline holds its two Agent calls and its answer, no Bash.
+    let own_calls: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCall { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(own_calls, ["Agent", "Agent"]);
+    let (outcome, _) = finished(&events).ok_or_else(|| anyhow::anyhow!("no result"))?;
+    assert_eq!(outcome, &Outcome::Success);
+    Ok(())
+}
+
+/// A subagent started by another goes under it, and a background command is not a subagent.
+#[test]
+fn a_nested_subagent_names_its_parent() {
+    let lines = [
+        r#"{"type":"system","subtype":"task_started","task_id":"a","tool_use_id":"call-a","description":"outer","task_type":"local_agent","subagent_type":"general-purpose","session_id":"s"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call-b","name":"Agent","input":{}}]},"parent_tool_use_id":"call-a","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"b","tool_use_id":"call-b","description":"inner","task_type":"local_agent","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"c","tool_use_id":"call-c","description":"sleep","task_type":"local_bash","session_id":"s"}"#,
+    ];
+    let mut decoder = ClaudeDriver::default().decoder();
+    let events: Vec<AgentEvent> = lines.iter().flat_map(|l| decoder.decode(l)).collect();
+    let starts: Vec<(&str, Option<&str>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SubagentStarted { id, parent, .. } => {
+                Some((id.as_str(), parent.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [("call-a", None), ("call-b", Some("call-a"))]);
 }

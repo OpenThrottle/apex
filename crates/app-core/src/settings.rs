@@ -25,7 +25,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ot_client::domain::{AgentStatus, Device, DeviceId, RepositoryId, SearchMode};
+use ot_client::domain::{
+    AgentStatus, Device, DeviceId, DriverCapabilities, RepositoryId, SearchMode,
+};
 use ot_client::{
     PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus, PhoneAccess,
     PhoneAccessUpdate, WakeSetting,
@@ -477,6 +479,8 @@ pub enum Event {
     Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
+    /// `chat.capabilities` arrived with them: what each driver can do.
+    CapabilitiesLoaded(Vec<DriverCapabilities>),
     /// `path.get` arrived with the agents: why they may be missing.
     PathLoaded(PathInfo),
     /// A folder was typed or picked to add to `extra_path`.
@@ -829,6 +833,7 @@ pub struct SettingsScreen {
     notice: Option<String>,
     /// `None` until `agents.list` has answered.
     agents: Option<Vec<AgentStatus>>,
+    capabilities: Vec<DriverCapabilities>,
     agents_refreshing: bool,
     agents_error: Option<String>,
     path: Option<PathInfo>,
@@ -893,6 +898,7 @@ impl SettingsScreen {
             error: None,
             notice: None,
             agents: None,
+            capabilities: Vec::new(),
             agents_refreshing: false,
             agents_error: None,
             path_busy: false,
@@ -1383,6 +1389,10 @@ impl SettingsScreen {
             Event::Browser(event) => self.browser.update(event),
             Event::AgentClients(event) => self.agent_clients.update(event),
             Event::Mcp(event) => self.mcp.update(event),
+            Event::CapabilitiesLoaded(capabilities) => {
+                self.capabilities = capabilities;
+                Vec::new()
+            }
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
                 self.agents_refreshing = false;
@@ -1819,7 +1829,10 @@ impl SettingsScreen {
             permissions: self.permissions_view(),
             wake: self.wake_view(),
             notifications: self.notifications_view(),
-            agents: self.agents.as_deref().map_or_else(Vec::new, agents::rows),
+            agents: self
+                .agents
+                .as_deref()
+                .map_or_else(Vec::new, |a| agents::rows(a, &self.capabilities)),
             agents_loaded: self.agents.is_some(),
             agents_refreshing: self.agents_refreshing,
             can_refresh_agents: self.online && !self.agents_refreshing,

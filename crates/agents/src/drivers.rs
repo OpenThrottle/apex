@@ -222,6 +222,27 @@ impl Drivers {
         if !driver.version_gated() {
             return None;
         }
+        let line = self.version_line(id).await;
+        crate::account::version_refusal(driver, line.as_deref())
+    }
+
+    /// Why the installed CLI of the driver named `id` cannot fork a session natively
+    /// ([`AgentDriver::fork_unsupported`]), for people; `None` when it can, and for a driver that
+    /// forks on any version. The chat then forks through the handoff history instead.
+    pub async fn fork_refusal(&self, id: &str) -> Option<String> {
+        let entry = self.drivers.get(id)?;
+        let driver = entry.driver.as_ref();
+        if !driver.fork_version_gated() {
+            return None;
+        }
+        let line = self.version_line(id).await?;
+        driver.fork_unsupported(&line)
+    }
+
+    /// The version line the driver's CLI prints, cached while the file is unchanged.
+    async fn version_line(&self, id: &str) -> Option<String> {
+        let entry = self.drivers.get(id)?;
+        let driver = entry.driver.as_ref();
         crate::search_path::settled().await;
         let path = self.resolve_binary(id)?;
         let stamp = modified(&path);
@@ -231,7 +252,7 @@ impl Drivers {
                 .filter(|seen| seen.path == path && Some(seen.modified) == stamp)
                 .map(|seen| seen.line.clone())
         };
-        let line = match cached {
+        match cached {
             Some(line) => Some(line),
             None => {
                 let line = crate::account::version(&SystemHost, driver, &path).await;
@@ -246,8 +267,7 @@ impl Drivers {
                 }
                 line
             }
-        };
-        crate::account::version_refusal(driver, line.as_deref())
+        }
     }
 
     /// Forget every CLI found and every cached status, so the next ask looks again: after the

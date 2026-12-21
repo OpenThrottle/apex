@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS \"count!: i64\" FROM chats\n               WHERE deleted_at IS NULL AND archived_at IS NULL",
+  "query": "SELECT COUNT(*) AS \"count!: i64\" FROM chats\n               WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "e6df3f4ab360c294e0a5d1ebd95a52e3543eb26d5752aa7ba20f9387544b2a80"
+  "hash": "d3782588d3434222483dbdfafd03b647217466d8e4cb4c5a762bc528d53a97e4"
 }

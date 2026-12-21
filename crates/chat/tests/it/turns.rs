@@ -144,6 +144,7 @@ impl AgentDriver for ReplayDriver {
             no_tools: false,
             mcp: true,
             images: true,
+            native_subagents: false,
         }
     }
 
@@ -192,6 +193,18 @@ struct StubDriver {
     requests: Mutex<Vec<RunRequest>>,
     /// The CLI cannot take MCP servers (`DriverCapabilities::mcp` false).
     no_mcp: bool,
+    /// What the next runs print, one entry each, `{session}` standing for the session id; a run
+    /// past the end prints a reply.
+    outputs: Mutex<VecDeque<String>>,
+}
+
+impl StubDriver {
+    fn then_print(&self, output: &str) {
+        self.outputs
+            .lock()
+            .expect("outputs")
+            .push_back(output.to_owned());
+    }
 }
 
 impl AgentDriver for StubDriver {
@@ -217,6 +230,7 @@ impl AgentDriver for StubDriver {
             no_tools: false,
             mcp: !self.no_mcp,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -235,12 +249,16 @@ impl AgentDriver for StubDriver {
             Session::New(_) | Session::Fork { .. } => format!("stub-{}", requests.len()),
             Session::Resume(id) => id.clone(),
         };
+        let output = self
+            .outputs
+            .lock()
+            .expect("outputs")
+            .pop_front()
+            .unwrap_or_else(|| "session {session}\ntext stub reply\ndone".to_owned())
+            .replace("{session}", &session);
         Ok(CommandSpec {
             program: "/bin/sh".into(),
-            args: vec![
-                "-c".into(),
-                format!("printf 'session {session}\\ntext stub reply\\ndone\\n'").into(),
-            ],
+            args: vec!["-c".into(), "printf '%s\\n' \"$0\"".into(), output.into()],
             cwd: None,
             env: Vec::new(),
         })
@@ -262,10 +280,26 @@ impl Decoder for StubDecoder {
                 model: None,
             },
             "text" => AgentEvent::Text(rest.to_owned()),
+            "tool" => AgentEvent::ToolCall {
+                id: "t1".to_owned(),
+                name: rest.to_owned(),
+                input: serde_json::json!({}),
+            },
+            "overflow" => AgentEvent::Finished {
+                outcome: Outcome::ContextOverflow {
+                    message: "Prompt is too long".to_owned(),
+                },
+                result: None,
+                cost_usd: rest.parse().ok(),
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
+            },
             "done" => AgentEvent::Finished {
                 outcome: Outcome::Success,
                 result: None,
-                cost_usd: None,
+                cost_usd: rest.parse().ok(),
                 turns: None,
                 usage: None,
                 last_call_usage: None,
@@ -337,6 +371,7 @@ impl AgentDriver for PromptDriver {
             no_tools: false,
             mcp: false,
             images: false,
+            native_subagents: false,
         }
     }
 
@@ -1150,6 +1185,133 @@ async fn without_native_compaction_the_summary_seeds_a_new_session() -> anyhow::
     assert_eq!(requests[3].session, Session::Resume("stub-3".to_owned()));
     assert_eq!(requests[3].append_system_prompt, None);
 
+    h.stop(worker).await
+}
+
+/// A thread with one finished turn (session `stub-1`), ready for a second that overflows.
+async fn thread_with_one_turn(h: &Harness) -> anyhow::Result<Chat> {
+    let chat = h.stub_chat().await?;
+    let one = h.send(&chat, "first question").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    Ok(chat)
+}
+
+#[tokio::test]
+async fn an_overflow_before_any_tool_is_answered_in_a_fresh_session() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+
+    h.stub
+        .then_print("session {session}\ntext thinking\noverflow 0.5");
+    let two = h.send(&chat, "second question").await?;
+    let done = h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert_eq!(done.outcome, None);
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(requests[1].session, Session::Resume("stub-1".to_owned()));
+    assert!(matches!(requests[2].session, Session::New(_)));
+    // The same prompt, with the thread's history ahead of it in the system prompt.
+    assert_eq!(requests[2].prompt, "second question");
+    assert!(
+        requests[2]
+            .append_system_prompt
+            .as_deref()
+            .is_some_and(|system| system.contains("first question")),
+        "{:?}",
+        requests[2].append_system_prompt
+    );
+    let sessions = h.store.agent_sessions(chat.id).await?;
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_eq!(sessions[0].end_reason, Some(AgentSessionEnd::ContextFull));
+    // The fresh session begins right before the turn that was run again.
+    assert_eq!(sessions[1].after_turn_seq, two.seq - 1);
+    assert_eq!(sessions[1].session_id.as_deref(), Some("stub-3"));
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn both_attempts_of_a_retried_turn_are_billed() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+    h.stub.then_print("session {session}\noverflow 0.5");
+    h.stub.then_print("session {session}\ntext ok\ndone 0.25");
+    let two = h.send(&chat, "second question").await?;
+    let done = h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert_eq!(done.cost_usd, Some(0.75));
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_second_overflow_fails_the_turn_and_is_not_retried_again() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+    h.stub.then_print("session {session}\noverflow");
+    h.stub.then_print("session {session}\noverflow");
+    let two = h.send(&chat, "second question").await?;
+    let failed = h.wait_status(two.id, TurnStatus::Failed).await?;
+    assert!(
+        failed
+            .outcome
+            .as_deref()
+            .is_some_and(|text| text.contains("full again")),
+        "{:?}",
+        failed.outcome
+    );
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 3, "once at most: {requests:?}");
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_turn_that_changed_something_is_not_sent_again() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+    h.stub.then_print("session {session}\ntool Edit\noverflow");
+    let two = h.send(&chat, "second question").await?;
+    let failed = h.wait_status(two.id, TurnStatus::Failed).await?;
+    assert!(
+        failed
+            .outcome
+            .as_deref()
+            .is_some_and(|text| text.contains("not sent again")),
+        "{:?}",
+        failed.outcome
+    );
+    assert_eq!(h.stub.requests.lock().expect("requests").len(), 2);
+    // A fresh session waits, after the failed turn, and the next message runs in it with history.
+    let sessions = h.store.agent_sessions(chat.id).await?;
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_eq!(sessions[0].end_reason, Some(AgentSessionEnd::ContextFull));
+    assert_eq!(sessions[1].after_turn_seq, two.seq);
+    let three = h.send(&chat, "third question").await?;
+    h.wait_status(three.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert!(matches!(requests[2].session, Session::New(_)));
+    assert!(
+        requests[2]
+            .append_system_prompt
+            .as_deref()
+            .is_some_and(|system| system.contains("first question")),
+        "{:?}",
+        requests[2].append_system_prompt
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_read_only_tool_before_the_overflow_still_allows_the_retry() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+    h.stub.then_print("session {session}\ntool Read\noverflow");
+    let two = h.send(&chat, "second question").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert_eq!(h.stub.requests.lock().expect("requests").len(), 3);
     h.stop(worker).await
 }
 
@@ -2487,5 +2649,157 @@ async fn a_driver_without_images_fails_a_turn_that_sent_some() -> anyhow::Result
     let again = send_with_images(&h, &chat, &[&image]).await;
     assert!(matches!(again, Err(StoreError::Invalid(_))), "{again:?}");
 
+    h.stop(worker).await
+}
+
+/// The native subagent threads of `parent`, oldest first.
+async fn native_threads(h: &Harness, parent: ChatId) -> anyhow::Result<Vec<Chat>> {
+    let key = parent.to_string();
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM chats WHERE parent_chat_id = ?1 AND native_subagent = 1
+         ORDER BY created_at, id",
+    )
+    .bind(key)
+    .fetch_all(h.store.pool())
+    .await?;
+    let mut chats = Vec::new();
+    for id in ids {
+        chats.push(h.store.get_chat(id.parse()?).await?.context("a thread")?);
+    }
+    Ok(chats)
+}
+
+/// The recording's own cost, as its `result` reports it.
+fn recorded_cost(script: &Script) -> Option<f64> {
+    script.lines.iter().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        (value["type"] == "result")
+            .then(|| value["total_cost_usd"].as_f64())
+            .flatten()
+    })
+}
+
+/// OT plan 95d8cd91, P8: a real recording of a turn that starts two subagents at once. Each lands in
+/// a thread of its own with its own steps; the parent keeps one card each and none of their steps.
+#[tokio::test]
+async fn two_subagents_run_in_read_only_threads_of_their_own() -> anyhow::Result<()> {
+    let script = Script::scenario("subagents")?;
+    let cost = recorded_cost(&script);
+    let h = Harness::new(vec![script], Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let turn = h.send(&chat, "go").await?;
+    let done = h.wait_status(turn.id, TurnStatus::Completed).await?;
+    // Tokens the subagents spent are in the run's one total, never added again.
+    assert_eq!(done.cost_usd, cost);
+
+    let threads = native_threads(&h, chat.id).await?;
+    assert_eq!(threads.len(), 2);
+    let mut titles = Vec::new();
+    for thread in &threads {
+        assert!(thread.native_subagent && thread.parent_chat_id == Some(chat.id));
+        assert!(!thread.unread, "a subagent's thread never asks for a look");
+        titles.push(thread.title.clone());
+        let kinds = h.kinds(thread.id).await?;
+        assert!(
+            kinds.iter().filter(|k| *k == "toolCall").count() >= 1,
+            "its own calls: {kinds:?}"
+        );
+        assert!(kinds.iter().any(|k| k == "toolResult"));
+        assert!(kinds.iter().any(|k| k == "text"));
+        let turns = h.store.list_chat_turns(thread.id).await?;
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].status, TurnStatus::Completed);
+        assert_eq!(turns[0].cost_usd, None);
+    }
+    titles.sort();
+    titles.dedup();
+    assert_eq!(titles.len(), 2, "two different subagents");
+
+    // The parent's own timeline: its two Agent calls, a card each, no Bash of theirs.
+    let events = h.store.chat_events_after(chat.id, 0, 10_000).await?;
+    let calls: Vec<&str> = events
+        .iter()
+        .filter(|e| e.kind == "toolCall")
+        .filter_map(|e| e.payload["name"].as_str())
+        .collect();
+    assert_eq!(calls, ["Agent", "Agent"]);
+    let started = events
+        .iter()
+        .filter(|e| e.kind == "subagentStarted")
+        .count();
+    let ended = events.iter().filter(|e| e.kind == "subagentEnded").count();
+    assert_eq!((started, ended), (2, 2));
+
+    // Not a delegated chat, not in the list, not a reason to refuse an archive.
+    assert!(h.store.child_chats(chat.id).await?.is_empty());
+    assert!(h.store.running_descendants(chat.id).await?.is_empty());
+    assert_eq!(h.store.count_chats().await?, 1);
+
+    // They go with their parent.
+    h.store.archive_chat(chat.id).await?;
+    for thread in native_threads(&h, chat.id).await? {
+        assert!(thread.archived_at.is_some());
+    }
+    h.store.delete_chat(chat.id).await?;
+    for thread in native_threads(&h, chat.id).await? {
+        assert!(thread.deleted_at.is_some());
+    }
+    h.stop(worker).await
+}
+
+/// A parent cancelled while its subagents run ends them with it.
+#[tokio::test]
+async fn cancelling_the_parent_ends_its_subagents() -> anyhow::Result<()> {
+    let mut script = Script::scenario("subagents")?;
+    // Up to the first step of a subagent, then hang.
+    let cut = script
+        .lines
+        .iter()
+        .position(|line| {
+            line.contains(r#""type":"assistant""#)
+                && line.contains(r#""parent_tool_use_id":"toolu_"#)
+        })
+        .context("a subagent's step")?;
+    script.lines.truncate(cut + 1);
+    script.hang = true;
+    let h = Harness::new(vec![script], Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let turn = h.send(&chat, "go").await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let threads = native_threads(&h, chat.id).await?;
+        if threads.len() == 2 {
+            let mut stepped = 0;
+            for thread in &threads {
+                stepped += h
+                    .kinds(thread.id)
+                    .await?
+                    .iter()
+                    .filter(|k| *k == "toolCall")
+                    .count();
+            }
+            if stepped > 0 {
+                break;
+            }
+        }
+        ensure!(Instant::now() < deadline, "the subagents never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for thread in native_threads(&h, chat.id).await? {
+        assert_eq!(
+            h.store.list_chat_turns(thread.id).await?[0].status,
+            TurnStatus::Running
+        );
+    }
+    h.store.request_chat_cancel(chat.id).await?;
+    h.wait_status(turn.id, TurnStatus::Cancelled).await?;
+    for thread in native_threads(&h, chat.id).await? {
+        assert_eq!(
+            h.store.list_chat_turns(thread.id).await?[0].status,
+            TurnStatus::Cancelled
+        );
+    }
     h.stop(worker).await
 }
