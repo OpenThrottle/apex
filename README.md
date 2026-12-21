@@ -9,9 +9,24 @@ This repository, `apex`, is OpenThrottle rebuilt in Rust: a daemon (`otd`) that 
 runs, with a desktop and phone app, a CLI (`ot`) and an MCP server (`ot-mcp`) as thin clients of it.
 There is no account, no hosted service and no Node on your machine.
 
-**Status: pre-release.** It is used every day to build itself, but there is no published download yet,
-so for now you build it from source. macOS is where it is developed and released; the app also builds
-for iOS and Linux, and Windows support is coming soon. Expect things to move.
+**Status: early access.** It is used every day to build itself, and the Mac app is
+[released](https://github.com/OpenThrottle/apex/releases/latest). macOS is where it is developed and
+released; the app also builds from source for iOS and Linux. A released iPhone companion and Windows
+support are coming soon. Expect things to move.
+
+## Install
+
+On an Apple silicon Mac with macOS 14 (Sonoma) or later, with [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask openthrottle/tap/openthrottle
+```
+
+This installs `OpenThrottle.app` and puts `ot` and `ot-mcp` on your PATH. Open the app once to start
+the daemon, then run `ot doctor` to check it and your agent CLIs. If you already installed the app from
+a DMG, quit it and add `--force` to replace it; your data stays. You can also download the DMG from the
+[latest release](https://github.com/OpenThrottle/apex/releases/latest). Updating and uninstalling are
+covered in the [tap's README](https://github.com/OpenThrottle/homebrew-tap#readme).
 
 ## What it does
 
@@ -31,7 +46,8 @@ for iOS and Linux, and Windows support is coming soon. Expect things to move.
 - **A browser for agents.** A separate browser profile lets an agent read pages you are signed in to,
   for the sites you allow ([docs/browser.md](docs/browser.md)).
 - **Your phone.** Pair an iPhone or iPad with your Mac over your local network or Tailscale. No relay
-  and no open router port ([docs/remote-access.md](docs/remote-access.md)).
+  and no open router port ([docs/remote-access.md](docs/remote-access.md)). The released iPhone companion
+  is coming soon; today you [build the app from source](#iphone-and-ipad).
 
 ## How it fits together
 
@@ -47,6 +63,8 @@ Every client talks to `otd` and none of them opens the database. The layout of t
 
 ## Requirements
 
+To build from source:
+
 - [rustup](https://rustup.rs). The toolchain is pinned in `rust-toolchain.toml` and installs itself.
 - **macOS:** Xcode's command-line tools.
 - **Linux:** `clang`, `mold`, and the WebKitGTK packages listed in
@@ -55,7 +73,7 @@ Every client talks to `otd` and none of them opens the database. The layout of t
 - To package an app bundle: the `dioxus-cli` version pinned in
   [applications/AGENTS.md](applications/AGENTS.md).
 
-## Quick start
+## Quick start from source
 
 ```bash
 git clone https://github.com/OpenThrottle/apex.git && cd apex
@@ -68,8 +86,8 @@ OT_SOURCE=daemon cargo run -p ot-app  # open the app against that daemon
 Without `OT_SOURCE` the app opens on demo data, which is a quick way to look around with no daemon
 running.
 
-On macOS, the packaged app is the better way to use it day to day. It carries `otd`, `ot` and `ot-mcp`
-inside the bundle and runs the daemon as a login item:
+On macOS, the packaged app is the better way to use it day to day: [install it](#install), or build it
+yourself. It carries `otd`, `ot` and `ot-mcp` inside the bundle and runs the daemon as a login item:
 
 ```bash
 cargo xtask package-dioxus            # OpenThrottle.app and a DMG, in target.noindex/package/dioxus-macos/
@@ -126,6 +144,8 @@ To register a build of your own (`cargo build --release -p ot-mcp`, which lands 
 [applications/mcp/README.md](applications/mcp/README.md).
 
 ## iPhone and iPad
+
+The released iPhone companion is coming soon. Today you build the app from source.
 
 The simulator build reads this Mac's daemon directly:
 
