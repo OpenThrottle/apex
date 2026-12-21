@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, child_env};
+use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Steer, child_env};
 
 /// How much stderr is kept for the error message.
 const STDERR_KEEP: usize = 64 * 1024;
@@ -30,6 +30,11 @@ pub enum RunError {
         #[source]
         source: std::io::Error,
     },
+    #[error(
+        "could not start {program}: the message is too large to pass to it ({} KiB of arguments). Attach less or shorten it",
+        bytes.div_ceil(1024)
+    )]
+    TooLarge { program: String, bytes: usize },
     #[error("workspace {} no longer exists. Edit the workspace and run again", .path.display())]
     MissingWorkspace { path: std::path::PathBuf },
     #[error("reading the agent's output: {0}")]
@@ -111,7 +116,7 @@ pub async fn run(
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
 ) -> Result<Exit, RunError> {
-    run_inner(driver, None, spec, events, input).await
+    run_inner(driver, None, spec, events, input, None).await
 }
 
 /// [`run`] for the run of `request` that `spec` starts: the decoder is the driver's
@@ -127,7 +132,21 @@ pub async fn run_request(
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
 ) -> Result<Exit, RunError> {
-    run_inner(driver, Some(request), spec, events, input).await
+    run_inner(driver, Some(request), spec, events, input, None).await
+}
+
+/// [`run_request`] for a run that can be steered: each message sent to `steers` is written to the
+/// CLI as soon as its decoder can take it ([`crate::Decoder::steer`]), and dropped if the run
+/// ends first. It needs a stdin pipe: an `input`, or a duplex run.
+pub async fn run_steerable(
+    driver: &dyn AgentDriver,
+    request: &RunRequest,
+    spec: CommandSpec,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    input: Option<Input>,
+    steers: mpsc::UnboundedReceiver<Steer>,
+) -> Result<Exit, RunError> {
+    run_inner(driver, Some(request), spec, events, input, Some(steers)).await
 }
 
 async fn run_inner(
@@ -136,6 +155,7 @@ async fn run_inner(
     spec: CommandSpec,
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
+    mut steers: Option<mpsc::UnboundedReceiver<Steer>>,
 ) -> Result<Exit, RunError> {
     // Declared first, so it is dropped last: after the child has been stopped, however the run
     // ends (it exits, fails to start, or the future is dropped).
@@ -189,9 +209,16 @@ async fn run_inner(
         tracing::debug!(dropped = ?env.dropped, "agent environment allowlisted");
     }
     command.env_clear().envs(env.vars);
-    let mut child = command.spawn().map_err(|source| RunError::Spawn {
-        program: spec.program.to_string_lossy().into_owned(),
-        source,
+    let mut child = command.spawn().map_err(|source| {
+        let program = spec.program.to_string_lossy().into_owned();
+        if source.kind() == std::io::ErrorKind::ArgumentListTooLong {
+            RunError::TooLarge {
+                program,
+                bytes: spec.args.iter().map(|arg| arg.len()).sum(),
+            }
+        } else {
+            RunError::Spawn { program, source }
+        }
     })?;
     // Without an input side an open stdin is held, never written, until the process ends.
     let mut held_stdin = None;
@@ -235,7 +262,25 @@ async fn run_inner(
     };
     let mut finished = false;
     let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next_line().await? {
+    // Messages the decoder could not take yet, oldest first.
+    let mut unsent: Vec<Steer> = Vec::new();
+    loop {
+        // Lines and messages are taken in one task, so the decoder knows of every message it was
+        // given before it reads the line that would end the run.
+        let line = tokio::select! {
+            line = lines.next_line() => line?,
+            steer = next_steer(&mut steers) => {
+                match steer {
+                    Some(steer) => unsent.push(steer),
+                    None => steers = None,
+                }
+                if !finished {
+                    send_steers(&mut *decoder, &mut unsent, reply_to.as_ref());
+                }
+                continue;
+            }
+        };
+        let Some(line) = line else { break };
         let decoded = decoder.decode(&line);
         if duplex && let Some(reply_to) = &reply_to {
             for reply in decoder.replies() {
@@ -255,6 +300,13 @@ async fn run_inner(
         if finished && duplex {
             break;
         }
+        if !finished {
+            send_steers(&mut *decoder, &mut unsent, reply_to.as_ref());
+        }
+    }
+    for event in decoder.at_end() {
+        finished |= matches!(event, AgentEvent::Finished { .. });
+        let _ = events.send(event);
     }
     // A duplex CLI (an ACP agent) has its result out and its stdin closed; one that lingers is
     // stopped after the grace rather than waited on forever.
@@ -298,6 +350,30 @@ async fn run_inner(
     Ok(Exit {
         code: status.code(),
     })
+}
+
+/// The next message for the run; never, once there is no channel.
+async fn next_steer(steers: &mut Option<mpsc::UnboundedReceiver<Steer>>) -> Option<Steer> {
+    match steers {
+        Some(steers) => steers.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Write each message the decoder can take now, in order, stopping at the first it cannot.
+fn send_steers(
+    decoder: &mut dyn crate::Decoder,
+    unsent: &mut Vec<Steer>,
+    stdin: Option<&mpsc::UnboundedSender<String>>,
+) {
+    let Some(stdin) = stdin else { return };
+    while let Some(steer) = unsent.first() {
+        let Some(line) = decoder.steer(steer) else {
+            return;
+        };
+        let _ = stdin.send(line);
+        unsent.remove(0);
+    }
 }
 
 /// Tells the driver its run ended ([`AgentDriver::run_ended`]) when dropped.

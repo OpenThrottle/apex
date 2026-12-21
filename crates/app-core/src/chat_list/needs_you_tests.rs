@@ -84,6 +84,7 @@ fn call(id: i64, turn: &ChatTurn, name: &str, input: Value) -> ChatEvent {
 
 fn page(turn: &ChatTurn, events: Vec<ChatEvent>) -> ChatTurnsPage {
     ChatTurnsPage {
+        undo_edit: None,
         turns: vec![ChatTurnEvents {
             turn: turn.clone(),
             events,
@@ -91,6 +92,7 @@ fn page(turn: &ChatTurn, events: Vec<ChatEvent>) -> ChatTurnsPage {
         earlier: None,
         last_event_id: 99,
         agent_sessions: Vec::new(),
+        goal: None,
     }
 }
 
@@ -463,6 +465,7 @@ fn picking_an_option_or_replying_sends_what_the_thread_sends_and_only_once() {
         turn_id: t.id,
         request_id: "q1".to_owned(),
         answers: Some(std::iter::once((COLOR.to_owned(), "blue".to_owned())).collect()),
+        attachments: Default::default(),
     });
     let request_id = request_of(&panel(&screen).unwrap());
     // A request the panel is not showing is not answered.
@@ -501,6 +504,7 @@ fn a_free_text_reply_answers_the_question_in_the_users_own_words() {
         turn_id: t.id,
         request_id: "q1".to_owned(),
         answers: Some(std::iter::once((COLOR.to_owned(), "teal".to_owned())).collect()),
+        attachments: Default::default(),
     });
     let request_id = request_of(&panel(&screen).unwrap());
     assert_eq!(

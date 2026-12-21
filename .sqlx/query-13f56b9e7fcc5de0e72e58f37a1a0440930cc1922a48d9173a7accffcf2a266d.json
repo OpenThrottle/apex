@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, text, items, stashed_at FROM composer_stashes\n             ORDER BY stashed_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "items",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "items"
+          }
+        }
+      },
+      {
+        "name": "stashed_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "stashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "13f56b9e7fcc5de0e72e58f37a1a0440930cc1922a48d9173a7accffcf2a266d"
+}

@@ -53,6 +53,7 @@ impl AgentDriver for Replayed {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,

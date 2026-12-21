@@ -888,3 +888,95 @@ async fn a_fork_records_its_kind_and_leaves_the_source_alone() -> anyhow::Result
     assert!(before.len() <= 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn recent_sent_prompts_are_the_users_own_newest_first() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let first = store.create_chat(new_chat("first")).await?;
+    let second = store.create_chat(new_chat("second")).await?;
+    store.send_chat_turn(turn(first.id, "mine", false)).await?;
+    tick().await;
+    let app = store
+        .send_app_chat_turn(turn(first.id, "delegated", false))
+        .await?;
+    assert!(app.app_sent);
+    tick().await;
+    store
+        .send_chat_turn(turn(second.id, "newer", false))
+        .await?;
+    assert_eq!(store.recent_sent_prompts(10).await?, ["newer", "mine"]);
+    store.delete_chat(second.id).await?;
+    assert_eq!(store.recent_sent_prompts(10).await?, ["mine"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_steered_message_is_taken_once_or_waits_again() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("c")).await?;
+    let running = store.append_turn(turn(chat.id, "one", true)).await?;
+    let waiting = store.append_turn(turn(chat.id, "two", false)).await?;
+    // Nothing runs yet.
+    assert!(matches!(
+        store.request_steer(waiting.id, running.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+    store.start_chat_turn(running.id).await?;
+
+    assert!(store.request_steer(waiting.id, running.id).await?.steering);
+    // Asking again changes nothing.
+    store.request_steer(waiting.id, running.id).await?;
+    let pending = store.pending_steers(running.id).await?;
+    assert_eq!(
+        pending.iter().map(|t| t.id).collect::<Vec<_>>(),
+        [waiting.id]
+    );
+    // While it is on its way it can be neither changed nor started on its own.
+    assert!(matches!(
+        store
+            .edit_queued_turn(waiting.id, TurnEdit::default())
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.remove_queued_turn(waiting.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.enqueue_turn_job(waiting.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    // Not taken: it waits again.
+    store.release_steer(waiting.id).await?;
+    assert!(store.pending_steers(running.id).await?.is_empty());
+    assert!(!store.take_steer(waiting.id, running.id).await?);
+    assert_eq!(store.list_chat_turns(chat.id).await?.len(), 2);
+
+    // Taken: it leaves the queue for the running turn's history, once.
+    store.request_steer(waiting.id, running.id).await?;
+    assert!(store.take_steer(waiting.id, running.id).await?);
+    assert!(!store.take_steer(waiting.id, running.id).await?);
+    assert_eq!(store.list_chat_turns(chat.id).await?.len(), 1);
+    let steered: Vec<_> = store
+        .chat_events_after(chat.id, 0, 500)
+        .await?
+        .into_iter()
+        .filter(|event| event.kind == "steered")
+        .collect();
+    assert_eq!(steered.len(), 1);
+    assert_eq!(steered[0].turn_id, Some(running.id));
+    assert_eq!(steered[0].payload["text"], "two");
+
+    // The turn ends first: the message is back in the queue, unmarked.
+    let late = store.append_turn(turn(chat.id, "three", false)).await?;
+    store.request_steer(late.id, running.id).await?;
+    store
+        .finish_chat_turn(running.id, TurnStatus::Completed, None, None)
+        .await?;
+    let next = store.next_queued_turn(chat.id).await?;
+    assert_eq!(next.map(|t| (t.id, t.steering)), Some((late.id, false)));
+    assert!(!store.take_steer(late.id, running.id).await?);
+    store.enqueue_turn_job(late.id).await?;
+    Ok(())
+}

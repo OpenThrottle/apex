@@ -2,6 +2,11 @@
 //! [`AppClient`](crate::client::AppClient), and a simulated streaming turn (thinking, tool calls,
 //! text deltas, a stored reply, cost) that can be stopped, queues follow-ups and runs the next.
 
+use ot_client::domain::{ChatGoal, DEFAULT_GOAL_TURNS, GoalAction, GoalState};
+use ot_client::{
+    ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, ComposerStash,
+    ComposerStashContent, DraftMarkupEntry, MAX_COMPOSER_STASHES,
+};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -13,8 +18,8 @@ use ot_client::domain::{
     ChatChild, ChatCounts, ChatEvent, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy,
     ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    ChildState, CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption,
-    PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RepositoryRule,
+    ChildState, ComposerStashId, CredentialKind, DriverCapabilities, JobId, LoginStatus,
+    ModelOption, PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RepositoryRule,
     RepositoryRuleId, RepositoryScopes, RuleSpec, ScheduleId, ThreadCheckout, TokenUsage, TurnEdit,
     TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
@@ -94,8 +99,20 @@ pub(super) struct ChatState {
     back_since: HashMap<ChatId, UnixMillis>,
     /// Each chat's "always allow in this thread" rules, oldest first.
     rules: HashMap<ChatId, Vec<ChatRule>>,
+    /// Chunked uploads in flight: the name and the bytes so far.
+    uploads: HashMap<AttachmentId, (String, Vec<u8>)>,
     /// Uploaded images and their bytes (`attachment.upload`).
     attachments: HashMap<AttachmentId, (Attachment, Vec<u8>)>,
+    /// Each thread's goal (`/goal`). The demo judges no turn against it.
+    goals: HashMap<ChatId, ChatGoal>,
+    /// The turns each chat's edit hid (`chat.editFrom`), until the next send or an undo.
+    rewound: HashMap<ChatId, Vec<ChatTurn>>,
+    /// What the composer held for a sent turn (`composer.sent.save`).
+    composed: HashMap<ChatTurnId, ComposerStashContent>,
+    /// Stashed drafts (`composer.stash.add`), oldest first.
+    stashes: Vec<(ComposerStashId, ComposerStashContent, UnixMillis)>,
+    /// Saved composer drafts (`composer.draft.save`).
+    drafts: HashMap<ComposerDraftTarget, (String, Vec<ComposerDraftItem>)>,
 }
 
 /// An open tool prompt or question of a demo chat's running turn.
@@ -105,6 +122,28 @@ pub(super) enum DemoAsk {
     Approval { tool: String, input: Value },
     /// A clarifying question.
     Question(String),
+}
+
+/// Each chip with its attachment's record.
+fn draft_entries(chat: &ChatState, items: &[ComposerDraftItem]) -> Vec<ComposerDraftEntry> {
+    items
+        .iter()
+        .map(|item| ComposerDraftEntry {
+            attachment: item
+                .attachment_id
+                .and_then(|id| chat.attachments.get(&id))
+                .map(|(attachment, _)| attachment.clone()),
+            context: item.context.clone(),
+            markup: item.markup.as_ref().and_then(|markup| {
+                chat.attachments
+                    .get(&markup.original_attachment_id)
+                    .map(|(original, _)| DraftMarkupEntry {
+                        original: original.clone(),
+                        marks: markup.marks.clone(),
+                    })
+            }),
+        })
+        .collect()
 }
 
 /// A cursor the demo daemon cannot read.
@@ -323,6 +362,9 @@ impl ChatState {
             agent_account: None,
             kind: Default::default(),
             attachments: Vec::new(),
+            app_sent: false,
+            goal_step: None,
+            steering: false,
         };
         self.chats.push(chat.clone());
         self.turns.push(turn.clone());
@@ -482,6 +524,9 @@ impl ChatState {
             cancel_requested_at: None,
             agent_account: None,
             attachments: Vec::new(),
+            app_sent: false,
+            goal_step: None,
+            steering: false,
         };
         self.turns.push(marker.clone());
         self.append(
@@ -561,6 +606,9 @@ impl ChatState {
                 cancel_requested_at: None,
                 agent_account: Some(super::demo_account()),
                 attachments: Vec::new(),
+                app_sent: false,
+                goal_step: None,
+                steering: false,
             };
             self.turns.push(turn.clone());
             self.agent(chat_id, turn.id, "text", json!({"text": "Done."}));
@@ -792,6 +840,14 @@ impl ChatState {
         event
     }
 
+    fn set_goal(&mut self, chat_id: ChatId, goal: Option<ChatGoal>) {
+        self.append(chat_id, None, "goalChanged", json!({ "goal": goal }));
+        match goal {
+            Some(goal) => self.goals.insert(chat_id, goal),
+            None => self.goals.remove(&chat_id),
+        };
+    }
+
     fn delta(&mut self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
         self.live_text.entry(turn_id).or_default().push_str(text);
         let item = ChatStreamEvent::Delta {
@@ -884,6 +940,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
                 name: (*name).to_owned(),
                 is_default: at == 0,
                 context_window: None,
+                removed: false,
             })
             .collect(),
         efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),
@@ -893,6 +950,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         target_required: true,
         fork: false,
         permission_prompts: false,
+        steer: false,
         native_compact: false,
         // The demo's Antigravity widens an allowed command (`allowed_command_forms_now`), as its
         // native rules would, so the schedule editor's note has data (the real one asks the app).
@@ -916,18 +974,21 @@ fn capabilities() -> DriverCapabilities {
                 name: "Opus".to_owned(),
                 is_default: true,
                 context_window: None,
+                removed: false,
             },
             ModelOption {
                 id: "sonnet".to_owned(),
                 name: "Sonnet".to_owned(),
                 is_default: false,
                 context_window: None,
+                removed: false,
             },
             ModelOption {
                 id: "haiku".to_owned(),
                 name: "Haiku".to_owned(),
                 is_default: false,
                 context_window: None,
+                removed: false,
             },
         ],
         efforts: ["low", "medium", "high", "xhigh", "max"]
@@ -939,6 +1000,7 @@ fn capabilities() -> DriverCapabilities {
         target_required: true,
         fork: true,
         permission_prompts: false,
+        steer: false,
         native_compact: true,
         allowed_commands: true,
         hide_skills: false,
@@ -1101,6 +1163,9 @@ impl MemoryDaemon {
                 cancel_requested_at: None,
                 agent_account: (!waiting).then(super::demo_account),
                 attachments: Vec::new(),
+                app_sent: false,
+                goal_step: None,
+                steering: false,
             };
             chat.turns.push(turn.clone());
             turn
@@ -2721,6 +2786,126 @@ impl MemoryDaemon {
         Ok(fork)
     }
 
+    /// `chat.editFrom`, after its file rewind.
+    pub(super) fn chat_edit_from_now(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        rewind: Option<ot_client::RewindResult>,
+    ) -> Fallible<ot_client::EditFromResult> {
+        let marker = rewind.as_ref().and_then(|r| r.marker_turn_id);
+        let stash_id = match stash {
+            Some(content) => {
+                self.composer_stash_add_now(content)?;
+                self.state().chat.stashes.last().map(|(id, _, _)| *id)
+            }
+            None => None,
+        };
+        let mut state = self.state();
+        let turn = state
+            .chat
+            .turns
+            .iter()
+            .find(|t| t.chat_id == chat_id && t.id == turn_id)
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "turn not found"))?;
+        let composed = state
+            .chat
+            .composed
+            .get(&turn_id)
+            .cloned()
+            .unwrap_or_else(|| ComposerStashContent {
+                text: turn.prompt.clone(),
+                items: turn
+                    .attachments
+                    .iter()
+                    .map(|a| ComposerDraftItem {
+                        attachment_id: Some(a.id),
+                        context: None,
+                        markup: None,
+                    })
+                    .collect(),
+            });
+        let draft = ComposerDraft {
+            text: composed.text,
+            items: draft_entries(&state.chat, &composed.items),
+        };
+        let (hidden, kept) = std::mem::take(&mut state.chat.turns)
+            .into_iter()
+            .partition(|t| t.chat_id == chat_id && t.seq >= turn.seq && Some(t.id) != marker);
+        state.chat.turns = kept;
+        let hidden: Vec<ChatTurn> = hidden;
+        state
+            .chat
+            .rewound
+            .entry(chat_id)
+            .or_default()
+            .extend(hidden);
+        state
+            .chat
+            .append(chat_id, None, "historyChanged", json!({}));
+        Ok(ot_client::EditFromResult {
+            applied: true,
+            draft,
+            stash_id,
+            rewind,
+        })
+    }
+
+    /// `chat.goal.control`.
+    pub(super) fn chat_goal_control_now(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> Fallible<Option<ChatGoal>> {
+        let mut state = self.state();
+        let mut goal = state
+            .chat
+            .goals
+            .get(&chat_id)
+            .cloned()
+            .ok_or_else(|| invalid("this thread has no goal"))?;
+        let goal = match action {
+            GoalAction::Clear => None,
+            GoalAction::Pause => {
+                goal.state = GoalState::Paused;
+                Some(goal)
+            }
+            GoalAction::Resume => {
+                goal.state = GoalState::Active;
+                goal.reason = None;
+                Some(goal)
+            }
+        };
+        state.chat.set_goal(chat_id, goal.clone());
+        Ok(goal)
+    }
+
+    /// `chat.undoEdit`.
+    pub(super) fn chat_undo_edit_now(&self, chat_id: ChatId) -> Fallible<()> {
+        let mut state = self.state();
+        let hidden = state
+            .chat
+            .rewound
+            .remove(&chat_id)
+            .ok_or_else(|| invalid("there is no edit to undo"))?;
+        state.chat.turns.extend(hidden);
+        state
+            .chat
+            .append(chat_id, None, "historyChanged", json!({}));
+        Ok(())
+    }
+
+    /// `composer.sent.save`.
+    pub(super) fn composer_sent_save_now(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) {
+        self.state().chat.composed.insert(turn_id, content);
+    }
+
     pub(super) fn chat_turns_now(
         &self,
         chat_id: ChatId,
@@ -2761,6 +2946,11 @@ impl MemoryDaemon {
         Ok(ChatTurnsPage {
             turns,
             earlier,
+            undo_edit: state
+                .chat
+                .rewound
+                .get(&chat_id)
+                .map(|hidden| u32::try_from(hidden.len()).unwrap_or(u32::MAX)),
             last_event_id: state.chat.next_event,
             agent_sessions: state
                 .chat
@@ -2768,7 +2958,48 @@ impl MemoryDaemon {
                 .get(&chat_id)
                 .cloned()
                 .unwrap_or_default(),
+            goal: state.chat.goals.get(&chat_id).cloned(),
         })
+    }
+
+    pub(super) fn attachment_upload_begin_now(
+        &self,
+        file_name: String,
+        _byte_size: u64,
+    ) -> Fallible<AttachmentId> {
+        let id = AttachmentId::new_v7();
+        self.state()
+            .chat
+            .uploads
+            .insert(id, (file_name, Vec::new()));
+        Ok(id)
+    }
+
+    pub(super) fn attachment_upload_chunk_now(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: &[u8],
+    ) -> Fallible<()> {
+        let mut state = self.state();
+        match state.chat.uploads.get_mut(&id) {
+            Some((_, bytes)) if bytes.len() as u64 == offset => {
+                bytes.extend_from_slice(data);
+                Ok(())
+            }
+            _ => Err(ClientFailure::new(FailureKind::NotFound, "no such upload")),
+        }
+    }
+
+    pub(super) fn attachment_upload_finish_now(&self, id: AttachmentId) -> Fallible<Attachment> {
+        let upload = self.state().chat.uploads.remove(&id);
+        let (file_name, data) =
+            upload.ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such upload"))?;
+        self.attachment_upload_now(&file_name, data)
+    }
+
+    pub(super) fn attachment_upload_cancel_now(&self, id: AttachmentId) {
+        self.state().chat.uploads.remove(&id);
     }
 
     /// `attachment.upload`: keep the image, typed from its bytes as the daemon does.
@@ -2777,12 +3008,7 @@ impl MemoryDaemon {
         file_name: &str,
         data: Vec<u8>,
     ) -> Fallible<Attachment> {
-        let Some(mime) = AttachmentMime::sniff(&data) else {
-            return Err(ClientFailure::new(
-                FailureKind::Other,
-                "Attach a PNG, JPEG, GIF or WebP image.",
-            ));
-        };
+        let mime = AttachmentMime::classify(&data);
         let attachment = Attachment {
             id: AttachmentId::new_v7(),
             mime,
@@ -2812,6 +3038,121 @@ impl MemoryDaemon {
         })
     }
 
+    /// `composer.prompts.recent`, newest first.
+    pub(super) fn composer_prompts_recent_now(&self) -> Vec<String> {
+        let state = self.state();
+        let mut sent: Vec<&ChatTurn> = state
+            .chat
+            .turns
+            .iter()
+            .filter(|turn| !turn.app_sent && turn.kind == ot_client::domain::ChatTurnKind::Prompt)
+            .collect();
+        sent.sort_by_key(|turn| std::cmp::Reverse((turn.created_at.0, turn.id)));
+        sent.iter()
+            .take(ot_client::RECENT_PROMPTS as usize)
+            .map(|turn| turn.prompt.clone())
+            .collect()
+    }
+
+    /// `composer.stash.list`, newest first.
+    pub(super) fn composer_stash_list_now(&self) -> Vec<ComposerStash> {
+        let state = self.state();
+        state
+            .chat
+            .stashes
+            .iter()
+            .rev()
+            .map(|(id, content, at)| ComposerStash {
+                id: *id,
+                text: content.text.clone(),
+                items: draft_entries(&state.chat, &content.items),
+                stashed_at: *at,
+            })
+            .collect()
+    }
+
+    /// `composer.stash.add`.
+    pub(super) fn composer_stash_add_now(
+        &self,
+        content: ComposerStashContent,
+    ) -> Result<(), ClientFailure> {
+        let mut state = self.state();
+        if state.chat.stashes.len() >= MAX_COMPOSER_STASHES {
+            return Err(invalid(format!(
+                "You have {MAX_COMPOSER_STASHES} stashes. Delete one to stash this draft."
+            )));
+        }
+        state
+            .chat
+            .stashes
+            .push((ComposerStashId::new_v7(), content, UnixMillis::now()));
+        Ok(())
+    }
+
+    /// `composer.stash.take`.
+    pub(super) fn composer_stash_take_now(
+        &self,
+        id: ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> Result<ComposerStash, ClientFailure> {
+        let mut state = self.state();
+        let at = state
+            .chat
+            .stashes
+            .iter()
+            .position(|(stash, _, _)| *stash == id)
+            .ok_or_else(|| invalid("stash not found"))?;
+        let (id, content, stashed_at) = state.chat.stashes.remove(at);
+        if let Some(replacement) = replacement {
+            state
+                .chat
+                .stashes
+                .push((ComposerStashId::new_v7(), replacement, UnixMillis::now()));
+        }
+        Ok(ComposerStash {
+            id,
+            text: content.text,
+            items: draft_entries(&state.chat, &content.items),
+            stashed_at,
+        })
+    }
+
+    /// `composer.stash.delete`.
+    pub(super) fn composer_stash_delete_now(&self, id: ComposerStashId) {
+        self.state()
+            .chat
+            .stashes
+            .retain(|(stash, _, _)| *stash != id);
+    }
+
+    /// `composer.draft.get`.
+    pub(super) fn composer_draft_get_now(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> Option<ComposerDraft> {
+        let state = self.state();
+        let (text, items) = state.chat.drafts.get(&target)?;
+        Some(ComposerDraft {
+            text: text.clone(),
+            items: draft_entries(&state.chat, items),
+        })
+    }
+
+    /// `composer.draft.save`.
+    pub(super) fn composer_draft_save_now(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) {
+        let mut state = self.state();
+        if text.is_empty() && items.is_empty() {
+            state.chat.drafts.remove(&target);
+        } else {
+            state.chat.drafts.insert(target, (text, items));
+        }
+    }
+
     pub(super) fn chat_send_now(
         &self,
         chat_id: Option<ChatId>,
@@ -2821,6 +3162,7 @@ impl MemoryDaemon {
     ) -> Fallible<ChatSent> {
         let settings = settings.unwrap_or_default();
         let subject = settings.subject;
+        let goal = settings.goal;
         let caps = capabilities();
         let (sent, start) = {
             let mut state = self.state();
@@ -2986,6 +3328,9 @@ impl MemoryDaemon {
                 cancel_requested_at: None,
                 agent_account: (!queued).then(super::demo_account),
                 attachments: Vec::new(),
+                app_sent: goal.is_some(),
+                goal_step: goal.map(|_| 1),
+                steering: false,
             };
             for id in attachments {
                 let Some((attachment, _)) = chat_state.attachments.get_mut(id) else {
@@ -3010,6 +3355,16 @@ impl MemoryDaemon {
                 "turnAdded",
                 json!({ "turn": turn }),
             );
+            if let Some(goal) = goal {
+                let goal = ChatGoal {
+                    criteria: prompt.to_owned(),
+                    state: GoalState::Active,
+                    reason: None,
+                    turns_used: 1,
+                    turn_limit: goal.turn_limit.unwrap_or(DEFAULT_GOAL_TURNS),
+                };
+                chat_state.set_goal(record.id, Some(goal));
+            }
             chat_state.publish_chat(record.id);
             (
                 ChatSent {
@@ -3250,6 +3605,14 @@ impl MemoryDaemon {
             .chat
             .append(chat_id, None, "turnRemoved", json!({ "turnId": turn_id }));
         Ok(())
+    }
+
+    /// Mark the waiting message as going into the running turn. No agent runs here to take it.
+    pub(super) fn chat_steer_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        let mut state = self.state();
+        let turn = Self::waiting_turn(&mut state.chat, turn_id)?;
+        turn.steering = true;
+        Ok(turn.clone())
     }
 
     pub(super) fn chat_queue_send_now_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {

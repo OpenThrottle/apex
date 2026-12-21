@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
     ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
-    PermissionChoice, Question, QuestionAnswers, TurnStatus,
+    PermissionChoice, Question, QuestionAnswers, QuestionAttachments, TurnStatus,
 };
 use ot_client::{ChatTurnsPage, PushConfirmation, RepositoryGrantOffer, ScheduleGrantOffer};
 use serde_json::Value;
@@ -443,6 +443,7 @@ impl NeedsYou {
                         turn_id: pending.turn_id?,
                         request_id: asked.to_owned(),
                         answers: Some(answers(question, label)),
+                        attachments: QuestionAttachments::new(),
                     })
                 })
             }
@@ -470,6 +471,7 @@ impl NeedsYou {
                                 turn_id: pending.turn_id?,
                                 request_id: request_id.to_owned(),
                                 answers: Some(answers(question, text.clone())),
+                                attachments: QuestionAttachments::new(),
                             })
                         }
                         Request::Elsewhere => None,

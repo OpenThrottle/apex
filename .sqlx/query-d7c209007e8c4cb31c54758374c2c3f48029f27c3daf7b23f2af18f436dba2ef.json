@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COUNT(*) FROM chat_turns t\n                       WHERE t.chat_id = e.chat_id AND t.rewound_by = e.edit_id) AS \"count!: i64\"\n               FROM chat_edits e WHERE e.chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d7c209007e8c4cb31c54758374c2c3f48029f27c3daf7b23f2af18f436dba2ef"
+}

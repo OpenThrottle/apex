@@ -287,6 +287,174 @@ fn flatten(src: &str, marks: &[(Range<usize>, Mark)]) -> Vec<SourceRun> {
     runs
 }
 
+/// What a run of source code is, for its colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeClass {
+    #[default]
+    Plain,
+    Comment,
+    Text,
+    Number,
+    Keyword,
+}
+
+/// A contiguous stretch of code of one class. `range` is in bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeRun {
+    pub range: Range<usize>,
+    pub class: CodeClass,
+}
+
+/// How one family of languages writes comments and strings.
+struct Syntax {
+    line: &'static [&'static str],
+    block: Option<(&'static str, &'static str)>,
+    quotes: &'static [char],
+    keywords: &'static str,
+}
+
+fn syntax_of(extension: &str) -> Option<Syntax> {
+    let syntax = |line, block, quotes, keywords| {
+        Some(Syntax {
+            line,
+            block,
+            quotes,
+            keywords,
+        })
+    };
+    let slashes: &[&str] = &["//"];
+    let hash: &[&str] = &["#"];
+    let block = Some(("/*", "*/"));
+    match extension {
+        // Rust: `'` is mostly a lifetime, so only `"` opens a string.
+        "rs" => syntax(
+            slashes,
+            block,
+            &['"'],
+            "as async await break const continue crate dyn else enum extern false fn for if impl in \
+             let loop match mod move mut pub ref return self Self static struct super trait true \
+             type unsafe use where while",
+        ),
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => syntax(
+            slashes,
+            block,
+            &['"', '\'', '`'],
+            "async await break case catch class const continue default delete do else enum export \
+             extends false finally for from function if import in instanceof interface let new \
+             null return super switch this throw true try type typeof undefined var void while yield",
+        ),
+        "c" | "h" | "cpp" | "hpp" | "cc" | "java" | "kt" | "swift" | "go" | "cs" => syntax(
+            slashes,
+            block,
+            &['"', '\'', '`'],
+            "auto bool break case catch char class const continue default defer do double else enum \
+             extends false final float for func fun go if import int interface let long new nil \
+             null package private protected public return short static struct switch this throw \
+             true try type val var void while",
+        ),
+        "py" | "rb" => syntax(
+            hash,
+            None,
+            &['"', '\''],
+            "and as assert async await begin break class continue def del do elif else elsif end \
+             except False finally for from global if import in is lambda module nil None nonlocal \
+             not or pass raise require rescue return self True try unless until when while with yield",
+        ),
+        "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" => syntax(
+            hash,
+            None,
+            &['"', '\''],
+            "case do done elif else esac export false fi for function if in local null return then \
+             true until while",
+        ),
+        "json" => syntax(&[], None, &['"'], "false null true"),
+        "sql" => syntax(
+            &["--"],
+            block,
+            &['\''],
+            "ADD ALTER AND AS BY CREATE DELETE DROP FROM GROUP INDEX INSERT INTO JOIN LEFT LIMIT \
+             NOT NULL ON OR ORDER PRIMARY SELECT SET TABLE UPDATE VALUES WHERE add alter and as by \
+             create delete drop from group index insert into join left limit not null on or order \
+             primary select set table update values where",
+        ),
+        "css" | "scss" => syntax(&[], block, &['"', '\''], ""),
+        _ => None,
+    }
+}
+
+/// Runs covering all of `code`, a source file with this lower-case `extension`: comments, strings,
+/// numbers and keywords. An unknown language is one plain run. A scan, not a parse: good enough to
+/// read by, and it never fails.
+pub fn highlight_code(extension: &str, code: &str) -> Vec<CodeRun> {
+    fn push(runs: &mut Vec<CodeRun>, range: Range<usize>, class: CodeClass) {
+        match runs.last_mut() {
+            Some(last) if last.class == class => last.range.end = range.end,
+            _ => runs.push(CodeRun { range, class }),
+        }
+    }
+    let mut runs = Vec::new();
+    let Some(syntax) = syntax_of(extension) else {
+        if !code.is_empty() {
+            push(&mut runs, 0..code.len(), CodeClass::Plain);
+        }
+        return runs;
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut at = 0;
+    while at < code.len() {
+        let rest = &code[at..];
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        let (len, class) = if syntax.line.iter().any(|mark| rest.starts_with(mark)) {
+            (rest.find('\n').unwrap_or(rest.len()), CodeClass::Comment)
+        } else if let Some((open, close)) = syntax.block
+            && let Some(inside) = rest.strip_prefix(open)
+        {
+            let len = inside
+                .find(close)
+                .map_or(rest.len(), |end| open.len() + end + close.len());
+            (len, CodeClass::Comment)
+        } else if syntax.quotes.contains(&first) {
+            (string_len(rest, first), CodeClass::Text)
+        } else if word(first) {
+            let len = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let token = &rest[..len];
+            let class = if first.is_ascii_digit() {
+                CodeClass::Number
+            } else if syntax.keywords.split_whitespace().any(|k| k == token) {
+                CodeClass::Keyword
+            } else {
+                CodeClass::Plain
+            };
+            (len, class)
+        } else {
+            (first.len_utf8(), CodeClass::Plain)
+        };
+        push(&mut runs, at..at + len, class);
+        at += len;
+    }
+    runs
+}
+
+/// The bytes of the string `quote` opens at the start of `rest`: to its closing quote, past any
+/// escaped one, or to the end of the line when it never closes (a backtick string runs on).
+fn string_len(rest: &str, quote: char) -> usize {
+    let mut escaped = false;
+    for (index, c) in rest.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            return index + c.len_utf8();
+        } else if c == '\n' && quote != '`' {
+            return index;
+        }
+    }
+    rest.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +474,32 @@ mod tests {
             .filter(|run| run.style.syntax)
             .map(|run| &src[run.range])
             .collect()
+    }
+
+    #[test]
+    fn code_is_coloured_by_comment_string_number_and_keyword() {
+        let src = "fn a<'x>() { let s = \"q\\\"uote\"; 42 } // é\n/* open";
+        let runs = highlight_code("rs", src);
+        assert_eq!(runs.first().map(|r| r.range.start), Some(0));
+        assert_eq!(runs.last().map(|r| r.range.end), Some(src.len()));
+        let coloured: Vec<(&str, CodeClass)> = runs
+            .iter()
+            .filter(|run| run.class != CodeClass::Plain)
+            .map(|run| (&src[run.range.clone()], run.class))
+            .collect();
+        assert_eq!(
+            coloured,
+            [
+                ("fn", CodeClass::Keyword),
+                ("let", CodeClass::Keyword),
+                ("\"q\\\"uote\"", CodeClass::Text),
+                ("42", CodeClass::Number),
+                ("// é", CodeClass::Comment),
+                ("/* open", CodeClass::Comment),
+            ]
+        );
+        assert_eq!(highlight_code("nope", "a b").len(), 1);
+        assert!(highlight_code("rs", "").is_empty());
     }
 
     #[test]

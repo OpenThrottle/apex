@@ -57,6 +57,8 @@ pub struct Input<'a> {
     pub context_window: Option<u64>,
     /// Whether the chat has the `get_chat` tool, so the block may point at it.
     pub get_chat: bool,
+    /// The `seq` of turns Edit from here hid: not counted as left out.
+    pub rewound: &'a [i64],
     /// Half the usual budget: the retry after a context overflow, where the history that just
     /// failed to fit must not nearly fill the window again.
     pub smaller: bool,
@@ -159,8 +161,14 @@ pub fn build(input: &Input<'_>) -> Option<String> {
     for (turn, text) in turns.iter().zip(&chosen) {
         let Some(text) = text else { continue };
         let seq = turn.turn.seq;
-        if seq - last_seq > 1 {
-            body.push_str(&omitted_marker(seq - last_seq - 1));
+        let rewound = input
+            .rewound
+            .iter()
+            .filter(|hidden| **hidden > last_seq && **hidden < seq)
+            .count();
+        let left_out = seq - last_seq - 1 - i64::try_from(rewound).unwrap_or(0);
+        if left_out > 0 {
+            body.push_str(&omitted_marker(left_out));
         }
         body.push_str(text);
         last_seq = seq;
@@ -331,6 +339,8 @@ struct Facts {
     files: BTreeSet<String>,
     failed: Vec<String>,
     answers: Vec<String>,
+    /// What the user added while the turn ran.
+    steered: Vec<String>,
     pull_requests: BTreeSet<String>,
 }
 
@@ -341,6 +351,7 @@ impl Facts {
             files: BTreeSet::new(),
             failed: Vec::new(),
             answers: Vec::new(),
+            steered: Vec::new(),
             pull_requests: BTreeSet::new(),
         };
         // What each tool call was, by id, so a failed result can name its command.
@@ -387,11 +398,33 @@ impl Facts {
                 }
                 ChatAgentEvent::QuestionAnswered {
                     answers: Some(answers),
+                    files,
                     ..
                 } => {
-                    if let Ok(text) = serde_json::to_string(&answers) {
+                    if let Ok(mut text) = serde_json::to_string(&answers) {
+                        let names: Vec<_> = files
+                            .iter()
+                            .flat_map(|files| files.values().flatten())
+                            .map(|file| file.file_name.as_str())
+                            .collect();
+                        if !names.is_empty() {
+                            text = format!("{text} (attached: {})", names.join(", "));
+                        }
                         facts.answers.push(clip_chars(&text, MAX_ANSWER_CHARS, 200));
                     }
+                }
+                ChatAgentEvent::Steered {
+                    text, attachments, ..
+                } => {
+                    let names: Vec<_> = attachments
+                        .iter()
+                        .map(|file| file.file_name.as_str())
+                        .collect();
+                    let mut said = clip_chars(&neutralize(&text), MAX_ANSWER_CHARS, 200);
+                    if !names.is_empty() {
+                        said = format!("{said} (attached: {})", names.join(", "));
+                    }
+                    facts.steered.push(said);
                 }
                 _ => {}
             }
@@ -413,6 +446,9 @@ impl Facts {
                 let _ = write!(out, " (and {more} more)");
             }
             out.push('\n');
+        }
+        for said in &self.steered {
+            let _ = writeln!(out, "The user added while it ran: {said}");
         }
         if !self.failed.is_empty() {
             let _ = writeln!(out, "Failed commands: {}", self.failed.join("; "));
@@ -482,6 +518,9 @@ mod tests {
                 subject: None,
                 kind: ChatTurnKind::Prompt,
                 attachments: Vec::new(),
+                app_sent: false,
+                goal_step: None,
+                steering: false,
             },
             events: vec![event(
                 1,
@@ -512,6 +551,7 @@ mod tests {
             prompt,
             context_window: window,
             get_chat: true,
+            rewound: &[],
             smaller: false,
         }
     }

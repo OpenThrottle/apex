@@ -13,6 +13,7 @@ pub mod account;
 pub mod acp;
 mod allowed_command;
 pub mod antigravity;
+mod argv;
 pub mod browser_grant;
 pub mod child_env;
 pub mod claude;
@@ -28,6 +29,7 @@ mod guard;
 pub mod hermes;
 pub mod local;
 pub mod mcp;
+mod model_overrides;
 mod open;
 pub mod opencode;
 pub mod pi;
@@ -41,9 +43,10 @@ pub mod testing;
 
 pub use account::AccountSource;
 pub use allowed_command::{AllowedCommandForm, express_allowed_command};
+pub use argv::{MAX_ONE_BYTES, MAX_TOTAL_BYTES, arguments_fit};
 pub use driver::{
     AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Outcome,
-    PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, StagedImages,
+    PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, StagedImages, Steer,
     SubagentOutcome, SystemPrompt, UsageLimit, is_context_overflow, prefixed_prompt,
 };
 pub use drivers::Drivers;

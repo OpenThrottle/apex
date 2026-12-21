@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::collections::HashMap;
 
 use ot_client::domain::{Chat, ChatId, ChatListItem, ChatListView, SearchSource};
-use ot_client::{Cursor, OtApiClient, chat_page_limit};
+use ot_client::{Client, Cursor, OtApiClient, chat_page_limit};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,7 +47,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Fetch an OpenThrottle chat by id or by its link (openthrottle://chat/<uuid>, as \
              pasted into a prompt). Returns its title, driver and settings, and its latest turns \
              (up to `turns`, default 5, at most 20): each turn's prompt and the agent's reply \
-             text.",
+             text. A link ending `?machine=<name>` is a chat on that linked machine: pass the whole \
+             link, and it is read from there.",
             get_chat,
         ),
     ]
@@ -251,7 +252,8 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct Get {
-    /// The chat's UUID or its openthrottle://chat/<uuid> link.
+    /// The chat's UUID or its openthrottle://chat/<uuid> link (with `?machine=<name>` for a
+    /// chat on a linked machine).
     id: String,
     #[serde(default)]
     turns: Option<u32>,
@@ -275,6 +277,15 @@ struct TurnSummary {
     reply: String,
 }
 
+/// The chat an argument names, and the linked machine a `?machine=<name>` link says it is on.
+fn chat_on(arg: &str) -> Result<(ChatId, Option<&str>), ToolError> {
+    let (bare, machine) = match arg.trim().split_once("?machine=") {
+        Some((bare, machine)) => (bare, Some(machine.trim_end_matches('/'))),
+        None => (arg, None),
+    };
+    Ok((chat_id(bare)?, machine))
+}
+
 /// The id in a chat link, or the argument as it is.
 pub(super) fn chat_id(arg: &str) -> Result<ChatId, ToolError> {
     let arg = arg.trim();
@@ -286,12 +297,24 @@ pub(super) fn chat_id(arg: &str) -> Result<ChatId, ToolError> {
 }
 
 async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
-    let chat_id = chat_id(&args.id)?;
-    let client = shared.client().await?;
+    let (chat_id, machine) = chat_on(&args.id)?;
+    let remote;
+    let local;
+    let client: &Client = match machine {
+        Some(name) => {
+            remote = super::machine::open(name).await?;
+            &remote
+        }
+        None => {
+            local = shared.client().await?;
+            &local
+        }
+    };
+    let on = machine.map_or_else(String::new, |name| format!(" on {name}"));
     let item = client
         .chat_get(chat_id)
         .await?
-        .ok_or_else(|| ToolError::new(format!("chat not found: {chat_id}")))?;
+        .ok_or_else(|| ToolError::new(format!("chat not found{on}: {chat_id}")))?;
     if let Some(seq) = args.tools_of_turn {
         let page = client
             .chat_turns(chat_id, Some(seq.saturating_add(1)), Some(1))
@@ -332,7 +355,7 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
         .collect();
     let chat = &item.chat;
     let mut text = format!(
-        "Chat: {} ({})\nDriver: {}{}\n",
+        "Chat: {} ({}){on}\nDriver: {}{}\n",
         chat.title,
         chat.id,
         chat.driver,
@@ -494,5 +517,10 @@ mod tests {
         assert_eq!(chat_id(&format!("openthrottle://chat/{id}")).ok(), want);
         assert_eq!(chat_id(&format!(" OpenThrottle://chat/{id}/ ")).ok(), want);
         assert!(chat_id("openthrottle://chat/nope").is_err());
+        let linked = format!("openthrottle://chat/{id}?machine=studio");
+        assert_eq!(
+            super::chat_on(&linked).ok(),
+            want.map(|w| (w, Some("studio")))
+        );
     }
 }

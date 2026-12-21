@@ -11,7 +11,9 @@
 //! it.
 
 use ot_client::domain::{ChatId, ChatTurnId};
-use ot_client::{RewindConfirm, RewindPreview, RewindRepo, RewindResult};
+use ot_client::{
+    ComposerStashContent, EditFromResult, RewindConfirm, RewindPreview, RewindRepo, RewindResult,
+};
 use ot_toast::ToastDuration;
 
 use crate::client::ClientFailure;
@@ -24,6 +26,10 @@ use crate::toasts::Toast;
 pub enum RewindInput {
     /// A turn's Rewind button (`TurnView::id`): read what rewinding to before it would do.
     Start { turn_id: String },
+    /// A message's Edit from here button.
+    StartEdit { turn_id: String },
+    /// Tick "Also restore files", while editing.
+    SetRestoreFiles { value: bool },
     /// Tick "Drop the commits already pushed".
     SetDropPushed { value: bool },
     /// Tick "Rewind the primary checkouts".
@@ -41,6 +47,15 @@ pub enum Event {
     Previewed {
         turn_id: ChatTurnId,
         outcome: Result<RewindPreview, ClientFailure>,
+    },
+    /// Edit from here was confirmed, with the draft the composer has to stash first (none when
+    /// it is empty), or why it cannot be stashed now.
+    ConfirmEdit {
+        stash: Result<Option<ComposerStashContent>, String>,
+    },
+    Edited {
+        turn_id: ChatTurnId,
+        outcome: Result<EditFromResult, ClientFailure>,
     },
     Done {
         turn_id: ChatTurnId,
@@ -166,6 +181,14 @@ pub struct RewindResultView {
     pub stays: bool,
 }
 
+/// What Edit from here adds to the picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindEditView {
+    /// The "Also restore files" box.
+    pub restore_files: bool,
+    pub restore_label: String,
+}
+
 /// The rewind picker, ready to draw. Absent while no rewind is under way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewindView {
@@ -204,6 +227,9 @@ pub struct RewindView {
     /// Reading the preview failed, or the rewind was refused.
     pub error: Option<String>,
     pub result: Option<RewindResultView>,
+    /// Set when this is Edit from here: `scopes` is empty, and the repositories are listed only
+    /// with `restore_files`.
+    pub edit: Option<RewindEditView>,
 }
 
 /// The rewind picker's model.
@@ -220,6 +246,11 @@ pub struct RewindModel {
     result: Option<RewindResult>,
     /// A rewind went through since the conversation last asked ([`Self::take_applied`]).
     applied: bool,
+    /// The picker is Edit from here's.
+    edit: bool,
+    restore_files: bool,
+    /// An edit went through since the conversation last asked ([`Self::take_edited`]).
+    edited: bool,
 }
 
 fn plural(count: u32, one: &str, many: &str) -> String {
@@ -373,7 +404,26 @@ impl RewindModel {
         std::mem::take(&mut self.applied)
     }
 
+    /// Whether an edit went through since the last call: the thread is to be read again.
+    pub(crate) fn take_edited(&mut self) -> bool {
+        std::mem::take(&mut self.edited)
+    }
+
+    /// Edit from here is waiting to be confirmed, so confirming takes the composer's draft.
+    pub(crate) fn confirms_edit(&self) -> bool {
+        self.edit && self.stage == Some(RewindStage::Confirm) && self.confirm_block().is_none()
+    }
+
+    fn restore(&self) -> Option<RewindConfirm> {
+        self.restore_files.then_some(RewindConfirm {
+            drop_pushed_commits: self.drop_pushed,
+            primary_checkouts: self.primary_checkouts,
+        })
+    }
+
     fn reset(&mut self) {
+        self.edit = false;
+        self.restore_files = false;
         self.turn_id = None;
         self.stage = None;
         self.preview = None;
@@ -396,6 +446,10 @@ impl RewindModel {
     }
 
     fn confirm_block(&self) -> Option<String> {
+        // Editing without the files needs nothing from the preview.
+        if self.edit && !self.restore_files {
+            return (!self.online).then(|| OFFLINE_REASON.to_owned());
+        }
         let preview = self.preview.as_ref()?;
         if !self.online {
             Some(OFFLINE_REASON.to_owned())
@@ -438,6 +492,56 @@ impl RewindModel {
                     }
                 }
                 Vec::new()
+            }
+            Event::ConfirmEdit { stash } => {
+                if !self.confirms_edit() {
+                    return Vec::new();
+                }
+                let (Some(chat_id), Some(turn_id)) = (self.chat_id, self.turn_id) else {
+                    return Vec::new();
+                };
+                match stash {
+                    Ok(stash) => {
+                        self.stage = Some(RewindStage::Working);
+                        self.error = None;
+                        vec![Effect::EditFrom {
+                            chat_id,
+                            turn_id,
+                            stash,
+                            restore: self.restore(),
+                        }]
+                    }
+                    Err(why) => {
+                        self.error = Some(why);
+                        Vec::new()
+                    }
+                }
+            }
+            Event::Edited { turn_id, outcome } => {
+                if self.turn_id != Some(turn_id) || self.stage != Some(RewindStage::Working) {
+                    return Vec::new();
+                }
+                match outcome {
+                    Ok(result) if result.applied => {
+                        self.applied = self.applied || result.rewind.is_some();
+                        self.edited = true;
+                        self.reset();
+                        Vec::new()
+                    }
+                    // The files could not be restored: the rewind's own answer says why.
+                    Ok(result) => match result.rewind {
+                        Some(rewind) => self.done(Ok(rewind)),
+                        None => {
+                            self.stage = Some(RewindStage::Confirm);
+                            Vec::new()
+                        }
+                    },
+                    Err(failure) => {
+                        self.error = Some(failure.message.clone());
+                        self.stage = Some(RewindStage::Confirm);
+                        Toast::action_failed("Could not edit from here", &failure)
+                    }
+                }
             }
             Event::Done { turn_id, outcome } => {
                 if self.turn_id != Some(turn_id) || self.stage != Some(RewindStage::Working) {
@@ -506,6 +610,18 @@ impl RewindModel {
 
     fn input(&mut self, input: RewindInput) -> Vec<Effect> {
         match input {
+            RewindInput::StartEdit { turn_id } => {
+                let effects = self.input(RewindInput::Start { turn_id });
+                self.edit = !effects.is_empty();
+                effects
+            }
+            RewindInput::SetRestoreFiles { value } => {
+                if self.edit && self.stage == Some(RewindStage::Confirm) {
+                    self.restore_files = value;
+                    self.error = None;
+                }
+                Vec::new()
+            }
             RewindInput::Start { turn_id } => {
                 let (Some(chat_id), Ok(turn_id)) = (
                     self.chat_id.filter(|_| self.online),
@@ -531,7 +647,11 @@ impl RewindModel {
                 Vec::new()
             }
             RewindInput::Confirm => {
-                if self.stage != Some(RewindStage::Confirm) || self.confirm_block().is_some() {
+                // An edit is confirmed with the composer's draft (`Event::ConfirmEdit`).
+                if self.edit
+                    || self.stage != Some(RewindStage::Confirm)
+                    || self.confirm_block().is_some()
+                {
                     return Vec::new();
                 }
                 let (Some(chat_id), Some(turn_id)) = (self.chat_id, self.turn_id) else {
@@ -603,30 +723,68 @@ impl RewindModel {
             }
         };
         let mut undo = vec![conversation_row(subject)];
-        undo.extend(repos.iter().map(repo_row));
+        if !self.edit || self.restore_files {
+            undo.extend(repos.iter().map(repo_row));
+        }
+        let files = !self.edit || self.restore_files;
+        let (title, intro) = if self.edit {
+            (
+                "Edit from this message".to_owned(),
+                "The message goes back into the composer. It and the turns after it are hidden, \
+                 and the agent starts a new session that knows what is left. You can undo until \
+                 your next send."
+                    .to_owned(),
+            )
+        } else {
+            (title, intro)
+        };
         Some(RewindView {
             turn_id: turn_id.to_string(),
             stage,
             title,
             intro,
             scopes_label: "What to rewind".to_owned(),
-            scopes: vec![RewindScopeView {
-                id: "conversation-and-files".to_owned(),
-                label: "Conversation and files".to_owned(),
-                consequence,
-                selected: true,
-            }],
-            undo_heading: "What this undoes".to_owned(),
+            scopes: if self.edit {
+                Vec::new()
+            } else {
+                vec![RewindScopeView {
+                    id: "conversation-and-files".to_owned(),
+                    label: "Conversation and files".to_owned(),
+                    consequence,
+                    selected: true,
+                }]
+            },
+            undo_heading: if self.edit {
+                "What this hides"
+            } else {
+                "What this undoes"
+            }
+            .to_owned(),
             undo,
-            confirm_label: if is_marker { "Undo rewind" } else { "Rewind" }.to_owned(),
+            confirm_label: if self.edit {
+                "Edit from here"
+            } else if is_marker {
+                "Undo rewind"
+            } else {
+                "Rewind"
+            }
+            .to_owned(),
             cancel_label: "Cancel".to_owned(),
             repos,
-            blocked: self.preview.as_ref().and_then(|p| p.blocked.clone()),
-            note: self.preview.as_ref().and_then(|p| p.note.clone()),
-            requires_drop_pushed: self.requires_drop_pushed(),
+            blocked: self
+                .preview
+                .as_ref()
+                .filter(|_| files)
+                .and_then(|p| p.blocked.clone()),
+            note: self
+                .preview
+                .as_ref()
+                .filter(|_| files)
+                .and_then(|p| p.note.clone()),
+            requires_drop_pushed: files && self.requires_drop_pushed(),
             drop_pushed: self.drop_pushed,
             drop_pushed_label: "Drop the commits that were already pushed".to_owned(),
-            requires_primary_checkouts: self.requires_primary(),
+            requires_primary_checkouts: files && self.requires_primary(),
             primary_checkouts: self.primary_checkouts,
             primary_checkouts_label:
                 "Rewind the primary checkouts, including changes made outside the chat".to_owned(),
@@ -637,6 +795,10 @@ impl RewindModel {
                 None
             },
             error: self.error.clone(),
+            edit: self.edit.then(|| RewindEditView {
+                restore_files: self.restore_files,
+                restore_label: "Also restore files".to_owned(),
+            }),
             result: self.result.as_ref().map(|result| RewindResultView {
                 repos: result
                     .repos

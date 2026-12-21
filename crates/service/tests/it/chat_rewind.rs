@@ -11,11 +11,12 @@ use jsonrpsee::RpcModule;
 use jsonrpsee::core::params::ObjectParams;
 use ot_api::OtApiServer as _;
 use ot_api::codes;
+use ot_api::domain::{Attachment, SettingKey, SettingsScope};
 use ot_api::domain::{
     Chat, ChatAccess, ChatTurn, ChatTurnId, ChatTurnKind, CheckoutId, CheckoutKind, NewChat,
     NewChatTurn, NewCheckout, NewRepository, RepositoryId, TurnStatus,
 };
-use ot_api::{RewindPreview, RewindResult};
+use ot_api::{EditFromResult, RewindPreview, RewindResult};
 use ot_git::Git;
 use ot_service::{Config, Service};
 use serde_json::json;
@@ -905,5 +906,67 @@ async fn after_a_rewind_the_restored_tree_is_the_baseline_for_outside_changes() 
     let after = w.preview(&chat, &turn2).await?;
     assert_eq!(after.repos[1].outside_changes, vec!["a.txt".to_owned()]);
     assert!(after.repos[0].outside_changes.is_empty());
+    Ok(())
+}
+
+/// `chat.editFrom` with the files: both happen, or neither does.
+#[tokio::test]
+async fn edit_from_here_restores_the_files_too_or_changes_nothing() -> anyhow::Result<()> {
+    let w = World::new().await?;
+    w.service
+        .store()
+        .set_setting(
+            SettingsScope::Global,
+            SettingKey::AttachmentsLocation,
+            &json!(w.base.join("attachments").display().to_string()),
+        )
+        .await?;
+    let repo = w.repo("apex").await?;
+    let chat = w.chat(vec![repo.primary_checkout]).await?;
+    let one = w.start_turn(&chat, "first").await?;
+    w.finish_with_end(&one).await?;
+    let file: Attachment = w
+        .module
+        .call(
+            "attachment.upload",
+            params(json!({"fileName": "note.txt", "data": "aGVsbG8="}))?,
+        )
+        .await?;
+    let two = w.start_turn(&chat, "second").await?;
+    w.service.store().attach_to_turn(&[file.id], two.id).await?;
+    write(&repo.primary, "a.txt", "changed by the second turn")?;
+    w.finish_with_end(&two).await?;
+    let store = w.service.store();
+    let edit = async |restore: serde_json::Value| -> anyhow::Result<EditFromResult> {
+        let params = params(json!({"chatId": chat.id, "turnId": two.id,
+            "stash": {"text": "half typed", "items": []}, "restore": restore}))?;
+        Ok(w.module.call("chat.editFrom", params).await?)
+    };
+
+    // A primary checkout not agreed to: nothing is restored, hidden or stashed.
+    let refused = edit(json!({})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(store.list_chat_turns(chat.id).await?.len(), 2);
+    assert!(store.list_composer_stashes().await?.is_empty());
+    assert_eq!(
+        read(&repo.primary, "a.txt").as_deref(),
+        Some("changed by the second turn")
+    );
+
+    let done = edit(json!({"primaryCheckouts": true})).await?;
+    assert!(done.applied);
+    assert_eq!(read(&repo.primary, "a.txt").as_deref(), Some("apex one"));
+    let shown = store.list_chat_turns(chat.id).await?;
+    let kinds: Vec<_> = shown.iter().map(|turn| turn.kind).collect();
+    assert_eq!(kinds, [ChatTurnKind::Prompt, ChatTurnKind::RewindMarker]);
+    assert_eq!(done.draft.text, "second");
+    let copy = done.draft.items[0]
+        .attachment
+        .clone()
+        .context("no attachment")?;
+    assert_ne!(copy.id, file.id);
+    assert_eq!(copy.file_name, "note.txt");
+    assert!(done.stash_id.is_some());
+    assert_eq!(store.list_composer_stashes().await?.len(), 1);
     Ok(())
 }

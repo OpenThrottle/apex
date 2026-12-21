@@ -1,5 +1,8 @@
 //! ot-service's integration tests, linked as one binary: each module is one area.
 
+mod agent_commands;
+mod agent_models;
+mod attachment_read;
 mod browser;
 mod chain_runner;
 mod chat_add_repositories;
@@ -8,14 +11,17 @@ mod chat_browser;
 mod chat_forget_sessions;
 mod chat_fork;
 mod chat_permission;
+mod chat_prompt_length;
 mod chat_regenerate_title;
 mod chat_rewind;
 mod chat_rules;
 mod chat_session;
 mod chat_settle;
 mod chat_snooze;
+mod chat_steer;
 mod chat_stream;
 mod chat_unregistered_driver;
+mod composer_drafts;
 mod context_summary;
 mod files_search;
 mod forge_credentials;

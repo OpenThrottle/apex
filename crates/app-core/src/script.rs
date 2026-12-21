@@ -9,6 +9,11 @@
 //! resizing the terminal panel), which only the page can, and reports them with
 //! [`Script::page_done`].
 //!
+//! `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>`
+//! drive Settings › Models › Agent models; `choosemodel:<id>`, `planagent:<driver>`,
+//! `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` pick in the
+//! composer, the plan's run settings and the schedule editor.
+//!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
 //! `tab:<plans|loops|chats|scheduled|projects|repositories|issues|search|usage|settings>`;
@@ -64,6 +69,21 @@
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
 //! the open thread's composer, as the element picker and region annotations will.
 //! `attachfiles` attaches a sample `.md`, `.rs` and PNG to the open thread's composer, as a drop would.
+//! `answerfiles` attaches the `.md` and PNG to the open thread's question card, and
+//! `openresolved` opens the first answered card of the transcript.
+//! `attachpreviews` attaches a sample of each previewable type, `preview:<name>` previews the
+//! attachment of that name (a composer chip's, else a sent turn's), `previewsource` switches
+//! Markdown's source, and `previewclose` and `previewescape` close the preview.
+//! `stashkey` presses ⌘S (Ctrl+S) in the composer; with the list of stashes open, `stashpick:<n>`
+//! picks its nth row and `stashdelete:<n>` presses that row's delete.
+//! `editfrom:<n>` presses Edit from here on the nth message that offers it; `restorefiles` ticks
+//! its box, `editconfirm` confirms it and `editundo` presses the Undo that follows.
+//! `arrowkey:<up|down>` presses that arrow in the composer.
+//! `mentionrow:<n>` clicks the nth row of the composer's `@` menu, and `mentionfolder:<path>`
+//! mentions that folder as the system picker and a dropped folder do.
+//! `pastepull:<n>` pastes the fake forge's URL of pull request n into the composer,
+//! `pastetext:<lines>` pastes that many sample lines into the composer, `undopaste` presses the
+//! Undo of a paste that became a file, and `filldraft:<characters>` makes the draft that long.
 //! `browserpick` turns the pane's element picker on or off (as ⇧⌘C does) once its page can be
 //! picked from; `pickhover:<x>x<y>` moves the pointer over the streamed page there and
 //! `pickclick:<x>x<y>` clicks there, in the page area's points, while the picker is on.
@@ -145,6 +165,7 @@ use crate::chat_list::ChatListView;
 use crate::common::IN_REVIEW;
 use crate::connection::{ConnectionAction, ConnectionStatus};
 use crate::conversation::ChatView;
+use crate::conversation::TurnItemView;
 use crate::permission_settings::PermissionSettingsInput;
 use crate::plan_layout::PlanTab;
 use crate::project_context::{ContextGroupView, ContextInput, ProjectContextView};
@@ -200,6 +221,8 @@ pub enum Field {
     BrowserFind,
     /// The note of a region drawn for region annotations (`annotatenote:`).
     AnnotationNote,
+    /// The comment of the quote chip that has the keyboard (`citecomment:`).
+    QuoteComment,
 }
 
 impl Field {
@@ -212,6 +235,7 @@ impl Field {
             Self::ScheduleName => "#schedule-name",
             Self::BrowserFind => "#browser-find",
             Self::AnnotationNote => "#browser-annotation-note",
+            Self::QuoteComment => ".quote-comment",
         }
     }
 }
@@ -280,6 +304,30 @@ pub enum Gesture {
     MenuKey,
     /// Escape on the focused element.
     Escape,
+    /// Tab in the element: takes the composer's suggested message.
+    Tab,
+    /// ⌘S (Ctrl+S off macOS) in the element: the composer's stash key.
+    Save,
+    /// The field's own undo, as ⌘Z does (`fieldundo`).
+    Undo,
+    /// ⇧⌘S, or with `edit` ⇧⌘E (Ctrl+Shift off macOS): steer or edit a queued message.
+    QueueKey { edit: bool },
+    /// Up or Down in the element: recall a sent prompt in the composer.
+    Arrow { up: bool },
+    /// A mouse drag across the element, between two points in percent of it: what a terminal's
+    /// selection follows.
+    MouseDrag { from: (u8, u8), to: (u8, u8) },
+    /// Text selected from the start of the element to its middle, or with `across` from its
+    /// middle to the middle of the next element the selector matches.
+    Select { across: bool },
+    /// A paste of `lines` sample lines into the element.
+    Paste { lines: u32 },
+    /// A paste of the fake forge's URL of this pull request into the element.
+    PastePull { number: u32 },
+    /// A pointer drag across the element, between two points in percent of it.
+    Drag { from: (u8, u8), to: (u8, u8) },
+    /// The element's value replaced by `chars` characters, as typing them would.
+    Fill { chars: u32 },
     /// Return in the element (a field), with ⌘ (Ctrl off macOS) when `new_tab`.
     Enter { new_tab: bool },
     /// ⇧⌘↵ (Ctrl+Shift+Return off macOS) in the element: open in a new window.
@@ -342,6 +390,9 @@ enum Step {
     OpenCommander,
     /// Open the composer's model picker, as the model chip does.
     ModelPicker,
+    /// Send these intents as a control on screen would, once the settings, thread, plan or
+    /// schedule editor they act on is shown.
+    Model(Vec<crate::app::Intent>),
     /// Ship all in the open thread's changes, as its button does.
     ShipAll,
     /// Pick this agent for the open thread's composer, as the model picker's agent rail does.
@@ -383,8 +434,30 @@ enum Step {
     /// Attach a sample Markdown file, Rust file and PNG to the open thread's composer, as a drop
     /// of the three would (`attachfiles`).
     AttachFiles,
+    /// A folder mentioned in the open thread's composer (`mentionfolder:<path>`).
+    MentionFolder(String),
+    /// Attach the sample note and PNG of `attachfiles` to the first question of the open
+    /// thread's question card (`answerfiles`).
+    AnswerFiles,
+    /// A sample PDF, ZIP and 30 MiB file attached to the open thread's composer.
+    AttachBinaries,
+    /// A sample of each type the preview draws, attached to the open thread's composer
+    /// (`attachpreviews`).
+    AttachPreviews,
+    /// Preview the attachment of this file name, a composer chip's else a sent turn's
+    /// (`preview:<name>`).
+    Preview(String),
+    /// Switch the preview between Markdown's source and rendered form (`previewsource`).
+    PreviewSource,
+    /// Close the preview (`previewclose`).
+    PreviewClose,
+    /// A large sample image attached to the open thread's composer (`attachlarge`).
+    AttachLarge,
+    /// Write this on the image where the Text tool was clicked, and commit it
+    /// (`markuptext:<text>`).
+    MarkupText(String),
     /// Add a sample page chip of this kind to the open thread's composer (`pagechip:`).
-    PageChip(crate::page_chips::PageChipKind),
+    PageChip(crate::context_chips::ContextChipKind),
     /// Size the selected Browser tab's viewport (`viewport:`, `viewportrotate`, `viewportsize:`)
     /// or zoom its page (`browserzoom:in|out|reset`, as ⌘+, ⌘- and ⌘0 in the pane do), once the
     /// pane has a selected tab.
@@ -517,6 +590,8 @@ enum Step {
     PlanTab(PlanTab),
     /// Send this from the plan chat dock's composer, as Return there does.
     DockSend(String),
+    /// Hand the open thread's first queued message to its running turn, as `chat.steer` does.
+    SteerQueued,
     Task(usize),
     NewThread,
     Permissions,
@@ -538,6 +613,8 @@ enum Step {
     ReviewLine(u32),
     /// Write the comment on the picked line and save it.
     ReviewComment(String),
+    /// Ask about the first added line of the thread's open diff (`askline:<comment>`).
+    AskLine(String),
     SendReview,
     ReviewWait(ReviewState),
     Approve,
@@ -894,6 +971,13 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
         "shipall" => one(Step::ShipAll),
+        // Settings › Models › Agent models, and each place a model is picked.
+        "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
+        | "planmodel" | "newschedule" | "schedagent" | "schedmodel"
+            if !arg.is_empty() =>
+        {
+            one(Step::Model(model_intents(verb, arg)))
+        }
         "agent" if !arg.is_empty() => one(Step::Agent(arg.to_owned())),
         "pane" => {
             use crate::chat_changes::{SidePane, ThreadPane};
@@ -1015,10 +1099,209 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "annotateadd" => one(Step::BrowserAnnotate(vec![
             crate::browser_pane::BrowserPaneInput::AddAnnotation,
         ])),
+        "citecomment" => typing(Field::QuoteComment, Vec::new()),
+        // `selectreply:<n>` selects the first half of the nth reply's text on screen,
+        // `selectacross:<n>` from its middle to the middle of the next one.
+        "selectreply" | "selectacross" | "replymenu" | "quotechip" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let (selector, gesture) = match verb {
+                    "selectreply" => (".thread [data-reply]", Gesture::Select { across: false }),
+                    "selectacross" => (".thread [data-reply]", Gesture::Select { across: true }),
+                    "replymenu" => (".thread [data-reply]", Gesture::RightClick),
+                    _ => (".quote-chip-text", Gesture::Click),
+                };
+                one(Step::Gesture(selector.to_owned(), n, gesture))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "cite" => one(Step::Gesture(".cite-button".to_owned(), 1, Gesture::Click)),
+        "sendtap" => one(Step::Gesture("button.btn.send".to_owned(), 1, Gesture::Click)),
+        // Edit from here on the nth message that offers it, its "Also restore files" box, its
+        // confirmation and the Undo after it.
+        "editfrom" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-edit-turn]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "restorefiles" => one(Step::Gesture(
+            ".rewind-restore input".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "editconfirm" => one(Step::Gesture(
+            ".modal .btn.primary".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        // The goal strip's Pause or Resume, and the status strip's Stop.
+        "goaltoggle" => one(Step::Gesture(
+            "button.goal-toggle".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "stopturn" => one(Step::Gesture(
+            "button.status-strip-stop".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "editundo" => one(Step::Gesture(
+            "button.edit-undo".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "attachfiles" => one(Step::AttachFiles),
+        "mentionfolder" if !arg.is_empty() => one(Step::MentionFolder(arg.to_owned())),
+        "mentionrow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "#composer-popover .composer-option".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "answerfiles" => one(Step::AnswerFiles),
+        "steerqueued" => one(Step::SteerQueued),
+        "openresolved" => one(Step::Gesture(
+            ".resolved-toggle".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "attachbinaries" => one(Step::AttachBinaries),
+        "attachpreviews" => one(Step::AttachPreviews),
+        "preview" if !arg.is_empty() => one(Step::Preview(arg.to_owned())),
+        "previewsource" => one(Step::PreviewSource),
+        "previewclose" => one(Step::PreviewClose),
+        "attachlarge" => one(Step::AttachLarge),
+        // A button of the preview or the Mark up dialog, by its `data-markup` name.
+        "markup" if !arg.is_empty() => one(Step::Gesture(
+            format!("[data-markup=\"{arg}\"]"),
+            1,
+            Gesture::Click,
+        )),
+        "markuptext" if !arg.is_empty() => one(Step::MarkupText(arg.to_owned())),
+        // `markupdrag:<x>x<y>-<x>x<y>`, in percent of the picture.
+        "markupdrag" => {
+            let point = |part: &str| {
+                let (x, y) = part.split_once('x')?;
+                Some((x.parse::<u8>().ok()?, y.parse::<u8>().ok()?))
+            };
+            let (from, to) = arg
+                .split_once('-')
+                .and_then(|(from, to)| Some((point(from)?, point(to)?)))
+                .ok_or_else(|| format!("markupdrag wants <x>x<y>-<x>x<y>, not {arg:?}"))?;
+            one(Step::Gesture(
+                "#markup-layer".to_owned(),
+                1,
+                Gesture::Drag { from, to },
+            ))
+        }
+        // `termdrag:<x>x<y>-<x>x<y>`, in percent of the shown terminal.
+        "termdrag" => {
+            let point = |part: &str| {
+                let (x, y) = part.split_once('x')?;
+                Some((x.parse::<u8>().ok()?, y.parse::<u8>().ok()?))
+            };
+            let (from, to) = arg
+                .split_once('-')
+                .and_then(|(from, to)| Some((point(from)?, point(to)?)))
+                .ok_or_else(|| format!("termdrag wants <x>x<y>-<x>x<y>, not {arg:?}"))?;
+            one(Step::Gesture(
+                ".term-body:not(.hidden) .xterm-screen".to_owned(),
+                1,
+                Gesture::MouseDrag { from, to },
+            ))
+        }
+        "termadd" => one(Step::Gesture(".term-add".to_owned(), 1, Gesture::Click)),
+        "askline" => one(Step::AskLine(arg.to_owned())),
+        "previewescape" => one(Step::Gesture(".modal".to_owned(), 1, Gesture::Escape)),
+        "enterkey" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::Enter { new_tab: false },
+        )),
+        "cmdenter" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::Enter { new_tab: true },
+        )),
+        "steerkey" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::QueueKey { edit: false },
+        )),
+        "editkey" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::QueueKey { edit: true },
+        )),
+        "followups" if arg == "queue" || arg == "steer" => one(Step::Gesture(
+            ".segmented[aria-label='Messages sent while the agent works'] button"
+                .to_owned(),
+            if arg == "queue" { 1 } else { 2 },
+            Gesture::Click,
+        )),
+        "fieldundo" => one(Step::Gesture("#composer-input".to_owned(), 1, Gesture::Undo)),
+        "stashkey" => one(Step::Gesture("#composer-input".to_owned(), 1, Gesture::Save)),
+        "tabkey" => one(Step::Gesture("#composer-input".to_owned(), 1, Gesture::Tab)),
+        "esckey" => one(Step::Gesture(
+            "#composer-input".to_owned(),
+            1,
+            Gesture::Escape,
+        )),
+        "suggestions" => one(Step::Gesture(
+            "input[aria-labelledby='composer-suggest-title']".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "arrowkey" => match arg {
+            "up" | "down" => one(Step::Gesture(
+                "#composer-input".to_owned(),
+                1,
+                Gesture::Arrow { up: arg == "up" },
+            )),
+            _ => Err(format!("`{raw}`: up or down")),
+        },
+        "pastepull" => match arg.parse::<u32>() {
+            Ok(number) if number > 0 => one(Step::Gesture(
+                "#composer-input".to_owned(),
+                1,
+                Gesture::PastePull { number },
+            )),
+            _ => Err(format!("`{raw}`: give a pull request's number")),
+        },
+        "pastetext" | "filldraft" => match arg.parse::<u32>() {
+            Ok(n) if n > 0 => {
+                let gesture = if verb == "pastetext" {
+                    Gesture::Paste { lines: n }
+                } else {
+                    Gesture::Fill { chars: n }
+                };
+                one(Step::Gesture("#composer-input".to_owned(), 1, gesture))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "undopaste" => one(Step::Gesture(
+            ".composer-pasted button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "stashpick" | "stashdelete" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let rows = if verb == "stashpick" {
+                    ".popover-row-line .popover-row"
+                } else {
+                    ".popover-row-line .popover-delete"
+                };
+                one(Step::Gesture(rows.to_owned(), n, Gesture::Click))
+            }
+            _ => Err(format!("`{raw}`: pick a stash by its number, from 1")),
+        },
         "pagechip" => match arg {
-            "element" => one(Step::PageChip(crate::page_chips::PageChipKind::Element)),
-            "region" => one(Step::PageChip(crate::page_chips::PageChipKind::Region)),
+            "element" => one(Step::PageChip(crate::context_chips::ContextChipKind::Element)),
+            "region" => one(Step::PageChip(crate::context_chips::ContextChipKind::Region)),
             _ => Err(format!("`{raw}`: add an element or a region")),
         },
         "agentpreview" => one(Step::AgentPreview(agent_preview_step(raw, arg)?)),
@@ -1640,6 +1923,36 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
     }
 }
 
+/// The intents of a model step: `<id>` or `<id>=<name>` for `modeladd` and `modelrename`.
+fn model_intents(step: &str, arg: &str) -> Vec<crate::app::Intent> {
+    use crate::agent_models_settings::AgentModelsInput as Input;
+    use crate::app::Intent;
+
+    let (id, name) = arg.split_once('=').unwrap_or((arg, ""));
+    let (id, name) = (id.to_owned(), name.to_owned());
+    let settings = |input| Intent::AgentModels { input };
+    match step {
+        "modelagent" => vec![settings(Input::PickAgent { driver: id })],
+        "modeladd" => vec![
+            settings(Input::SetId { text: id }),
+            settings(Input::SetName { text: name }),
+            settings(Input::Add),
+        ],
+        "modelrename" => vec![
+            settings(Input::Rename { id }),
+            settings(Input::SetRename { text: name }),
+            settings(Input::SaveRename),
+        ],
+        "modelreset" => vec![settings(Input::Remove { id })],
+        "choosemodel" => vec![Intent::SetChatModel { model: id }],
+        "newschedule" => vec![Intent::OpenScheduleEditor { schedule_id: None }],
+        "planagent" => vec![Intent::SetPlanRunDriver { driver: id }],
+        "planmodel" => vec![Intent::SetPlanRunModel { model: Some(id) }],
+        "schedagent" => vec![Intent::SetScheduleDriver { driver: id }],
+        _ => vec![Intent::SetScheduleModel { model: id }],
+    }
+}
+
 /// The thread on screen: on its own, or beside the Threads list.
 fn open_thread(view: &AppView) -> Option<&crate::conversation::ChatView> {
     match &view.screen {
@@ -1762,16 +2075,18 @@ fn tab_named(name: &str) -> Option<Tab> {
 
 /// The conversation on screen, beside the list or on its own.
 /// The chip `pagechip:` adds: a sign-in button, or a region with a note, each with a crop.
-fn sample_page_chip(kind: crate::page_chips::PageChipKind) -> crate::page_chips::PageChipInput {
-    use crate::page_chips::{PageChipKind, PageContext, PageRect};
+fn sample_page_chip(
+    kind: crate::context_chips::ContextChipKind,
+) -> crate::context_chips::PageChipInput {
+    use crate::context_chips::{ContextChipKind, PageContext, PageRect};
     let context = match kind {
-        PageChipKind::Element => PageContext::Element {
+        ContextChipKind::Element => PageContext::Element {
             url: "https://example.com/login".to_owned(),
             selector: "form.sign-in > button[type=submit]".to_owned(),
             text: "Sign in".to_owned(),
             outer_html: "<button type=\"submit\" class=\"primary\">Sign in</button>".to_owned(),
         },
-        PageChipKind::Region => PageContext::Region {
+        _ => PageContext::Region {
             url: "https://example.com/pricing".to_owned(),
             rect: PageRect {
                 x: 120,
@@ -1782,7 +2097,7 @@ fn sample_page_chip(kind: crate::page_chips::PageChipKind) -> crate::page_chips:
             note: "The annual price is wrong here".to_owned(),
         },
     };
-    crate::page_chips::PageChipInput {
+    crate::context_chips::PageChipInput {
         context,
         crop: Some(crate::FileInput {
             file_name: String::new(),
@@ -1818,6 +2133,71 @@ fn sample_files() -> Vec<crate::FileInput> {
     ]
 }
 
+/// The image `attachlarge` attaches: 2400 × 1500, larger than the window draws it.
+fn sample_large() -> Vec<crate::FileInput> {
+    vec![crate::FileInput {
+        file_name: "dashboard.png".to_owned(),
+        mime: "image/png".to_owned(),
+        bytes: include_bytes!("memory/demo-large.png").to_vec(),
+    }]
+}
+
+fn sample_binaries() -> Vec<crate::FileInput> {
+    let file = |name: &str, bytes: Vec<u8>| crate::FileInput {
+        file_name: name.to_owned(),
+        mime: String::new(),
+        bytes,
+    };
+    vec![
+        file("report.pdf", b"%PDF-1.7\n%\0 sample\n".to_vec()),
+        file("archive.zip", b"PK\x03\x04 sample".to_vec()),
+        file("recording.mov", vec![0; 30 * 1024 * 1024]),
+    ]
+}
+
+/// A file of each type the preview draws, and some it can only name.
+fn sample_previews() -> Vec<crate::FileInput> {
+    let file = |name: &str, bytes: &[u8]| crate::FileInput {
+        file_name: name.to_owned(),
+        mime: String::new(),
+        bytes: bytes.to_vec(),
+    };
+    let mut files = sample_files();
+    files.extend([
+        file(
+            "runs.csv",
+            b"run,driver,cost,note\n1,claude,0.42,\"retried, then passed\"\n2,codex,0.31,passed\n",
+        ),
+        file("page.html", include_bytes!("memory/preview/page.html")),
+        file("report.pdf", include_bytes!("memory/preview/report.pdf")),
+        file("tone.wav", include_bytes!("memory/preview/tone.wav")),
+        file("sources.zip", include_bytes!("memory/preview/sources.zip")),
+        file("locked.zip", include_bytes!("memory/preview/locked.zip")),
+        file("damaged.pdf", include_bytes!("memory/preview/damaged.pdf")),
+        file("model.bin", &[0; 4096]),
+    ]);
+    files
+}
+
+/// The uploaded attachment called `name`: in the composer, else on the newest turn that sent one.
+fn attachment_named(view: &AppView, name: &str) -> Option<String> {
+    let chat = open_chat(view)?;
+    let chip = chat
+        .composer
+        .attachments
+        .iter()
+        .find(|a| a.file_name == name)
+        .and_then(|a| a.attachment_id.clone());
+    chip.or_else(|| {
+        chat.turns
+            .iter()
+            .rev()
+            .flat_map(|turn| &turn.attachments)
+            .find(|a| a.file_name == name)
+            .map(|a| a.id.clone())
+    })
+}
+
 fn open_chat(view: &AppView) -> Option<&ChatView> {
     match &view.screen {
         ScreenView::ChatList {
@@ -1827,6 +2207,24 @@ fn open_chat(view: &AppView) -> Option<&ChatView> {
         | ScreenView::Chat { view: chat, .. } => Some(chat),
         _ => None,
     }
+}
+
+/// The open thread's first waiting question: its turn, request and text.
+fn open_question(view: &AppView) -> Option<(String, String, String)> {
+    open_chat(view)?.turns.iter().find_map(|turn| {
+        turn.items.iter().find_map(|item| match item {
+            TurnItemView::QuestionPrompt {
+                request_id,
+                questions,
+                ..
+            } => Some((
+                turn.id.clone(),
+                request_id.clone(),
+                questions.first()?.question.clone(),
+            )),
+            _ => None,
+        })
+    })
 }
 
 /// The ids of the threads list's drawn rows, top to bottom.
@@ -2030,6 +2428,8 @@ impl Step {
                     Field::BrowserFind => {
                         open_thread(view).is_some_and(|chat| chat.browser.find.is_some())
                     }
+                    Field::QuoteComment => open_thread(view)
+                        .is_some_and(|chat| !chat.composer.context_chips.is_empty()),
                     Field::AnnotationNote => open_thread(view).is_some_and(|chat| {
                         chat.browser
                             .annotator
@@ -2060,9 +2460,18 @@ impl Step {
                         .and_then(|chat| chat.browser.annotator.as_ref())
                         .and_then(|annotator| annotator.note.as_ref())
                         .map(|note| &note.note),
+                    (Field::QuoteComment, _) => open_thread(view)
+                        .and_then(|chat| chat.composer.context_chips.last())
+                        .and_then(|chip| chip.comment.as_ref()),
                     _ => None,
                 };
-                if shown == Some(text) {
+                // A chip's comment is shown without the space a word ends on.
+                let typed = if *field == Field::QuoteComment {
+                    shown.map(String::as_str) == Some(text.trim())
+                } else {
+                    shown == Some(text)
+                };
+                if typed {
                     Act::Done
                 } else {
                     Act::NotYet(format!(
@@ -2074,6 +2483,7 @@ impl Step {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::Model(intents) => Act::Send(intents.clone(), None),
             Self::ShipAll => match open_thread(view) {
                 Some(chat) if chat.changes.can_ship_all => Act::Send(
                     vec![Intent::Changes {
@@ -2273,10 +2683,97 @@ impl Step {
                     Act::NotYet("the Browser pane's region annotations, ready for that".to_owned())
                 }
             }
+            Self::MentionFolder(path) => match open_chat(view) {
+                Some(_) => Act::Send(vec![Intent::MentionFolder { path: path.clone() }], None),
+                None => Act::NotYet("an open thread".to_owned()),
+            },
             Self::AttachFiles => match open_chat(view) {
                 Some(_) => Act::Send(
                     vec![Intent::AttachChatFiles {
                         files: sample_files(),
+                        paste_has_text: false,
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a thread's composer on screen".to_owned()),
+            },
+            Self::SteerQueued => match open_chat(view).and_then(|chat| chat.queued.first()) {
+                Some(queued) => Act::Send(
+                    vec![Intent::SteerQueuedTurn {
+                        turn_id: queued.id.clone(),
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a queued message".to_owned()),
+            },
+            Self::AnswerFiles => match open_question(view) {
+                Some((turn_id, request_id, question)) => Act::Send(
+                    vec![Intent::AttachAnswerFiles {
+                        turn_id,
+                        request_id,
+                        question,
+                        files: sample_files()
+                            .into_iter()
+                            .filter(|file| file.file_name != "retry.rs")
+                            .collect(),
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("an open question card on screen".to_owned()),
+            },
+            Self::AttachLarge => match open_chat(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::AttachChatFiles {
+                        files: sample_large(),
+                        paste_has_text: false,
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a thread's composer on screen".to_owned()),
+            },
+            Self::MarkupText(text) => match &view.markup {
+                Some(markup) if markup.text.is_some() => Act::Send(
+                    [
+                        crate::MarkupInput::Text(text.clone()),
+                        crate::MarkupInput::CommitText,
+                    ]
+                    .into_iter()
+                    .map(|input| Intent::Markup { input })
+                    .collect(),
+                    None,
+                ),
+                _ => Act::NotYet("text being written on the image".to_owned()),
+            },
+            Self::AttachPreviews => match open_chat(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::AttachChatFiles {
+                        files: sample_previews(),
+                        paste_has_text: false,
+                    }],
+                    None,
+                ),
+                None => Act::NotYet("a thread's composer on screen".to_owned()),
+            },
+            Self::Preview(name) => match attachment_named(view, name) {
+                Some(attachment_id) => {
+                    Act::Send(vec![Intent::PreviewAttachment { attachment_id }], None)
+                }
+                None => Act::NotYet(format!("an uploaded attachment named {name}")),
+            },
+            Self::PreviewSource => match &view.attachment_preview {
+                Some(preview) if preview.can_show_source => Act::Send(
+                    vec![Intent::ShowPreviewSource {
+                        source: !preview.show_source,
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("a preview with a source form".to_owned()),
+            },
+            Self::PreviewClose => Act::Send(vec![Intent::CloseAttachmentPreview], None),
+            Self::AttachBinaries => match open_chat(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::AttachChatFiles {
+                        files: sample_binaries(),
                         paste_has_text: false,
                     }],
                     None,
@@ -3050,6 +3547,32 @@ impl Step {
                 Some(_) => not_yet("no diff line is picked for the comment"),
                 None => not_yet("no file of the task's review is shown"),
             },
+            Self::AskLine(text) => match open_chat(view).and_then(|chat| {
+                let file = chat.changes.review.as_ref()?.selected.as_ref()?;
+                file.hunks.iter().enumerate().find_map(|(h, hunk)| {
+                    let line = hunk
+                        .lines
+                        .iter()
+                        .position(|line| line.kind == DiffLineKindView::Added)?;
+                    Some((h, line))
+                })
+            }) {
+                Some((hunk, line)) => {
+                    let changes = |input| Intent::Changes { input };
+                    Act::Send(
+                        vec![
+                            changes(ChangesInput::PickCommentLine {
+                                hunk: u32::try_from(hunk).unwrap_or(u32::MAX),
+                                line: u32::try_from(line).unwrap_or(u32::MAX),
+                            }),
+                            changes(ChangesInput::SetCommentText { text: text.clone() }),
+                            changes(ChangesInput::SubmitComment),
+                        ],
+                        None,
+                    )
+                }
+                None => not_yet("no added line of the thread's diff is shown"),
+            },
             Self::SendReview => match task_changes(view).and_then(|c| c.bar.as_ref()) {
                 Some(bar) if bar.show_send && bar.can_send => Act::Send(
                     vec![Intent::TaskChanges {
@@ -3343,12 +3866,28 @@ mod tests {
         let script = Script::parse("shown,startrun").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
         assert_eq!(steps, [&Step::Shown, &Step::StartRun]);
+        let add = Script::parse("modeladd:my-model=My model").unwrap_or_else(|err| panic!("{err}"));
+        assert!(matches!(&add.steps[0].1, Step::Model(intents) if intents.len() == 3));
         let script = Script::parse("modelpicker").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::ModelPicker);
         let script = Script::parse("agent:scripted-b").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(script.steps[0].1, Step::Agent("scripted-b".to_owned()));
         let fork = Script::parse("forkchat:Fixture").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(fork.steps[0].1, Step::ForkChat("Fixture".to_owned()));
+    }
+
+    #[test]
+    fn goaltoggle_and_stopturn_click_their_buttons() {
+        let script = Script::parse("goaltoggle,stopturn").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        let click = |selector: &str| Step::Gesture(selector.to_owned(), 1, Gesture::Click);
+        assert_eq!(
+            steps,
+            [
+                &click("button.goal-toggle"),
+                &click("button.status-strip-stop"),
+            ]
+        );
     }
 
     #[test]
@@ -3436,15 +3975,22 @@ mod tests {
         let script =
             Script::parse("pagechip:element,pagechip:region").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
-        use crate::page_chips::PageChipKind;
+        use crate::context_chips::ContextChipKind;
         assert_eq!(
             steps,
             [
-                &Step::PageChip(PageChipKind::Element),
-                &Step::PageChip(PageChipKind::Region),
+                &Step::PageChip(ContextChipKind::Element),
+                &Step::PageChip(ContextChipKind::Region),
             ]
         );
         assert!(Script::parse("pagechip:button").is_err());
+        assert_eq!(
+            Script::parse("attachbinaries")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::AttachBinaries
+        );
         assert_eq!(
             Script::parse("attachfiles")
                 .unwrap_or_else(|err| panic!("{err}"))

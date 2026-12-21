@@ -33,6 +33,8 @@
 //! Picking a path replaces the whole word with `@path `, quoting a path with whitespace as
 //! `@"a b/c.md" ` (the form Claude Code's own picker inserts and reads back).
 
+use ot_client::domain::{CONTEXT_TEXT_MAX_BYTES, paste_is_long};
+
 use std::ops::Range;
 
 use ot_markdown::{
@@ -178,6 +180,20 @@ pub fn paste(
     }
 }
 
+/// `text` with the selection (UTF-16 offsets) replaced by `insert`, and the caret after it.
+pub(crate) fn splice(
+    text: &str,
+    selection_start: u32,
+    selection_end: u32,
+    insert: &str,
+) -> (String, u32) {
+    let a = byte_offset(text, selection_start);
+    let b = byte_offset(text, selection_end);
+    let head = format!("{}{insert}", &text[..a.min(b)]);
+    let caret = utf16_len(&head);
+    (head + &text[a.max(b)..], caret)
+}
+
 /// What a paste into the composer does ([`paste_action`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PasteAction {
@@ -185,8 +201,13 @@ pub enum PasteAction {
     Edit(EditorEdit),
     /// Insert nothing: link the issue at `url` to the chat (send `Intent::LinkPastedIssue`).
     LinkIssue { url: String },
+    /// Insert nothing: the pull request at `url` becomes a chip (send
+    /// `Intent::AttachPastedPullRequest`).
+    PullRequest { url: String },
     /// Not the editor's: paste the text as the platform would.
     Insert,
+    /// Too long for the draft: send `TextPasted` with this text, its line ends normalised.
+    AttachText(String),
 }
 
 /// The issue URL `pasted` is, alone (trimmed): one a tracker names an issue by
@@ -198,10 +219,30 @@ pub fn pasted_issue_url(pasted: &str) -> Option<String> {
         .then(|| url.to_owned())
 }
 
-/// What pasting `pasted` over the selection does. An issue URL links the issue when
-/// `can_link_issues` (the composer view's `can_link_pasted_issues`: the chat has started and has
-/// a working repository); otherwise it pastes as text. A chat link becomes a titled chip, as
-/// [`paste`]. Anything else pastes as usual.
+/// What a paste may become besides text, as the composer view allows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PasteAllows {
+    /// An issue URL links its issue (`can_link_pasted_issues`).
+    pub link_issues: bool,
+    /// A pull request URL becomes a chip (`can_chip_pasted_pull_requests`).
+    pub chip_pull_requests: bool,
+    /// A long text becomes an attachment (`can_attach`).
+    pub attach: bool,
+}
+
+/// The pull request URL `pasted` is, alone (trimmed).
+#[must_use]
+pub fn pasted_pull_request_url(pasted: &str) -> Option<String> {
+    let url = pasted.trim();
+    ot_client::domain::pull_request_url_number(url).map(|_| url.to_owned())
+}
+
+/// What pasting `pasted` over the selection does. A pull request URL becomes a chip when
+/// `allows.chip_pull_requests`. An issue URL links the issue when `allows.link_issues` (the chat
+/// has started and has a working repository); otherwise it pastes as text. A chat link becomes a titled chip, as
+/// [`paste`]. A text over the paste threshold ([`paste_is_long`]) becomes a text attachment when
+/// `allows.attach` and it is small enough to be one. Anything else pastes
+/// as usual.
 #[must_use]
 pub fn paste_action(
     text: &str,
@@ -209,13 +250,29 @@ pub fn paste_action(
     selection_end: u32,
     pasted: &str,
     chats: &[ChatRefView],
-    can_link_issues: bool,
+    allows: PasteAllows,
 ) -> PasteAction {
-    if can_link_issues && let Some(url) = pasted_issue_url(pasted) {
+    if allows.link_issues
+        && let Some(url) = pasted_issue_url(pasted)
+    {
         return PasteAction::LinkIssue { url };
     }
-    paste(text, selection_start, selection_end, pasted, chats)
-        .map_or(PasteAction::Insert, PasteAction::Edit)
+    if allows.chip_pull_requests
+        && let Some(url) = pasted_pull_request_url(pasted)
+    {
+        return PasteAction::PullRequest { url };
+    }
+    if let Some(edit) = paste(text, selection_start, selection_end, pasted, chats) {
+        return PasteAction::Edit(edit);
+    }
+    if allows.attach && paste_is_long(pasted) && !pasted.contains('\0') {
+        // What the text field would have held.
+        let text = pasted.replace("\r\n", "\n").replace('\r', "\n");
+        if text.len() <= CONTEXT_TEXT_MAX_BYTES {
+            return PasteAction::AttachText(text);
+        }
+    }
+    PasteAction::Insert
 }
 
 /// A key the editor may take over.
@@ -441,9 +498,64 @@ impl MentionToken {
     }
 }
 
+/// The longest `#` query the menu searches for, in characters and words: past either, the text is
+/// prose, not a title.
+const PULL_QUERY_CHARS: usize = 80;
+const PULL_QUERY_WORDS: usize = 8;
+
+/// The `#` token the caret (UTF-16 offset) is in, if any: a `#` that starts a word, with what
+/// follows it up to the caret, which may be several words of a pull request's title. A `#`
+/// followed by a space or another `#` is a Markdown heading, a number is over at its first space,
+/// and a `#` in code is code.
+#[must_use]
+pub fn pull_request_token(text: &str, caret: u32) -> Option<MentionToken> {
+    let caret = byte_offset(text, caret);
+    let line_from = line_start(text, caret);
+    let start = text[line_from..caret]
+        .rmatch_indices('#')
+        .map(|(at, _)| line_from + at)
+        .find(|at| opens_mention(text[..*at].chars().next_back()))?;
+    let query = &text[start + 1..caret];
+    if query.starts_with(|c: char| c.is_whitespace() || c == '#')
+        || query.chars().count() > PULL_QUERY_CHARS
+        || query.split_whitespace().count() > PULL_QUERY_WORDS
+    {
+        return None;
+    }
+    if query
+        .split_once(char::is_whitespace)
+        .is_some_and(|(first, _)| first.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let line = &text[line_from..line_end(text, start)];
+    if matches!(fence_state(text, line_from), Fence::Inside)
+        || is_fence(line)
+        || is_fence_open(line)
+        || in_code_span(line, start - line_from)
+        // An odd backtick before it is a code span still being typed.
+        || text[line_from..start].matches('`').count() % 2 == 1
+    {
+        return None;
+    }
+    // The word the caret is in goes with the token; the next one does not.
+    let end = if query.ends_with(char::is_whitespace) {
+        caret
+    } else {
+        text[caret..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |at| caret + at)
+    };
+    Some(MentionToken {
+        start,
+        end,
+        query: query.to_owned(),
+    })
+}
+
 /// Whether byte `at` of `line` is inside an inline code span: between a backtick run and the next
 /// run of the same length. A run with no match is literal text.
-fn in_code_span(line: &str, at: usize) -> bool {
+pub(crate) fn in_code_span(line: &str, at: usize) -> bool {
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut open: Option<usize> = None;
     for (i, c) in line.char_indices() {
@@ -783,6 +895,12 @@ enum Fence {
 }
 
 /// Whether the line starting at `line_start` sits inside a fenced code block opened above it.
+/// Whether the line starting at byte `line_start` is inside a fenced code block, or opens one.
+pub(crate) fn fence_holds(text: &str, line_start: usize) -> bool {
+    let line = text[line_start..].split('\n').next().unwrap_or_default();
+    matches!(fence_state(text, line_start), Fence::Inside) || is_fence(line)
+}
+
 fn fence_state(text: &str, line_start: usize) -> Fence {
     let mut open: Option<char> = None;
     for line in text[..line_start].split('\n') {
@@ -842,7 +960,7 @@ pub(crate) fn utf16_len(text: &str) -> u32 {
 
 /// The byte offset of the `utf16`th code unit, clamped to the text and to a char boundary (a
 /// position inside a surrogate pair lands before the character).
-fn byte_offset(text: &str, utf16: u32) -> usize {
+pub(crate) fn byte_offset(text: &str, utf16: u32) -> usize {
     let mut units = 0u32;
     for (byte, c) in text.char_indices() {
         let next = units + c.len_utf16() as u32;
@@ -856,22 +974,36 @@ fn byte_offset(text: &str, utf16: u32) -> usize {
 
 #[cfg(test)]
 mod tests {
+    fn allows(link_issues: bool, chip_pull_requests: bool, attach: bool) -> PasteAllows {
+        PasteAllows {
+            link_issues,
+            chip_pull_requests,
+            attach,
+        }
+    }
 
     #[test]
     fn a_pasted_issue_url_links_only_where_the_chat_can_link() {
         let url = " https://github.com/o/r/issues/42\n";
         assert_eq!(
-            paste_action("ab", 1, 1, url, &[], true),
+            paste_action("ab", 1, 1, url, &[], allows(true, false, false)),
             PasteAction::LinkIssue {
                 url: "https://github.com/o/r/issues/42".to_owned()
             }
         );
         assert_eq!(
-            paste_action("ab", 1, 1, url, &[], false),
+            paste_action("ab", 1, 1, url, &[], allows(false, false, false)),
             PasteAction::Insert
         );
         assert_eq!(
-            paste_action("ab", 1, 1, "https://github.com/o/r/pull/42", &[], true),
+            paste_action(
+                "ab",
+                1,
+                1,
+                "https://github.com/o/r/pull/42",
+                &[],
+                allows(true, false, false)
+            ),
             PasteAction::Insert
         );
         assert_eq!(
@@ -881,7 +1013,7 @@ mod tests {
                 1,
                 "see https://github.com/o/r/issues/42",
                 &[],
-                true
+                allows(true, false, false)
             ),
             PasteAction::Insert
         );
@@ -1303,5 +1435,82 @@ mod tests {
             assert_eq!(pair[0].end, pair[1].start);
         }
         assert_eq!(runs.iter().filter(|r| r.style.mention_at).count(), 3);
+    }
+
+    #[test]
+    fn a_pasted_pull_request_url_is_a_chip_and_an_issue_url_still_links() {
+        let paste =
+            |url: &str, pulls| paste_action("ab", 1, 1, url, &[], allows(true, pulls, false));
+        let pull = "https://github.com/o/r/pull/42";
+        assert_eq!(
+            paste(pull, true),
+            PasteAction::PullRequest {
+                url: pull.to_owned()
+            }
+        );
+        assert_eq!(paste(pull, false), PasteAction::Insert);
+        let issue = "https://github.com/o/r/issues/42";
+        assert_eq!(
+            paste(issue, true),
+            PasteAction::LinkIssue {
+                url: issue.to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_hash_starts_a_pull_request_search_but_not_a_heading_or_code() {
+        let token =
+            |text: &str| pull_request_token(text, utf16_len(text)).map(|t| (t.query, t.start));
+        assert_eq!(token("#"), Some((String::new(), 0)));
+        assert_eq!(token("see #12"), Some(("12".to_owned(), 4)));
+        assert_eq!(
+            token("#part of a title"),
+            Some(("part of a title".to_owned(), 0))
+        );
+        assert_eq!(token("(#fix"), Some(("fix".to_owned(), 1)));
+        // A heading, at any level.
+        assert_eq!(token("# Heading"), None);
+        assert_eq!(token("## Heading"), None);
+        assert_eq!(token("# "), None);
+        // Mid-word, and a number that is done.
+        assert_eq!(token("C#"), None);
+        assert_eq!(token("#12 is broken"), None);
+        assert_eq!(token("#12 "), None);
+        // Code.
+        assert_eq!(token("`#12"), None);
+        assert_eq!(token("`let a = #"), None);
+        assert_eq!(token("`a` #12"), Some(("12".to_owned(), 4)));
+        assert_eq!(token("```\n#12"), None);
+        assert_eq!(token("```sh #1"), None);
+        assert_eq!(token("`x #y` z"), None);
+        // Only its own line.
+        assert_eq!(token("#fix\nmore"), None);
+        // The word the caret is in goes with it.
+        let inside = pull_request_token("#12x y", 2).unwrap_or_else(|| panic!("a token"));
+        assert_eq!((inside.query.as_str(), inside.end), ("1", 4));
+    }
+
+    #[test]
+    fn a_long_paste_becomes_a_file_only_where_one_can_be_attached() {
+        let long = "a\r\n".repeat(201);
+        assert_eq!(
+            paste_action("", 0, 0, &long, &[], allows(false, false, true)),
+            PasteAction::AttachText("a\n".repeat(201))
+        );
+        assert_eq!(
+            paste_action("", 0, 0, &long, &[], allows(false, false, false)),
+            PasteAction::Insert
+        );
+        assert_eq!(
+            paste_action("", 0, 0, "short", &[], allows(false, false, true)),
+            PasteAction::Insert
+        );
+        // Too big to be a text attachment: it stays in the draft, where the count shows.
+        let huge = "x".repeat(CONTEXT_TEXT_MAX_BYTES + 1);
+        assert_eq!(
+            paste_action("", 0, 0, &huge, &[], allows(false, false, true)),
+            PasteAction::Insert
+        );
     }
 }

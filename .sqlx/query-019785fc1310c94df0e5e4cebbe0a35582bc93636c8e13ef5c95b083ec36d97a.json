@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM attachments WHERE id = ?1 AND turn_id IS NULL\n               AND NOT EXISTS (\n                   SELECT 1 FROM composer_drafts d, json_each(d.items) j\n                   WHERE json_extract(j.value, '$.attachmentId') = ?1\n                      OR json_extract(j.value, '$.markup.originalAttachmentId') = ?1)\n               AND NOT EXISTS (\n                   SELECT 1 FROM composer_stashes s, json_each(s.items) j\n                   WHERE json_extract(j.value, '$.attachmentId') = ?1\n                      OR json_extract(j.value, '$.markup.originalAttachmentId') = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "019785fc1310c94df0e5e4cebbe0a35582bc93636c8e13ef5c95b083ec36d97a"
+}

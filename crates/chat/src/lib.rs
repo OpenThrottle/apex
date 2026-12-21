@@ -30,10 +30,12 @@ pub mod apps;
 mod brief;
 pub mod handoff;
 mod linked_issues;
+mod prompt_file;
 mod runner;
 pub mod scheduled_worktrees;
 pub mod snapshots;
 mod text_attachments;
+mod turn_files;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;

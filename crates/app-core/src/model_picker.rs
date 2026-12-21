@@ -191,7 +191,11 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
                 .iter()
                 .filter(|r| r.driver == caps.id)
                 .map(|r| r.model.as_str())
-                .filter(|id| caps.models.iter().any(|m| m.id == *id))
+                .filter(|id| {
+                    caps.models
+                        .iter()
+                        .any(|m| m.id == *id && m.offered(inputs.model))
+                })
                 .collect();
             let recent_rows: Vec<ModelRowView> = recent
                 .iter()
@@ -201,7 +205,7 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
             let rest: Vec<ModelRowView> = caps
                 .models
                 .iter()
-                .filter(|m| !recent.contains(&m.id.as_str()))
+                .filter(|m| !recent.contains(&m.id.as_str()) && m.offered(inputs.model))
                 .map(|m| row(caps, m))
                 .collect();
             if !recent_rows.is_empty() {
@@ -223,6 +227,7 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
             let models: Vec<ModelRowView> = caps
                 .models
                 .iter()
+                .filter(|m| m.offered(inputs.model))
                 .filter(|m| {
                     let haystack = format!("{} {} {}", caps.name, m.name, m.id).to_lowercase();
                     words.iter().all(|w| haystack.contains(w))

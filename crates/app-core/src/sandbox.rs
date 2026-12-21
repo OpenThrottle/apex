@@ -50,7 +50,7 @@ const HOST_RELAY: &str = include_str!("sandbox/host.js");
 
 /// Elements that would open a nested frame or rewrite the document's policy, navigation or base.
 /// [`neuter`] renames them out of existence before the markup is parsed.
-const NEUTERED: [&str; 9] = [
+const NEUTERED: [&str; 10] = [
     "iframe",
     "frame",
     "frameset",
@@ -60,6 +60,8 @@ const NEUTERED: [&str; 9] = [
     "fencedframe",
     "meta",
     "base",
+    // A `preconnect` or `dns-prefetch` link reaches the network whatever the policy says.
+    "link",
 ];
 
 /// The design tokens as CSS, generated once.

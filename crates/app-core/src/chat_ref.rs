@@ -7,8 +7,9 @@
 //! Markdown, so the agent receives the title and a link it can resolve: ot-mcp's `get_chat`
 //! accepts the link or the bare id.
 //!
-//! This is the composer's chip model. Plan b8f7f54e's `@` mentions are meant to share it: a
-//! mention is another link scheme that [`chips`] would recognise.
+//! This is the composer's chip model, shared with the `@` menu's threads and models: a thread on a
+//! linked machine is the same link with `?machine=<name>`, and a model is
+//! `[Codex · GPT-5.5](openthrottle://model/codex/gpt-5.5)`.
 
 use std::ops::Range;
 
@@ -17,6 +18,12 @@ use ot_markdown::{Block, Document, Inline};
 
 /// What every chat link starts with.
 pub const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
+
+/// What follows the id in a link to a chat on a linked machine.
+const MACHINE_PARAM: &str = "?machine=";
+
+/// What every model link starts with.
+pub const MODEL_LINK_PREFIX: &str = "openthrottle://model/";
 
 /// The label a chip gets when the chat's title is not known.
 const UNTITLED_CHIP: &str = "Chat";
@@ -149,12 +156,30 @@ pub struct ChatRefView {
 /// characters that would end the label escaped.
 #[must_use]
 pub fn chip_markdown(id: &ChatId, title: &str) -> String {
+    linked_chip_markdown(id, title, None)
+}
+
+/// [`chip_markdown`] for a chat on the linked machine `machine`, which the label and the link both
+/// name.
+#[must_use]
+pub fn linked_chip_markdown(id: &ChatId, title: &str, machine: Option<&str>) -> String {
     let title = title.trim();
     let title = if title.is_empty() {
         UNTITLED_CHIP
     } else {
         title
     };
+    match machine {
+        Some(machine) => titled(
+            &format!("{title} (on {machine})"),
+            &format!("{}{MACHINE_PARAM}{machine}", chat_link(id)),
+        ),
+        None => titled(title, &chat_link(id)),
+    }
+}
+
+/// `[title](link)`, the characters that would end the label escaped.
+fn titled(title: &str, link: &str) -> String {
     let mut label = String::with_capacity(title.len());
     for c in title.chars() {
         match c {
@@ -166,7 +191,92 @@ pub fn chip_markdown(id: &ChatId, title: &str) -> String {
             _ => label.push(c),
         }
     }
-    format!("[{label}]({})", chat_link(id))
+    format!("[{label}]({link})")
+}
+
+/// The chip a model mention writes: `label` linked to the driver and model. Characters that would
+/// end the link are percent-encoded in it.
+#[must_use]
+pub fn model_chip_markdown(driver: &str, model: &str, label: &str) -> String {
+    let link = format!(
+        "{MODEL_LINK_PREFIX}{}/{}",
+        encode_segment(driver),
+        encode_segment(model)
+    );
+    titled(label, &link)
+}
+
+/// A model the draft mentions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelMention {
+    pub driver: String,
+    pub model: String,
+}
+
+/// The models `text`'s chips name, each once, in order. Code spans and blocks are left alone.
+#[must_use]
+pub fn mentioned_models(text: &str) -> Vec<ModelMention> {
+    let mut found: Vec<ModelMention> = Vec::new();
+    for range in chips(text) {
+        let chip = &text[range];
+        let Some(at) = chip.rfind(MODEL_LINK_PREFIX) else {
+            continue;
+        };
+        let target = chip[at + MODEL_LINK_PREFIX.len()..].trim_end_matches(')');
+        let Some((driver, model)) = target.split_once('/') else {
+            continue;
+        };
+        let mention = ModelMention {
+            driver: decode_segment(driver),
+            model: decode_segment(model),
+        };
+        if !found.contains(&mention) {
+            found.push(mention);
+        }
+    }
+    found
+}
+
+/// Whether `text` has a chip naming a chat.
+#[must_use]
+pub fn mentions_thread(text: &str) -> bool {
+    chips(text)
+        .into_iter()
+        .any(|range| text[range].to_ascii_lowercase().contains(CHAT_LINK_PREFIX))
+}
+
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for c in segment.chars() {
+        match c {
+            '%' | ' ' | '(' | ')' | '/' | '\\' | '<' | '>' | '"' | '`' => {
+                out.push_str(&format!("%{:02X}", u32::from(c)));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn decode_segment(segment: &str) -> String {
+    let mut parts = segment.split('%');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let decoded = part
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match decoded {
+            Some(byte) => {
+                out.push(char::from(byte));
+                out.push_str(&part[2..]);
+            }
+            None => {
+                out.push('%');
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 /// What pasting `pasted` over `start..end` (byte offsets) does when it is a chat link: the draft
@@ -196,7 +306,7 @@ pub fn paste_chip(
 }
 
 /// Where the chips are in `text`, in bytes, in order: every Markdown link whose target is a chat
-/// link, and every bare chat link outside one. Code spans and blocks are left alone.
+/// or model link, and every bare chat link outside one. Code spans and blocks are left alone.
 #[must_use]
 pub fn chips(text: &str) -> Vec<Range<usize>> {
     let mut found: Vec<Range<usize>> = Vec::new();
@@ -217,11 +327,36 @@ pub fn chips(text: &str) -> Vec<Range<usize>> {
         if parse_chat_link(link).is_none() || in_code(at) {
             continue;
         }
-        let range = titled_range(text, at, id_end).unwrap_or(at..id_end);
+        // A linked machine's name is part of the link.
+        let end = match text[id_end..].strip_prefix(MACHINE_PARAM) {
+            Some(rest) => {
+                let name = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+                    .unwrap_or(rest.len());
+                id_end + MACHINE_PARAM.len() + name
+            }
+            None => id_end,
+        };
+        let range = titled_range(text, at, end).unwrap_or(at..end);
         if found.last().is_none_or(|last| last.end <= range.start) {
             found.push(range);
         }
     }
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(MODEL_LINK_PREFIX).map(|i| from + i) {
+        let start = at + MODEL_LINK_PREFIX.len();
+        from = start;
+        let end = text[start..]
+            .find(|c: char| c == ')' || c.is_whitespace())
+            .map_or(text.len(), |i| start + i);
+        // A model link counts only as a chip: written bare it is just text.
+        if let Some(range) = titled_range(text, at, end)
+            && !in_code(at)
+        {
+            found.push(range);
+        }
+    }
+    found.sort_by_key(|range| range.start);
     found
 }
 
@@ -313,6 +448,29 @@ mod tests {
             chip_markdown(&id(), "  "),
             format!("[Chat](openthrottle://chat/{ID})")
         );
+    }
+
+    #[test]
+    fn linked_threads_and_models_are_chips() {
+        let linked = linked_chip_markdown(&id(), "Fix it", Some("studio"));
+        assert_eq!(
+            linked,
+            format!("[Fix it (on studio)](openthrottle://chat/{ID}?machine=studio)")
+        );
+        let model = model_chip_markdown("open code", "a/b (x)", "OpenCode · B");
+        let text = format!("ask {model} about {linked}, or {model}; `{model}`");
+        let found: Vec<&str> = chips(&text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(found, [model.as_str(), linked.as_str(), model.as_str()]);
+        assert_eq!(
+            mentioned_models(&text),
+            [ModelMention {
+                driver: "open code".to_owned(),
+                model: "a/b (x)".to_owned(),
+            }]
+        );
+        assert!(mentions_thread(&text));
+        assert!(!mentions_thread(&model));
+        assert!(chips("see openthrottle://model/a/b").is_empty());
     }
 
     #[test]

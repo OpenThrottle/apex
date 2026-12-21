@@ -441,3 +441,114 @@ async fn cline_allow() -> anyhow::Result<()> {
     )
     .await
 }
+
+/// Does the agent see a picture sent as an ACP image block? It is asked for the stripes' colours
+/// and refused every tool, so it cannot read the file.
+async fn sees_an_image(
+    base: Arc<dyn AgentDriver>,
+    args: &'static [&'static str],
+    env: &'static [(&'static str, &'static str)],
+) -> anyhow::Result<()> {
+    let driver = LiveAcp {
+        base,
+        args,
+        env,
+        mode: None,
+        model: None,
+    };
+    let dir = tempfile::tempdir()?;
+    let picture = dir.path().join("picture.png");
+    std::fs::write(&picture, ot_agents::record::STRIPES_PNG)?;
+    let request = RunRequest {
+        cwd: Some(dir.path().canonicalize()?),
+        permission_prompts: true,
+        images: vec![picture],
+        ..RunRequest::new(
+            "The attached image has vertical color stripes. Name their colors from left to \
+             right, comma separated, and nothing else. Do not use any tool. If you cannot see \
+             the picture, reply NONE.",
+            Uuid::now_v7(),
+        )
+    };
+    let spec = driver.command(&request).map_err(anyhow::Error::msg)?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (answers, later) = mpsc::unbounded_channel();
+    let input = Input {
+        initial: driver.stdin_prelude(&request),
+        later,
+    };
+    let run = process::run_request(&driver, &request, spec, tx, Some(input));
+    tokio::pin!(run);
+    let mut answer = String::new();
+    let mut events = Vec::new();
+    let ran = tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            tokio::select! {
+                ended = &mut run => break ended,
+                Some(event) = rx.recv() => {
+                    if let AgentEvent::PermissionRequested { request_id, .. } = &event
+                        && let Some(line) = driver.permission_response(
+                            request_id,
+                            &PermissionDecision::Deny { message: None },
+                        )
+                    {
+                        answers.send(line).ok();
+                    }
+                    events.push(event);
+                }
+            }
+        }
+    })
+    .await?;
+    ran?;
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    for event in &events {
+        if let AgentEvent::Text(text) = event {
+            answer.push_str(&text.to_lowercase());
+        }
+    }
+    println!("{answer}");
+    for colour in ["orange", "green", "blue"] {
+        anyhow::ensure!(answer.contains(colour), "{events:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "runs the real agy CLI and spends usage"]
+async fn antigravity_sees_an_image_block() -> anyhow::Result<()> {
+    sees_an_image(
+        Arc::new(ot_agents::antigravity::AntigravityDriver::default()),
+        &["acp"],
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "runs the real copilot CLI and spends usage"]
+async fn copilot_sees_an_image_block() -> anyhow::Result<()> {
+    sees_an_image(
+        Arc::new(ot_agents::copilot::CopilotDriver::default()),
+        &["--acp"],
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "runs the real opencode CLI"]
+async fn opencode_sees_an_image_block() -> anyhow::Result<()> {
+    sees_an_image(
+        Arc::new(ot_agents::opencode::OpencodeDriver::default()),
+        &["acp"],
+        // The driver names the model in the inline config too: OpenCode has no `set_model`.
+        &[(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"model":"opencode/mimo-v2.6-flash-free"}"#,
+        )],
+    )
+    .await
+}

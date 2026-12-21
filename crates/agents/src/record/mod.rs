@@ -24,10 +24,13 @@ use uuid::Uuid;
 
 use self::profile::{Profile, profile};
 use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
-pub use self::scenario::{Answer, ArgSwap, Scenario, Turn, scenarios};
+pub use self::scenario::{
+    Answer, ArgSwap, STEER_MESSAGE, STEER_PROMPT, STRIPES_PNG, Scenario, Steering, Turn, scenarios,
+};
 use crate::claude::ClaudeDriver;
 use crate::{
-    AgentDriver, AgentEvent, CommandSpec, PermissionMode, RunRequest, Session, SessionIds,
+    AgentDriver, AgentEvent, CommandSpec, PermissionDecision, PermissionMode, RunRequest, Session,
+    SessionIds, Steer,
 };
 use ot_api::domain::{ChatAccess, QUESTION_TOOL};
 
@@ -115,7 +118,17 @@ pub async fn record_scenario(
     }
     let extra_paths: Vec<PathBuf> = extras.iter().map(|d| d.path().to_path_buf()).collect();
     (profile.setup)(cwd.path())?;
-    let mut paths = host_paths_with(cwd.path(), &extra_paths);
+    // The picture, outside every directory the run is given.
+    let pictures = tempfile::Builder::new()
+        .prefix("ot-record-extra-")
+        .tempdir()?;
+    let picture = pictures.path().join("picture.png");
+    std::fs::write(&picture, scenario::STRIPES_PNG)?;
+    let mut redacted = extra_paths.clone();
+    if scenario.turns.iter().any(|turn| turn.image) {
+        redacted.push(pictures.path().to_path_buf());
+    }
+    let mut paths = host_paths_with(cwd.path(), &redacted);
     paths.extend((profile.config_home)());
     let mut sanitizer = Sanitizer::new(paths).with_redact_keys(profile.redact_keys);
     let model = scenario.model.or(profile.default_model);
@@ -128,7 +141,8 @@ pub async fn record_scenario(
     let supervised = capabilities.access_modes.contains(&ChatAccess::Supervised);
 
     for (index, turn) in scenario.turns.iter().enumerate() {
-        let request = RunRequest {
+        let mut request = RunRequest {
+            images: turn.image.then(|| picture.clone()).into_iter().collect(),
             model: model.map(str::to_owned),
             // A driver with no supervised mode (Goose) records the neutral turns with full access.
             permission: if turn.permission == PermissionMode::Default && !supervised {
@@ -163,6 +177,7 @@ pub async fn record_scenario(
                 }
             },
             permission_prompts: turn.prompts.is_some(),
+            steerable: turn.steer.is_some(),
             mcp: turn.strict_mcp.then(ot_api::domain::McpResolution::default),
             allowed_commands: turn
                 .allowed_commands
@@ -171,6 +186,8 @@ pub async fn record_scenario(
                 .collect(),
             ..RunRequest::new(turn.prompt, session)
         };
+        // Kept until the run ends.
+        let _staged = driver.stage_images(&mut request).map_err(fail)?;
         let mut spec = driver
             .command(&request)
             .map_err(|e| fail(format!("building the command: {e}")))?;
@@ -186,17 +203,32 @@ pub async fn record_scenario(
         let version = cli_version(&program).await?;
         let stem = scenario.stem(index);
         let recorded_at = rfc3339_millis(std::time::SystemTime::now());
-        let capture = capture(
-            &spec,
-            turn.interrupt
-                .then_some((profile.streaming_marker, profile.interrupt_after)),
-            turn.prompts.map(|answer| Prompting {
-                first: ClaudeDriver::user_message(turn.prompt),
-                answer,
-            }),
-            profile.run_limit,
-        )
-        .await?;
+        let capture = match turn.steer {
+            Some(steering) => {
+                capture_steered(
+                    driver,
+                    &request,
+                    &spec,
+                    steering,
+                    turn.prompts,
+                    profile.run_limit,
+                )
+                .await?
+            }
+            None => {
+                capture(
+                    &spec,
+                    turn.interrupt
+                        .then_some((profile.streaming_marker, profile.interrupt_after)),
+                    turn.prompts.map(|answer| Prompting {
+                        first: ClaudeDriver::user_message(turn.prompt),
+                        answer,
+                    }),
+                    profile.run_limit,
+                )
+                .await?
+            }
+        };
 
         if turn.prompts.is_some() && !turn.no_prompt_expected && capture.answered == 0 {
             return Err(fail(format!(
@@ -607,6 +639,142 @@ async fn capture(
         }
     }
     let status = child.wait().await?;
+    Ok(Capture {
+        argv: spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect(),
+        stdout: kept,
+        stdin: written,
+        answered,
+        stderr: stderr_task.await.unwrap_or_default(),
+        code: status.code(),
+        signal: signal_name(&status),
+    })
+}
+
+/// The id the steered message of a recording is sent under.
+pub const STEER_ID: &str = "0199a3c1-0000-7000-8000-00000000000a";
+
+/// [`capture`] for a turn that is steered: the CLI is read and written through the driver's
+/// decoder, as `otd` drives it, since what is written depends on what it has said.
+async fn capture_steered(
+    driver: &dyn AgentDriver,
+    request: &RunRequest,
+    spec: &CommandSpec,
+    steering: Steering,
+    prompts: Option<Answer>,
+    run_limit: Duration,
+) -> Result<Capture, RecordError> {
+    let fail = |what: &str| RecordError::Scenario("steer".to_owned(), what.to_owned());
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
+    command.envs(spec.env.iter().map(|(key, value)| (key, value)));
+    let mut child = command.spawn()?;
+    let (Some(stdout), Some(mut stderr), Some(mut pipe)) =
+        (child.stdout.take(), child.stderr.take(), child.stdin.take())
+    else {
+        return Err(fail("no stdin, stdout or stderr pipe"));
+    };
+    let stderr_task = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text).await;
+        text
+    });
+    let mut decoder = driver.run_decoder(request, spec);
+    let mut written: Vec<(usize, String)> = Vec::new();
+    for line in driver.stdin_prelude(request) {
+        write_line(&mut pipe, &line).await?;
+        written.push((0, line));
+    }
+    let mut stdin = Some(pipe);
+    let message = Steer {
+        id: STEER_ID.to_owned(),
+        text: steering.message.to_owned(),
+    };
+    let deadline = Instant::now() + run_limit;
+    let mut due: Option<Instant> = None;
+    let (mut sent, mut taken, mut answered) = (false, false, 0);
+    let mut lines = BufReader::new(stdout).lines();
+    let mut kept: Vec<String> = Vec::new();
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else { break };
+                kept.push(line);
+                let events = decoder.decode(&kept[kept.len() - 1]);
+                for reply in decoder.replies() {
+                    if let Some(pipe) = stdin.as_mut() {
+                        write_line(pipe, &reply).await?;
+                        written.push((kept.len(), reply));
+                    }
+                }
+                for event in events {
+                    match event {
+                        AgentEvent::ToolCall { .. } if !sent => {
+                            due.get_or_insert(Instant::now() + steering.after);
+                        }
+                        AgentEvent::PermissionRequested { request_id, input, .. } => {
+                            let decision = match prompts {
+                                Some(Answer::Deny(message)) => PermissionDecision::Deny {
+                                    message: Some(message.to_owned()),
+                                },
+                                _ => PermissionDecision::Allow { input },
+                            };
+                            let reply = driver
+                                .permission_response(&request_id, &decision)
+                                .ok_or_else(|| fail("the driver cannot answer"))?;
+                            if let Some(pipe) = stdin.as_mut() {
+                                write_line(pipe, &reply).await?;
+                                written.push((kept.len(), reply));
+                                answered += 1;
+                            }
+                            if !sent {
+                                due = Some(Instant::now() + steering.after);
+                            }
+                        }
+                        AgentEvent::Steered { taken: true, .. } => taken = true,
+                        AgentEvent::Finished { .. } => stdin = None,
+                        _ => {}
+                    }
+                }
+            }
+            () = tokio::time::sleep_until(due.unwrap_or(deadline)), if due.is_some() => {
+                due = None;
+                if let Some(pipe) = stdin.as_mut()
+                    && let Some(line) = decoder.steer(&message)
+                {
+                    write_line(pipe, &line).await?;
+                    written.push((kept.len(), line));
+                    sent = true;
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                child.kill().await?;
+                break;
+            }
+        }
+    }
+    let status = child.wait().await?;
+    taken |= decoder
+        .at_end()
+        .iter()
+        .any(|event| matches!(event, AgentEvent::Steered { taken: true, .. }));
+    if !sent || !taken {
+        return Err(fail(&format!(
+            "the message was not taken (sent: {sent}, taken: {taken}); last stdout: {}",
+            kept[kept.len().saturating_sub(5)..].join("\n")
+        )));
+    }
     Ok(Capture {
         argv: spec
             .args

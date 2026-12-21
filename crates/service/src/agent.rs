@@ -64,6 +64,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "chat.get",
     "chat.groups",
     "chat.list",
+    "chat.steer",
     "chat.turns",
     // A chat's changes and its rewind preview (OT plan a2a61f62) only read.
     "chat.changes",
@@ -189,6 +190,27 @@ pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
 /// list or the other).
 #[cfg(test)]
 pub(crate) const AGENT_DENIED: &[&str] = &[
+    // Which models the agents offer is the user's to set; agents read the merged list in
+    // `chat.capabilities`.
+    "agentModels.list",
+    "agentModels.remove",
+    "agentModels.save",
+    // The composer's list of the agent CLI's own `/` commands (plan 01a29437).
+    "commands.available",
+    // The user's unsent, stashed and sent prompts (plan 01a29437).
+    "composer.draft.get",
+    "composer.draft.save",
+    "composer.prompts.recent",
+    "chat.editFrom",
+    // Pausing, resuming and clearing a thread's goal is the user's.
+    "chat.goal.control",
+    "chat.undoEdit",
+    "composer.sent.save",
+    "composer.suggest",
+    "composer.stash.add",
+    "composer.stash.delete",
+    "composer.stash.list",
+    "composer.stash.take",
     "actions.create",
     "actions.delete",
     "actions.get",
@@ -207,7 +229,12 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "agents.refresh",
     // Chat images are the user's composer's (plan b8f7f54e).
     "attachment.get",
+    "attachment.read",
     "attachment.upload",
+    "attachment.uploadBegin",
+    "attachment.uploadCancel",
+    "attachment.uploadChunk",
+    "attachment.uploadFinish",
     // Drawing a kept visual is the apps'; an agent only records one (`visual.record`).
     "visual.get",
     // Watching an agent's tabs is the user's (plan 01a27bad).
@@ -491,6 +518,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // The same screen's comparison of two copies: file contents from any repository.
     "skills.compareCopies",
     "skills.list",
+    "skills.read",
     "skills.setHidden",
     "sourceControl.listOwners",
     "sourceControl.listRemoteRepositories",
@@ -546,6 +574,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "worktrees.cleanupLog",
     "worktrees.cleanupNow",
     "worktrees.cleanupPreview",
+    // The composer's `#` menu (plan 01a29437): agents ask their forge's CLI.
+    "pullRequests.list",
 ];
 
 /// The methods of `module` an agent of `tier` may call.

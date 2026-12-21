@@ -16,6 +16,9 @@
 //! **A visual turn.** The prompt `scripted-visual` ends the turn with a finished `show_visual`
 //! call drawing [`VISUAL_HTML`], so a thread has a visual to attach.
 //!
+//! **A replying turn** (plan 01a29437). The prompt `scripted-reply <topic>` answers with a canned
+//! Markdown reply naming the topic, so a thread has replies to read and quote.
+//!
 //! **An asking turn** (plan 01a29438). The prompt `scripted-ask` asks to run [`ASK_COMMAND`],
 //! waits [`ASK_AGAIN_SECS`], asks again and stays running, so a sandbox has a permission card to
 //! answer and a second request for a saved rule to cover. Nothing runs either command.
@@ -23,6 +26,16 @@
 //!
 //! **A links turn.** The prompt `scripted-links <url>` replies with Markdown that links to the
 //! address, so a thread has a link to right-click.
+//!
+//! **A questioning turn** (plan 01a29437). The prompt `scripted-question` asks one question with
+//! two options and stays running, so a sandbox has a question card to answer.
+//!
+//! **A steering turn** (plan 01a29437). The prompt `scripted-steer` stays running until a message
+//! is steered into it (`chat.steer`), says so and ends.
+//!
+//! **A goal turn** (plan 01a29437). A goal whose criteria are `scripted-goal <n>` (`/goal
+//! scripted-goal 3`) takes `n` turns: each takes [`GOAL_TURN_SECS`] and reports what is left, and
+//! the nth says it is met. `scripted-ask-goal` asks a question instead and stays running.
 //!
 //! **A subagents turn** (OT plan 95d8cd91). The prompt `scripted-subagents` starts two subagents at
 //! once, each with its own steps, and ends them: a thread whose agent has subagents of its own.
@@ -40,8 +53,9 @@ use ot_store::domain::OutputTail;
 
 use ot_agents::{
     AgentDriver, AgentEvent, ChatAccess, CommandSpec, Decoder, DriverCapabilities, Outcome,
-    RunRequest, Session,
+    PermissionMode, RunRequest, Session, Steer,
 };
+use ot_store::domain::{AgentCommand, Question, QuestionOption};
 
 /// The file every turn changes, in the task's worktree.
 pub const SCRIPTED_FILE: &str = "scripted.txt";
@@ -58,6 +72,9 @@ pub(crate) const BROWSE_PREFIX: &str = "scripted-browse ";
 /// What a visual turn's prompt is: the agent draws [`VISUAL_HTML`] with `show_visual`.
 pub(crate) const VISUAL_PROMPT: &str = "scripted-visual";
 
+/// What a replying turn's prompt starts with, before the topic.
+pub(crate) const REPLY_PREFIX: &str = "scripted-reply ";
+
 /// What an asking turn's prompt is.
 pub(crate) const ASK_PROMPT: &str = "scripted-ask";
 
@@ -69,6 +86,21 @@ pub(crate) const PUSH_PROMPT: &str = "scripted-push";
 
 /// The command a pushing turn asks to run.
 pub(crate) const PUSH_COMMAND: &str = "git push origin main";
+
+/// What a questioning turn's prompt is.
+pub(crate) const QUESTION_PROMPT: &str = "scripted-question";
+
+/// What a steering turn's prompt is.
+pub(crate) const STEER_PROMPT: &str = "scripted-steer";
+
+/// What a goal's criteria start with, before the number of turns it takes.
+const GOAL_PREFIX: &str = "scripted-goal ";
+
+/// What a goal whose turn asks a question reads.
+const GOAL_ASKS: &str = "scripted-ask-goal";
+
+/// How long a goal turn takes, long enough to see it run.
+const GOAL_TURN_SECS: u32 = 4;
 
 /// How long after its first request an asking turn makes its second.
 pub(crate) const ASK_AGAIN_SECS: u32 = 30;
@@ -256,6 +288,16 @@ fn browse(server: &str, urls: &[&str]) -> String {
     )
 }
 
+/// Which turn of how many a goal turn's prompt is, when it is a `scripted-goal`.
+fn goal_turn(prompt: &str) -> Option<(u32, u32)> {
+    let number = |after: &str| {
+        let rest = prompt.split_once(after)?.1;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    Some((number("goal turn ")?, number(GOAL_PREFIX)?))
+}
+
 /// The scripted driver, answering to `id`.
 #[derive(Clone, Copy, Debug)]
 pub struct ScriptedDriver {
@@ -292,8 +334,11 @@ impl AgentDriver for ScriptedDriver {
             access_modes: ChatAccess::ALL.to_vec(),
             max_targets: 1,
             target_required: false,
-            fork: false,
+            // `scripted-b` forks, so `/fork` can be seen both ways.
+            fork: self.id == "scripted-b",
             permission_prompts: false,
+            // Only a steering turn ([`STEER_PROMPT`]) takes the message.
+            steer: true,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
@@ -304,7 +349,39 @@ impl AgentDriver for ScriptedDriver {
         }
     }
 
+    fn steers_run(&self, _access: PermissionMode, _unattended: bool) -> bool {
+        true
+    }
+
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        request.steerable && request.prompt.trim() == STEER_PROMPT
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if request.prompt.trim() == STEER_PROMPT {
+            vec!["go".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        if request.prompt.trim() == STEER_PROMPT {
+            // Reads the prelude, then the steered message's id, then answers.
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\nreply parser\nready\n'; read -r go; \
+                         read -r id; printf 'steered %s\nsteer-reply\ndone\n' \"$id\""
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if let Some(urls) = request.prompt.trim().strip_prefix(BROWSE_PREFIX.trim_end()) {
             let server = browser_server(request)
                 .ok_or("a scripted browsing turn needs the thread's browser on")?;
@@ -312,6 +389,19 @@ impl AgentDriver for ScriptedDriver {
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
                 args: vec!["-c".into(), browse(&server, &urls).into()],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        // Background text asking for the next message (`composer.suggest`): a sandbox that sets
+        // text generation to this driver has a suggestion with no model.
+        if request.no_tools && request.prompt.contains(SUGGEST_MARKER) {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf 'session {SESSION}\\nsuggestion\\ngoal-done\\n'").into(),
+                ],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
             });
@@ -340,6 +430,36 @@ impl AgentDriver for ScriptedDriver {
                     format!(
                         "printf 'session {SESSION}\\n'; printf '%s\\n' {}; printf 'done\\n'",
                         quoted(&reply)
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if let Some((turn, takes)) = goal_turn(&request.prompt) {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\n'; sleep {GOAL_TURN_SECS}; \
+                         printf 'goal {turn} {takes}\\ngoal-done\\n'"
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == QUESTION_PROMPT || request.prompt.starts_with(GOAL_ASKS) {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\nquestion question-1\\n'; \
+                         sleep {BROWSE_HOLD_SECS}; printf 'done\\n'"
                     )
                     .into(),
                 ],
@@ -436,6 +556,34 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        if request.prompt.trim() == COMMANDS_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf 'session {SESSION}\\ncommands\\ndone\\n'").into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if let Some(topic) = request.prompt.trim().strip_prefix(REPLY_PREFIX) {
+            // Only the first line: the rest of a prompt may carry chips.
+            let topic = topic.lines().next().unwrap_or_default();
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\nreply %s\\ndone\\n' {}",
+                        quoted(topic)
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         let change = if matches!(request.session, Session::Resume(_)) {
             format!("echo '{FIX_LINE}' >> {SCRIPTED_FILE}")
         } else {
@@ -453,13 +601,39 @@ impl AgentDriver for ScriptedDriver {
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
-        Box::new(ScriptedDecoder)
+        Box::new(ScriptedDecoder::default())
     }
 }
 
-struct ScriptedDecoder;
+/// What the prompt for a suggested next message holds.
+const SUGGEST_MARKER: &str = "The user's last message:";
+
+/// The next message the scripted driver suggests.
+const SUGGESTION: &str = "Add a test for the parser";
+
+/// The prompt whose turn reports [`SCRIPTED_COMMANDS`], as a CLI reports its own.
+const COMMANDS_PROMPT: &str = "scripted-commands";
+
+const SCRIPTED_COMMANDS: &[(&str, &str)] = &[
+    ("probe", "Say the probe word (project)"),
+    (
+        "release-notes",
+        "Draft the notes for what changed since the last tag",
+    ),
+    ("compact", "The app's own wins over this one"),
+];
+
+#[derive(Default)]
+struct ScriptedDecoder {
+    /// A steering turn's shell is waiting for a message.
+    ready: bool,
+}
 
 impl Decoder for ScriptedDecoder {
+    fn steer(&mut self, steer: &Steer) -> Option<String> {
+        std::mem::take(&mut self.ready).then(|| steer.id.clone())
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         let mut words = line.split_whitespace();
         match words.next() {
@@ -484,6 +658,48 @@ impl Decoder for ScriptedDecoder {
                     id,
                     output: OutputTail::of(&text.replace("\\n", "\n")).text(),
                 }]
+            }
+            Some("commands") => vec![AgentEvent::Commands(
+                SCRIPTED_COMMANDS
+                    .iter()
+                    .filter_map(|(name, description)| AgentCommand::reported(name, description))
+                    .collect(),
+            )],
+            Some("ready") => {
+                self.ready = true;
+                Vec::new()
+            }
+            Some("steered") => vec![AgentEvent::Steered {
+                id: words.next().unwrap_or_default().to_owned(),
+                taken: true,
+            }],
+            // The turn's result is the generated text, so it ends with `goal-done`, which has none.
+            Some("suggestion") => vec![AgentEvent::Text(SUGGESTION.to_owned())],
+            Some("steer-reply") => vec![AgentEvent::Text(
+                "Noted: I will take that into account from here.".to_owned(),
+            )],
+            Some("goal") => {
+                let mut number = || words.next().and_then(|w| w.parse::<u32>().ok());
+                let (turn, takes) = (number().unwrap_or(1), number().unwrap_or(1));
+                let text = if turn >= takes {
+                    format!("Step {turn} is done, and every check passes.\n\nGOAL: MET")
+                } else {
+                    format!(
+                        "Step {turn} is done.\n\nGOAL: NOT MET - {} of {takes} steps",
+                        takes - turn
+                    )
+                };
+                vec![AgentEvent::Text(text)]
+            }
+            Some("reply") => {
+                let topic = line.trim_start().strip_prefix("reply ").unwrap_or_default();
+                vec![AgentEvent::Text(format!(
+                    "Here is how the {topic} works today. It reads the input one token at a time \
+                     and builds the tree as it goes, so a mistake is reported where it happens.\n\n\
+                     - The {topic} never looks more than one token ahead.\n\
+                     - Errors carry the line and the column.\n\n\
+                     Changing that would mean buffering the whole input first."
+                ))]
             }
             Some("tool") => {
                 let id = words.next().unwrap_or_default().to_owned();
@@ -516,6 +732,35 @@ impl Decoder for ScriptedDecoder {
                 tool_use_id: None,
                 description: Some("Push the branch".to_owned()),
                 blocked_path: None,
+            }],
+            Some("question") => {
+                let questions = vec![Question {
+                    question: "Which layout should the report use?".to_owned(),
+                    header: Some("Layout".to_owned()),
+                    options: ["Like the screenshot", "Like the notes"]
+                        .map(|label| QuestionOption {
+                            label: label.to_owned(),
+                            description: None,
+                        })
+                        .to_vec(),
+                    multi_select: false,
+                }];
+                vec![AgentEvent::QuestionAsked {
+                    request_id: words.next().unwrap_or_default().to_owned(),
+                    input: serde_json::json!({ "questions": questions }),
+                    questions,
+                    tool_use_id: None,
+                }]
+            }
+            // No result of its own: the goal reads the reply above, as for a CLI that sends none.
+            Some("goal-done") => vec![AgentEvent::Finished {
+                outcome: Outcome::Success,
+                result: None,
+                cost_usd: None,
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
             }],
             Some("done") => vec![AgentEvent::Finished {
                 outcome: Outcome::Success,

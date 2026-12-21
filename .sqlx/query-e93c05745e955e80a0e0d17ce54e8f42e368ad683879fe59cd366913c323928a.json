@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attachments SET turn_id = ?2, answer_request_id = ?3 WHERE turn_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e93c05745e955e80a0e0d17ce54e8f42e368ad683879fe59cd366913c323928a"
+}

@@ -363,6 +363,7 @@ impl AgentDriver for Probe {
             target_required: false,
             fork: false,
             permission_prompts: self.prompts,
+            steer: false,
             native_compact: false,
             allowed_commands: self.allowed,
             hide_skills: true,

@@ -870,6 +870,7 @@ mod tests {
                 "Clear context",
                 "Compact context",
                 "Restart agent session",
+                "Fork thread",
                 "Add repositories",
                 "Regenerate title",
                 "Add to project context…",
@@ -882,7 +883,7 @@ mod tests {
         );
         assert!(bar.more[0].enabled());
         assert_eq!(
-            bar.more[3].disabled_reason.as_deref(),
+            bar.more[4].disabled_reason.as_deref(),
             Some("You are offline")
         );
         i.archived = true;

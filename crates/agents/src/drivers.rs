@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
-use ot_api::domain::{AgentAccount, AgentStatus, DriverCapabilities, UnattributedReason};
+use ot_api::domain::{
+    AgentAccount, AgentModels, AgentStatus, DriverCapabilities, ModelOverrides, UnattributedReason,
+};
 
 use crate::AgentDriver;
 use crate::account::{StatusCache, SystemHost};
@@ -20,6 +22,7 @@ use crate::goose::GooseDriver;
 use crate::grok::GrokDriver;
 use crate::hermes::HermesDriver;
 use crate::local::{self, LocalDriver, LocalModels};
+use crate::model_overrides;
 use crate::opencode::OpencodeDriver;
 use crate::pi::PiDriver;
 
@@ -60,6 +63,8 @@ pub struct Drivers {
     statuses: Arc<StatusCache>,
     /// The endpoint and models of the `local` driver, for whoever keeps them current.
     local: LocalModels,
+    /// The user's added and renamed models, for whoever saves them.
+    overrides: Arc<RwLock<ModelOverrides>>,
 }
 
 impl fmt::Debug for Drivers {
@@ -113,13 +118,112 @@ impl Drivers {
         &self.local
     }
 
-    /// What each driver declares (ADR-24), by driver id: `chat.capabilities`.
+    /// What each driver declares (ADR-24), by driver id, with the user's added and renamed
+    /// models: `chat.capabilities`.
     #[must_use]
     pub fn capabilities(&self) -> Vec<DriverCapabilities> {
         self.drivers
             .values()
-            .map(|entry| entry.driver.capabilities())
+            .map(|entry| self.with_overrides(entry.driver.capabilities()))
             .collect()
+    }
+
+    /// [`Self::capabilities`] of the driver named `id`.
+    #[must_use]
+    pub fn capabilities_of(&self, id: &str) -> Option<DriverCapabilities> {
+        self.drivers
+            .get(id)
+            .map(|entry| self.with_overrides(entry.driver.capabilities()))
+    }
+
+    fn with_overrides(&self, mut caps: DriverCapabilities) -> DriverCapabilities {
+        let models = std::mem::take(&mut caps.models);
+        caps.models = model_overrides::merged(&caps.id, models, &self.model_overrides());
+        caps
+    }
+
+    /// The user's added and renamed models as they are now.
+    #[must_use]
+    pub fn model_overrides(&self) -> ModelOverrides {
+        self.overrides
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the user's added and renamed models: every capability asked from now on has them.
+    pub fn set_model_overrides(&self, overrides: ModelOverrides) {
+        *self
+            .overrides
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = overrides;
+    }
+
+    /// Each agent's list as Settings › Models shows it.
+    #[must_use]
+    pub fn agent_models(&self) -> Vec<AgentModels> {
+        let overrides = self.model_overrides();
+        self.drivers
+            .values()
+            .map(|entry| {
+                let caps = entry.driver.capabilities();
+                AgentModels {
+                    models: model_overrides::listed(&caps.id, &caps.models, &overrides),
+                    driver: caps.id,
+                    driver_name: caps.name,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the driver itself lists `model`, without the user's changes.
+    #[must_use]
+    pub fn lists_model(&self, driver: &str, model: &str) -> bool {
+        self.drivers.get(driver).is_some_and(|entry| {
+            entry
+                .driver
+                .capabilities()
+                .models
+                .iter()
+                .any(|m| m.id == model)
+        })
+    }
+
+    /// `message`, a failed turn's error on `model`, naming the model and where to fix it when the
+    /// user added that model and the error reads as the CLI refusing it: it speaks of a model, or
+    /// the CLI gave no result at all (`refused_without_result`).
+    #[must_use]
+    pub fn explain_added_model(
+        &self,
+        driver: &str,
+        model: Option<&str>,
+        message: String,
+        refused_without_result: bool,
+    ) -> String {
+        let Some(model) = model.filter(|model| !self.lists_model(driver, model)) else {
+            return message;
+        };
+        let added = self
+            .model_overrides()
+            .models
+            .iter()
+            .any(|own| own.driver == driver && own.id == model);
+        let lower = message.to_lowercase();
+        if !added
+            || !(refused_without_result
+                || lower.contains("model")
+                || lower.contains(&model.to_lowercase()))
+        {
+            return message;
+        }
+        let name = self
+            .drivers
+            .get(driver)
+            .map_or_else(|| driver.to_owned(), |e| e.driver.capabilities().name);
+        format!(
+            "{message}\n\n\"{model}\" is a model you added. If {name} does not know it, fix or \
+             remove it in Settings › Models."
+        )
     }
 
     /// Every driver's CLI and account, probed concurrently with the environment a run would get
@@ -339,6 +443,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_added_model_is_named_and_points_to_the_setting() {
+        let drivers = Drivers::standard();
+        drivers.set_model_overrides(ModelOverrides {
+            models: vec![ot_api::domain::ModelOverride {
+                driver: "claude".to_owned(),
+                id: "claude-x".to_owned(),
+                name: None,
+                context_window: None,
+            }],
+            removed: Vec::new(),
+        });
+        let said = |model, message: &str, silent| {
+            drivers.explain_added_model("claude", model, message.to_owned(), silent)
+        };
+        let refused = said(Some("claude-x"), "model not found", false);
+        assert!(refused.contains("\"claude-x\"") && refused.contains("Settings › Models"));
+        assert!(said(Some("claude-x"), "no result", true).contains("Settings › Models"));
+        assert_eq!(said(Some("claude-x"), "disk full", false), "disk full");
+        assert_eq!(
+            said(Some("opus"), "model not found", false),
+            "model not found"
+        );
+    }
+
+    #[test]
     fn a_missing_cli_is_unavailable_not_an_error() {
         let drivers = with(Some(Binary {
             name: "ot-no-such-agent-cli",
@@ -416,13 +545,13 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_and_codex_take_images() {
-        let images: Vec<String> = Drivers::standard()
+    fn every_driver_but_local_takes_images() {
+        let without: Vec<String> = Drivers::standard()
             .capabilities()
             .into_iter()
-            .filter(|caps| caps.images)
+            .filter(|caps| !caps.images)
             .map(|caps| caps.id)
             .collect();
-        assert_eq!(images, ["claude", "codex"]);
+        assert_eq!(without, ["local"]);
     }
 }

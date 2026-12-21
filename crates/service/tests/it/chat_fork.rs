@@ -25,6 +25,7 @@ impl AgentDriver for NoFork {
         DriverCapabilities {
             fork: false,
             permission_prompts: false,
+            steer: false,
             ..self.0.capabilities()
         }
     }
@@ -147,5 +148,92 @@ async fn a_driver_that_cannot_fork_forks_through_the_handoff_once_a_turn_ran() -
     let page: ot_api::Page<ot_api::domain::ChatListItem> =
         module.call("chat.list", params(json!({}))?).await?;
     assert_eq!(page.items.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fork_during_a_running_turn_leaves_it_out_of_the_session_too() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        model_dir: dir.path().join("no-model"),
+        ..Config::default()
+    };
+    let service = Service::open(&dir.path().join("otd.db"), config)
+        .await?
+        .with_drivers(Drivers::default().with("claude", Arc::new(ClaudeDriver::default())));
+    let module: RpcModule<Service> = service.clone().into_rpc();
+    let repository = service
+        .store()
+        .register_repository(NewRepository {
+            id: None,
+            name: "r".to_owned(),
+            remote_url: None,
+            default_branch: None,
+        })
+        .await?;
+    let checkout = service
+        .store()
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: dir.path().display().to_string(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat: Chat = module
+        .call("chat.create", params(json!({"targets": [checkout.id]}))?)
+        .await?;
+    service
+        .store()
+        .set_chat_resume_session(chat.id, "some-session")
+        .await?;
+    let mut turns = Vec::new();
+    for prompt in ["first", "second"] {
+        let turn = service
+            .store()
+            .send_chat_turn(ot_api::domain::NewChatTurn {
+                chat_id: chat.id,
+                prompt: prompt.to_owned(),
+                model: None,
+                effort: None,
+                access: chat.access,
+                targets: chat.targets.clone(),
+                enqueue: true,
+                subject: None,
+                attachments: Vec::new(),
+            })
+            .await?;
+        service.store().start_chat_turn(turn.id).await?;
+        if prompt == "first" {
+            service
+                .store()
+                .finish_chat_turn(
+                    turn.id,
+                    ot_api::domain::TurnStatus::Completed,
+                    Some("ok"),
+                    None,
+                )
+                .await?;
+        }
+        turns.push(turn);
+    }
+
+    let fork: Chat = module
+        .call("chat.fork", params(json!({"chatId": chat.id}))?)
+        .await?;
+
+    // No session to resume: the source's holds the running turn.
+    assert_eq!(service.store().chat_fork_session(fork.id).await?, None);
+    let copied = service.store().list_chat_turns(fork.id).await?;
+    let prompts: Vec<_> = copied.iter().map(|t| t.prompt.as_str()).collect();
+    assert_eq!(prompts, ["first"]);
+    let running = service.store().get_chat_turn(turns[1].id).await?;
+    assert_eq!(
+        running.map(|t| t.status),
+        Some(ot_api::domain::TurnStatus::Running)
+    );
     Ok(())
 }

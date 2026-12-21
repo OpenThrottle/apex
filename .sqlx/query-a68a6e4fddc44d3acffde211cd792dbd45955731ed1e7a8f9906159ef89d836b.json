@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT criteria, state, reason, turns_used, turn_limit, turn_id, remaining,\n                  last_report, stalls\n           FROM chat_goals WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "criteria",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "criteria"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "turns_used",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "turns_used"
+          }
+        }
+      },
+      {
+        "name": "turn_limit",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "turn_limit"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "remaining",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "remaining"
+          }
+        }
+      },
+      {
+        "name": "last_report",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "last_report"
+          }
+        }
+      },
+      {
+        "name": "stalls",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_goals",
+            "name": "stalls"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "a68a6e4fddc44d3acffde211cd792dbd45955731ed1e7a8f9906159ef89d836b"
+}

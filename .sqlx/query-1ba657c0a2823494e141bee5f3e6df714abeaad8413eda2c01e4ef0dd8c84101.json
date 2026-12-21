@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO composer_stashes (id, text, items, stashed_at)\n         SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM composer_stashes) < ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "1ba657c0a2823494e141bee5f3e6df714abeaad8413eda2c01e4ef0dd8c84101"
+}

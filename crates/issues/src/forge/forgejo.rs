@@ -68,7 +68,7 @@ impl ForgejoTracker {
     }
 
     /// `/repos/{owner}/{repo}`, percent-encoded.
-    fn repo_path(&self) -> String {
+    pub(super) fn repo_path(&self) -> String {
         format!("/repos/{}/{}", encode(&self.owner), encode(&self.repo))
     }
 
@@ -93,7 +93,7 @@ impl ForgejoTracker {
     }
 
     /// The name of the `tea` login for this host (`tea login list --output json`).
-    async fn login(&self, cancel: &CancellationToken) -> Result<String, IssueError> {
+    pub(super) async fn login(&self, cancel: &CancellationToken) -> Result<String, IssueError> {
         let json = self
             .tea(&["login", "list", "--output", "json"], None, cancel)
             .await?;
@@ -108,7 +108,7 @@ impl ForgejoTracker {
 
     /// One `tea api` call on `login`; the JSON it prints (`Null` for an empty answer). A body
     /// goes on stdin.
-    async fn api(
+    pub(super) async fn api(
         &self,
         login: &str,
         method: &str,

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT prompt AS \"prompt!: String\" FROM (\n                 SELECT t.prompt AS prompt, t.created_at AS at, t.id AS key\n                 FROM chat_turns t JOIN chats c ON c.id = t.chat_id\n                 WHERE t.app_sent = 0 AND t.kind = 'prompt' AND t.rewound_by IS NULL\n                   AND c.deleted_at IS NULL\n                 UNION ALL\n                 SELECT json_extract(e.payload, '$.text'), e.at, ''\n                 FROM chat_events e JOIN chats c ON c.id = e.chat_id\n                 WHERE e.kind = 'steered' AND c.deleted_at IS NULL\n                   AND NOT EXISTS (SELECT 1 FROM chat_turns h\n                                   WHERE h.id = e.turn_id AND h.rewound_by IS NOT NULL)\n               )\n               ORDER BY at DESC, key DESC\n               LIMIT ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "prompt!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "16f055cc9a93029ec4a8e86f5289ddcba43139b4895e0ac328a97fd785cdaf37"
+}

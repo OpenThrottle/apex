@@ -3,11 +3,11 @@
 //!
 //! - [`sniff`] names a picture's format from its magic bytes.
 //! - [`classify`] sorts a file into an image, a text file that becomes a spec, or a refusal.
-//! - [`classify_for_chat`] does the same for a chat composer: an image, or any UTF-8 text.
+//! - [`classify_for_chat`] does the same for a chat composer: an image, text or any other file.
 //! - [`pick`] chooses which of several dropped files to use.
 //! - With the `decode` feature, [`decode`] reads and re-encodes pictures.
 
-use ot_domain::{AttachmentMime, CONTEXT_TEXT_MAX_BYTES, check_context_body};
+use ot_domain::{AttachmentMime, check_context_body};
 
 #[cfg(feature = "decode")]
 pub mod decode;
@@ -18,16 +18,6 @@ pub const NOTHING_USABLE: &str = "That file can't be added here. Drop an image (
 pub const TEXT_TOO_LONG: &str = "That file is too long for a spec.";
 /// A `.md` or `.txt` file that is not UTF-8.
 pub const NOT_TEXT: &str = "That file isn't text.";
-/// A composer drop that is neither a picture nor text.
-pub const CHAT_NOT_ATTACHABLE: &str = "That file can't be attached. Drop an image or a text file.";
-/// A composer drop that is not valid UTF-8.
-pub const CHAT_NOT_UTF8: &str =
-    "That file isn't text (it isn't valid UTF-8). Drop an image or a text file.";
-/// A composer drop with a NUL byte: binary.
-pub const CHAT_BINARY: &str =
-    "That file is binary and can't be attached. Drop an image or a text file.";
-/// A composer text drop over the limit.
-pub const CHAT_TEXT_TOO_LONG: &str = "That file is too long to attach (256 KiB at most).";
 /// A HEIC picture on a platform with no decoder for it.
 pub const HEIC_APPLE_ONLY: &str = "HEIC pictures can only be read on macOS and iOS.";
 
@@ -105,6 +95,8 @@ pub enum Kind {
     Image(ImageFormat),
     /// A UTF-8 `.md`, `.markdown` or `.txt` file: it becomes a spec.
     Text { title: String, body: String },
+    /// Any other file, which only a chat composer takes ([`classify_for_chat`]).
+    File,
     /// Neither; the sentence says why.
     Refused(&'static str),
 }
@@ -144,34 +136,21 @@ pub fn classify(name: &str, bytes: &[u8]) -> Kind {
     }
 }
 
-/// Sorts a file dropped on a chat composer: a picture as for [`classify`], else any UTF-8 file
-/// with no NUL byte, whatever its name, as [`Kind::Text`] with the file name as `title` and the body
-/// without a byte order mark.
+/// Sorts a file dropped on a chat composer, which takes any file: a picture this platform can
+/// read, else a UTF-8 file with no NUL byte, whatever its name, as [`Kind::Text`] with the file
+/// name as `title` and the body without a byte order mark, else [`Kind::File`].
 #[must_use]
 pub fn classify_for_chat(name: &str, bytes: &[u8]) -> Kind {
-    if let Some(format) = sniff(bytes) {
-        return if format.readable_here() {
-            Kind::Image(format)
-        } else {
-            Kind::Refused(HEIC_APPLE_ONLY)
-        };
+    if let Some(format) = sniff(bytes)
+        && format.readable_here()
+    {
+        return Kind::Image(format);
     }
     let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     // The domain's check, so the daemon's upload agrees with this one.
-    if AttachmentMime::classify(bytes) != Some(AttachmentMime::Text) {
-        return Kind::Refused(if body.contains(&0) {
-            CHAT_BINARY
-        } else if std::str::from_utf8(body).is_err() {
-            CHAT_NOT_UTF8
-        } else {
-            CHAT_NOT_ATTACHABLE
-        });
-    }
-    if body.len() > CONTEXT_TEXT_MAX_BYTES {
-        return Kind::Refused(CHAT_TEXT_TOO_LONG);
-    }
-    let Ok(body) = std::str::from_utf8(body) else {
-        return Kind::Refused(CHAT_NOT_UTF8);
+    let text = AttachmentMime::classify(bytes) == AttachmentMime::Text;
+    let Some(body) = text.then(|| std::str::from_utf8(body).ok()).flatten() else {
+        return Kind::File;
     };
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
     Kind::Text {

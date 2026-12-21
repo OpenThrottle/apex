@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_commands (driver, checkout_id, repository_id, commands, updated_at)\n             SELECT ?1, id, repository_id, ?3, ?4 FROM repository_checkouts WHERE id = ?2\n             ON CONFLICT (driver, checkout_id)\n             DO UPDATE SET commands = excluded.commands, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "efeaa20bb6d17756c8d1b285b7f51d8f0abc66c0dfcec4824854a4d1662f1fc9"
+}

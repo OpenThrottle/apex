@@ -9,6 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ot_api::domain::with_preamble;
 use ot_store::domain::{ChatIssueLink, Issue, RepositoryId};
 
 type Read = dyn Fn(RepositoryId, String) -> Pin<Box<dyn Future<Output = Result<Issue, String>> + Send>>
@@ -76,9 +77,9 @@ pub fn with_linked_issues(blocks: &[String], prompt: &str) -> String {
     if blocks.is_empty() {
         return prompt.to_owned();
     }
-    format!(
-        "<linked-issues>\n{}\n</linked-issues>\n\n{prompt}",
-        blocks.join("\n\n")
+    with_preamble(
+        &format!("<linked-issues>\n{}\n</linked-issues>", blocks.join("\n\n")),
+        prompt,
     )
 }
 

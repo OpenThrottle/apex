@@ -47,10 +47,16 @@ mod tools;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use ot_api::domain::OutputTail;
 use serde_json::{Value, json};
 
-use crate::driver::{AgentEvent, Decoder, Outcome, PermissionDecision, PermissionMode, Session};
+use crate::driver::{
+    AgentEvent, Decoder, Outcome, PermissionDecision, PermissionMode, Session, Steer,
+};
+use ot_api::domain::AgentCommand;
+
 use crate::{RunRequest, TokenUsage, prefixed_prompt};
 
 pub use tools::{HostTool, host_tool};
@@ -85,6 +91,9 @@ pub struct AcpRun {
     pub session: Session,
     /// The prompt, with any system prompt already in front of it.
     pub prompt: String,
+    /// The turn's images, sent as image blocks after the prompt, or named in it for an agent
+    /// that does not advertise `promptCapabilities.image`.
+    pub images: Vec<PathBuf>,
     /// The `mcpServers` of `session/new`, in ACP's own form; empty for none.
     pub mcp_servers: Vec<Value>,
     /// A session mode to set before the prompt (`session/set_mode`), in the agent's own ids.
@@ -92,6 +101,15 @@ pub struct AcpRun {
     /// A model to set before the prompt (`session/set_model`), in the agent's own ids.
     pub model: Option<String>,
     pub asking: Asking,
+    /// The agent takes a second `session/prompt` while one runs, ending the first early and
+    /// carrying on with both (Antigravity). Copilot cancels the running one and OpenCode refuses
+    /// it, so neither sets this.
+    pub steer: bool,
+    /// Report the agent's `available_commands_update`: it runs a command sent as a prompt.
+    pub commands: bool,
+    /// Commands the agent reports that only work in its terminal UI, or that change what the
+    /// app owns.
+    pub hidden_commands: &'static [&'static str],
 }
 
 impl AcpRun {
@@ -121,10 +139,14 @@ impl AcpRun {
             cwd,
             session: request.session.clone(),
             prompt,
+            images: request.images.clone(),
             mcp_servers: Vec::new(),
             mode: None,
             model: None,
             asking,
+            steer: false,
+            commands: true,
+            hidden_commands: &[],
         })
     }
 }
@@ -178,6 +200,19 @@ struct RequestKey {
     acp: Value,
     allow: Option<String>,
     reject: Option<String>,
+}
+
+/// An image's type by its first bytes; PNG when they name none of the other three.
+pub(crate) fn image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        "image/png"
+    }
 }
 
 /// A `session/request_permission` result: the option picked, or cancelled without one.
@@ -243,6 +278,8 @@ pub struct AcpDecoder {
     queue: VecDeque<Step>,
     replies: Vec<String>,
     session_id: Option<String>,
+    /// The agent advertised `promptCapabilities.image`.
+    takes_images: bool,
     /// While a `session/load` replays the conversation, its updates are not this run's.
     loading: bool,
     calls: BTreeMap<String, KnownCall>,
@@ -255,6 +292,10 @@ pub struct AcpDecoder {
     /// the client never cancels.
     answered_permission: bool,
     finished: bool,
+    /// The steered prompts sent and not yet taken: their request id and the message's own.
+    steering: Vec<(u64, String)>,
+    /// The tokens of the prompts a steered one ended early.
+    earlier_usage: Option<TokenUsage>,
 }
 
 impl AcpDecoder {
@@ -268,6 +309,7 @@ impl AcpDecoder {
             queue: VecDeque::new(),
             replies: Vec::new(),
             session_id: None,
+            takes_images: false,
             loading: false,
             calls: BTreeMap::new(),
             text: String::new(),
@@ -275,6 +317,8 @@ impl AcpDecoder {
             result: String::new(),
             answered_permission: false,
             finished: false,
+            steering: Vec::new(),
+            earlier_usage: None,
         }
     }
 
@@ -312,18 +356,41 @@ impl AcpDecoder {
                 );
             }
             Step::Prompt => {
-                let prompt = self.run.prompt.clone();
+                let blocks = self.prompt_blocks();
                 self.send(
                     step,
                     "session/prompt",
-                    &json!({
-                        "sessionId": session,
-                        "prompt": [{ "type": "text", "text": prompt }],
-                    }),
+                    &json!({ "sessionId": session, "prompt": blocks }),
                 );
             }
             Step::Initialize | Step::OpenSession => {}
         }
+    }
+
+    /// The `session/prompt` content: the text, then each image as a block. An image that cannot
+    /// be read, or every image for an agent that takes none, is named in the text instead.
+    fn prompt_blocks(&self) -> Vec<Value> {
+        let mut images = Vec::new();
+        let mut by_path = Vec::new();
+        for path in &self.run.images {
+            match std::fs::read(path) {
+                Ok(bytes) if self.takes_images => images.push(json!({
+                    "type": "image",
+                    "mimeType": image_mime(&bytes),
+                    "data": BASE64.encode(&bytes),
+                })),
+                _ => by_path.push(path.clone()),
+            }
+        }
+        let mut text = self.run.prompt.clone();
+        if !by_path.is_empty() {
+            let mut request = RunRequest::new(text, uuid::Uuid::nil());
+            request.images = by_path;
+            text = request.with_image_paths().prompt;
+        }
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        blocks.append(&mut images);
+        blocks
     }
 
     fn finish(&mut self, outcome: Outcome, usage: Option<TokenUsage>) -> AgentEvent {
@@ -351,7 +418,30 @@ impl AcpDecoder {
         }
     }
 
+    fn prompting(&self) -> bool {
+        self.waiting.values().any(|step| *step == Step::Prompt)
+    }
+
+    /// The answer to a steered prompt that has not been taken: the agent refused it.
+    fn refused_steer(&mut self, id: u64, message: &Value, events: &mut Vec<AgentEvent>) -> bool {
+        let Some(at) = self.steering.iter().position(|(sent, _)| *sent == id) else {
+            return false;
+        };
+        let (_, steer) = self.steering.remove(at);
+        // An answer that is no error means the agent ran it after all.
+        events.push(AgentEvent::Steered {
+            id: steer,
+            taken: message.get("error").is_none(),
+        });
+        true
+    }
+
     fn on_response(&mut self, id: &Value, message: &Value, events: &mut Vec<AgentEvent>) {
+        if let Some(id) = id.as_u64()
+            && self.refused_steer(id, message, events)
+        {
+            return;
+        }
         let Some(step) = id.as_u64().and_then(|id| self.waiting.remove(&id)) else {
             events.push(other("acp_response", message));
             return;
@@ -373,7 +463,13 @@ impl AcpDecoder {
         }
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match step {
-            Step::Initialize => self.opened(&result, events),
+            Step::Initialize => {
+                self.takes_images = result
+                    .pointer("/agentCapabilities/promptCapabilities/image")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.opened(&result, events);
+            }
             Step::OpenSession => {
                 self.loading = false;
                 let id = result
@@ -422,7 +518,27 @@ impl AcpDecoder {
                         message: format!("the agent stopped early: {other}"),
                     },
                 };
-                let usage = result.get("usage").and_then(usage_of);
+                let usage = match (self.earlier_usage, result.get("usage").and_then(usage_of)) {
+                    (Some(a), Some(b)) => Some(TokenUsage {
+                        input: a.input.saturating_add(b.input),
+                        output: a.output.saturating_add(b.output),
+                        cache_read: a.cache_read.saturating_add(b.cache_read),
+                        cache_creation: a.cache_creation.saturating_add(b.cache_creation),
+                    }),
+                    (a, b) => a.or(b),
+                };
+                // This prompt ended because a steered one took over, or ended just before the
+                // agent read it: either way the run goes on under that one.
+                if !self.steering.is_empty() && matches!(outcome, Outcome::Success) {
+                    let (request, steer) = self.steering.remove(0);
+                    self.waiting.insert(request, Step::Prompt);
+                    self.earlier_usage = usage;
+                    events.push(AgentEvent::Steered {
+                        id: steer,
+                        taken: true,
+                    });
+                    return;
+                }
                 let event = self.finish(outcome, usage);
                 events.push(event);
                 return;
@@ -590,6 +706,27 @@ impl AcpDecoder {
             events.push(other("acp_notification", message));
             return;
         };
+        // Not part of a replayed conversation: a loaded session says them while it loads.
+        if self.run.commands
+            && update.get("sessionUpdate").and_then(Value::as_str)
+                == Some("available_commands_update")
+            && let Some(commands) = update.get("availableCommands").and_then(Value::as_array)
+        {
+            events.push(AgentEvent::Commands(
+                commands
+                    .iter()
+                    .filter_map(|command| {
+                        let name = command.get("name")?.as_str()?;
+                        if self.run.hidden_commands.contains(&name) {
+                            return None;
+                        }
+                        let description = command.get("description").and_then(Value::as_str);
+                        AgentCommand::reported(name, description.unwrap_or_default())
+                    })
+                    .collect(),
+            ));
+            return;
+        }
         if self.loading {
             events.push(other("acp_replay", message));
             return;
@@ -663,6 +800,24 @@ impl AcpDecoder {
 }
 
 impl Decoder for AcpDecoder {
+    fn steer(&mut self, steer: &Steer) -> Option<String> {
+        let session = self.session_id.clone()?;
+        if !self.run.steer || self.finished || !self.prompting() {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.steering.push((id, steer.id.clone()));
+        Some(request_line(
+            id,
+            "session/prompt",
+            &json!({
+                "sessionId": session,
+                "prompt": [{ "type": "text", "text": steer.text }],
+            }),
+        ))
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         let Ok(message) = serde_json::from_str::<Value>(line) else {

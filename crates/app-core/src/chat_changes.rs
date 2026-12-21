@@ -23,6 +23,7 @@
 //! **Base.** "Branch" compares against the merge base with the repository's default branch (what
 //! the branch holds), "Uncommitted" against `HEAD` (what is not committed yet).
 
+use crate::context_chips::ReviewNote;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
@@ -771,19 +772,6 @@ struct CommentLine {
     line: usize,
 }
 
-pub use ot_client::domain::comment_block;
-
-/// `block` after what is already written in `draft`, a blank line between, a line break after.
-#[must_use]
-pub fn append_to_draft(draft: &str, block: &str) -> String {
-    let before = draft.trim_end();
-    if before.is_empty() {
-        format!("{block}\n")
-    } else {
-        format!("{before}\n\n{block}\n")
-    }
-}
-
 /// The push that waits for the user's yes (plan 01a29438).
 #[derive(Debug)]
 struct Held {
@@ -1220,27 +1208,29 @@ impl ChatChangesModel {
         ))
     }
 
-    /// The comment as a block for the message, once there is a picked line and a text; the box is
-    /// empty and the line let go. None while it cannot be added.
-    pub fn take_comment(&mut self) -> Option<String> {
-        let (path, line, removed, repository, text) = self.comment_target()?;
-        let block = comment_block(
-            &path,
-            line,
-            removed,
-            repository.as_deref(),
-            &text,
-            &self.comment_text,
-        )
-        .trim_end()
-        .to_owned();
-        self.comment_text.clear();
-        self.comment_line = None;
-        // The question is asked in the chat: a full-width Changes view gives way to it.
+    /// A full-width Changes view gives way to the chat.
+    pub(crate) fn show_chat(&mut self) {
         if matches!(self.pane, ThreadPane::Changes) {
             self.pane = ThreadPane::Chat;
         }
-        Some(block)
+    }
+
+    /// The comment as a chip for the message, once there is a picked line and a text; the box is
+    /// empty and the line let go. None while it cannot be added.
+    pub fn take_comment(&mut self) -> Option<ReviewNote> {
+        let (path, line, removed, repository, text) = self.comment_target()?;
+        let note = ReviewNote {
+            path,
+            line,
+            removed,
+            repository,
+            line_text: text,
+            comment: std::mem::take(&mut self.comment_text),
+        };
+        self.comment_line = None;
+        // The question is asked in the chat.
+        self.show_chat();
+        Some(note)
     }
 
     fn comment_view(&self, key: &str, path: &str) -> ReviewCommentView {
@@ -2924,8 +2914,16 @@ mod tests {
         assert_eq!(shown.hunks[0].lines[1].new_line, Some(2));
         assert_eq!(shown.comment.target.as_deref(), Some("a.rs:2"));
         assert!(shown.comment.can_submit);
-        let block = model.take_comment().expect("a comment");
-        assert_eq!(block, "> a.rs:2\n>     b();\nwhy?");
+        let note = model.take_comment().expect("a comment");
+        assert_eq!(
+            (
+                note.path.as_str(),
+                note.line,
+                note.line_text.as_str(),
+                note.comment.as_str()
+            ),
+            ("a.rs", 2, "    b();", "why?")
+        );
         // It is taken: the box is empty, the line let go, and the thread is back on its chat.
         assert_eq!(model.take_comment(), None);
         assert_eq!(model.pane(), ThreadPane::Chat);
@@ -2976,8 +2974,8 @@ mod tests {
         let comment = review(&model).selected.expect("selected").comment;
         assert_eq!(comment.submit_label, "Ask about this line");
         assert!(comment.can_submit, "the line alone is enough");
-        let block = model.take_comment().expect("the reference");
-        assert_eq!(block, "> a.rs:2\n>     b();");
+        let note = model.take_comment().expect("the reference");
+        assert_eq!((note.line, note.comment.as_str()), (2, ""));
         // Beside the chat, the changes stay where they are.
         assert_eq!(model.pane(), SidePane::Changes.split());
     }
@@ -3061,19 +3059,6 @@ mod tests {
         );
         two.update(Event::Input(ChangesInput::SetDraft { draft: false }));
         assert_eq!(two.view().ship_all_label, "Ship all as PRs");
-    }
-
-    #[test]
-    fn the_block_names_removed_lines_and_repositories_and_goes_after_the_draft() {
-        assert_eq!(
-            comment_block("src/lib.rs", 11, true, Some("apex"), "old();", " no "),
-            "> src/lib.rs:11 (removed line, in apex)\n> old();\nno"
-        );
-        assert_eq!(append_to_draft("", "> a:1\n> x\nhi"), "> a:1\n> x\nhi\n");
-        assert_eq!(
-            append_to_draft("Please look \n", "> a:1\n> x\nhi"),
-            "Please look\n\n> a:1\n> x\nhi\n"
-        );
     }
 
     /// Press an edit step's "Open diff" and answer the read it asks for with `groups`.

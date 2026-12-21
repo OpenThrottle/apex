@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(MAX(seq), 0) AS \"seq!: i64\" FROM chat_turns\n               WHERE chat_id = ?1 AND status != 'QUEUED' AND rewound_by IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "db37513957140a6dd8ddf60a220a14bd5aab3af9122a773f2c443d8287447da2"
+}

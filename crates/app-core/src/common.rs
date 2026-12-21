@@ -274,7 +274,7 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         ),
         Conflict::AvatarType { .. } => "Use a PNG, JPEG or WebP image.".to_owned(),
         Conflict::AttachmentTooLarge { len, max } => format!(
-            "That image is {} MB; the most allowed is {} MB.",
+            "That file is {} MB; the most allowed is {} MB.",
             len.div_ceil(1024 * 1024),
             max / (1024 * 1024)
         ),
@@ -293,6 +293,7 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::AllowedCommandsFull { max } => format!(
             "This schedule already allows {max} commands. Remove one in the schedule editor."
         ),
+        Conflict::CannotSteer { why, .. } => format!("{why}. The message stays queued."),
         Conflict::PermissionAlreadyAnswered { .. } => {
             "That permission request was already answered.".to_owned()
         }

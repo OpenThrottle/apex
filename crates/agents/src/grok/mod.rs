@@ -44,7 +44,9 @@ pub mod events;
 use std::collections::HashSet;
 use std::ffi::OsString;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, OutputTail, TokenUsage};
+use ot_api::domain::{
+    AgentCommand, ChatAccess, DriverCapabilities, ModelOption, OutputTail, TokenUsage,
+};
 use serde_json::Value;
 
 use self::events::{End, Event, Line, ToolCallUpdate, parse_line};
@@ -184,6 +186,7 @@ impl AgentDriver for GrokDriver {
                 name: "Grok 4.7".to_owned(),
                 is_default: true,
                 context_window: Some(CONTEXT_WINDOW),
+                removed: false,
             }],
             efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
             default_effort: DEFAULT_EFFORT.to_owned(),
@@ -192,13 +195,14 @@ impl AgentDriver for GrokDriver {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             // Live-tested on 1.0.92 and refused (plan 01a2804e): see the module docs.
             allowed_commands: false,
             hide_skills: false,
             no_tools: true,
             mcp: false,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -219,8 +223,20 @@ impl AgentDriver for GrokDriver {
         }
     }
 
+    /// `grok` works only in its working directory ([`Self::command`] refuses an extra one).
+    fn takes_extra_dirs(&self) -> bool {
+        false
+    }
+
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
-        let request = &request.adapted(&self.traits());
+        let request = &request.adapted(&self.traits()).with_image_paths();
         if let Some(effort) = &request.effort
             && !EFFORTS.contains(&effort.as_str())
         {
@@ -448,7 +464,10 @@ impl GrokDecoder {
     fn event(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         match event {
-            Event::AvailableCommands(_) => events.push(other("available_commands", raw)),
+            Event::AvailableCommands(listed) => match commands(&listed) {
+                Some(commands) => events.push(AgentEvent::Commands(commands)),
+                None => events.push(other("available_commands", raw)),
+            },
             Event::Thought(delta) => self.thought.push_str(&delta.data),
             Event::Text(delta) => {
                 self.flush_thought(&mut events);
@@ -521,6 +540,41 @@ impl Decoder for GrokDecoder {
             },
         }
     }
+}
+
+/// Commands of Grok's that only work in its terminal UI, or that change what the app owns.
+const HIDDEN_COMMANDS: &[&str] = &[
+    "always-approve",
+    "clear",
+    "compact",
+    "feedback",
+    "hooks-add",
+    "hooks-list",
+    "hooks-remove",
+    "hooks-trust",
+    "hooks-untrust",
+    "plugins",
+    "reload-plugins",
+    "session-info",
+    "statusline",
+];
+
+/// The names of an `available_commands` line; `None` when it holds no list (a recording's).
+fn commands(listed: &Value) -> Option<Vec<AgentCommand>> {
+    let commands = listed.get("commands")?.as_array()?;
+    Some(
+        commands
+            .iter()
+            .filter_map(|command| {
+                let name = command.as_str().or_else(|| command.get("name")?.as_str())?;
+                if HIDDEN_COMMANDS.contains(&name) {
+                    return None;
+                }
+                let description = command.get("description").and_then(Value::as_str);
+                AgentCommand::reported(name, description.unwrap_or_default())
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -659,5 +713,16 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, AgentEvent::Finished { outcome: Outcome::Error { message }, .. } if message.contains("approval"))
         ));
+    }
+
+    #[test]
+    fn lists_the_commands_of_an_available_commands_line() {
+        let line = r#"{"type":"available_commands","commands":["compact","review","hooks-add"],"tools":["x"]}"#;
+        let events = crate::Decoder::decode(&mut GrokDecoder::default(), line);
+        let [AgentEvent::Commands(commands)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["review"]);
     }
 }

@@ -6,6 +6,7 @@
 use dioxus::html::{DragData, FileData, HasFileData as _};
 use dioxus::prelude::*;
 use ot_app_core::FileInput;
+use ot_app_core::domain::MAX_ATTACHMENT_BYTES;
 use ot_file_drop::sniff;
 
 /// A drop target's state: whether a drag is over it.
@@ -62,13 +63,23 @@ impl DropZone {
     }
 }
 
-/// Reads picked or dropped files (images or text) for `Intent::AttachChatFiles`; app-core checks
-/// their type, size and count. A file that cannot be read is left out. A TIFF, BMP or HEIC, which
+/// Reads picked or dropped files for `Intent::AttachChatFiles`; app-core checks their size and
+/// count. A file that cannot be read is left out. A TIFF, BMP or HEIC, which
 /// the chat API does not take, is converted to PNG off the UI thread; if that fails the original
 /// goes on, and app-core refuses it.
 pub(crate) async fn read_files(files: Vec<FileData>) -> Vec<FileInput> {
     let mut images = Vec::with_capacity(files.len());
     for file in files {
+        // A file over the limit is not read: app-core only needs to see that it is too large to
+        // refuse it, so it gets that many zeros.
+        if file.size() > MAX_ATTACHMENT_BYTES as u64 {
+            images.push(FileInput {
+                file_name: file.name(),
+                mime: String::new(),
+                bytes: vec![0; MAX_ATTACHMENT_BYTES + 1],
+            });
+            continue;
+        }
         let Ok(bytes) = file.read_bytes().await else {
             continue;
         };

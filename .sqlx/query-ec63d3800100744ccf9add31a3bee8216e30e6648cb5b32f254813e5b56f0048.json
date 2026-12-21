@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM composer_stashes WHERE id = ?1\n               RETURNING id AS \"id!\", text AS \"text!\", items AS \"items!\",\n                         stashed_at AS \"stashed_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "text!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "items!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "items"
+          }
+        }
+      },
+      {
+        "name": "stashed_at!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "composer_stashes",
+            "name": "stashed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ec63d3800100744ccf9add31a3bee8216e30e6648cb5b32f254813e5b56f0048"
+}

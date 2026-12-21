@@ -32,6 +32,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-charts", &[]),
     // The toast queue with injected time (plan f0d67eeb): a leaf; app-core builds, both UIs draw.
     ("ot-toast", &[]),
+    // What an attachment's preview shows (plan 01a29437): CSV, ZIP listing, PDF pages. No UI.
+    ("ot-preview", &["ot-markdown"]),
     // What a dropped file is, judged by its bytes (plan 01a27336): sniffing, classifying, which file of
     // several. No UI framework; decoding sits behind the `decode` feature that only ot-ui turns on.
     ("ot-file-drop", &["ot-domain"]),
@@ -100,6 +102,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     (
         "ot-chat",
         &[
+            // Scaling an image down before a driver gets it (plan 01a29437).
+            "ot-file-drop",
             "ot-store",
             "ot-jobs",
             "ot-agents",
@@ -140,6 +144,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-charts",
             "ot-toast",
             "ot-file-drop",
+            "ot-preview",
             // The sandboxed HTML surface injects the tokens as CSS (plan 01a2344c).
             "ot-design-tokens",
         ],

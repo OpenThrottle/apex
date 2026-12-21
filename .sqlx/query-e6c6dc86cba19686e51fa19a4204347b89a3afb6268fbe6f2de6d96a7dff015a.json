@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO chat_goals\n             (chat_id, criteria, state, turns_used, turn_limit, turn_id)\n         VALUES (?1, ?2, 'active', 1, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "e6c6dc86cba19686e51fa19a4204347b89a3afb6268fbe6f2de6d96a7dff015a"
+}

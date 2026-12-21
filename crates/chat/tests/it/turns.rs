@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
+use ot_agents::codex::CodexDecoder;
 use ot_agents::replay::Recording;
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities,
@@ -21,11 +22,11 @@ use ot_chat::{ChatConfig, ChatRunner, IssueReader};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, AgentSessionEnd, Attachment, AttachmentId, AttachmentMime,
-    Chat, ChatAccess, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind, CredentialKind,
-    Issue, IssueState, IssueSummary, IssueTrackerKind, McpToolset, McpToolsets, NewChat,
-    NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask, PermissionAnswer,
-    PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
-    UnattributedReason, UnixMillis,
+    Chat, ChatAccess, ChatGoal, ChatId, ChatSubject, ChatTurn, ChatTurnId, CheckoutKind,
+    CredentialKind, GoalAction, GoalState, Issue, IssueState, IssueSummary, IssueTrackerKind,
+    McpToolset, McpToolsets, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask,
+    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionAttachments,
+    QuestionOption, TurnStatus, UnattributedReason, UnixMillis,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use ot_textgen::{FakeGenerator, TextGen, TextKind};
@@ -94,6 +95,8 @@ struct ReplayDriver {
     scripts: Mutex<VecDeque<Script>>,
     requests: Mutex<Vec<RunRequest>>,
     runs: Mutex<usize>,
+    /// The recordings are Codex's, read by its decoder.
+    codex: bool,
 }
 
 impl std::fmt::Debug for Script {
@@ -109,6 +112,14 @@ impl ReplayDriver {
             scripts: Mutex::new(scripts.into()),
             requests: Mutex::new(Vec::new()),
             runs: Mutex::new(0),
+            codex: false,
+        })
+    }
+
+    fn codex(dir: &Path, scripts: Vec<Script>) -> Arc<Self> {
+        Arc::new(Self {
+            codex: true,
+            ..Arc::into_inner(Self::new(dir, scripts)).expect("a new driver")
         })
     }
 
@@ -138,6 +149,7 @@ impl AgentDriver for ReplayDriver {
             target_required: false,
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,
@@ -182,7 +194,11 @@ impl AgentDriver for ReplayDriver {
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
-        Box::new(ClaudeDecoder::default())
+        if self.codex {
+            Box::new(CodexDecoder::default())
+        } else {
+            Box::new(ClaudeDecoder::default())
+        }
     }
 }
 
@@ -193,6 +209,8 @@ struct StubDriver {
     requests: Mutex<Vec<RunRequest>>,
     /// The CLI cannot take MCP servers (`DriverCapabilities::mcp` false).
     no_mcp: bool,
+    /// The CLI reads nothing outside its working directory.
+    no_extra_dirs: bool,
     /// What the next runs print, one entry each, `{session}` standing for the session id; a run
     /// past the end prints a reply.
     outputs: Mutex<VecDeque<String>>,
@@ -224,6 +242,7 @@ impl AgentDriver for StubDriver {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
@@ -239,6 +258,10 @@ impl AgentDriver for StubDriver {
             session_ids: SessionIds::Assigned,
             ..DriverTraits::default()
         }
+    }
+
+    fn takes_extra_dirs(&self) -> bool {
+        !self.no_extra_dirs
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
@@ -365,6 +388,7 @@ impl AgentDriver for PromptDriver {
             target_required: false,
             fork: false,
             permission_prompts: true,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
@@ -394,7 +418,7 @@ impl AgentDriver for PromptDriver {
             }
             for n in 1..=self.asks {
                 script.push_str(&format!(
-                    "echo '{ask} req-{n} Bash'; IFS= read -r a; echo \"answer $a\";"
+                    "echo '{ask} req-{n} Bash'; IFS= read -r a; printf 'answer %s\\n' \"$a\";"
                 ));
             }
         }
@@ -408,7 +432,8 @@ impl AgentDriver for PromptDriver {
     }
 
     fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
-        vec![format!("prompt {}", request.prompt)]
+        // One line: the fake CLI reads the next one as an answer.
+        vec![format!("prompt {}", request.prompt.replace('\n', " "))]
     }
 
     fn permission_response(
@@ -430,8 +455,15 @@ impl AgentDriver for PromptDriver {
         _input: &serde_json::Value,
         answers: &QuestionAnswers,
     ) -> Option<String> {
+        // What the agent can read of the files an answer names, while the run lasts.
+        let read: String = answers
+            .values()
+            .flat_map(|answer| answer.lines())
+            .filter_map(|line| line.strip_prefix("- ")?.rsplit_once(" ("))
+            .map(|(path, _)| format!(" read={:?}", std::fs::read_to_string(path).ok()))
+            .collect();
         Some(format!(
-            "answered {request_id} {}",
+            "answered {request_id} {}{read}",
             serde_json::to_string(answers).unwrap_or_default()
         ))
     }
@@ -504,8 +536,11 @@ struct Harness {
     store: Store,
     jobs: Jobs,
     driver: Arc<ReplayDriver>,
+    /// A second replay, of Codex's recordings.
+    codex: Arc<ReplayDriver>,
     stub: Arc<StubDriver>,
     prompt: Arc<PromptDriver>,
+    steer: Arc<SteerDriver>,
     shutdown: watch::Sender<bool>,
     /// Stands in for the drivers' account probes when set.
     accounts: Option<AccountResolver>,
@@ -525,13 +560,18 @@ impl Harness {
         let store = Store::open(&dir.path().join("otd.db")).await?;
         let jobs = Jobs::new(store.pool().clone(), lease);
         let driver = ReplayDriver::new(dir.path(), scripts);
+        let codex_dir = dir.path().join("codex");
+        std::fs::create_dir_all(&codex_dir)?;
+        let codex = ReplayDriver::codex(&codex_dir, Vec::new());
         Ok(Self {
             dir,
             store,
             jobs,
             driver,
+            codex,
             stub: Arc::default(),
             prompt: PromptDriver::new(1),
+            steer: Arc::default(),
             shutdown: watch::channel(false).0,
             accounts: None,
             issues: None,
@@ -546,8 +586,10 @@ impl Harness {
             self.store.clone(),
             Drivers::default()
                 .with("claude", self.driver.clone())
+                .with("codex", self.codex.clone())
                 .with("stub", self.stub.clone())
-                .with("prompt", self.prompt.clone()),
+                .with("prompt", self.prompt.clone())
+                .with("steer", self.steer.clone()),
             ChatConfig {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
@@ -1451,6 +1493,68 @@ async fn a_daemon_without_a_browser_server_adds_none_even_when_the_chat_asks() -
     h.stop(worker).await
 }
 
+/// Edit from here on a driver with nothing native: the next turn starts a new session that is
+/// told the turns still shown and nothing of the hidden ones. Undo, before a send, brings them
+/// back with the session that had them.
+#[tokio::test]
+async fn an_edit_from_here_hands_the_new_session_only_what_is_left() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let mut turns = Vec::new();
+    for n in 1..=5 {
+        let turn = h.send(&chat, &format!("request number {n}")).await?;
+        h.wait_status(turn.id, TurnStatus::Completed).await?;
+        turns.push(turn);
+    }
+    let seqs = async || -> anyhow::Result<Vec<i64>> {
+        let listed = h.store.list_chat_turns(chat.id).await?;
+        Ok(listed.iter().map(|turn| turn.seq).collect())
+    };
+    let before = h.store.agent_sessions(chat.id).await?;
+
+    h.store
+        .edit_from_turn(chat.id, turns[2].id, None, None)
+        .await?;
+    assert_eq!(seqs().await?, [1, 2]);
+    assert_eq!(h.store.undoable_edit(chat.id).await?, Some(3));
+    let recalled = h.store.recent_sent_prompts(10).await?;
+    assert!(!recalled.iter().any(|p| p.ends_with('3')), "{recalled:?}");
+
+    h.store.undo_edit(chat.id).await?;
+    assert_eq!(seqs().await?, [1, 2, 3, 4, 5]);
+    assert_eq!(h.store.agent_sessions(chat.id).await?, before);
+    assert_eq!(h.store.undoable_edit(chat.id).await?, None);
+
+    h.store
+        .edit_from_turn(chat.id, turns[2].id, None, None)
+        .await?;
+    let next = h.send(&chat, "a different third").await?;
+    h.wait_status(next.id, TurnStatus::Completed).await?;
+    assert_eq!(seqs().await?, [1, 2, next.seq]);
+    // The send made the edit final.
+    assert!(h.store.undo_edit(chat.id).await.is_err());
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    let last = requests.last().context("no request")?;
+    assert!(
+        matches!(last.session, Session::New(_)),
+        "{:?}",
+        last.session
+    );
+    let system = last.append_system_prompt.clone().context("no history")?;
+    assert!(system.contains("request number 1"), "{system}");
+    assert!(system.contains("request number 2"), "{system}");
+    for hidden in 3..=5 {
+        assert!(
+            !system.contains(&format!("request number {hidden}")),
+            "{system}"
+        );
+    }
+    assert!(!system.contains("left out here"), "{system}");
+    h.stop(worker).await
+}
+
 /// A turn about a task tells the agent the plan and the task, with the task's place in run order;
 /// a turn about nothing is told nothing.
 #[tokio::test]
@@ -2095,6 +2199,84 @@ async fn full_access_still_asks_a_question_and_only_the_user_answers_it() -> any
 }
 
 #[tokio::test]
+async fn an_answers_files_reach_the_agent_and_are_not_the_prompts() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
+    let one = h.send(&chat, "pick").await?;
+    h.wait_pending(one.id).await?;
+
+    let mut ids = Vec::new();
+    for (name, mime, body) in [
+        ("shot.png", AttachmentMime::Png, "pixels"),
+        ("notes.md", AttachmentMime::Text, "keep it blue"),
+    ] {
+        let id = AttachmentId::new_v7();
+        let path = h.dir.path().join(id.to_string());
+        std::fs::write(&path, body)?;
+        let attachment = Attachment {
+            id,
+            mime,
+            byte_size: body.len() as u64,
+            file_name: name.to_owned(),
+            created_at: UnixMillis::now(),
+            turn_id: None,
+        };
+        h.store
+            .insert_attachment(&attachment, &path.to_string_lossy())
+            .await?;
+        ids.push(id);
+    }
+    // A file for a question the agent did not ask is refused, and nothing changes.
+    let stray = QuestionAttachments::from([("Which size?".to_owned(), ids.clone())]);
+    assert!(
+        h.store
+            .answer_question_with_files(one.id, "req-1", Some(QuestionAnswers::new()), stray)
+            .await
+            .is_err()
+    );
+    // No words: the files are the answer.
+    h.store
+        .answer_question_with_files(
+            one.id,
+            "req-1",
+            Some(QuestionAnswers::new()),
+            QuestionAttachments::from([(COLOR.to_owned(), ids.clone())]),
+        )
+        .await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+
+    let folder = h.prompt.requests()[0]
+        .add_dirs
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no folder was granted"))?;
+    let sent = h.texts(chat.id).await?.join("\n");
+    let image = folder.join("1/shot.png");
+    assert!(sent.contains(&image.display().to_string()), "{sent}");
+    assert!(sent.contains("notes.md\\n```md\\nkeep it blue"), "{sent}");
+    assert!(sent.ends_with("read=Some(\"pixels\")"), "{sent}");
+    assert!(!folder.exists(), "staged files last until the turn ends");
+    // Kept with the turn, but not sent by its prompt, so a retry does not send them again.
+    let turn = h
+        .store
+        .get_chat_turn(one.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no turn"))?;
+    assert!(turn.attachments.is_empty());
+    let kept = h.store.get_attachments(&ids).await?;
+    assert!(kept.iter().all(|a| a.attachment.turn_id == Some(one.id)));
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no request"))?;
+    let files = request.files.unwrap_or_default();
+    assert_eq!(files[COLOR].len(), 2);
+    h.stop(worker).await
+}
+
+#[tokio::test]
 async fn a_declined_question_tells_the_agent_no_answer_came() -> anyhow::Result<()> {
     let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     let worker = h.start_worker();
@@ -2684,27 +2866,57 @@ async fn a_turns_images_reach_the_drivers_request_as_paths() -> anyhow::Result<(
 }
 
 #[tokio::test]
-async fn a_driver_without_images_fails_a_turn_that_sent_some() -> anyhow::Result<()> {
+async fn a_driver_that_reads_no_other_folder_fails_a_turn_with_a_file_saying_so()
+-> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.stub = Arc::new(StubDriver {
+        no_extra_dirs: true,
+        ..StubDriver::default()
+    });
+    let worker = h.start_worker();
+    let (mut file, path) = upload(&h, "shot.png").await?;
+    file.id = AttachmentId::new_v7();
+    file.mime = AttachmentMime::File;
+    file.file_name = "report.pdf".to_owned();
+    h.store
+        .insert_attachment(&file, &path.to_string_lossy())
+        .await?;
+    let chat = h.stub_chat().await?;
+
+    let turn = send_with_images(&h, &chat, &[&file]).await?;
+    let failed = h.wait_status(turn.id, TurnStatus::Failed).await?;
+    let outcome = failed.outcome.unwrap_or_default();
+    assert!(
+        outcome.contains("cannot read files outside its working directory")
+            && outcome.contains("report.pdf"),
+        "{outcome}"
+    );
+    assert!(h.stub.requests.lock().expect("requests").is_empty());
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_driver_without_images_is_given_each_one_by_path() -> anyhow::Result<()> {
     let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     let worker = h.start_worker();
     let (image, _) = upload(&h, "shot.png").await?;
     let chat = h.stub_chat().await?;
 
     let turn = send_with_images(&h, &chat, &[&image]).await?;
-    let failed = h.wait_status(turn.id, TurnStatus::Failed).await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert!(requests[0].images.is_empty());
+    assert_eq!(requests[0].add_dirs.len(), 1, "the staged folder");
+    let listed = requests[0]
+        .prompt
+        .lines()
+        .find(|line| line.contains("shot.png"));
     assert!(
-        failed
-            .outcome
-            .as_deref()
-            .is_some_and(|outcome| outcome.contains("cannot take images")),
-        "{:?}",
-        failed.outcome
+        listed.is_some_and(|line| line.contains("(PNG file, ")),
+        "{}",
+        requests[0].prompt
     );
-    assert!(h.stub.requests.lock().expect("requests").is_empty());
-
-    // An image goes with one turn only.
-    let again = send_with_images(&h, &chat, &[&image]).await;
-    assert!(matches!(again, Err(StoreError::Invalid(_))), "{again:?}");
 
     h.stop(worker).await
 }
@@ -2858,5 +3070,484 @@ async fn cancelling_the_parent_ends_its_subagents() -> anyhow::Result<()> {
             TurnStatus::Cancelled
         );
     }
+    h.stop(worker).await
+}
+
+/// A fourth CLI, one that takes messages while it runs. What a turn does with one is its prompt:
+/// [`TAKES`] says it has it, [`SWALLOWS`] reads it and never says so, [`ENDS`] is over before it
+/// can be given one. Any other prompt just ends.
+#[derive(Debug, Default)]
+struct SteerDriver {
+    prompts: Mutex<Vec<String>>,
+}
+
+const TAKES: &str = "takes a message";
+const SWALLOWS: &str = "swallows a message";
+const ENDS: &str = "ends first";
+
+impl AgentDriver for SteerDriver {
+    fn id(&self) -> &'static str {
+        "steer"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "steer".to_owned(),
+            name: "Steer".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+            permission_prompts: false,
+            steer: true,
+            native_compact: false,
+            allowed_commands: false,
+            hide_skills: false,
+            no_tools: false,
+            mcp: false,
+            images: false,
+            native_subagents: false,
+        }
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        self.prompts
+            .lock()
+            .expect("prompts")
+            .push(request.prompt.clone());
+        let script = match request.prompt.as_str() {
+            TAKES => "read -r go; echo ready; read -r line; echo \"steered $line\"; echo done",
+            SWALLOWS => "read -r go; echo ready; read -r line; echo done",
+            ENDS => "read -r go; sleep 1; echo done",
+            _ => "echo done",
+        };
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn steers_run(&self, _access: PermissionMode, _unattended: bool) -> bool {
+        true
+    }
+
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        request.steerable
+    }
+
+    fn stdin_prelude(&self, _request: &RunRequest) -> Vec<String> {
+        vec!["go".to_owned()]
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(SteerDecoder { ready: false })
+    }
+}
+
+/// Lines are `ready`, `steered <message id> <text>` and `done`.
+struct SteerDecoder {
+    ready: bool,
+}
+
+impl Decoder for SteerDecoder {
+    fn steer(&mut self, steer: &ot_agents::Steer) -> Option<String> {
+        self.ready.then(|| format!("{} {}", steer.id, steer.text))
+    }
+
+    fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        match line.split_once(' ') {
+            Some(("steered", rest)) => {
+                let (id, text) = rest.split_once(' ').unwrap_or((rest, ""));
+                vec![
+                    AgentEvent::Steered {
+                        id: id.to_owned(),
+                        taken: true,
+                    },
+                    AgentEvent::Text(format!("got {text}")),
+                ]
+            }
+            _ if line == "ready" => {
+                self.ready = true;
+                Vec::new()
+            }
+            _ if line == "done" => vec![AgentEvent::Finished {
+                outcome: Outcome::Success,
+                result: None,
+                cost_usd: None,
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
+            }],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A running turn with `prompt` on the steering driver, and a message sent after it that is
+/// marked to go into it.
+async fn steered_pair(h: &Harness, prompt: &str) -> anyhow::Result<(Chat, ChatTurn, ChatTurn)> {
+    let chat = h
+        .store
+        .create_chat(NewChat {
+            id: None,
+            title: "st".to_owned(),
+            title_set_by_user: true,
+            driver: "steer".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    let running = h.send(&chat, prompt).await?;
+    h.wait_status(running.id, TurnStatus::Running).await?;
+    let message = h.send(&chat, "and this").await?;
+    h.store.request_steer(message.id, running.id).await?;
+    Ok((chat, running, message))
+}
+
+#[tokio::test]
+async fn a_steered_message_reaches_the_running_turn_once() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let (chat, running, message) = steered_pair(&h, TAKES).await?;
+
+    h.wait_status(running.id, TurnStatus::Completed).await?;
+    assert_eq!(h.texts(chat.id).await?, ["got and this"]);
+    let kinds = h.kinds(chat.id).await?;
+    assert_eq!(kinds.iter().filter(|kind| *kind == "steered").count(), 1);
+    // It is no longer a turn of its own, and no run started for it.
+    assert!(h.store.get_chat_turn(message.id).await?.is_none());
+    assert_eq!(*h.steer.prompts.lock().expect("prompts"), [TAKES]);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_message_the_turn_ends_without_taking_runs_next_and_only_once() -> anyhow::Result<()> {
+    // Written and never confirmed, or never written at all.
+    for prompt in [SWALLOWS, ENDS] {
+        let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+        let worker = h.start_worker();
+        let (chat, running, message) = steered_pair(&h, prompt).await?;
+
+        h.wait_status(running.id, TurnStatus::Completed).await?;
+        h.wait_status(message.id, TurnStatus::Completed).await?;
+        assert!(!h.kinds(chat.id).await?.iter().any(|kind| kind == "steered"));
+        assert_eq!(
+            *h.steer.prompts.lock().expect("prompts"),
+            [prompt, "and this"]
+        );
+        h.stop(worker).await?;
+    }
+    Ok(())
+}
+
+// Goals (`/goal`, plan 01a29437), on a replayed Codex.
+
+/// Codex's recorded reply, saying `reply` instead.
+fn codex_says(reply: &str) -> anyhow::Result<Script> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/replays/codex/simple-turn.ndjson");
+    let script = Script {
+        lines: Recording::load(&path)?.stdout,
+        delay: Duration::ZERO,
+        hang: false,
+    };
+    let text = serde_json::to_string(reply)?;
+    Ok(script.replacing(r#""text":"pong""#, &format!(r#""text":{text}"#)))
+}
+
+impl Harness {
+    fn codex_scripts(&self, scripts: Vec<Script>) {
+        self.codex.scripts.lock().expect("scripts").extend(scripts);
+    }
+
+    async fn codex_chat(&self) -> anyhow::Result<Chat> {
+        Ok(self
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "g".to_owned(),
+                title_set_by_user: true,
+                driver: "codex".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+            })
+            .await?)
+    }
+
+    async fn set_goal(&self, chat: &Chat, criteria: &str, limit: u32) -> anyhow::Result<ChatTurn> {
+        let new = NewChatTurn {
+            chat_id: chat.id,
+            prompt: criteria.to_owned(),
+            model: chat.model.clone(),
+            effort: chat.effort.clone(),
+            access: chat.access,
+            targets: chat.targets.clone(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        };
+        Ok(self.store.send_goal_turn(new, None, limit).await?)
+    }
+
+    /// The goal once it is in `state` and no turn is waiting or running.
+    async fn wait_goal(&self, chat: ChatId, state: GoalState) -> anyhow::Result<ChatGoal> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let goal = self.store.chat_goal(chat).await?.context("no goal")?;
+            let open = self
+                .store
+                .list_chat_turns(chat)
+                .await?
+                .iter()
+                .any(|turn| !turn.status.is_settled() && turn.job_id.is_some());
+            if goal.state == state && !open {
+                return Ok(goal);
+            }
+            ensure!(Instant::now() < deadline, "the goal is {goal:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_goal_runs_turns_on_its_own_until_met_and_never_above_the_threads_access()
+-> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.codex_scripts(vec![
+        codex_says("Wrote the code.\nGOAL: NOT MET - write the tests")?,
+        codex_says("Wrote the tests, no marker.")?,
+        codex_says("All passing.\nGOAL: MET")?,
+    ]);
+    let chat = h.codex_chat().await?;
+    let worker = h.start_worker();
+    let mut live = h.store.join_chat(chat.id).await.rx;
+    let first = h.set_goal(&chat, "the tests pass", 20).await?;
+    assert_eq!((first.goal_step, first.app_sent), (Some(1), true));
+
+    let goal = h.wait_goal(chat.id, GoalState::Met).await?;
+    assert_eq!((goal.turns_used, goal.reason), (3, None));
+    let turns = h.store.list_chat_turns(chat.id).await?;
+    let steps: Vec<_> = turns.iter().map(|t| (t.goal_step, t.app_sent)).collect();
+    assert_eq!(steps, [(Some(1), true), (Some(2), true), (Some(3), true)]);
+    assert_eq!(turns[0].prompt, "the tests pass");
+    assert_eq!(
+        turns[1].prompt,
+        "Carry on with the goal:\nthe tests pass\n\nStill left: write the tests"
+    );
+    assert_eq!(turns[2].prompt, "Carry on with the goal:\nthe tests pass");
+    let requests = h.codex.requests();
+    for (n, request) in requests.iter().enumerate() {
+        assert_eq!(
+            request.permission,
+            PermissionMode::from(ChatAccess::Supervised)
+        );
+        assert!(
+            request.prompt.contains(&format!("goal turn {}", n + 1)),
+            "{}",
+            request.prompt
+        );
+    }
+    // A subscriber drops an event older than one it has had, so the goal's are published in order.
+    let mut published = Vec::new();
+    while let Ok(item) = live.try_recv() {
+        if let ot_store::ChatStreamItem::Event(event) = item {
+            published.push((event.id, event.kind));
+        }
+    }
+    assert!(published.is_sorted_by_key(|(id, _)| *id), "{published:?}");
+    assert!(published.iter().any(|(_, kind)| kind == "goalChanged"));
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_goal_stops_at_its_turn_limit_on_a_failed_turn_and_without_progress() -> anyhow::Result<()>
+{
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+
+    h.codex_scripts(vec![
+        codex_says("GOAL: NOT MET - two things")?,
+        codex_says("GOAL: NOT MET - one thing")?,
+    ]);
+    let chat = h.codex_chat().await?;
+    h.set_goal(&chat, "limit", 2).await?;
+    let goal = h.wait_goal(chat.id, GoalState::Stopped).await?;
+    assert_eq!(
+        goal.reason.as_deref(),
+        Some("it reached its limit of 2 turns")
+    );
+    // Out of turns: resuming would run past the limit.
+    assert!(
+        h.store
+            .control_goal(chat.id, GoalAction::Resume)
+            .await
+            .is_err()
+    );
+
+    h.codex_scripts(vec![Script {
+        lines: Vec::new(),
+        delay: Duration::ZERO,
+        hang: false,
+    }]);
+    let chat = h.codex_chat().await?;
+    h.set_goal(&chat, "failing", 20).await?;
+    let goal = h.wait_goal(chat.id, GoalState::Stopped).await?;
+    let reason = goal.reason.context("a reason")?;
+    assert!(reason.starts_with("a turn failed: "), "{reason}");
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+
+    let same = "GOAL: NOT MET - the same thing";
+    h.codex_scripts(vec![
+        codex_says(same)?,
+        codex_says(same)?,
+        codex_says(same)?,
+    ]);
+    let chat = h.codex_chat().await?;
+    h.set_goal(&chat, "stuck", 20).await?;
+    let goal = h.wait_goal(chat.id, GoalState::Stopped).await?;
+    assert_eq!(
+        (goal.turns_used, goal.reason.as_deref()),
+        (3, Some("two turns in a row made no progress"))
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn stop_ends_a_goal_and_pause_resume_and_clear_work() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let mut hanging = codex_says("never said")?;
+    hanging.lines.clear();
+    hanging.hang = true;
+    h.codex_scripts(vec![hanging]);
+    let chat = h.codex_chat().await?;
+    let first = h.set_goal(&chat, "stop me", 20).await?;
+    h.wait_status(first.id, TurnStatus::Running).await?;
+    h.store.request_chat_cancel(chat.id).await?;
+    let goal = h.wait_goal(chat.id, GoalState::Stopped).await?;
+    assert_eq!(goal.reason.as_deref(), Some("you stopped it"));
+
+    // Paused while its turn runs, the goal waits; resumed, it goes on.
+    h.codex_scripts(vec![
+        codex_says("GOAL: NOT MET - more")?.delayed(Duration::from_millis(500)),
+    ]);
+    h.store.control_goal(chat.id, GoalAction::Resume).await?;
+    let goal = h
+        .store
+        .control_goal(chat.id, GoalAction::Pause)
+        .await?
+        .context("goal")?;
+    assert_eq!(goal.state, GoalState::Paused);
+    h.wait_goal(chat.id, GoalState::Paused).await?;
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 2);
+    h.codex_scripts(vec![codex_says("GOAL: MET")?]);
+    h.store.control_goal(chat.id, GoalAction::Resume).await?;
+    let goal = h.wait_goal(chat.id, GoalState::Met).await?;
+    assert_eq!(goal.turns_used, 3);
+
+    assert_eq!(
+        h.store.control_goal(chat.id, GoalAction::Clear).await?,
+        None
+    );
+    assert_eq!(h.store.chat_goal(chat.id).await?, None);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_users_message_goes_first_and_the_goal_continues_after_it() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.codex_scripts(vec![
+        codex_says("GOAL: NOT MET - more")?.delayed(Duration::from_millis(400)),
+        codex_says("Here is your answer.")?,
+        codex_says("GOAL: MET")?,
+    ]);
+    let chat = h.codex_chat().await?;
+    let worker = h.start_worker();
+    let first = h.set_goal(&chat, "done", 20).await?;
+    h.wait_status(first.id, TurnStatus::Running).await?;
+    let mine = h.send(&chat, "a question of mine").await?;
+    let goal = h.wait_goal(chat.id, GoalState::Met).await?;
+    assert_eq!(goal.turns_used, 2);
+    let turns = h.store.list_chat_turns(chat.id).await?;
+    let steps: Vec<_> = turns.iter().map(|t| t.goal_step).collect();
+    assert_eq!(turns[1].id, mine.id);
+    assert_eq!(steps, [Some(1), None, Some(2)]);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_goal_turn_that_asks_a_question_stops_the_goal() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
+    let one = h.set_goal(&chat, "pick", 20).await?;
+    h.wait_pending(one.id).await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let goal = h.store.chat_goal(chat.id).await?.context("goal")?;
+        if goal.state == GoalState::Stopped {
+            assert_eq!(goal.reason.as_deref(), Some("the agent asked a question"));
+            break;
+        }
+        ensure!(Instant::now() < deadline, "the goal is {goal:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    h.store.answer_question(one.id, "req-1", None).await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_restart_mid_goal_never_starts_a_second_turn() -> anyhow::Result<()> {
+    // Between turns: the first turn settled with the next one's job written, then otd died.
+    let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    h.codex_scripts(vec![codex_says("GOAL: MET")?]);
+    let chat = h.codex_chat().await?;
+    let first = h.set_goal(&chat, "restart", 20).await?;
+    let lease = h.jobs.claim("dead-otd").await?.context("a job to claim")?;
+    assert_eq!(lease.job.kind, ot_chat::CHAT_TURN_JOB);
+    h.store.start_chat_turn(first.id).await?;
+    let report = ot_store::TurnReport {
+        reply: "GOAL: NOT MET - more",
+        changed: true,
+    };
+    h.store
+        .finish_chat_turn_reporting(first.id, TurnStatus::Completed, None, None, Some(report))
+        .await?;
+    let worker = h.start_worker();
+    let goal = h.wait_goal(chat.id, GoalState::Met).await?;
+    assert_eq!(goal.turns_used, 2);
+    // Past the dead worker's lease, its job is claimed again and finds its turn settled.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.codex.requests().len(), 1);
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 2);
+    h.stop(worker).await?;
+
+    // Mid-turn: the running turn is interrupted, never re-run, and the goal says so.
+    let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    let chat = h.codex_chat().await?;
+    let first = h.set_goal(&chat, "restart", 20).await?;
+    h.jobs.claim("dead-otd").await?.context("a job to claim")?;
+    h.store.start_chat_turn(first.id).await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let worker = h.start_worker();
+    let goal = h.wait_goal(chat.id, GoalState::Stopped).await?;
+    assert_eq!(
+        goal.reason.as_deref(),
+        Some("a turn failed: the daemon stopped while this turn was running")
+    );
+    assert!(h.codex.requests().is_empty());
+    assert_eq!(h.store.list_chat_turns(chat.id).await?.len(), 1);
     h.stop(worker).await
 }

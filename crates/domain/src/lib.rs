@@ -6,6 +6,8 @@
 mod activity;
 mod agent;
 mod agent_client;
+mod agent_command;
+mod agent_models;
 mod attachment;
 mod browser_pages;
 mod browser_sites;
@@ -18,6 +20,7 @@ mod data_dir;
 mod device;
 mod feedback;
 mod forge;
+mod goal;
 mod id_query;
 mod ids;
 mod issue;
@@ -42,6 +45,8 @@ mod project;
 mod project_action;
 mod project_context;
 mod project_folder;
+mod prompt;
+mod pull_request;
 mod push_command;
 mod remote_repository;
 mod reply;
@@ -78,10 +83,17 @@ pub use agent_client::{
     AGENT_CLIENT_IDLE_EXPIRY_MS, AGENT_CLIENT_NAME_MAX, AgentClient, AgentClientKind,
     AgentClientParseError, AgentTier,
 };
+pub use agent_command::{AgentCommand, starts_with_command, with_preamble};
+pub use agent_models::{
+    AgentModel, AgentModels, MAX_MODEL_ID, MAX_MODEL_NAME, ModelOverride, ModelOverrides,
+    RemovedModel, check_model_id,
+};
 pub use attachment::{
-    ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime, AttachmentMimeError,
-    DEFAULT_ATTACHMENTS_ROOT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS,
-    MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_file_name, attachment_name,
+    ATTACHMENT_CHUNK_BYTES, ATTACHMENT_MAX_AGE_DAYS, Attachment, AttachmentMime,
+    AttachmentMimeError, DEFAULT_ATTACHMENTS_ROOT, DRIVER_IMAGE_MAX_BYTES, DRIVER_IMAGE_MAX_SIDE,
+    MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_NAME_CHARS, MAX_INLINE_ATTACHMENT_BYTES,
+    MAX_SCREENSHOT_BYTES, MAX_TURN_ATTACHMENTS, TURN_STAGING_PREFIX, attachment_file_name,
+    attachment_name,
 };
 pub use browser_pages::{
     DEFAULT_PAGE_ZOOM, DEFAULT_RECORDING_FRAME_RATE, NewWindowTarget, OpenedLinkTarget,
@@ -106,8 +118,9 @@ pub use chat::{
     ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
     DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
     PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
-    QuestionOption, RepositoryAccessDefault, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
-    SubagentEnded, SubagentStarted, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    QuestionAttachments, QuestionFiles, QuestionOption, RepositoryAccessDefault,
+    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TokenUsage,
+    TurnEdit, TurnStatus, derive_title,
 };
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{
@@ -119,13 +132,17 @@ pub use data_dir::{DATA_DIR_RELATIVE, data_dir};
 pub use device::Device;
 pub use feedback::{FEEDBACK_REPO, FeedbackKind, FiledFeedback, NewFeedback};
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
+pub use goal::{
+    ChatGoal, DEFAULT_GOAL_TURNS, GOAL_STALL_TURNS, GoalAction, GoalRequest, GoalState,
+    GoalVerdict, MAX_GOAL_TURNS, goal_continuation, goal_instruction, goal_verdict,
+};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
-    ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId,
-    IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
-    ProjectFolderId, ProjectId, RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId,
-    SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
+    ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ComposerStashId,
+    ContextItemId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId,
+    ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RepositoryRuleId, RunId, ScheduleId,
+    ScheduleRunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -172,7 +189,10 @@ pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
 pub use output_tail::{MAX_TAIL_BYTES, MAX_TAIL_LINES, OutputTail};
 pub use page_annotate::{ANNOTATE_SCRIPT, AnnotatedRegion, annotate_expression};
-pub use page_content::{UNTRUSTED_NOTE, untrusted, untrusted_from};
+pub use page_content::{
+    UNTRUSTED_NOTE, UNTRUSTED_PULL_REQUEST_NOTE, UNTRUSTED_TERMINAL_NOTE, untrusted,
+    untrusted_from, untrusted_pull_request, untrusted_terminal,
+};
 pub use page_pick::{
     MAX_SELECTOR_STEPS, PICK_SCRIPT, PickHover, PickRect, PickStep, PickedElement, css_selector,
     pick_expression,
@@ -205,6 +225,14 @@ pub use project_context::{
 pub use project_folder::{
     DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,
     RefusedFolder, RefusedFolderReason, WorkspaceImport,
+};
+pub use prompt::{
+    MAX_PROMPT_CHARS, PASTE_FILE_CHARS, PASTE_FILE_LINES, PROMPT_COUNT_FROM_CHARS, paste_is_long,
+    prompt_length_label, prompt_length_refusal,
+};
+pub use pull_request::{
+    PULL_REQUEST_LIST_LIMIT, PullRequestQuery, RepositoryPullRequest, RepositoryPullRequestState,
+    newest_first, pull_request_rank, pull_request_url_number,
 };
 pub use push_command::{PushCommand, git_pushes};
 pub use remote_repository::{

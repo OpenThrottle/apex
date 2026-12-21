@@ -248,7 +248,7 @@ impl GhTracker {
             .filter(|host| !host.is_empty() && !host.eq_ignore_ascii_case(DEFAULT_HOST))
     }
 
-    async fn gh(
+    pub(super) async fn gh(
         &self,
         args: &[&str],
         stdin: Option<&str>,

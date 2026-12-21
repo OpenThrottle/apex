@@ -420,6 +420,9 @@ struct Choice {
     effort: Option<String>,
 }
 
+/// The error of a turn whose CLI exited without reporting anything.
+const NO_RESULT: &str = "the agent ended without a result";
+
 /// One agent turn's result.
 struct Turn {
     outcome: Outcome,
@@ -4231,6 +4234,19 @@ impl Inner {
         let took = started.elapsed();
         ctx.timings.add_agent(took);
         let mut turn = turn?;
+        // A model the user added may be one the CLI refuses: the reason says where to fix it.
+        if let Outcome::Error { message } = &mut turn.outcome
+            && !turn.cancelled
+            && !turn.timed_out
+        {
+            let refused = message == NO_RESULT;
+            *message = self.drivers.explain_added_model(
+                ctx.driver.id(),
+                ask.model,
+                std::mem::take(message),
+                refused,
+            );
+        }
         ctx.timings.add_cost(turn.cost_usd);
         if turn.cost_usd.is_none()
             && !turn.cancelled
@@ -4469,6 +4485,9 @@ impl Inner {
             add_dirs: Vec::new(),
             partial: true,
             permission_prompts: asks,
+            // A loop's turns take no messages.
+            steerable: false,
+            list_commands: false,
             // Only a driver that takes MCP servers is handed them (the rest would ignore them).
             mcp: ctx
                 .driver
@@ -4655,7 +4674,7 @@ impl Inner {
             (Ok(_), Some(finished)) => finished,
             (Ok(_), None) => (
                 Outcome::Error {
-                    message: "the agent ended without a result".to_owned(),
+                    message: NO_RESULT.to_owned(),
                 },
                 None,
                 None,

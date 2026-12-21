@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::common::Frames;
 use anyhow::Context;
 use ot_app_core::client::AppClient;
-use ot_app_core::composer_editor::{PasteAction, paste_action};
+use ot_app_core::composer_editor::{PasteAction, PasteAllows, paste_action};
 use ot_app_core::conversation::ChatView;
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
@@ -126,7 +126,10 @@ async fn a_pasted_issue_url_links_it_and_its_chip_follows_the_daemon() -> anyhow
             0,
             &url,
             &chat.composer.chat_refs,
-            true
+            PasteAllows {
+                link_issues: true,
+                ..PasteAllows::default()
+            }
         ),
         PasteAction::LinkIssue { url: url.clone() }
     );
@@ -235,7 +238,10 @@ async fn a_new_chat_cannot_link_a_pasted_issue() -> anyhow::Result<()> {
             0,
             "https://github.com/acme/apex/issues/1",
             &[],
-            chat.composer.can_link_pasted_issues
+            PasteAllows {
+                link_issues: chat.composer.can_link_pasted_issues,
+                ..PasteAllows::default()
+            }
         ),
         PasteAction::Insert,
         "the URL stays text"

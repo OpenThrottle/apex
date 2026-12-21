@@ -1,130 +1,30 @@
 //! delegate_chat's linked-machine target (plan 01a2344c): a child chat on another machine's `otd`,
-//! reached the way a phone reaches it, with the daemon's existing pairing (ADR-10, ADR-15).
-//!
-//! A linked machine is a paired-device credentials file in the machines folder
-//! (`~/.openthrottle/apex/machines/<name>.json`, or `$OT_MACHINES_DIR`), in the format the app's
-//! remote source saves (`remote.json`): the device token, the pinned certificate fingerprint and the
-//! addresses to try. Like that file it must be readable by its owner only.
+//! reached through [`ot_client::machines`].
 //!
 //! The child works in that machine's checkout of the parent's repository (matched by the
 //! repository's remote, else its name). Its access never exceeds the parent's. The daemons do not
 //! talk to each other, so a remote child is not listed among the parent's children, does not stop
 //! with it, and asks its own approvals on its own machine: its chat is opened there.
 
-use std::path::{Path, PathBuf};
-
 use ot_client::domain::{ChatAccess, ChatId, CheckoutKind, Repository};
-use ot_client::{ChatSent, Client, OtApiClient, TurnSettings};
-use serde::Deserialize;
+pub(crate) use ot_client::machines::{Machine, load, machines_dir};
+use ot_client::{ChatSent, Client, OtApiClient, TurnSettings, machines};
 
 use crate::state::Shared;
 use crate::support::ToolError;
 
-/// Overrides the machines folder (tests, or a non-default data folder).
-const MACHINES_DIR_ENV: &str = "OT_MACHINES_DIR";
-/// The machines folder under the home folder.
-const MACHINES_DIR: &str = ".openthrottle/apex/machines";
-
-/// A paired machine, as its credentials file holds it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Machine {
-    #[serde(skip)]
-    pub(crate) name: String,
-    token: String,
-    fingerprint: String,
-    addresses: Vec<String>,
+/// A connection to the machine's daemon.
+pub(crate) async fn connect(machine: &Machine) -> Result<Client, ToolError> {
+    machines::connect(machine)
+        .await
+        .map_err(|err| ToolError::new(err.to_string()))
 }
 
-// The token is a credential: keep it out of logs.
-impl std::fmt::Debug for Machine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Machine")
-            .field("name", &self.name)
-            .field("addresses", &self.addresses)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The machines folder: `$OT_MACHINES_DIR`, else `~/.openthrottle/apex/machines`.
-pub(crate) fn machines_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(MACHINES_DIR_ENV).filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(MACHINES_DIR))
-}
-
-/// The machine `name` from `dir`. Refused when the name is not a plain file name, the file is
-/// missing or readable by others, or it does not hold credentials.
-pub(crate) fn load(dir: &Path, name: &str) -> Result<Machine, ToolError> {
-    let plain = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !plain {
-        return Err(ToolError::new(format!(
-            "{name:?} is not a machine name: use the name of its credentials file in {}",
-            dir.display()
-        )));
-    }
-    let path = dir.join(format!("{name}.json"));
-    let meta = std::fs::metadata(&path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            ToolError::new(format!(
-                "no linked machine {name:?}: pair this machine with it (on {name}: `ot phone-access \
-                 on`, then `ot pair --payload-only`) and save the credentials as {}",
-                path.display()
-            ))
-        } else {
-            ToolError::new(format!("cannot read {}: {err}", path.display()))
-        }
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(ToolError::new(format!(
-                "{} is readable by others (mode {mode:o}); run `chmod 600` on it first",
-                path.display()
-            )));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = meta;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|err| ToolError::new(format!("cannot read {}: {err}", path.display())))?;
-    let mut machine: Machine = serde_json::from_str(&text).map_err(|err| {
-        ToolError::new(format!(
-            "{} does not hold machine credentials: {err}",
-            path.display()
-        ))
-    })?;
-    if machine.addresses.is_empty() {
-        return Err(ToolError::new(format!(
-            "{} lists no address to reach {name} at",
-            path.display()
-        )));
-    }
-    machine.name = name.to_owned();
-    Ok(machine)
-}
-
-/// A connection to the machine's daemon: the first of its addresses that answers.
-async fn connect(machine: &Machine) -> Result<Client, ToolError> {
-    let mut last = String::new();
-    for address in &machine.addresses {
-        match ot_client::connect_tcp(address, &machine.fingerprint, &machine.token).await {
-            Ok(client) => return Ok(client),
-            Err(err) => last = format!("{address}: {err}"),
-        }
-    }
-    Err(ToolError::new(format!(
-        "could not reach {} ({last}). Is phone access on there (`ot phone-access status`)?",
-        machine.name
-    )))
+/// The machine `name`, connected.
+pub(crate) async fn open(name: &str) -> Result<Client, ToolError> {
+    let dir = machines_dir().ok_or_else(|| ToolError::new("no machines folder"))?;
+    let machine = load(&dir, name).map_err(|err| ToolError::new(err.to_string()))?;
+    connect(&machine).await
 }
 
 /// Whether `there` is the same repository as `here`: the same remote, or with no remote on either
@@ -231,6 +131,7 @@ pub(crate) async fn delegate(
         plan_id: None,
         browser: None,
         browser_profile_id: None,
+        goal: None,
     };
     let sent = remote
         .chat_send(
@@ -275,35 +176,5 @@ mod tests {
         ));
         assert!(!same_repository(&a, &repo("apex", None)));
         assert!(same_repository(&repo("notes", None), &repo("notes", None)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_machine_is_a_private_credentials_file() -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("studio.json");
-        std::fs::write(
-            &path,
-            r#"{"token":"t.x","deviceId":"d","deviceName":"Desktop","fingerprint":"ab","addresses":["studio.ts.net:7420"]}"#,
-        )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-        assert!(load(dir.path(), "studio").is_err(), "readable by others");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let machine = load(dir.path(), "studio")
-            .ok()
-            .ok_or("a private file loads")?;
-        assert_eq!(machine.name, "studio");
-        assert_eq!(machine.addresses, ["studio.ts.net:7420"]);
-        assert!(
-            !format!("{machine:?}").contains("t.x"),
-            "the token stays out of logs"
-        );
-        for bad in ["", "..", "../studio", "a/b"] {
-            assert!(load(dir.path(), bad).is_err(), "{bad:?}");
-        }
-        assert!(load(dir.path(), "missing").is_err());
-        Ok(())
     }
 }

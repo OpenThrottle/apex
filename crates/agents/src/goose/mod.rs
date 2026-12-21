@@ -525,6 +525,7 @@ impl AgentDriver for GooseDriver {
             name: "Goose's default".to_owned(),
             is_default: true,
             context_window: None,
+            removed: false,
         }];
         let listed = lock(&self.models).clone().unwrap_or_default();
         models.extend(listed.into_iter().filter_map(|id| {
@@ -534,6 +535,7 @@ impl AgentDriver for GooseDriver {
                 id,
                 is_default: false,
                 context_window: None,
+                removed: false,
             })
         }));
         DriverCapabilities {
@@ -548,13 +550,14 @@ impl AgentDriver for GooseDriver {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
             // `load_skill` stays on whatever a run says (see the module docs).
             no_tools: false,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -611,7 +614,15 @@ impl AgentDriver for GooseDriver {
         }
     }
 
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let request = &request.clone().with_image_paths();
         if request.permission != PermissionMode::Bypass {
             return Err(
                 "Goose runs only with full access: it has no mode that limits a headless run"

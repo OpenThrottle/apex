@@ -284,3 +284,19 @@ async fn a_process_run_names_its_session_and_ends_with_exactly_one_finished() ->
     }
     Ok(())
 }
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
+    }
+    Ok(())
+}

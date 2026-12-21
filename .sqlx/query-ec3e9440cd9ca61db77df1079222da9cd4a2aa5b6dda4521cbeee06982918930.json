@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET rewound_by = ?3\n             WHERE chat_id = ?1 AND seq >= ?2 AND rewound_by IS NULL AND id != ?4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ec3e9440cd9ca61db77df1079222da9cd4a2aa5b6dda4521cbeee06982918930"
+}

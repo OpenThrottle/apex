@@ -80,6 +80,10 @@ pub struct AzureTracker {
     pub org_url: String,
     /// The project work items live in.
     pub project: String,
+    /// The repository's name, whose pull requests are listed.
+    pub(super) repository: String,
+    /// The repository's web page, which its pull requests' pages are under.
+    pub(super) web_url: String,
     /// The type listed and created. `Issue` fits the Basic process; Agile, Scrum and CMMI projects
     /// use `User Story`, `Product Backlog Item`, `Requirement` or `Bug`, so callers may set it.
     pub work_item_type: String,
@@ -98,6 +102,8 @@ impl AzureTracker {
             path: None,
             dir,
             org_url: repo.org_url,
+            repository: repo.repo,
+            web_url: repo.web_url,
             project: repo.project,
             work_item_type: "Issue".to_owned(),
             states: Mutex::new(HashMap::new()),
@@ -105,7 +111,11 @@ impl AzureTracker {
     }
 
     /// Run `az <args> --org <org> --output json`; `--project` is up to the caller.
-    async fn az(&self, args: &[&str], cancel: &CancellationToken) -> Result<String, IssueError> {
+    pub(super) async fn az(
+        &self,
+        args: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
         let mut full: Vec<&str> = args.to_vec();
         full.extend(["--org", &self.org_url, "--output", "json"]);
         let call = Call {

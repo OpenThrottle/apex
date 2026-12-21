@@ -285,6 +285,9 @@ pub struct TerminalCloseConfirmView {
 pub struct TerminalPanelView {
     /// The panel is shown (`Intent::ToggleTerminalPanel`).
     pub open: bool,
+    /// A thread is on screen, so a selection can go to its message
+    /// (`Intent::AddTerminalExcerpt`).
+    pub can_add_to_chat: bool,
     /// One per terminal, in start order.
     pub tabs: Vec<TerminalTabView>,
     /// The focused tab's terminal id.
@@ -1109,6 +1112,7 @@ impl Terminals {
                 )
             });
         TerminalPanelView {
+            can_add_to_chat: false,
             open: self.open,
             tabs,
             focused: self.focused.as_ref().map(ToString::to_string),

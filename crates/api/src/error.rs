@@ -79,6 +79,7 @@ pub mod codes {
     /// The schedule already allows as many commands as it may, so another cannot be added: `data`
     /// is a [`Conflict::AllowedCommandsFull`] (plan 01a2804e).
     pub const ALLOWED_COMMANDS_FULL: i32 = -32038;
+    pub const CANNOT_STEER: i32 = -32039;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -138,6 +139,11 @@ pub enum Conflict {
         plan_id: PlanId,
         project_id: Option<ProjectId>,
     },
+    /// `chat.steer` for a run that takes no messages while it runs; `why` says why, for people.
+    /// The message stays queued.
+    #[error("{why}; the message stays queued")]
+    #[serde(rename_all = "camelCase")]
+    CannotSteer { driver: String, why: String },
     #[error("permission request {request_id} of turn {turn_id} is already answered")]
     #[serde(rename_all = "camelCase")]
     PermissionAlreadyAnswered {
@@ -320,6 +326,7 @@ impl Conflict {
             Self::AttachmentType => codes::ATTACHMENT_TYPE,
             Self::RunTargetAmbiguous { .. } => codes::RUN_TARGET_AMBIGUOUS,
             Self::RunTargetNone { .. } => codes::RUN_TARGET_NONE,
+            Self::CannotSteer { .. } => codes::CANNOT_STEER,
             Self::PermissionAlreadyAnswered { .. } => codes::PERMISSION_ALREADY_ANSWERED,
             Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,

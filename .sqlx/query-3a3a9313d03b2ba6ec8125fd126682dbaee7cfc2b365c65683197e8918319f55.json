@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chat_turns\n                              WHERE id = ?1 AND steer_into = ?2 AND status = 'QUEUED')\n                      AS \"marked!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "marked!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3a3a9313d03b2ba6ec8125fd126682dbaee7cfc2b365c65683197e8918319f55"
+}

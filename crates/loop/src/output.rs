@@ -88,7 +88,10 @@ impl Lines {
                     _ => "[agent] compacted the context".to_owned(),
                 });
             }
-            AgentEvent::SessionStarted { .. }
+            // Only a chat's run is steered, and only its composer lists commands.
+            AgentEvent::Steered { .. }
+            | AgentEvent::Commands(_)
+            | AgentEvent::SessionStarted { .. }
             | AgentEvent::Thinking(_)
             | AgentEvent::ToolResult { .. }
             | AgentEvent::ToolOutput { .. }

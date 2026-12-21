@@ -225,6 +225,9 @@ struct TurnRow {
     subject_plan_id: Option<String>,
     subject_task_id: Option<String>,
     kind: String,
+    app_sent: bool,
+    steering: bool,
+    goal_step: Option<i64>,
 }
 
 impl TryFrom<TurnRow> for ChatTurn {
@@ -255,6 +258,9 @@ impl TryFrom<TurnRow> for ChatTurn {
             // Filled in by `turns_in`, which looks the account up.
             agent_account: None,
             kind: row.kind.parse().map_err(StoreError::corrupt)?,
+            app_sent: row.app_sent,
+            steering: row.steering,
+            goal_step: row.goal_step.and_then(|step| u32::try_from(step).ok()),
             // Filled in by `turns_in`, from the attachments table.
             attachments: Vec::new(),
             subject: row
@@ -389,7 +395,9 @@ pub(crate) async fn get_turn_in(
         r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!", model,
                   effort, access AS "access!", targets AS "targets!", status AS "status!",
                   job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
            FROM chat_turns WHERE id = ?1"#,
         id,
     )
@@ -445,6 +453,36 @@ async fn insert_turn_job(
     Ok(job_id)
 }
 
+/// [`Store::enqueue_turn_job`] on `conn`: the event to publish once it commits.
+pub(crate) async fn enqueue_turn_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<ChatEvent, StoreError> {
+    let turn = get_turn_in(conn, id)
+        .await?
+        .ok_or(StoreError::NotFound("turn"))?;
+    if turn.status != TurnStatus::Queued || turn.job_id.is_some() {
+        return Err(StoreError::Invalid(
+            "only a queued turn without a job can be enqueued".to_owned(),
+        ));
+    }
+    refuse_steering(&turn)?;
+    let job_id = insert_turn_job(conn, &turn.chat_id.to_string(), id, None)
+        .await?
+        .to_string();
+    sqlx::query!(
+        "UPDATE chat_turns SET job_id = ?2 WHERE id = ?1",
+        id,
+        job_id
+    )
+    .execute(&mut *conn)
+    .await?;
+    let turn = get_turn_in(conn, id)
+        .await?
+        .ok_or(StoreError::NotFound("turn"))?;
+    turn_event_in(conn, KIND_TURN_UPDATED, &turn).await
+}
+
 /// Insert a turn at the end of its chat, with a `chat_turn` job when `enqueue`. `worktree` is a
 /// scheduled turn's new-worktree request, as JSON.
 pub(crate) async fn append_turn_in(
@@ -496,6 +534,8 @@ pub(crate) async fn append_turn_with_job_in(
         }
         None => None,
     };
+    // A send makes the chat's last edit final.
+    crate::chat_edit::end_edit_undo_in(conn, &chat_id).await?;
     sqlx::query!(
         "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
                                  job_id, created_at, worktree, subject_plan_id, subject_task_id)
@@ -522,6 +562,30 @@ pub(crate) async fn append_turn_with_job_in(
     get_turn_in(conn, &id)
         .await?
         .ok_or(StoreError::NotFound("turn"))
+}
+
+/// A message on its way to the running turn cannot be changed: the agent may have it already.
+fn refuse_steering(turn: &ChatTurn) -> Result<(), StoreError> {
+    if turn.steering {
+        return Err(StoreError::Invalid(
+            "the message is being sent into the running turn".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Record that `turn`'s prompt was not the user's own (see [`ChatTurn::app_sent`]). Call it in the
+/// transaction that appended the turn, before its event is written.
+pub(crate) async fn mark_app_sent_in(
+    conn: &mut SqliteConnection,
+    turn: &mut ChatTurn,
+) -> Result<(), StoreError> {
+    let id = turn.id.to_string();
+    sqlx::query!("UPDATE chat_turns SET app_sent = 1 WHERE id = ?1", id)
+        .execute(conn)
+        .await?;
+    turn.app_sent = true;
+    Ok(())
 }
 
 /// Whether a turn of the chat is in flight: `RUNNING`, or `QUEUED` with its job written.
@@ -921,7 +985,7 @@ impl Store {
             let attention = chat_attention_in(&mut conn, &id).await?;
             let latest = sqlx::query!(
                 r#"SELECT status AS "status!", outcome FROM chat_turns
-                   WHERE chat_id = ?1 ORDER BY seq DESC LIMIT 1"#,
+                   WHERE chat_id = ?1 AND rewound_by IS NULL ORDER BY seq DESC LIMIT 1"#,
                 id,
             )
             .fetch_optional(&mut *conn)
@@ -1326,7 +1390,8 @@ impl Store {
                FROM chat_turns t
                WHERE t.chat_id IN (SELECT value FROM json_each(?1)) AND t.kind = 'prompt'
                  AND t.seq = (SELECT MAX(m.seq) FROM chat_turns m
-                              WHERE m.chat_id = t.chat_id AND m.kind = 'prompt')"#,
+                              WHERE m.chat_id = t.chat_id AND m.kind = 'prompt'
+                                AND m.rewound_by IS NULL)"#,
             json,
         )
         .fetch_all(&mut *conn)
@@ -2134,9 +2199,11 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
                FROM chat_turns
-               WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')
+               WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING') AND rewound_by IS NULL
                ORDER BY seq"#,
             source_id,
         )
@@ -2154,9 +2221,10 @@ impl Store {
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
                                          status, outcome, cost_usd, created_at, started_at,
                                          finished_at, cancel_requested_at, agent_account_id,
-                                         subject_plan_id, subject_task_id, kind)
+                                         subject_plan_id, subject_task_id, kind,
+                                         app_sent)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                         ?17, ?18, ?19)",
+                         ?17, ?18, ?19, ?20)",
                 new_turn,
                 new_key,
                 turn.seq,
@@ -2176,6 +2244,7 @@ impl Store {
                 turn.subject_plan_id,
                 turn.subject_task_id,
                 turn.kind,
+                turn.app_sent,
             )
             .execute(&mut *tx)
             .await?;
@@ -2287,7 +2356,28 @@ impl Store {
     /// decision and the write are one transaction, so two sends cannot both run now. `new.enqueue`
     /// is ignored.
     pub async fn send_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
-        self.send_turn(new, None).await
+        self.send_turn(new, None, false, None).await
+    }
+
+    /// [`Self::send_chat_turn`] for a `/goal`: the prompt is the criteria of the chat's new goal,
+    /// which this turn is the first of, with at most `limit` turns. In a new worktree when
+    /// `worktree` asks for one.
+    pub async fn send_goal_turn(
+        &self,
+        new: NewChatTurn,
+        worktree: Option<&WorktreeRequest>,
+        limit: u32,
+    ) -> Result<ChatTurn, StoreError> {
+        let json = worktree
+            .map(|worktree| serde_json::to_string(worktree).map_err(StoreError::corrupt))
+            .transpose()?;
+        self.send_turn(new, json.as_deref(), false, Some(limit))
+            .await
+    }
+
+    /// [`Self::send_chat_turn`] for a prompt an agent wrote (a delegation, an agent's send).
+    pub async fn send_app_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
+        self.send_turn(new, None, true, None).await
     }
 
     /// [`Self::send_chat_turn`] for a turn that runs in a new worktree (plan 01a2344c): the runner
@@ -2298,20 +2388,63 @@ impl Store {
         worktree: &WorktreeRequest,
     ) -> Result<ChatTurn, StoreError> {
         let json = serde_json::to_string(worktree).map_err(StoreError::corrupt)?;
-        self.send_turn(new, Some(&json)).await
+        self.send_turn(new, Some(&json), false, None).await
+    }
+
+    /// [`Self::send_app_chat_turn`] for a turn that runs in a new worktree.
+    pub async fn send_app_chat_turn_in_worktree(
+        &self,
+        new: NewChatTurn,
+        worktree: &WorktreeRequest,
+    ) -> Result<ChatTurn, StoreError> {
+        let json = serde_json::to_string(worktree).map_err(StoreError::corrupt)?;
+        self.send_turn(new, Some(&json), true, None).await
+    }
+
+    /// The prompts the user sent most recently in any thread, newest first. A deleted thread's are
+    /// left out.
+    pub async fn recent_sent_prompts(&self, limit: u32) -> Result<Vec<String>, StoreError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT prompt AS "prompt!: String" FROM (
+                 SELECT t.prompt AS prompt, t.created_at AS at, t.id AS key
+                 FROM chat_turns t JOIN chats c ON c.id = t.chat_id
+                 WHERE t.app_sent = 0 AND t.kind = 'prompt' AND t.rewound_by IS NULL
+                   AND c.deleted_at IS NULL
+                 UNION ALL
+                 SELECT json_extract(e.payload, '$.text'), e.at, ''
+                 FROM chat_events e JOIN chats c ON c.id = e.chat_id
+                 WHERE e.kind = 'steered' AND c.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM chat_turns h
+                                   WHERE h.id = e.turn_id AND h.rewound_by IS NOT NULL)
+               )
+               ORDER BY at DESC, key DESC
+               LIMIT ?1"#,
+            limit,
+        )
+        .fetch_all(self.pool())
+        .await?)
     }
 
     async fn send_turn(
         &self,
         new: NewChatTurn,
         worktree: Option<&str>,
+        app_sent: bool,
+        goal: Option<u32>,
     ) -> Result<ChatTurn, StoreError> {
         let chat_id = new.chat_id.to_string();
         let mut tx = self.begin().await?;
         refuse_archived_in(&mut tx, &chat_id).await?;
         let now = UnixMillis::now().0;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
-        let turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
+        let mut turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
+        if app_sent {
+            mark_app_sent_in(&mut tx, &mut turn).await?;
+        }
+        let goal_events = match goal {
+            Some(limit) => crate::chat_goals::set_goal_in(&mut tx, &mut turn, limit).await?,
+            None => Vec::new(),
+        };
         // A new user turn reactivates a settled or snoozed chat and counts as looking at it. It leaves an
         // archived chat archived: the service refuses a send to one.
         sqlx::query!(
@@ -2329,7 +2462,10 @@ impl Store {
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.wake_jobs();
-        self.chat_hub.publish_event(event);
+        // In the order of their ids: a subscriber drops an event older than one it has had.
+        for event in goal_events.into_iter().chain([event]) {
+            self.chat_hub.publish_event(event);
+        }
         self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
@@ -2339,28 +2475,10 @@ impl Store {
     pub async fn enqueue_turn_job(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
         let id = id.to_string();
         let mut tx = self.begin().await?;
+        let event = enqueue_turn_in(&mut tx, &id).await?;
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
-        if turn.status != TurnStatus::Queued || turn.job_id.is_some() {
-            return Err(StoreError::Invalid(
-                "only a queued turn without a job can be enqueued".to_owned(),
-            ));
-        }
-        let job_id = insert_turn_job(&mut tx, &turn.chat_id.to_string(), &id, None)
-            .await?
-            .to_string();
-        sqlx::query!(
-            "UPDATE chat_turns SET job_id = ?2 WHERE id = ?1",
-            id,
-            job_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        let turn = get_turn_in(&mut tx, &id)
-            .await?
-            .ok_or(StoreError::NotFound("turn"))?;
-        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.wake_jobs();
         self.chat_hub.publish_event(event);
@@ -2383,8 +2501,10 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
-               FROM chat_turns WHERE chat_id = ?1 ORDER BY seq"#,
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
+               FROM chat_turns WHERE chat_id = ?1 AND rewound_by IS NULL ORDER BY seq"#,
             chat_id,
         )
         .fetch_all(&self.pool)
@@ -2403,7 +2523,9 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
                FROM chat_turns
                WHERE chat_id = ?1
                  AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
@@ -2426,7 +2548,9 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
                FROM chat_turns
                WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL
                ORDER BY seq
@@ -2551,6 +2675,20 @@ impl Store {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
     ) -> Result<ChatTurn, StoreError> {
+        self.finish_chat_turn_reporting(id, status, outcome, cost_usd, None)
+            .await
+    }
+
+    /// [`Self::finish_chat_turn`] for a turn that ran: `report` is what its chat's goal is judged
+    /// by. The goal's next turn, when it calls for one, is written in the same transaction.
+    pub async fn finish_chat_turn_reporting(
+        &self,
+        id: ChatTurnId,
+        status: TurnStatus,
+        outcome: Option<&str>,
+        cost_usd: Option<f64>,
+        report: Option<crate::TurnReport<'_>>,
+    ) -> Result<ChatTurn, StoreError> {
         if !status.is_settled() {
             return Err(StoreError::Invalid(format!(
                 "a turn cannot finish as {status}"
@@ -2568,6 +2706,11 @@ impl Store {
             )));
         }
         let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        // A message the agent had not taken waits in the queue again.
+        let released = crate::chat_steer::release_steers_in(&mut tx, &id).await?;
+        let (goal_events, goal_job) =
+            crate::chat_goals::goal_after_settle_in(&mut tx, &turn, status, outcome, report)
+                .await?;
         let chat_key = turn.chat_id.to_string();
         // A native subagent's thread is read-only and never asks for a look (OT plan 95d8cd91).
         let native = chat_is_native_in(&mut tx, &chat_key).await?;
@@ -2588,7 +2731,13 @@ impl Store {
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.clear_turn(turn.chat_id, turn.id);
-        self.chat_hub.publish_event(event);
+        // In the order of their ids: a subscriber drops an event older than one it has had.
+        for event in released.into_iter().chain(goal_events).chain([event]) {
+            self.chat_hub.publish_event(event);
+        }
+        if goal_job {
+            self.wake_jobs();
+        }
         self.publish_turn_changed(turn.chat_id).await;
         Ok(turn)
     }
@@ -2609,13 +2758,16 @@ impl Store {
                 "only a queued turn can be edited".to_owned(),
             ));
         }
+        refuse_steering(&turn)?;
         let prompt = edit.prompt.unwrap_or(turn.prompt);
         let model = edit.model.unwrap_or(turn.model);
         let effort = edit.effort.unwrap_or(turn.effort);
         let access = edit.access.unwrap_or(turn.access).as_str();
         let targets = targets_json(&edit.targets.unwrap_or(turn.targets))?;
         sqlx::query!(
-            "UPDATE chat_turns SET prompt = ?2, model = ?3, effort = ?4, access = ?5, targets = ?6
+            // What was composed no longer matches an edited prompt.
+            "UPDATE chat_turns SET prompt = ?2, model = ?3, effort = ?4, access = ?5, targets = ?6,
+                                   composed = CASE WHEN prompt = ?2 THEN composed END
              WHERE id = ?1",
             id,
             prompt,
@@ -2648,6 +2800,7 @@ impl Store {
                 "only a queued turn can be removed".to_owned(),
             ));
         }
+        refuse_steering(&turn)?;
         // A scheduled run waiting on this turn will never run: settle it before the turn goes.
         let run_change = crate::schedule_runs::settle_run_in(
             &mut tx,
@@ -2660,9 +2813,13 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_REMOVED, &turn).await?;
+        let goal_event = crate::chat_goals::goal_after_removal_in(&mut tx, &turn).await?;
         tx.commit().await?;
         self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
+        if let Some(event) = goal_event {
+            self.chat_hub.publish_event(event);
+        }
         Ok(turn)
     }
 
@@ -2781,6 +2938,7 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
         let mut run_change = None;
+        let mut goal_events = Vec::new();
         let turn = if turn.status == TurnStatus::Running {
             sqlx::query!(
                 "UPDATE chat_turns SET cancel_requested_at = COALESCE(cancel_requested_at, ?2)
@@ -2803,6 +2961,15 @@ impl Store {
             )
             .await?;
             run_change = change;
+            goal_events = crate::chat_goals::goal_after_settle_in(
+                &mut tx,
+                &turn,
+                TurnStatus::Cancelled,
+                None,
+                None,
+            )
+            .await?
+            .0;
             // A delayed job (a run resuming after a usage limit) must not be left to fire later.
             if let Some(job) = turn.job_id {
                 let job = job.to_string();
@@ -2818,7 +2985,10 @@ impl Store {
         if turn.status.is_settled() {
             self.chat_hub.clear_turn(turn.chat_id, turn.id);
         }
-        self.chat_hub.publish_event(event);
+        // In the order of their ids: a subscriber drops an event older than one it has had.
+        for event in goal_events.into_iter().chain([event]) {
+            self.chat_hub.publish_event(event);
+        }
         self.publish_turn_changed(turn.chat_id).await;
         Ok(Some(turn))
     }
@@ -3035,8 +3205,10 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id, subject_plan_id, subject_task_id, kind
-               FROM chat_turns WHERE chat_id = ?1 AND seq < ?2
+                      agent_account_id, subject_plan_id, subject_task_id, kind,
+                      app_sent AS "app_sent!: bool",
+                      (steer_into IS NOT NULL) AS "steering!: bool", goal_step
+               FROM chat_turns WHERE chat_id = ?1 AND seq < ?2 AND rewound_by IS NULL
                ORDER BY seq DESC
                LIMIT ?3"#,
             chat,

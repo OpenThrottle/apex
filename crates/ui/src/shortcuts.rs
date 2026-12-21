@@ -13,6 +13,11 @@
 //! while that panel is on the page; it stays out of text fields and the terminal like the keys
 //! below.
 //!
+//! Queued messages (plan 01a29437): Shift+Cmd+S steers the oldest one into the running turn and
+//! Shift+Cmd+E edits the latest, from anywhere but a terminal, by pressing that row's button; with
+//! nothing queued the keys pass through. In the composer Cmd+Enter does what Enter does not while
+//! a turn runs (queue or steer, Settings > Composer).
+//!
 //! E (no modifier) opens or folds every activity group in the thread; it stays out of text fields,
 //! the terminal, permission and question cards and the chat list.
 //!
@@ -157,6 +162,21 @@ window.addEventListener('keydown', (event) => {
   if (cmd && !ctrl && event.altKey && !event.shiftKey && event.code === 'KeyO' && !shellKeys) {
     if (!event.repeat) claim(event, 'pane-other');
     else event.preventDefault();
+    return;
+  }
+  // Cmd+Shift+S steers the oldest queued message and Cmd+Shift+E edits the latest, through
+  // that row's button; with none to press the key passes through.
+  if (cmd && !ctrl && !event.altKey && event.shiftKey
+      && (event.code === 'KeyS' || event.code === 'KeyE') && !within('.term-host')) {
+    const steer = event.code === 'KeyS';
+    const buttons = document.querySelectorAll(
+      `.queue [data-queue='${steer ? 'steer' : 'edit'}']:not(:disabled)`);
+    const button = buttons[steer ? 0 : buttons.length - 1];
+    if (button) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) button.click();
+    }
     return;
   }
   // Cmd+Shift+C picks an element of the Browser pane's page while the keyboard is in the pane,

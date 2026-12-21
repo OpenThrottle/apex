@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT edit_id, session_seq, fork_session_id FROM chat_edits WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "edit_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_edits",
+            "name": "edit_id"
+          }
+        }
+      },
+      {
+        "name": "session_seq",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_edits",
+            "name": "session_seq"
+          }
+        }
+      },
+      {
+        "name": "fork_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_edits",
+            "name": "fork_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "a035158559e8fdf5afa0f70ec0a43abbfeb0e835233dd4b5b38f310e4fb337c1"
+}

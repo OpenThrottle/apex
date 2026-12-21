@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT turn_id AS \"turn_id!\", json_extract(payload, '$.text') AS \"text: String\"\n               FROM chat_events\n               WHERE chat_id = ?1 AND kind IN ('text', 'steered') AND turn_id IS NOT NULL\n               ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "turn_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "text: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "8f97a4b6cbef67760e2e5d37d8401a08fd805d153f346c7c16b5450a23ac162f"
+}

@@ -83,6 +83,12 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   Attach to plan… button (`attachvisual`), the plan picker with the thread's project's plans first
   (`attachpick:<n>` picks one), the toast, the same visual attached again (already attached), and
   the plan's Context holding it once.
+- `composer-steer`: a running turn of the scripted thread (`send:scripted-steer`), a message queued
+  behind it, then sent into the turn (`steerqueued`, which steers the first queued message).
+- `composer-goal`: `/goal` in a scripted thread: the `/` menu's entry, a goal of three turns
+  running to met, one stopped at `--turns 2`, one paused and resumed from its strip
+  (`goaltoggle`), stopped with Stop (`stopturn`) and one whose turn asks a question, then
+  `/goal clear`. `scripted-goal <n>` is a goal that takes `n` turns.
 - `plan-chat`: the seeded plan with its docked strip and compact composer, a message sent from it
   (`docksend`), and the Chat tab at full height (`plantab:chat`).
 - `plan-tabs-narrow`: the seeded plan in a 520 px window: icon tabs with only the selected one
@@ -150,10 +156,47 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   over the app's own webview (`browserpick`), then on the page sent to the streamed profile, an
   element hovered with its overlay (`pickhover:120x250`) and picked into the composer as a page
   element chip (`pickclick:120x250`).
+- `composer-image-as-file`: a picture attached in a thread whose agent takes none (the scripted
+  driver): the composer's note that it goes as a file, then the sent turn.
+- `attachment-preview`: a file of each type attached in a scripted thread, each previewed from its
+  composer chip (`preview:<name>`) with Markdown's source (`previewsource`) and Escape closing it
+  (`previewescape`), then each again from the sent turn.
+- `question-files`: a scripted thread's question card (`{questionchat}` starts it) with a note and a
+  picture attached to the answer (`answerfiles`), answered with a number key, the answered card
+  opened (`openresolved`), then the same card after leaving the thread and reopening it.
 - `text-attachments`: the fixture thread's composer with a `.md`, a `.rs` and a PNG attached
   (`attachfiles`), then the sent turn with the same chips.
+- `composer-agent-commands`: a scripted turn (`send:scripted-commands`) reports the agent's own
+  commands, then the `/` menu lists them under the agent's name, one is picked, and a new thread
+  has the same list.
+- `agent-models`: Settings › Models › Agent models: a built-in renamed, models added and a flag-like
+  id refused; the added ones picked in the model picker, a thread (sent), a plan's run settings and a
+  new schedule; then one removed with its thread still on its id, and the rename reset.
+- `composer-suggest`: Settings › Composer's Suggest the next message, off and then on
+  (`suggestions`), a scripted turn and the grey suggestion in the empty composer, Tab putting it in
+  the draft (`tabkey`) and Esc dropping the next one (`esckey`). Background text is set to the
+  scripted driver, so no model is called.
+- `composer-recall`: Up in a scripted thread's empty composer (`arrowkey:<up|down>`) recalls the
+  sent prompts and Down comes back to empty; then a new thread recalls across threads.
+- `composer-stash`: the fixture thread's draft with attachments stashed with ⌘S (`stashkey`), the
+  list of stashes, one restored over a new draft (`stashpick:<n>`) and one deleted
+  (`stashdelete:<n>`).
+- `composer-drafts`: text typed in the fixture thread with a `.md`, a `.rs` and a PNG attached,
+  then the same thread in a second window, whose composer reads the draft back from `otd`.
+- `composer-long-messages`: a 300-line paste (`pastetext:<lines>`) becoming
+  `pasted-text-1.txt` in the fixture thread's composer, its Undo (`undopaste`), then a draft near
+  and over the 120,000-character limit (`filldraft:<characters>`). Nothing is sent.
+- `composer-markup`: Mark up on a large image (`attachlarge`) from its preview (`markup:start`):
+  marks drawn with the picture fitted to the window (`markup:<rectangle|arrow|pen|text>`,
+  `markup:<color>`, `markupdrag:<x>x<y>-<x>x<y>` in percent of the picture, `markuptext:<text>`),
+  `markup:undo`, `redo`, `clear`, `actual`, `done`, reopened, `revert`ed and sent.
 - `page-chips`: the fixture thread's composer with a page element chip and a page region chip
   (`pagechip:element`, `pagechip:region`), each with its crop.
+- `context-chips`: a scripted thread with a terminal open: output selected by dragging
+  (`termdrag:<x>x<y>-<x>x<y>`, percent of the shown terminal) and added with Add to chat
+  (`termadd`), a review comment on the first added line of the thread's diff (`askline:<comment>`)
+  and a page element chip, each chip above the composer and its token in the draft; then the draft
+  stashed and brought back.
 - `browser-annotate`: region annotations in the fixture thread's Browser pane, on the page sent
   to the streamed profile: on (`browserannotate`), a region dragged out with its note popover
   (`annotatedrag:16x16-300x80`, `annotatenote:`), a second added (`annotateadd`), then both as
@@ -168,6 +211,25 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `sidebar-resize`: the nav sidebar at its default width, set to 320 (`sidebarwidth:<points>` or
   `default`), hidden (`sidebar:hide`, `sidebar:show`) and brought back by its edge handle
   (`sidebarrestore`) at the same width, then a 520 px window with no handles.
+- `composer-cite`: part of a scripted reply selected (`selectreply:<n>`) with its Cite button
+  (`cite`), a comment typed on the quote chip that took the keyboard (`citecomment:<text>`), a second
+  quote from another reply, a selection across replies (`selectacross:<n>`), the selection's context
+  menu (`replymenu:<n>`), a chip clicked to scroll to its reply (`quotechip:<n>`), and the sent message
+  (`sendtap`).
+- `composer-fork-skills`: `/fork` disabled in the `/` menu on the scripted agent (it cannot fork),
+  `10:30 https://` opening no menu, `:` offering the fixture's skill, its body inserted and taken
+  out by the field's undo (`fieldundo`), then a `scripted-b` thread where `/fork try it with X`
+  opens the fork with that draft.
+- `composer-mentions`: the composer's `@` menu: a bare `@` (with an unreachable linked machine
+  said under it), a thread found by title and picked as a chip (`mentionrow:<n>`), a folder
+  (`mentionfolder:<path>`), a model picked, and the sent message.
+- `composer-pull-requests`: the composer's `#` menu on the fake forge: a pull request found by
+  number and by title, its chip, a pasted URL (`pastepull:<n>`) making the same chip, the sent
+  message and a heading. Run it with `OT_FAKE_ISSUES_UNREACHABLE=1` for the signed-out row.
+- `composer-edit-from-here`: Edit from here on the third of five messages: its dialog with and
+  without Also restore files (`editfrom:<n>`, `restorefiles`), confirmed (`editconfirm`) so two
+  turns are left and the message and its files are back in the composer, Undo (`editundo`), then
+  the edit again and the message sent.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 
@@ -184,17 +246,21 @@ the seeded task on its Changes tab (`open_task`) or the seeded plan (`open_plan`
 (`remote`), whether it runs from the `dev-app` bundle instead of the bare binary, for what needs a
 bundle id (`bundled`), and a comma-separated `OT_APP_SCRIPT`. The steps are
 parsed by `ot_app_core::script`; besides the existing ones there are `comment:<file>:<line>:<text>` (no
-commas in the text), `sendreview`, `reviewwait:<awaiting|requested|addressed>`, `approve`,
+commas in the text), `sendreview`, `modelagent:<driver>`, `modeladd:<id>=<name>`, `modelrename:<id>=<name>` and `modelreset:<id>` (Settings › Models › Agent models), `choosemodel:<id>`, `planagent:<driver>`, `planmodel:<id>`, `newschedule:new`, `schedagent:<driver>` and `schedmodel:<id>` (pick in the composer, the plan's run settings and the schedule editor), `reviewwait:<awaiting|requested|addressed>`, `approve`,
 `activityline:<n>` and `stepdiff:<n>` (open or close the nth activity line; press the nth Open diff button), `modelpicker`, `activitystep:<n>` (open or close the nth step row of an open activity line), `linkmenu:<n>`, `linkmenukey:<n>`, `selectmenu:<n>` and `selectmenukey:<n>` (the text menu on the nth transcript link or sent message), `selectpage` (select the transcript or the page's main column), `pick:<n>` and `pickrange:<n>` (tick the threads list's nth row; a range is a shift-click), `dropfiles:<n>` (sample files dropped on the nth row), `pinrow:<n>`, `unpinrow:<n>` and `placerow:<n>:<m>` (pin or unpin the nth row; drop the nth on the mth), `grouping:<yourGroups|status|project>` and `projecttoggle:<n>` (the list's grouping; collapse the nth project), `newgroup:<name>`, `rowgroup:<n>:<g>`, `pingroup:<g>`, `groupmenu:<g>`, `groupmenuitem:<n>` and `grouparchiveconfirm` (thread groups: make one, put the nth row in the gth, pin it, open its menu, pick its item, answer Archive all),
 `snoozemenu`, `snoozepick:<n>` and `snoozedsection` (open the snooze presets of the row whose menu is open, pick the nth one shown, and open or close the Snoozed section), `settledsection` (the same for Settled), `daemon:stop` and `daemon:start` (take the sandbox's daemon away and bring it back on the same data, once each in a script; `connwait:<offline|online>` waits until the app has seen it),
 `rangedrag:<from>-<to>`, `rangeover:<n>`, `rangeout`, `rangedrop` and `rangeescape` (press a
 thread row's quick button and drag to another row, on to a row or out of the list, release, Esc),
 `undo` (the Threads list's Undo),
 `tabletext:<n>` and `tableimage:<n>` (press Copy as text or Copy as image on the nth table on
-screen), `attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `browserpick`
+screen),
+`steerqueued` (send the first queued message into the running turn),
+`attachpreviews`, `preview:<file name>`, `previewsource`, `previewclose` and `previewescape` (sample files of each previewable type attached, one previewed from its chip or sent turn, Markdown's source, close and Escape),
+`attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `pastepull:<n>` (paste the fake forge's URL of pull request n), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
-of the thread's Running dev servers), `docksend:<text>` (send from the plan
+of the thread's Running dev servers), `termdrag:<x>x<y>-<x>x<y>`, `termadd` and `askline:<text>` (select in the
+shown terminal, Add to chat, and ask about an added line of the thread's diff), `docksend:<text>` (send from the plan
 chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on a new thread, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
@@ -216,7 +282,7 @@ viewport menu, a choice in it, Rotate, and a freeform drag to that size), `brows
 `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (the pane's region
 annotations on or off, a region dragged out over the streamed page, its note and Add),
 `browserrecord:<start|stop|saved>` (the pane's Record, its Stop, and waiting until the recording
-is saved) and `shot:<name>`. A capture takes the app's front window, so with several windows put the script in
+is saved), `enterkey` and `cmdenter` (Return and ⌘↵ in the composer), `steerkey` and `editkey` (⇧⌘S and ⇧⌘E on the queued messages), `followups:<queue|steer>` (that Settings › Composer choice, on the Settings tab) and `shot:<name>`. A capture takes the app's front window, so with several windows put the script in
 the one to capture with `inwindow:<n>` first: a window that was never brought forward can capture
 as a blank page. Try steps without a new scenario with `--script "<steps>"`. A new step belongs in
 `crates/app-core/src/script.rs`, with a test.

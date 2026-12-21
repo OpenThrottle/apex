@@ -105,6 +105,7 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::AvatarType { .. }
         | Conflict::AttachmentTooLarge { .. }
         | Conflict::AttachmentType
+        | Conflict::CannotSteer { .. }
         | Conflict::PermissionAlreadyAnswered { .. }
         | Conflict::PermissionTurnSettled { .. }
         | Conflict::AppUnavailable { .. }

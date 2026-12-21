@@ -342,7 +342,8 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
             let dir = machine::machines_dir().ok_or_else(|| {
                 ToolError::new("no home folder to find linked machines in; set OT_MACHINES_DIR")
             })?;
-            let linked = machine::load(&dir, machine)?;
+            let linked =
+                machine::load(&dir, machine).map_err(|err| ToolError::new(err.to_string()))?;
             let (remote, sent) = machine::delegate(
                 &shared,
                 &linked,
@@ -375,6 +376,7 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
                         plan_id: None,
                         browser: None,
                         browser_profile_id: None,
+                        goal: None,
                     }),
                     Some(target.clone()),
                     task,

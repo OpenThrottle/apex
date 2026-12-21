@@ -215,7 +215,11 @@ impl AgentDriver for LocalDriver {
     }
 
     fn capabilities(&self) -> DriverCapabilities {
-        OpencodeDriver::capabilities_as(ID, NAME, self.models.models())
+        DriverCapabilities {
+            // The provider block declares no image input, so OpenCode would not send one.
+            images: false,
+            ..OpencodeDriver::capabilities_as(ID, NAME, self.models.models())
+        }
     }
 
     fn binary(&self) -> Option<Binary> {
@@ -294,6 +298,7 @@ mod tests {
             name: id.to_owned(),
             is_default,
             context_window: None,
+            removed: false,
         }
     }
 

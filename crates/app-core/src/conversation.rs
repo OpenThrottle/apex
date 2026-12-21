@@ -11,16 +11,19 @@
 //! their stored events, and the drawer's session. A restored conversation shows stale until the
 //! daemon answers its first load, which replaces it.
 
+use ot_client::domain::prompt_length_refusal;
+use ot_client::domain::{ChatGoal, GoalAction};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountRecord, AgentSession, AttachmentId, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent,
-    ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId, ChatRunOutcome,
-    ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, OutputTail, PermissionAnswer,
-    PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers, RepositoryId, RuleSpec,
-    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus,
-    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
+    AgentAccountRecord, AgentSession, Attachment, AttachmentId, CHILD_REQUEST_EVENT, Chat,
+    ChatAgentEvent, ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId,
+    ChatRunOutcome, ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, OutputTail,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers,
+    QuestionAttachments, QuestionFiles, RepositoryId, RuleSpec, SUBAGENT_ENDED_EVENT,
+    SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus, Visual, is_visual_tool,
+    mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -50,6 +53,8 @@ use crate::catalog::Catalog;
 use crate::chat_changes::{self, ChangesView, ChatChangesModel};
 use crate::chat_ref::{self, CopyActionView};
 use crate::client::{ClientFailure, FailureKind};
+use crate::composer::{RecallSource, without_repeats};
+use crate::context_chips::ReviewNote;
 use crate::rewind::{self, RewindModel, RewindSubject, RewindView};
 use crate::step_diff;
 use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesView};
@@ -57,6 +62,7 @@ use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesVie
 mod activity;
 mod announce;
 mod apps;
+pub(crate) mod goal;
 mod request_card;
 mod status_strip;
 mod visibility;
@@ -65,7 +71,7 @@ pub use self::announce::{AnnouncementLevel, JOIN_DELAY};
 use self::announce::{Announcer, Phrase};
 use self::visibility::Hidden;
 pub use self::visibility::{ActivityVisibility, HiddenView};
-use crate::attachments::{AttachmentKind, TurnAttachmentView};
+use crate::attachments::{AttachmentKind, ComposerAttachmentView, TurnAttachmentView};
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip, when_label};
 use crate::composer::ComposerView;
 use crate::composer_editor::{PromptSegment, prompt_segments};
@@ -281,12 +287,18 @@ pub enum Event {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        /// The uploaded files that go with the answers; a question with one needs no words.
+        attachments: QuestionAttachments,
     },
     QueueEditTapped {
         turn_id: ChatTurnId,
         prompt: String,
     },
     QueueRemoveTapped {
+        turn_id: ChatTurnId,
+    },
+    /// Hand a queued message to the running turn without stopping it (`chat.steer`).
+    QueueSteerTapped {
         turn_id: ChatTurnId,
     },
     QueueSendNowTapped {
@@ -400,6 +412,22 @@ pub enum Event {
     Changes {
         chat_id: Option<ChatId>,
         event: chat_changes::Event,
+    },
+    /// The bar's Undo after Edit from here.
+    UndoEditTapped,
+    /// Pause, Resume or Clear on the goal's strip, or as `/goal <word>`.
+    GoalControlTapped(GoalAction),
+    GoalControlled {
+        chat_id: ChatId,
+        goal: Option<ChatGoal>,
+    },
+    /// `/goal` alone: open the strip, or say there is no goal.
+    GoalShown,
+    /// The strip's criteria clicked: all of it, or one line.
+    GoalDetailsToggled,
+    UndoEditDone {
+        chat_id: ChatId,
+        outcome: Result<(), ClientFailure>,
     },
     /// The rewind picker.
     Rewind {
@@ -670,6 +698,10 @@ pub struct QuestionOptionView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuestionView {
     pub question: String,
+    /// The files picked for its answer, as the composer's chips are.
+    pub files: Vec<ComposerAttachmentView>,
+    /// Why the last files picked for it were refused.
+    pub file_error: Option<String>,
     /// A short label for it, when the agent gave one.
     pub header: Option<String>,
     pub options: Vec<QuestionOptionView>,
@@ -682,6 +714,9 @@ pub struct QuestionView {
 pub struct QuestionReply {
     pub question: String,
     pub answer: String,
+    /// The files an answered question carried. Ignored by [`crate::Intent::AnswerQuestion`],
+    /// which sends the ones picked on the card.
+    pub files: Vec<TurnAttachmentView>,
 }
 
 /// A request allowed on every run of a schedule, on its answered line (plan 01a2804e, Q18).
@@ -755,12 +790,17 @@ pub struct TurnView {
     /// message to the agent. `prompt` holds its text ("Rewound to before turn 3"), `items` is
     /// empty, and `rewind_label` is "Undo this rewind".
     pub is_rewind_marker: bool,
+    /// Set on a goal turn, to mark its prompt as not typed by the user.
+    pub goal_label: Option<String>,
     /// The footer under the message: when it was sent ("11:40 AM", with the day when it was not
     /// today), then "Rewind to here" and "Copy". Quiet until the message is hovered or focused.
     pub time_label: String,
     /// The turn's Rewind action: "Rewind to here", or "Undo this rewind" on a marker. Send
     /// `RewindInput::Start { turn_id: id }` through `Intent::Rewind`.
     pub rewind_label: String,
+    /// "Edit from here" on a message the user wrote, empty elsewhere. Allowed when `can_rewind`
+    /// is, with `rewind_disabled_reason` otherwise.
+    pub edit_label: String,
     /// What the action does, as its tooltip: "Rewind the thread to before this message".
     pub rewind_hint: String,
     pub can_rewind: bool,
@@ -773,6 +813,22 @@ pub struct TurnView {
     /// What the visibility choice left out of this turn, as one quiet line. Send
     /// `Intent::ToggleHiddenSteps` with the turn's `id`.
     pub hidden: Option<HiddenView>,
+    /// The messages sent into the turn while it ran, in the order the agent took them.
+    pub steered: Vec<SteeredView>,
+}
+
+/// A message the user sent into the running turn (`chat.steer`): a message of theirs among the
+/// turn's items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SteeredView {
+    /// It is drawn before the item at this index, after them all when this is their number.
+    pub before: u32,
+    /// The message as sent.
+    pub prompt: String,
+    /// The message cut into text and `@path` file mentions, for drawing.
+    pub prompt_segments: Vec<PromptSegment>,
+    /// The files sent with it.
+    pub attachments: Vec<TurnAttachmentView>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -787,6 +843,11 @@ pub struct QueuedTurnView {
     pub can_edit: bool,
     pub can_remove: bool,
     pub can_send_now: bool,
+    /// Hand it to the running turn without stopping it; `steer_hint` says why not when it
+    /// cannot.
+    pub can_steer: bool,
+    pub steer_label: String,
+    pub steer_hint: String,
     pub disabled_reason: Option<String>,
     /// "Edit", "Remove" and "Send now": the row's buttons (their accessible names). Each has a
     /// tooltip: `edit_hint`, `remove_hint`, and `send_now_hint`, which says it stops the running
@@ -833,6 +894,10 @@ pub struct LinkedIssueChipView {
 /// The conversation with its composer, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatView {
+    /// What Edit from here hid, while Undo can still bring it back.
+    pub edit_undo: Option<EditUndoView>,
+    /// The thread's goal, for the strip above the composer.
+    pub goal: Option<GoalView>,
     /// The archived bar, in place of the composer, on an archived chat: `composer` cannot send
     /// then. `None` on every other chat.
     pub archived: Option<ArchivedBarView>,
@@ -880,6 +945,9 @@ pub struct ChatView {
     /// new thread is asked for (⌘N, New Thread, the palette) and is 0 on every other thread, so
     /// selecting an existing one never takes focus from the list.
     pub focus_composer: u64,
+    /// Text selected in a reply can be cited (`Intent::CiteReply`): this thread's composer is on
+    /// screen and takes a quote chip.
+    pub can_cite: bool,
     /// A new agent session began after the last turn and has none yet: draw this line below it.
     pub trailing_divider: Option<SessionDividerView>,
     /// The project actions run from the composer while the thread was open, oldest first: draw
@@ -1032,6 +1100,11 @@ enum Item {
         /// An answer was sent and its `questionAnswered` has not arrived.
         in_flight: bool,
     },
+    Steered {
+        event_id: i64,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     Finished {
         event_id: i64,
         outcome: ChatRunOutcome,
@@ -1072,6 +1145,7 @@ impl Item {
             | Self::Warning { event_id, .. }
             | Self::Permission { event_id, .. }
             | Self::Question { event_id, .. }
+            | Self::Steered { event_id, .. }
             | Self::Finished { event_id, .. }
             | Self::Child { event_id, .. }
             | Self::Subagent { event_id, .. }
@@ -1091,6 +1165,7 @@ struct Resolution {
 #[derive(Clone, Debug)]
 struct Answered {
     answers: Option<QuestionAnswers>,
+    files: Option<QuestionFiles>,
     by: PermissionResolvedBy,
 }
 
@@ -1192,9 +1267,10 @@ impl TurnState {
             ChatAgentEvent::QuestionAnswered {
                 request_id,
                 answers,
+                files,
                 by,
             } => {
-                let settled = Answered { answers, by };
+                let settled = Answered { answers, files, by };
                 for item in &mut self.items {
                     if let Item::Question {
                         request_id: id,
@@ -1285,6 +1361,20 @@ impl TurnState {
                         event_id,
                         message,
                         unapproved_create,
+                    },
+                );
+            }
+            ChatAgentEvent::Steered {
+                text, attachments, ..
+            } => {
+                // The reply so far is not this message's.
+                self.partial = None;
+                self.items.insert(
+                    at,
+                    Item::Steered {
+                        event_id,
+                        text,
+                        attachments,
                     },
                 );
             }
@@ -1429,9 +1519,10 @@ impl TurnState {
             ChatAgentEvent::QuestionAnswered {
                 request_id,
                 answers,
+                files,
                 by,
             } => {
-                let label = question_outcome(&Answered { answers, by }).label();
+                let label = question_outcome(&Answered { answers, files, by }).label();
                 self.settle_child(child_turn_id, request_id, label);
                 return;
             }
@@ -1558,6 +1649,8 @@ impl TurnState {
 /// The conversation's model.
 #[derive(Debug)]
 pub struct ConversationScreen {
+    /// See [`Self::take_finished`].
+    finished: Option<ChatTurnId>,
     chat_id: Option<ChatId>,
     chat: Option<Chat>,
     /// A send was refused as archived although the chat row said otherwise.
@@ -1613,6 +1706,17 @@ pub struct ConversationScreen {
     /// The changes panel, the rewind picker and the thread's repositories (OT plan a2a61f62).
     changes: ChatChangesModel,
     rewind: RewindModel,
+    /// How many turns the last edit hid, while it can be undone.
+    undo_edit: Option<u32>,
+    goal: Option<ChatGoal>,
+    /// The goal strip shows all of the criteria.
+    goal_open: bool,
+    /// A pause, resume or clear is on its way.
+    goal_busy: bool,
+    /// An undo is on its way.
+    undoing: bool,
+    /// Turns were hidden or brought back: read the thread again.
+    history_stale: bool,
     attach_visual: AttachVisualModel,
     /// The local time zone, seconds east of UTC, for the times drawn in the thread.
     utc_offset_secs: i32,
@@ -1650,6 +1754,33 @@ pub struct ConversationScreen {
     push_hooks: HashMap<(ChatTurnId, String), Vec<PushConfirmation>>,
     /// The requests allowed on every run of a schedule from here, for their answered line.
     schedule_grants: HashMap<(ChatTurnId, String), ScheduleGrantedView>,
+}
+
+/// The strip above the composer while the thread has a goal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoalView {
+    /// "Goal · turn 2 of 20".
+    pub title: String,
+    pub criteria: String,
+    /// Why it stopped.
+    pub reason: Option<String>,
+    /// All of the criteria, not one line of it.
+    pub open: bool,
+    pub tone: Tone,
+    /// Pause or Resume, when either applies.
+    pub toggle: Option<GoalAction>,
+    pub toggle_label: String,
+    pub clear_label: String,
+    pub enabled: bool,
+}
+
+/// The line after the thread once Edit from here has hidden turns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditUndoView {
+    /// "3 turns hidden".
+    pub label: String,
+    pub action_label: String,
+    pub enabled: bool,
 }
 
 /// A project action run from the composer, for the transcript.
@@ -1735,6 +1866,13 @@ impl ConversationScreen {
             issue_links: Vec::new(),
             changes: ChatChangesModel::new(chat_id),
             rewind: RewindModel::new(chat_id),
+            undo_edit: None,
+            goal: None,
+            goal_open: false,
+            finished: None,
+            goal_busy: false,
+            undoing: false,
+            history_stale: false,
             attach_visual: AttachVisualModel::new(
                 chat_id,
                 known
@@ -1900,10 +2038,66 @@ impl ConversationScreen {
         self.chat.as_ref()
     }
 
+    /// Edit from here is waiting to be confirmed.
+    pub(crate) fn confirms_edit(&self) -> bool {
+        self.rewind.confirms_edit()
+    }
+
     /// A turn is running or about to: sends from the composer will queue.
     #[must_use]
     pub fn has_open_turn(&self) -> bool {
         self.turns.iter().any(TurnState::is_open)
+    }
+
+    /// A turn is running that a message could be steered into: not while it waits on the user.
+    #[must_use]
+    pub(crate) fn takes_follow_up(&self) -> bool {
+        // Open, not only `Running`: a turn as `chat.send` answered it still reads `Queued`,
+        // with its job, while it runs.
+        self.has_open_turn() && !self.turns.iter().any(TurnState::has_pending_request)
+    }
+
+    /// Why `turn`, waiting in the queue, cannot be steered into the running turn now.
+    fn steer_blocker(&self, turn: &ChatTurn, composer: &ComposerView) -> Option<String> {
+        if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if let Some(why) = &composer.steer_refusal {
+            Some(why.clone())
+        } else if turn.steering {
+            Some("Already on its way into this turn".to_owned())
+        } else if turn.app_sent || turn.kind != ChatTurnKind::Prompt {
+            Some("Only a message you wrote can be steered".to_owned())
+        } else if self.turns.iter().any(TurnState::has_pending_request) {
+            Some("Answer the request above first".to_owned())
+        } else if !self.takes_follow_up() {
+            Some("No turn is running to steer".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// The user's prompts in this thread, for recalling them in the composer (plan 01a29437).
+    pub(crate) fn recall_source(&self) -> RecallSource {
+        if !self.loaded {
+            return RecallSource::Loading;
+        }
+        if self.turns.is_empty() && self.earlier.is_none() {
+            return RecallSource::Recent;
+        }
+        let sent = self.turns.iter().rev().flat_map(|t| {
+            let steered = t.items.iter().rev().filter_map(|item| match item {
+                Item::Steered { text, .. } => Some(text.as_str()),
+                _ => None,
+            });
+            let turn = &t.turn;
+            let own = (!turn.app_sent && turn.kind == ChatTurnKind::Prompt)
+                .then_some(turn.prompt.as_str());
+            steered.chain(own)
+        });
+        RecallSource::Thread {
+            prompts: without_repeats(sent),
+            has_earlier: self.earlier.is_some(),
+        }
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -1996,10 +2190,24 @@ impl ConversationScreen {
                     .get("turn")
                     .and_then(|t| serde_json::from_value::<ChatTurn>(t.clone()).ok())
                 {
+                    // A send makes the last edit final.
+                    if event.kind == "turnAdded" && turn.kind == ChatTurnKind::Prompt {
+                        self.undo_edit = None;
+                    }
                     upsert_by_seq(&mut self.turns, turn);
                 }
             }
+            "historyChanged" => self.history_stale = true,
+            "goalChanged" => {
+                if let Some(goal) = event.payload.get("goal")
+                    && let Ok(goal) = serde_json::from_value::<Option<ChatGoal>>(goal.clone())
+                {
+                    self.goal = goal;
+                }
+            }
             "agentSessionStarted" => {
+                // And so does a new session.
+                self.undo_edit = None;
                 for key in ["ended", "started"] {
                     if let Some(session) = event
                         .payload
@@ -2108,6 +2316,7 @@ impl ConversationScreen {
         let open_before = self.open_turn_ids();
         let reads_again = matches!(event, Event::Opened | Event::Refresh);
         let mut effects = self.apply(event);
+        self.note_finished(&open_before);
         effects.extend(self.resolve_apps());
         effects.extend(self.load_images());
         effects.extend(self.load_schedule_offers());
@@ -2117,6 +2326,27 @@ impl ConversationScreen {
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects.extend(self.announce());
         effects
+    }
+
+    /// Remember that the thread's latest turn completed just now, when it was one that was open.
+    fn note_finished(&mut self, open_before: &[ChatTurnId]) {
+        if let Some(last) = self.turns.last()
+            && last.turn.status == TurnStatus::Completed
+            && last.turn.kind == ChatTurnKind::Prompt
+            && open_before.contains(&last.turn.id)
+            && !self.has_open_turn()
+        {
+            self.finished = Some(last.turn.id);
+        }
+    }
+
+    /// The turn that completed since this was last asked, for suggesting what to send next.
+    pub(crate) fn take_finished(&mut self) -> Option<ChatTurnId> {
+        self.finished.take()
+    }
+
+    pub(crate) fn latest_turn_id(&self) -> Option<ChatTurnId> {
+        self.turns.last().map(|t| t.turn.id)
     }
 
     /// Keep the changes panel, the rewind picker and the thread's repositories in step: bind them
@@ -2139,9 +2369,18 @@ impl ConversationScreen {
         } else if !open_before.is_empty() && self.any_settled(open_before) {
             effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
         }
-        if self.rewind.take_applied() {
-            // The marker turn is new, and the repositories moved.
+        let moved = self.rewind.take_applied();
+        let edited = self.rewind.take_edited();
+        if edited || std::mem::take(&mut self.history_stale) {
+            // Turns went or came back: the answer replaces what is here.
+            self.from_cache = true;
             effects.extend(self.load());
+        } else if moved {
+            // The marker turn is new.
+            effects.extend(self.load());
+        }
+        if moved {
+            // The repositories moved.
             effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
         }
         effects
@@ -2154,10 +2393,33 @@ impl ConversationScreen {
         }
         let mut effects = Vec::new();
         // A text file has no thumbnail to fetch.
+        let answered = self
+            .turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|item| match item {
+                Item::Question {
+                    answer: Some(answer),
+                    ..
+                } => answer.files.as_ref(),
+                _ => None,
+            })
+            .flat_map(|files| files.values().flatten());
+        let steered = self
+            .turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|item| match item {
+                Item::Steered { attachments, .. } => Some(attachments),
+                _ => None,
+            })
+            .flatten();
         for attachment in self
             .turns
             .iter()
             .flat_map(|t| &t.turn.attachments)
+            .chain(answered)
+            .chain(steered)
             .filter(|a| a.mime.is_image())
         {
             if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -2381,10 +2643,24 @@ impl ConversationScreen {
         })
     }
 
-    /// The review's line comment as a block for the composer's draft; see
+    /// The review's line comment, for a chip on the composer; see
     /// [`ChatChangesModel::take_comment`].
-    pub(crate) fn take_review_comment(&mut self) -> Option<String> {
+    pub(crate) fn take_review_comment(&mut self) -> Option<ReviewNote> {
         self.changes.take_comment()
+    }
+
+    /// The prompt of the turn with this id, as sent.
+    pub(crate) fn turn_prompt(&self, turn_id: &str) -> Option<&str> {
+        let id = turn_id.parse::<ot_client::domain::ChatTurnId>().ok()?;
+        self.turns
+            .iter()
+            .find(|state| state.turn.id == id)
+            .map(|state| state.turn.prompt.as_str())
+    }
+
+    /// Show the chat when the Changes view fills the thread: something was added to the message.
+    pub(crate) fn show_chat(&mut self) {
+        self.changes.show_chat();
     }
 
     /// What the thread shows under its header (the app remembers it per thread).
@@ -2421,6 +2697,31 @@ impl ConversationScreen {
                     self.changes.update(event)
                 } else {
                     Vec::new()
+                }
+            }
+            Event::UndoEditTapped => {
+                match self
+                    .chat_id
+                    .filter(|_| self.online && !self.undoing && self.undo_edit.is_some())
+                {
+                    Some(chat_id) => {
+                        self.undoing = true;
+                        vec![Effect::UndoEdit { chat_id }]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            Event::UndoEditDone { chat_id, outcome } => {
+                if self.chat_id != Some(chat_id) {
+                    return Vec::new();
+                }
+                self.undoing = false;
+                match outcome {
+                    Ok(()) => {
+                        self.history_stale = true;
+                        Vec::new()
+                    }
+                    Err(failure) => Toast::action_failed("Could not undo", &failure),
                 }
             }
             Event::Rewind { chat_id, event } => {
@@ -2671,6 +2972,7 @@ impl ConversationScreen {
                 if before.is_none() && self.from_cache {
                     // The cached thread may miss removals: the daemon's answer replaces it.
                     self.from_cache = false;
+                    self.loaded = false;
                     self.turns.clear();
                     self.applied.clear();
                     self.earlier = None;
@@ -2693,6 +2995,11 @@ impl ConversationScreen {
                             self.announce_event(event, true);
                         }
                     }
+                }
+                if before.is_none() {
+                    // After the page's own events, which hold its turns being added.
+                    self.undo_edit = page.undo_edit;
+                    self.goal = page.goal;
                 }
                 if before.is_some() {
                     self.loading_earlier = false;
@@ -2931,15 +3238,21 @@ impl ConversationScreen {
                 turn_id,
                 request_id,
                 answers,
+                attachments,
             } => {
                 let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
                     return Vec::new();
                 };
-                let answers = match answers.map(clean_answers) {
+                let answers = match answers.map(|a| clean_answers(a, &attachments)) {
                     // An answer with a blank question is not an answer: keep the card open.
                     Some(None) => return Vec::new(),
                     Some(Some(answers)) => Some(answers),
                     None => None,
+                };
+                // A declined question takes no files.
+                let attachments = match answers {
+                    Some(_) => attachments,
+                    None => QuestionAttachments::new(),
                 };
                 let Some(in_flight) = self
                     .turns
@@ -2956,6 +3269,7 @@ impl ConversationScreen {
                     turn_id,
                     request_id,
                     answers,
+                    attachments,
                 }]
             }
             Event::PermissionAnswerFailed {
@@ -3044,7 +3358,11 @@ impl ConversationScreen {
             }
             Event::QueueEditTapped { turn_id, prompt } => {
                 let prompt = prompt.trim().to_owned();
-                if self.online && self.waiting(turn_id) && !prompt.is_empty() {
+                if self.online
+                    && self.waiting(turn_id)
+                    && !prompt.is_empty()
+                    && prompt_length_refusal(prompt.chars().count()).is_none()
+                {
                     vec![Effect::EditQueuedTurn { turn_id, prompt }]
                 } else {
                     Vec::new()
@@ -3053,6 +3371,13 @@ impl ConversationScreen {
             Event::QueueRemoveTapped { turn_id } => {
                 if self.online && self.waiting(turn_id) {
                     vec![Effect::RemoveQueuedTurn { turn_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::QueueSteerTapped { turn_id } => {
+                if self.online && self.waiting(turn_id) {
+                    vec![Effect::SteerQueuedTurn { turn_id }]
                 } else {
                     Vec::new()
                 }
@@ -3093,6 +3418,7 @@ impl ConversationScreen {
                         plan_id: None,
                         browser: None,
                         browser_profile_id: None,
+                        goal: None,
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
                     attachments: Vec::new(),
@@ -3132,8 +3458,37 @@ impl ConversationScreen {
                     Some(_) => Vec::new(),
                 }
             }
+            Event::GoalControlTapped(action) => match self.chat_id.filter(|_| self.online) {
+                Some(chat_id) if self.goal.is_some() && !self.goal_busy => {
+                    self.goal_busy = true;
+                    vec![Effect::ControlGoal { chat_id, action }]
+                }
+                _ => Vec::new(),
+            },
+            Event::GoalControlled { chat_id, goal } => {
+                if self.chat_id == Some(chat_id) {
+                    self.goal_busy = false;
+                    self.goal = goal;
+                }
+                Vec::new()
+            }
+            Event::GoalShown => {
+                if self.goal.is_some() {
+                    self.goal_open = true;
+                    Vec::new()
+                } else {
+                    vec![Effect::Toast(
+                        Toast::info("No goal").with_body(goal::NO_GOAL),
+                    )]
+                }
+            }
+            Event::GoalDetailsToggled => {
+                self.goal_open = !self.goal_open;
+                Vec::new()
+            }
             Event::ActionFailed { message } => {
                 self.retrying = false;
+                self.goal_busy = false;
                 self.session_command = None;
                 message
                     .map(|message| {
@@ -3209,6 +3564,11 @@ impl ConversationScreen {
         }
     }
 
+    /// The thread on screen has a goal.
+    pub(crate) fn has_goal(&self) -> bool {
+        self.goal.is_some()
+    }
+
     /// The driver session the next turn resumes: the open session's, else the chat row's.
     fn resume_session(&self) -> Option<&str> {
         match self.agent_sessions.last() {
@@ -3233,11 +3593,32 @@ impl ConversationScreen {
             None
         };
         let has_session = self.resume_session().is_some();
+        // A fork leaves a running turn out, so it does not wait for one.
+        let has_reply = self
+            .turns
+            .iter()
+            .any(|t| t.turn.status == TurnStatus::Completed);
+        let fork_blocked = if !self.online {
+            Some(OFFLINE_REASON)
+        } else if self.session_command.is_some() {
+            Some("Working on the last one…")
+        } else if !has_reply {
+            Some("No reply has completed yet")
+        } else if !has_session {
+            Some("No agent session yet")
+        } else {
+            None
+        };
         let has_turns = self.turns.iter().any(|t| !t.is_waiting());
         SessionCommand::ALL
             .into_iter()
             .map(|command| {
-                let reason = blocked.or(match command {
+                let reason = if command == SessionCommand::Fork {
+                    fork_blocked
+                } else {
+                    blocked
+                };
+                let reason = reason.or(match command {
                     SessionCommand::Clear if !has_turns && !has_session => {
                         Some("Nothing to clear yet")
                     }
@@ -3911,6 +4292,8 @@ impl ConversationScreen {
                     if *child_chat_id == child)
             })
         };
+        // The steered messages, each with whether the activity line had begun when it arrived.
+        let mut steered: Vec<(bool, SteeredView)> = Vec::new();
         for (index, item) in state.items.iter().enumerate() {
             let next_at = state
                 .items
@@ -4166,6 +4549,7 @@ impl ConversationScreen {
                     items.push(match outcome {
                         Some(outcome) => {
                             let answers = answer.as_ref().and_then(|a| a.answers.as_ref());
+                            let files = answer.as_ref().and_then(|a| a.files.as_ref());
                             let replies: Vec<QuestionReply> = questions
                                 .iter()
                                 .map(|q| QuestionReply {
@@ -4174,6 +4558,12 @@ impl ConversationScreen {
                                         .and_then(|a| a.get(&q.question))
                                         .cloned()
                                         .unwrap_or_default(),
+                                    files: files
+                                        .and_then(|f| f.get(&q.question))
+                                        .into_iter()
+                                        .flatten()
+                                        .map(|a| self.attachment_view(a))
+                                        .collect(),
                                 })
                                 .collect();
                             let id = format!("question-{event_id}");
@@ -4199,6 +4589,20 @@ impl ConversationScreen {
                         },
                     });
                 }
+                Item::Steered {
+                    text, attachments, ..
+                } => steered.push((
+                    slot.is_some(),
+                    SteeredView {
+                        before: u32::try_from(items.len()).unwrap_or(u32::MAX),
+                        prompt: text.clone(),
+                        prompt_segments: prompt_segments(text),
+                        attachments: attachments
+                            .iter()
+                            .map(|a| self.attachment_view(a))
+                            .collect(),
+                    },
+                )),
                 Item::Finished { .. } => {}
                 Item::Child { started, .. } if zen && !child_waits(started.child_chat_id) => {
                     hidden.cards += 1;
@@ -4249,7 +4653,16 @@ impl ConversationScreen {
         let cost = finished.and_then(|(_, cost, _)| cost).or(turn.cost_usd);
         if let Some(slot) = slot {
             let cost = cost.map(drawer::cost);
+            let before = items.len();
             self.insert_activity(state, run, slot, &mut items, cost, &mut hidden);
+            // The line went in above the messages that came after it began.
+            if items.len() > before {
+                for (after, message) in &mut steered {
+                    if *after && message.before as usize >= slot {
+                        message.before += 1;
+                    }
+                }
+            }
         }
         let agent_turns = finished.and_then(|(_, _, turns)| turns);
         let usage = (cost.is_some() || agent_turns.is_some()).then(|| {
@@ -4327,6 +4740,12 @@ impl ConversationScreen {
             created_at_ms: turn.created_at.0,
             divider: None,
             is_rewind_marker: marker,
+            goal_label: turn.goal_step.map(goal::turn_label),
+            edit_label: if marker || turn.app_sent || self.is_compaction_turn(turn.seq) {
+                String::new()
+            } else {
+                "Edit from here".to_owned()
+            },
             time_label: when_label(self.clock.now_ms(), turn.created_at.0, self.utc_offset_secs),
             rewind_label: if marker {
                 "Undo this rewind"
@@ -4346,21 +4765,25 @@ impl ConversationScreen {
             attachments: turn
                 .attachments
                 .iter()
-                .map(|a| {
-                    let state = self.images.get(&a.id).copied().flatten();
-                    TurnAttachmentView {
-                        id: a.id.to_string(),
-                        file_name: a.file_name.clone(),
-                        mime: a.mime.as_str().to_owned(),
-                        kind: AttachmentKind::of(a.mime),
-                        size_label: crate::attachments::size_label(a.byte_size),
-                        loaded: state == Some(true),
-                        failed: state == Some(false),
-                    }
-                })
+                .map(|a| self.attachment_view(a))
                 .collect(),
+            steered: steered.into_iter().map(|(_, message)| message).collect(),
         };
         (view, hidden)
+    }
+
+    /// A sent file as the transcript draws it.
+    fn attachment_view(&self, a: &Attachment) -> TurnAttachmentView {
+        let state = self.images.get(&a.id).copied().flatten();
+        TurnAttachmentView {
+            id: a.id.to_string(),
+            file_name: a.file_name.clone(),
+            mime: a.mime.as_str().to_owned(),
+            kind: AttachmentKind::of(a.mime),
+            size_label: crate::attachments::size_label(a.byte_size),
+            loaded: state == Some(true),
+            failed: state == Some(false),
+        }
     }
 
     /// What the rewind picker is about: the message it goes back to before, and what comes after.
@@ -4446,7 +4869,7 @@ impl ConversationScreen {
                     .filter(|t| !t.trim().is_empty())
             })
             .unwrap_or_else(|| "New thread".to_owned());
-        let queued: Vec<QueuedTurnView> = self
+        let mut queued: Vec<QueuedTurnView> = self
             .turns
             .iter()
             .filter(|t| t.is_waiting())
@@ -4455,15 +4878,22 @@ impl ConversationScreen {
                 id: t.turn.id.to_string(),
                 number: u32::try_from(index + 1).unwrap_or(u32::MAX),
                 prompt: t.turn.prompt.clone(),
-                sends_label: if self.has_open_turn() {
+                sends_label: if t.turn.steering {
+                    "Sending into this turn"
+                } else if self.has_open_turn() {
                     "Sends after this turn"
                 } else {
                     "Paused"
                 }
                 .to_owned(),
-                can_edit: self.online,
-                can_remove: self.online,
-                can_send_now: self.online,
+                can_edit: self.online && !t.turn.steering,
+                can_remove: self.online && !t.turn.steering,
+                can_send_now: self.online && !t.turn.steering,
+                can_steer: self.steer_blocker(&t.turn, &composer).is_none(),
+                steer_label: "Steer".to_owned(),
+                steer_hint: self
+                    .steer_blocker(&t.turn, &composer)
+                    .unwrap_or_else(|| "Steer into this turn".to_owned()),
                 disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
                 edit_label: "Edit".to_owned(),
                 remove_label: "Remove".to_owned(),
@@ -4473,6 +4903,13 @@ impl ConversationScreen {
                 send_now_hint: "Stop the running turn and send this next".to_owned(),
             })
             .collect();
+        // The keys act on these two rows, so their tooltips name them.
+        if let Some(oldest) = queued.iter_mut().find(|row| row.can_steer) {
+            oldest.steer_hint.push_str(" (⇧⌘S)");
+        }
+        if let Some(latest) = queued.iter_mut().rev().find(|row| row.can_edit) {
+            latest.edit_hint.push_str(" (⇧⌘E)");
+        }
         let queue_note = (!queued.is_empty() && !self.has_open_turn()).then(|| {
             "Queued messages are paused: send a message or choose Send now to continue".to_owned()
         });
@@ -4566,8 +5003,18 @@ impl ConversationScreen {
             }),
             drawer_open: false,
             focus_composer: 0,
+            can_cite: false,
             open_link: self.apps.link(),
             trailing_divider,
+            goal: self
+                .goal
+                .as_ref()
+                .map(|goal| goal::view(goal, self.goal_open, self.online && !self.goal_busy)),
+            edit_undo: self.undo_edit.map(|hidden| EditUndoView {
+                label: crate::common::count_of(hidden, "turn hidden", "turns hidden"),
+                action_label: "Undo".to_owned(),
+                enabled: self.online && !self.undoing && !self.has_open_turn(),
+            }),
             action_runs: self
                 .action_runs
                 .iter()
@@ -4801,17 +5248,27 @@ fn question_views(questions: &[Question]) -> Vec<QuestionView> {
                 })
                 .collect(),
             multi_select: question.multi_select,
+            files: Vec::new(),
+            file_error: None,
         })
         .collect()
 }
 
-/// `answers` trimmed, or `None` when one is blank (every question needs an answer).
-fn clean_answers(answers: QuestionAnswers) -> Option<QuestionAnswers> {
+/// `answers` trimmed, or `None` when one is blank and has no file (every question needs an
+/// answer). A question answered with files alone gets an empty one.
+fn clean_answers(
+    mut answers: QuestionAnswers,
+    attachments: &QuestionAttachments,
+) -> Option<QuestionAnswers> {
+    for question in attachments.keys() {
+        answers.entry(question.clone()).or_default();
+    }
     answers
         .into_iter()
         .map(|(question, answer)| {
             let answer = answer.trim().to_owned();
-            (!answer.is_empty()).then_some((question, answer))
+            (!answer.is_empty() || attachments.contains_key(&question))
+                .then_some((question, answer))
         })
         .collect::<Option<QuestionAnswers>>()
         .filter(|answers| !answers.is_empty())
@@ -5004,9 +5461,15 @@ fn question_line(replies: &[QuestionReply], outcome: QuestionOutcome) -> String 
         n => format!(" (+{n} more)"),
     };
     let asked = clip(&first.question, SUMMARY_MAX);
+    let answer = if first.answer.is_empty() {
+        let names: Vec<_> = first.files.iter().map(|f| f.file_name.as_str()).collect();
+        names.join(", ")
+    } else {
+        first.answer.clone()
+    };
     match outcome {
-        QuestionOutcome::Answered if !first.answer.is_empty() => {
-            format!("{asked} {}{more}", clip(&first.answer, SUMMARY_MAX))
+        QuestionOutcome::Answered if !answer.is_empty() => {
+            format!("{asked} {}{more}", clip(&answer, SUMMARY_MAX))
         }
         _ => format!("{asked} ({}){more}", outcome.label()),
     }
@@ -5067,6 +5530,9 @@ pub(crate) mod tests {
             agent_account: None,
             kind: Default::default(),
             attachments: Vec::new(),
+            app_sent: false,
+            goal_step: None,
+            steering: false,
         }
     }
 
@@ -5115,6 +5581,7 @@ pub(crate) mod tests {
         last: i64,
     ) -> ChatTurnsPage {
         ChatTurnsPage {
+            undo_edit: None,
             turns: turns
                 .into_iter()
                 .map(|(turn, events)| ot_client::ChatTurnEvents { turn, events })
@@ -5122,6 +5589,7 @@ pub(crate) mod tests {
             earlier,
             last_event_id: last,
             agent_sessions: Vec::new(),
+            goal: None,
         }
     }
 
@@ -5140,6 +5608,30 @@ pub(crate) mod tests {
         screen.view(None, ComposerView::default())
     }
 
+    #[test]
+    fn recall_goes_through_the_users_own_prompts_newest_first() {
+        let chat = chat("Recall", 1, false);
+        let mut screen = online(&chat);
+        assert_eq!(screen.recall_source(), RecallSource::Loading);
+        let turns = ["first", "again", "/compact", "again"]
+            .into_iter()
+            .zip(1..)
+            .map(|(prompt, seq)| {
+                let mut turn = turn(chat.id, seq, TurnStatus::Completed, prompt);
+                turn.app_sent = prompt == "/compact";
+                (turn, Vec::new())
+            })
+            .collect();
+        open(&mut screen, page(turns, Some(1), 0));
+        assert_eq!(
+            screen.recall_source(),
+            RecallSource::Thread {
+                prompts: vec!["again".to_owned(), "first".to_owned()],
+                has_earlier: true,
+            }
+        );
+    }
+
     /// The view with every activity group opened: a closed group sends no steps.
     fn opened_view(screen: &mut ConversationScreen) -> ChatView {
         screen.update(Event::ToggleAllActivityGroups);
@@ -5154,6 +5646,39 @@ pub(crate) mod tests {
     fn started(screen: &mut ConversationScreen) {
         let generation = screen.stream_generation;
         screen.update(Event::StreamStarted { generation });
+    }
+
+    #[test]
+    fn a_steered_message_keeps_its_place_in_a_reloaded_turn() {
+        let chat = chat("Steered", 1, false);
+        let turn = turn(chat.id, 1, TurnStatus::Completed, "start");
+        let steered = event(
+            4,
+            &turn,
+            "steered",
+            json!({"kind": "steered", "messageId": ChatTurnId::new_v7(), "text": "and this", "attachments": []}),
+        );
+        let events = vec![
+            text(1, &turn, "Working."),
+            tool_call(2, &turn, "a", "Bash", json!({"command": "ls"})),
+            tool_result(3, &turn, "a", "ok"),
+            steered,
+            text(5, &turn, "Done, with that too."),
+        ];
+        let mut screen = online(&chat);
+        open(&mut screen, page(vec![(turn, events)], None, 5));
+
+        let view = view(&screen);
+        let turn = &view.turns[0];
+        let [message] = turn.steered.as_slice() else {
+            panic!("one steered message: {:?}", turn.steered);
+        };
+        assert_eq!(message.prompt, "and this");
+        // Between what the agent said before it and after it.
+        let at = message.before as usize;
+        assert!(matches!(turn.items[at - 1], TurnItemView::Activity { .. }));
+        assert!(matches!(turn.items[at], TurnItemView::Text { .. }));
+        assert_eq!(at, 2);
     }
 
     #[test]
@@ -6427,6 +6952,7 @@ pub(crate) mod tests {
                     plan_id: None,
                     browser: None,
                     browser_profile_id: None,
+                    goal: None,
                 },
                 attachments: Vec::new(),
             }]
@@ -6449,6 +6975,32 @@ pub(crate) mod tests {
         let v = view(&screen);
         assert_eq!(v.turns.len(), 3);
         assert!(!v.turns[1].can_retry && v.turns[2].is_running);
+    }
+
+    #[test]
+    fn queued_rows_offer_steer_on_the_oldest_and_name_the_keys() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        // As `chat.send` answered it: still `Queued`, with its job.
+        let mut running = turn(chat.id, 1, TurnStatus::Queued, "long job");
+        running.job_id = Some(ot_client::domain::JobId::new_v7());
+        let first = turn(chat.id, 2, TurnStatus::Queued, "first");
+        let second = turn(chat.id, 3, TurnStatus::Queued, "second");
+        open(
+            &mut screen,
+            page(
+                vec![(running, vec![]), (first, vec![]), (second, vec![])],
+                None,
+                3,
+            ),
+        );
+        let v = view(&screen);
+        assert!(screen.takes_follow_up());
+        assert!(v.queued.iter().all(|row| row.can_steer));
+        assert_eq!(v.queued[0].steer_hint, "Steer into this turn (⇧⌘S)");
+        assert_eq!(v.queued[1].steer_hint, "Steer into this turn");
+        assert_eq!(v.queued[0].edit_hint, "Edit this message");
+        assert_eq!(v.queued[1].edit_hint, "Edit this message (⇧⌘E)");
     }
 
     #[test]
@@ -6842,6 +7394,7 @@ pub(crate) mod tests {
                 replies: vec![QuestionReply {
                     question: COLOR.to_owned(),
                     answer: "blue".to_owned(),
+                    files: Vec::new(),
                 }],
                 outcome: QuestionOutcome::Answered,
                 line: format!("{COLOR} blue"),
@@ -6863,6 +7416,7 @@ pub(crate) mod tests {
             turn_id: t.id,
             request_id: "q1".to_owned(),
             answers,
+            attachments: QuestionAttachments::new(),
         };
         // A blank answer keeps the card open, and a question is not a permission prompt.
         assert_eq!(screen.update(tap(Some(colors("  ")))), []);
@@ -6883,6 +7437,7 @@ pub(crate) mod tests {
                 turn_id: t.id,
                 request_id: "q1".to_owned(),
                 answers: Some(colors("blue")),
+                attachments: QuestionAttachments::new(),
             }]
         );
         assert!(matches!(
@@ -6904,6 +7459,59 @@ pub(crate) mod tests {
             screen.update(tap(None)).as_slice(),
             [Effect::AnswerQuestion { answers: None, .. }]
         ));
+    }
+
+    #[test]
+    fn a_file_alone_answers_a_question_and_stays_on_the_answered_card() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(
+            &mut screen,
+            page(vec![(t.clone(), vec![asked(1, &t, "q1")])], None, 1),
+        );
+        let image = Attachment {
+            id: AttachmentId::new_v7(),
+            mime: ot_client::domain::AttachmentMime::Png,
+            byte_size: 3,
+            file_name: "shot.png".to_owned(),
+            created_at: ot_client::domain::UnixMillis(1),
+            turn_id: Some(t.id),
+        };
+        let attachments = QuestionAttachments::from([(COLOR.to_owned(), vec![image.id])]);
+        let effects = screen.update(Event::QuestionAnswerTapped {
+            turn_id: t.id,
+            request_id: "q1".to_owned(),
+            answers: Some(QuestionAnswers::new()),
+            attachments: attachments.clone(),
+        });
+        assert_eq!(
+            effects,
+            [Effect::AnswerQuestion {
+                chat_id: chat.id,
+                turn_id: t.id,
+                request_id: "q1".to_owned(),
+                answers: Some(colors("")),
+                attachments,
+            }]
+        );
+        let mut event = answered(2, &t, "q1", json!({COLOR: ""}), "user");
+        event.payload["files"] = json!({ COLOR: [image] });
+        let generation = screen.stream_generation;
+        let effects = screen.update(Event::Streamed {
+            generation,
+            item: ChatStreamEvent::Event { event },
+        });
+        assert!(
+            effects.contains(&Effect::LoadAttachment { id: image.id }),
+            "{effects:?}"
+        );
+        let TurnItemView::QuestionResolved { replies, line, .. } = &view(&screen).turns[0].items[0]
+        else {
+            panic!("expected the answered card");
+        };
+        assert_eq!(replies[0].files[0].file_name, "shot.png");
+        assert_eq!(*line, format!("{COLOR} shot.png"));
     }
 
     #[test]
@@ -7321,7 +7929,8 @@ pub(crate) mod tests {
             [
                 (SessionCommand::Clear, true),
                 (SessionCommand::Compact, true),
-                (SessionCommand::Restart, true)
+                (SessionCommand::Restart, true),
+                (SessionCommand::Fork, true)
             ]
         );
 
@@ -7378,7 +7987,8 @@ pub(crate) mod tests {
             [
                 (SessionCommand::Clear, true),
                 (SessionCommand::Compact, false),
-                (SessionCommand::Restart, false)
+                (SessionCommand::Restart, false),
+                (SessionCommand::Fork, false)
             ]
         );
 
@@ -7406,13 +8016,11 @@ pub(crate) mod tests {
             Some(SessionDividerKind::Cleared)
         );
         assert_eq!(screen.resume_session(), Some("s-2"));
-        // While it runs, the menu says why it waits.
-        assert!(
-            view(&screen)
-                .session_actions
-                .iter()
-                .all(|a| !a.enabled && a.disabled_reason.is_some())
-        );
+        // While it runs, the menu says why it waits; a fork leaves the running turn out.
+        assert!(view(&screen).session_actions.iter().all(|a| {
+            let forks = a.command == SessionCommand::Fork;
+            a.enabled == forks && a.disabled_reason.is_none() == forks
+        }));
     }
 
     #[test]

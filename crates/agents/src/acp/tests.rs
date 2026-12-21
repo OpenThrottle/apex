@@ -7,6 +7,10 @@ use super::*;
 
 fn run(asking: Asking) -> AcpRun {
     AcpRun {
+        steer: false,
+        commands: true,
+        hidden_commands: &[],
+        images: Vec::new(),
         cwd: PathBuf::from("/work"),
         session: Session::New(Uuid::nil()),
         prompt: "hi".to_owned(),
@@ -515,4 +519,45 @@ mod tool_mapping {
         let other = host_tool(&json!({"kind": "think"}), Path::new("/work"));
         assert_eq!((other.name.as_str(), other.input), ("think", json!({})));
     }
+}
+
+/// The `session/prompt` content an agent gets for one image, having advertised `takes`.
+fn prompt_for_an_image(path: &std::path::Path, takes: bool) -> serde_json::Value {
+    let mut decoder = AcpDecoder::new(AcpRun {
+        images: vec![path.to_path_buf()],
+        ..run(Asking::App)
+    });
+    feed(
+        &mut decoder,
+        &json!({"jsonrpc":"2.0","id":1,"result":
+            {"agentCapabilities":{"promptCapabilities":{"image":takes}}}}),
+    );
+    let (_, replies) = feed(
+        &mut decoder,
+        &json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}),
+    );
+    replies[0]["params"]["prompt"].clone()
+}
+
+#[test]
+fn an_image_is_a_block_of_the_prompt_or_a_path_in_it() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("shot.jpg");
+    std::fs::write(&path, [0xff, 0xd8, 0xff, 0xe0])?;
+
+    let blocks = prompt_for_an_image(&path, true);
+    assert_eq!(blocks[0], json!({"type":"text","text":"hi"}));
+    assert_eq!(
+        blocks[1],
+        json!({"type":"image","mimeType":"image/jpeg","data":"/9j/4A=="})
+    );
+
+    let blocks = prompt_for_an_image(&path, false);
+    assert_eq!(blocks.as_array().map(Vec::len), Some(1));
+    let text = blocks[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains(&path.display().to_string()) && text.ends_with("hi"),
+        "{text}"
+    );
+    Ok(())
 }

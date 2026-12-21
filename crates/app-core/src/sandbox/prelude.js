@@ -32,6 +32,14 @@
   } catch (_) {
     // No WebKit handlers here.
   }
+  // WebRTC talks to STUN and TURN servers, which no policy covers.
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
+    try {
+      Object.defineProperty(window, name, { value: undefined, configurable: false });
+    } catch (_) {
+      // Not in this engine.
+    }
+  }
   for (const name of ['webkit', 'chrome', 'ipc', '__TAURI_IPC__']) {
     try {
       Object.defineProperty(window, name, {
@@ -47,7 +55,7 @@
   // 2. Nested frames. A new frame is a new realm, with the native bridges back in it. The host
   //    renames frame elements in the markup before it gets here; this removes any a script tries
   //    to insert, before the insertion returns, so no script ever holds the new frame's window.
-  const FRAMES = 'iframe,frame,frameset,object,embed,portal,fencedframe';
+  const FRAMES = 'iframe,frame,frameset,object,embed,portal,fencedframe,link';
   // Closed shadow roots are invisible to `shadowRoot`: `attachShadow` records every root here.
   const shadows = new WeakMap();
   const sweep = (root) => {

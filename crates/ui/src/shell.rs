@@ -757,6 +757,8 @@ pub fn Shell(view: AppView) -> Element {
     let commander = view.commander.clone();
     let context_attach = view.context_attach.clone();
     let feedback = view.feedback.clone();
+    let preview = view.attachment_preview.clone();
+    let markup = view.markup.clone();
     let toasts = view.toasts.clone();
     let toast_overflow = view.toast_overflow;
     // Which dock the page shows (and how tall it is by mode), so the toast inset is re-measured
@@ -841,6 +843,12 @@ pub fn Shell(view: AppView) -> Element {
             }
             if let Some(sheet) = feedback {
                 crate::feedback::FeedbackSheet { sheet }
+            }
+            if let Some(preview) = preview {
+                crate::attachment_preview::AttachmentPreviewDialog { view: preview }
+            }
+            if let Some(markup) = markup {
+                crate::markup::MarkupDialog { view: markup }
             }
             crate::open_in_tab::RowMenuHost {}
             crate::text_menu::TextMenuHost {}

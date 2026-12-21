@@ -26,6 +26,7 @@ use subtle::ConstantTimeEq;
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::TlsConnector;
 
+pub mod machines;
 mod tunnel;
 mod wait;
 
@@ -46,9 +47,11 @@ pub use ot_api::{
     ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
     ChatTurnsPage, CheckoutFiles, CheckoutProblem, ChildStarted, CleanupAction, CleanupPolicy,
-    CommittedChange, Conflict, ContextImage, ContextItemSummary, ContextSourceSummary, Cursor,
-    DEFAULT_PHONE_BIND, DaemonInfo, DelegateTarget, DelegatedItem, DelegatedWork, DiffHunk,
-    DiffLine, DiffLineKind, DirectoryEntry, DirectoryListing, DiscoveredSkill, EntityChanged,
+    CommittedChange, ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget,
+    ComposerStash, ComposerStashContent, Conflict, ContextImage, ContextItemSummary,
+    ContextSourceSummary, Cursor, DEFAULT_PHONE_BIND, DaemonInfo, DelegateTarget, DelegatedItem,
+    DelegatedWork, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry, DirectoryListing,
+    DiscoveredSkill, DraftContext, DraftMarkup, DraftMarkupEntry, EditFromResult, EntityChanged,
     FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind, FeedPage, FieldError,
     FileChangeKind, FileDiff, FileKind, FileMatch, FileSearchParams, FileSearchResult, ForgeAuth,
     ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, GitActionError, GitActionStep,
@@ -56,19 +59,20 @@ pub use ot_api::{
     IssuedAgentClient, IssuesStatus, KeptWorktree, LocalEndpointConfig, LocalEndpointKey,
     LocalEndpointKind, LocalEndpointPreset, LocalEndpointState, LocalEndpointUpdate,
     LocalModelsTest, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStartOutcome,
-    LoopStartResult, LoopStarted, LoopsOverview, MAX_RPC_MESSAGE_BYTES, MAX_RUNNING_SHELLS,
-    McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpRepositoryOverride, McpRepositoryTransport, McpResolved, McpSecretSaved, ModelCacheInfo,
-    ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
-    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, OtApiClient,
-    PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
+    LoopStartResult, LoopStarted, LoopsOverview, MAX_COMPOSER_STASHES, MAX_RPC_MESSAGE_BYTES,
+    MAX_RUNNING_SHELLS, Mark, MarkColor, MarkShape, McpCatalogEntry, McpImportCandidateState,
+    McpImportFileState, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride,
+    McpRepositoryTransport, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent,
+    ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState, ModelStatus,
+    NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, OtApiClient, PAIR_PATH,
+    PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
     PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission, PermissionState,
     PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext, PlanPage,
     ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RECENT_LOOPS_DEFAULT,
-    RECENT_LOOPS_MAX, RemovedScheduledWorktree, RepoActionResult, RepoChanges, RepoDiff,
-    RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositorySkills, Resolved,
-    ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindRepo, RewindResult,
+    RECENT_LOOPS_MAX, RECENT_PROMPTS, RemovedScheduledWorktree, RepoActionResult, RepoChanges,
+    RepoDiff, RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositorySkills,
+    Resolved, ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindRepo, RewindResult,
     RewoundRepo, RunSettled, RunTarget, RunTargetSource, SCHEDULE_RECENT_RUNS, SKILL_CALLS_DEFAULT,
     SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES, SKILL_FILES_MAX,
     SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScheduleField, ScheduleGrantOffer,

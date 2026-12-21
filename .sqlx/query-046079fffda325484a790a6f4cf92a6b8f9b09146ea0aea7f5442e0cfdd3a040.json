@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_goals SET state = ?2, reason = ?3, turns_used = ?4, turn_id = ?5,\n                               remaining = ?6, last_report = ?7, stalls = ?8\n         WHERE chat_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "046079fffda325484a790a6f4cf92a6b8f9b09146ea0aea7f5442e0cfdd3a040"
+}

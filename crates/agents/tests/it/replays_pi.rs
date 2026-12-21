@@ -84,7 +84,11 @@ fn tools(events: &[AgentEvent]) -> Vec<&str> {
 
 #[test]
 fn every_recorded_line_parses_with_nothing_unknown() -> anyhow::Result<()> {
-    for recording in recordings()? {
+    // The steered turn speaks Pi's RPC mode, not these events: `replays_steer` reads it.
+    for recording in recordings()?
+        .into_iter()
+        .filter(|recording| recording.header.scenario != "steer")
+    {
         for line in &recording.stdout {
             match parse_line(line) {
                 None => {}
@@ -155,6 +159,15 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                     from: FIRST.to_owned(),
                     new: Uuid::parse_str(SECOND)?,
                 },
+                ..base
+            },
+            "image" => RunRequest {
+                images: vec![PathBuf::from("<EXTRA1>/picture.png")],
+                ..base
+            },
+            "steer" => RunRequest {
+                permission: PermissionMode::Bypass,
+                steerable: true,
                 ..base
             },
             _ => base,
@@ -274,6 +287,22 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
     for scenario in ["simple-turn", "error", "tool-use", "interrupt"] {
         let done = replay_through_process(scenario).await?;
         assert_eq!(count_finished(&done), 1, "{scenario}");
+    }
+    Ok(())
+}
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
     }
     Ok(())
 }

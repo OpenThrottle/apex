@@ -10,13 +10,16 @@ use ot_store::domain::{
     IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePermissions, IssuePriority,
     IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
     IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    NewIssue,
+    NewIssue, PullRequestQuery, RepositoryPullRequest, RepositoryPullRequestState,
+    pull_request_rank,
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::forge::listed;
 use crate::{
-    BoxFuture, IssueError, IssueTracker, checked_assignees, checked_comment_edit,
-    checked_issue_update, checked_labels, checked_new_issue, comment_body, unsupported,
+    BoxFuture, IssueError, IssueTracker, PullRequestSource, checked_assignees,
+    checked_comment_edit, checked_issue_update, checked_labels, checked_new_issue, comment_body,
+    unsupported,
 };
 
 /// The workflow a fake Linear or Jira tracker moves issues through. A transition's id is the
@@ -161,6 +164,7 @@ pub struct FakeTracker {
     clock: AtomicU64,
     issues: Mutex<BTreeMap<u64, Issue>>,
     calls: Mutex<Vec<FakeTrackerCall>>,
+    pull_requests: Vec<RepositoryPullRequest>,
 }
 
 impl FakeTracker {
@@ -180,6 +184,7 @@ impl FakeTracker {
             clock: AtomicU64::new(0),
             issues: Mutex::default(),
             calls: Mutex::default(),
+            pull_requests: seed_pull_requests(),
         }
     }
 
@@ -1216,6 +1221,55 @@ impl IssueTracker for FakeTracker {
                 closed: count(&|issue| !open(issue)),
                 all: count(&|_| true),
             })
+        })
+    }
+}
+
+/// The fake's pull requests: two open, a merged and a closed one.
+fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
+    use RepositoryPullRequestState::{Closed, Merged, Open};
+    [
+        (15, "Fix the crash on launch", Open, "fix/launch-crash"),
+        (
+            14,
+            "Add a dark mode toggle to Settings",
+            Open,
+            "feat/dark-mode",
+        ),
+        (12, "Speed up the file index", Merged, "perf/file-index"),
+        (9, "Try a different parser", Closed, "spike/parser"),
+    ]
+    .into_iter()
+    .map(|(number, title, state, branch)| RepositoryPullRequest {
+        number,
+        title: title.to_owned(),
+        state,
+        author: Some("alice".to_owned()),
+        branch: branch.to_owned(),
+        url: format!("https://github.com/acme/fixture/pull/{number}"),
+        created_at: Some(format!("2026-12-{number:02}T09:00:00Z")),
+    })
+    .collect()
+}
+
+impl PullRequestSource for FakeTracker {
+    fn pull_requests<'a>(
+        &'a self,
+        query: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(IssueError::Unavailable(
+                    "GitHub is not signed in: run `gh auth login`".to_owned(),
+                ));
+            }
+            let asked = PullRequestQuery::parse(query);
+            let mut found = self.pull_requests.clone();
+            if matches!(asked, PullRequestQuery::Text(_)) {
+                found.retain(|pull| pull_request_rank(pull, query).is_some());
+            }
+            Ok(listed(found, &asked, query))
         })
     }
 }

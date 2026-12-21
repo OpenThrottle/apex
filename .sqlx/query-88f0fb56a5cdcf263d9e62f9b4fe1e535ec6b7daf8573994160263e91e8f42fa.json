@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, mime, byte_size, file_name, path, created_at, turn_id\n             FROM attachments WHERE turn_id IS NULL AND created_at < ?1\n               AND NOT EXISTS (\n                   SELECT 1 FROM composer_drafts d, json_each(d.items) j\n                   WHERE json_extract(j.value, '$.attachmentId') = attachments.id\n                      OR json_extract(j.value, '$.markup.originalAttachmentId') = attachments.id)\n               AND NOT EXISTS (\n                   SELECT 1 FROM composer_stashes s, json_each(s.items) j\n                   WHERE json_extract(j.value, '$.attachmentId') = attachments.id\n                      OR json_extract(j.value, '$.markup.originalAttachmentId') = attachments.id)\n             ORDER BY created_at, id LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "mime",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "mime"
+          }
+        }
+      },
+      {
+        "name": "byte_size",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "byte_size"
+          }
+        }
+      },
+      {
+        "name": "file_name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "file_name"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attachments",
+            "name": "turn_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "88f0fb56a5cdcf263d9e62f9b4fe1e535ec6b7daf8573994160263e91e8f42fa"
+}

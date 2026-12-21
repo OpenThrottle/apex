@@ -3,16 +3,18 @@
 //! [`Effect::SaveChatPrefs`], drops elevated access back to supervised in a new app session unless
 //! "remember" is ticked, warns about full access on a primary checkout, and is disabled offline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use ot_client::domain::GoalRequest;
 use ot_client::domain::{
-    AccessDefaultSource, AccessDefaults, AgentStatus, Attachment, BrowserProfileId, Chat,
-    ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind, DriverCapabilities,
-    MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository, RepositoryId, WorktreeRepository,
+    AccessDefaultSource, AccessDefaults, AgentCommand, AgentStatus, Attachment, BrowserProfileId,
+    Chat, ChatAccess, ChatId, ChatSubject, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
+    DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository, RepositoryId,
+    RepositoryPullRequest, WorktreeRepository,
 };
 use ot_client::{
-    BrowserProfile, BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry,
-    TurnSettings,
+    BrowserProfile, BrowserStatus, ComposerDraft, ComposerDraftItem, ComposerDraftTarget,
+    FileSearchResult, NewWorktree, SkillEntry, TurnSettings,
 };
 
 use crate::agents::{self, DriverChoiceView};
@@ -24,20 +26,53 @@ use crate::chat_ref::ChatRefView;
 use crate::client::ClientFailure;
 use crate::commander::HighlightRange;
 use crate::common::{Clock, OFFLINE_REASON};
-use crate::composer_editor::{self, MentionToken};
+use crate::composer_editor::{self};
 use crate::composer_popover::{Popover, PopoverAction, PopoverSlot};
+use crate::context_chips::{
+    self, ContextChip, ContextChipView, PageChipInput, PageContext, ReplyQuote, ReviewNote,
+    TerminalExcerpt,
+};
 use crate::conversation::{ActivityVisibility, AnnouncementLevel};
 use crate::dictation::{self, DictationScreen, DictationView};
 use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
-use crate::file_icon::{FileIconKind, file_icon};
+use crate::file_icon::FileIconKind;
 use crate::model_picker::{self, ModelPickerState, ModelPickerView};
-use crate::page_chips::{self, PageChipInput, PageChipKind, PageChipView};
 use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
-use crate::session_commands::SessionCommand;
+use crate::session_commands::{SessionCommand, driver_label};
 use crate::slash_commands::{self, SlashCommandView, SlashEntry, SlashSection, SlashToken};
+use drafts::{DraftContent, DraftSync};
+pub use skill_text::SkillInsertView;
+use skill_text::SkillText;
+use stash::Stashes;
+
+mod answer_files;
+mod context;
+mod drafts;
+mod edit;
+mod follow_ups;
+pub(crate) mod goal;
+mod long_prompt;
+pub(crate) mod markup;
+mod mentions;
+mod pull_requests;
+mod recall;
+mod skill_text;
+mod stash;
+mod suggest;
+
+pub use mentions::{LinkedThreads, MentionSection, MentionThread};
+use mentions::{Mention, MentionEntry, MentionSources};
+
+pub use markup::{MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView};
+use recall::Recall;
+pub(crate) use recall::without_repeats;
+pub use recall::{RecallSource, RecalledPromptView};
+pub use stash::StashRowView;
+
+pub use drafts::SAVE_DEBOUNCE as DRAFT_SAVE_DEBOUNCE;
 
 /// The driver a new chat uses when nothing says otherwise.
 pub const DEFAULT_DRIVER: &str = "claude";
@@ -85,6 +120,14 @@ pub enum Event {
     DraftChanged(String),
     /// The caret moved to this UTF-16 offset of the draft (the selection's end).
     CaretMoved(u32),
+    /// A paste too long for the draft, over this selection (UTF-16 offsets): attach it as a file.
+    TextPasted {
+        text: String,
+        selection_start: u32,
+        selection_end: u32,
+    },
+    /// Undo on the last such file: its text goes in the draft instead.
+    PasteUndone,
     /// A key the open `/` or `@` menu takes (see [`ComposerView::slash_commands`] and
     /// [`ComposerView::file_mentions`]). Accept on a session command of the `/` menu is the app's
     /// to run ([`ComposerScreen::slash_session_command`]); here it does nothing.
@@ -92,6 +135,18 @@ pub enum Event {
     /// The user picked this entry of the `/` menu (by click or tap). A skill writes `/slug ` in
     /// place of the `/word`; a session command is the app's to run.
     SlashPicked(usize),
+    /// `skills.read` answered for a `:skill-name` pick (see [`Effect::LoadSkillText`]).
+    SkillTextLoaded {
+        request: u64,
+        result: Result<String, ClientFailure>,
+    },
+    /// `commands.available` answered for these checkouts and driver (see
+    /// [`Effect::LoadAgentCommands`]).
+    AgentCommandsLoaded {
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        result: Result<Vec<AgentCommand>, ClientFailure>,
+    },
     /// `skills.available` answered for these checkouts and driver (see
     /// [`Effect::LoadSlashSkills`]).
     SkillsLoaded {
@@ -101,6 +156,13 @@ pub enum Event {
     },
     /// The user picked this entry of the `@` menu (by click or tap).
     MentionPicked(usize),
+    /// The threads the `@` menu offers arrived (see [`Effect::LoadMentionThreads`]).
+    MentionThreadsLoaded(Result<Vec<MentionThread>, ClientFailure>),
+    /// Each linked machine's threads arrived (see [`Effect::LoadLinkedThreads`]).
+    LinkedThreadsLoaded(Vec<LinkedThreads>),
+    /// A folder picked in the system panel or dropped on the composer: its path is mentioned at
+    /// the caret, and nothing is uploaded.
+    FolderMentioned(String),
     /// The `@` menu's debounce timer for `token` fired.
     MentionDebounceElapsed {
         token: u64,
@@ -109,6 +171,22 @@ pub enum Event {
     FilesFound {
         seq: u64,
         result: Result<FileSearchResult, ClientFailure>,
+    },
+    /// A pull request's URL pasted over this selection (UTF-16 offsets): a chip for it.
+    PullRequestPasted {
+        url: String,
+        selection_start: u32,
+        selection_end: u32,
+    },
+    /// The `#` menu's debounce timer for `token` fired.
+    PullRequestDebounceElapsed {
+        token: u64,
+    },
+    /// `pullRequests.list` answered (see [`Effect::LoadPullRequests`]).
+    PullRequestsFound {
+        repository_id: RepositoryId,
+        query: String,
+        result: Result<Vec<RepositoryPullRequest>, ClientFailure>,
     },
     /// The new chat is (`Some`) or is no longer (`None`) set to start in a fresh worktree of this
     /// repository: its `@` menu then searches the repository's primary checkout.
@@ -180,7 +258,29 @@ pub enum Event {
     /// Turn the live Markdown editor on or off (Settings), and remember it.
     LiveMarkdownChanged(bool),
     SendTapped,
+    /// Settings › Composer: whether a message sent while the agent works steers.
+    FollowUpsChanged(bool),
+    /// Settings › Composer: suggest the next message, or not.
+    SuggestPromptsChanged(bool),
+    /// The answer to `composer.suggest` for a turn; none when there is nothing to suggest.
+    Suggested {
+        turn_id: ot_client::domain::ChatTurnId,
+        text: Option<String>,
+    },
+    /// Tab on a shown suggestion.
+    SuggestionAccepted,
+    /// Esc on a shown suggestion.
+    SuggestionDismissed,
     /// The send with `token` went through; `chat` is the chat it went to.
+    /// `chat.editFrom` answered; `result` is `None` when nothing was hidden.
+    EditFinished {
+        chat_id: ChatId,
+        result: Option<ot_client::EditFromResult>,
+    },
+    /// `chat.undoEdit` went through.
+    EditUndone {
+        chat_id: ChatId,
+    },
     Sent {
         token: u64,
         chat: Chat,
@@ -188,6 +288,39 @@ pub enum Event {
     SendFailed {
         token: u64,
         failure: ClientFailure,
+    },
+    /// Up (`older`) or Down in an empty composer or on a recalled prompt.
+    Recall {
+        older: bool,
+        source: RecallSource,
+    },
+    /// The earlier turns a recall waited for are loaded.
+    RecallResumed {
+        source: RecallSource,
+    },
+    /// The earlier turns a recall waited for could not be loaded.
+    RecallFailed,
+    /// `composer.prompts.recent` answered (see [`Effect::LoadRecentPrompts`]).
+    RecentPromptsLoaded(Result<Vec<String>, ClientFailure>),
+    /// Cmd+S: stash the draft, or open the list of stashes when it is empty.
+    StashKey,
+    StashesClosed,
+    /// Put this stash into the composer (the draft there is stashed first).
+    StashPicked(ot_client::domain::ComposerStashId),
+    StashDeleted(ot_client::domain::ComposerStashId),
+    /// `composer.stash.list` answered (see [`Effect::ListStashes`]).
+    StashesListed(Result<Vec<ot_client::ComposerStash>, ClientFailure>),
+    /// `composer.stash.add` answered.
+    StashAdded(Result<(), ClientFailure>),
+    /// `composer.stash.take` answered.
+    StashTaken(Result<ot_client::ComposerStash, ClientFailure>),
+    StashDeleteFailed(ClientFailure),
+    /// Mark up (see [`markup`]).
+    Markup(MarkupInput),
+    /// [`Effect::LoadMarkupImage`] answered.
+    MarkupImageLoaded {
+        id: ot_client::domain::AttachmentId,
+        result: Result<(), ClientFailure>,
     },
     /// Start dictating into the draft.
     DictationStart,
@@ -209,6 +342,19 @@ pub enum Event {
         files: Vec<FileInput>,
         paste_has_text: bool,
     },
+    /// Files picked, pasted or dropped onto a question of a question card: checked and uploaded
+    /// as [`Event::FilesAttached`]'s are, whatever the draft holds.
+    AnswerFilesAttached {
+        turn_id: ChatTurnId,
+        request_id: String,
+        question: String,
+        files: Vec<FileInput>,
+    },
+    AnswerFileRemoved {
+        turn_id: ChatTurnId,
+        request_id: String,
+        local: u64,
+    },
     /// Files dropped on a thread's row, after the thread was opened (`Intent::AttachFilesToChat`).
     /// They wait until the thread's own settings and the agents are known, so the checks run
     /// against that thread and not the one open before, then are attached as
@@ -217,20 +363,53 @@ pub enum Event {
         files: Vec<FileInput>,
     },
     /// A page element or page region the user pointed at in a browser tab (plan 01a27bad): a
-    /// chip whose crop, if any, uploads as an image does. It is added whatever the driver, which
-    /// then gets its text alone when it cannot take images. Ignored while sending or read-only.
+    /// chip whose crop, if any, uploads as an image does. It is added whatever the driver, and
+    /// its crop goes as a file to one that cannot take images. Ignored while sending or read-only.
     PageChipAdded(PageChipInput),
+    /// A comment on a line of the diff: a chip, with its token at the caret.
+    ReviewCommentAdded(ReviewNote),
+    /// A terminal selection: a chip, with its token at the caret.
+    TerminalExcerptAdded(TerminalExcerpt),
+    /// Part of a reply: a quote chip, with its token at the caret and its comment field focused.
+    ReplyQuoted(ReplyQuote),
+    /// The comment typed on the quote chip `local`.
+    QuoteCommentChanged {
+        local: u64,
+        comment: String,
+    },
+    /// The quote chip `local`'s comment field took the keyboard.
+    QuoteCommentFocused(u64),
     /// A file to point the agent at (a Browser pane recording, plan 01a27bad): `@path` at the end
     /// of the draft, as an `@` mention picked from the menu writes it. The composer takes images
     /// only, so other files go in this way. Ignored while sending or read-only.
     PathMentioned(String),
-    /// Take the chip with this id ([`ComposerAttachmentView::id`], [`PageChipView::id`]) out of
+    /// Take the chip with this id ([`ComposerAttachmentView::id`], [`ContextChipView::id`]) out of
     /// the draft.
     AttachmentRemoved(u64),
+    /// `sent` bytes of the chip `local`'s chunked upload have arrived.
+    AttachmentProgress {
+        local: u64,
+        sent: u64,
+    },
     /// `attachment.upload` answered for the chip `local`.
     AttachmentUploaded {
         local: u64,
         result: Result<Attachment, ClientFailure>,
+    },
+    /// The debounce before saving changed drafts is over (see [`Effect::DraftDebounce`]).
+    DraftDebounceElapsed {
+        token: u64,
+    },
+    /// `composer.draft.get` answered (see [`Effect::LoadDraft`]).
+    DraftLoaded {
+        target: ComposerDraftTarget,
+        result: Result<Option<ComposerDraft>, ClientFailure>,
+    },
+    /// A [`Effect::SaveDraft`] did not reach the daemon: the draft is still to be saved.
+    DraftSaveFailed {
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
     },
     /// Linking a pasted issue failed (`Some`, shown as the composer's error) or went through
     /// (`None`, which clears an earlier one).
@@ -253,6 +432,9 @@ pub enum FileMentionKind {
 /// One entry of the `@` menu.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileMentionView {
+    pub section: MentionSection,
+    /// The heading drawn above it: the first row of its section.
+    pub heading: Option<String>,
     /// The path inside its checkout, `/`-separated; a folder ends with `/`.
     pub label: String,
     /// The checkout it is in: its display name.
@@ -393,6 +575,15 @@ impl ComposerStyle {
             Self::Dock | Self::DockRow => Intent::SendDockChat,
         }
     }
+
+    /// The intent for ⌘↵: while a turn runs it does what Enter does not (queue or steer).
+    #[must_use]
+    pub const fn other_send_intent(self) -> Intent {
+        match self {
+            Self::Thread | Self::ThreadRow => Intent::SendChatOther,
+            Self::Dock | Self::DockRow => Intent::SendDockChatOther,
+        }
+    }
 }
 
 /// The model chip in the composer's control row: the model's name and the effort as bars. It
@@ -448,6 +639,15 @@ struct AccessPlace {
     move_disabled_reason: Option<String>,
 }
 
+/// How long the draft is, once that is worth saying.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptLengthView {
+    /// "118,000 / 120,000 characters".
+    pub label: String,
+    /// Why it cannot be sent, when it is over the limit (also the send button's reason).
+    pub refusal: Option<String>,
+}
+
 /// The composer, ready to draw.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComposerView {
@@ -491,6 +691,8 @@ pub struct ComposerView {
     pub can_remember_access: bool,
     /// For a new thread: "Default for this repository", or why a mode must be picked.
     pub access_note: Option<String>,
+    /// The draft holds images and the agent takes no picture: it gets them as files.
+    pub image_note: Option<String>,
     /// One line, e.g. full access on a primary checkout.
     pub warning: Option<String>,
     /// The capabilities have loaded.
@@ -508,6 +710,10 @@ pub struct ComposerView {
     /// the message goes.
     pub send_hint: String,
     pub will_queue: bool,
+    /// Enter and the button hand the message to the running turn (`chat.steer`).
+    pub will_steer: bool,
+    /// Why this chat's agent takes no message while it works; `None` when it does.
+    pub steer_refusal: Option<String>,
     /// The text field's hint: it changes while a turn runs or waits on a request, so it says
     /// what a send will do.
     pub placeholder: String,
@@ -537,11 +743,22 @@ pub struct ComposerView {
     pub file_mentions: Vec<FileMentionView>,
     /// The menu is open and a checkout's file index is still being built, so it may be incomplete.
     pub mention_indexing: bool,
+    /// Said under the `@` menu: the linked machines that did not answer.
+    pub mention_hint: Option<String>,
+    /// A new number asks the view to open the system folder picker (`Intent::MentionFolder`).
+    pub folder_request: u64,
+    /// The draft mentions something the agent cannot act on.
+    pub mention_note: Option<String>,
     /// Where the open menu is anchored: the UTF-16 offset in `draft` of the `@` or `/` of the word
     /// at the caret, for a UI to place the menu at. `None` while no menu is open.
     pub popover_anchor: Option<u32>,
     /// Where the caret belongs in `draft`, as a UTF-16 offset: just after the text a menu pick
     /// inserted, else the end of the draft or the last [`Event::CaretMoved`].
+    /// Changes when app-core edits the draft itself (a chip's token put in or taken out): the
+    /// text field then takes the draft and `draft_caret`.
+    pub draft_revision: u64,
+    /// A skill's text picked with `:`, for the field to type in (so its undo takes it out).
+    pub skill_insert: Option<SkillInsertView>,
     pub draft_caret: u32,
     /// The chats a pasted chat link can be named after (see `composer_editor::paste`).
     pub chat_refs: Vec<ChatRefView>,
@@ -550,6 +767,8 @@ pub struct ComposerView {
     pub live_markdown: bool,
     /// A pasted issue URL links the issue to the chat instead of going into the draft: the chat
     /// has started, works in a repository, and the daemon is reachable. Pass it to
+    /// A pasted pull request URL becomes a chip.
+    pub can_chip_pasted_pull_requests: bool,
     /// `composer_editor::paste_action`, and send `LinkPastedIssue` when that says `LinkIssue`.
     pub can_link_pasted_issues: bool,
     /// The new chat's worktree picker (OT plan a2a61f62): choose the repositories to start the
@@ -559,8 +778,19 @@ pub struct ComposerView {
     /// remove button and their upload state.
     pub attachments: Vec<ComposerAttachmentView>,
     /// The draft's page element and page region chips (plan 01a27bad), in the order added. Drawn
-    /// whatever the driver: one that cannot take images gets their text alone.
-    pub page_chips: Vec<PageChipView>,
+    /// whatever the driver: one that cannot take images gets their crops as files.
+    pub context_chips: Vec<ContextChipView>,
+    /// The open list of stashed drafts, newest first; `None` while it is closed.
+    pub stashes: Option<Vec<StashRowView>>,
+    /// The sent prompt Up or Down put in the composer, while it is still there as recalled.
+    pub recalled: Option<RecalledPromptView>,
+    /// The likely next message, drawn grey in the empty field; Tab puts it in the draft.
+    pub suggestion: Option<String>,
+    /// The character count, once the draft is near the prompt limit.
+    pub prompt_length: Option<PromptLengthView>,
+    /// The file the last long paste became, while Undo can still put its text in the draft
+    /// (`Intent::UndoPastedText`).
+    pub pasted_file: Option<String>,
     /// The driver can take images: draw the attach button and accept pasted or dropped images.
     /// Hide them when false.
     pub attach_visible: bool,
@@ -580,12 +810,11 @@ impl ComposerView {
         self.send_label = "Queue for after".to_owned();
         self.send_hint = QUEUE_AFTER_REQUEST_HINT.to_owned();
         self.will_queue = true;
+        self.will_steer = false;
         self.placeholder = placeholder(&self.driver_name, true, true);
     }
 }
 
-/// The send button's tooltip while a turn runs: a send queues.
-const QUEUE_HINT: &str = "Queue: sends after this turn";
 /// The send button's tooltip while the agent waits on a request: a send still queues.
 const QUEUE_AFTER_REQUEST_HINT: &str = "Queue: sends after you answer and this turn ends";
 
@@ -834,6 +1063,7 @@ enum TargetDefault {
 /// A send that later fails is still recorded as sent. Only counts and flags are kept, never text.
 #[derive(Debug)]
 pub struct ComposerScreen {
+    suggestion: Option<suggest::Suggestion>,
     capabilities: Vec<DriverCapabilities>,
     agents: Vec<AgentStatus>,
     checkouts: Vec<Checkout>,
@@ -900,6 +1130,12 @@ pub struct ComposerScreen {
     /// checkout is a default, never a choice. Set by the app.
     seeded_repository: Option<RepositoryId>,
     sending: Option<u64>,
+    /// What the send on its way held, when its prompt is not the whole of it.
+    composed: Option<ot_client::ComposerStashContent>,
+    /// What Edit from here last put in the composer, for its Undo to take out again.
+    edited: Option<edit::Edited>,
+    /// The send to steer into the running turn once it is stored, by its token.
+    steer_send: Option<u64>,
     token: u64,
     error: Option<String>,
     online: bool,
@@ -909,6 +1145,8 @@ pub struct ComposerScreen {
     /// When the live dictation session started, in Unix milliseconds.
     dictation_started_ms: Option<i64>,
     pending_insert: Option<PendingInsert>,
+    /// Counts the edits made to the draft here, for the field to take.
+    draft_revision: u64,
     /// The caret in the draft (UTF-16); `None` is the end.
     caret: Option<u32>,
     /// The repositories a new chat will start a fresh worktree of, if it is set to (OT plan
@@ -916,17 +1154,27 @@ pub struct ComposerScreen {
     worktree_repositories: Vec<RepositoryId>,
     /// The `@` menu, anchored at the `@` of the word at the caret (and kept closed on a word the
     /// user dismissed).
-    mention: PopoverSlot<FileMatch, Mention>,
+    mention: PopoverSlot<MentionEntry, Mention>,
+    mention_sources: MentionSources,
     mention_token: u64,
     mention_seq: u64,
+    /// The `#` menu, and what the forges have answered for it.
+    pulls: pull_requests::Pulls,
     /// The `/` menu, anchored at the `/` that starts the caret's word; its extra is the query.
     slash: PopoverSlot<SlashEntry, String>,
     /// The project actions of the thread's repository the `/` menu offers, and that repository;
     /// the app sets them ([`Self::set_slash_actions`]).
     slash_actions: Vec<SlashEntry>,
     slash_actions_repository: Option<RepositoryId>,
+    /// The `:` menu.
+    skill_text: SkillText,
     /// `skills.available` per checkouts and driver, kept until the setup is read again.
     skills: HashMap<(Vec<CheckoutId>, String), SkillsState>,
+    /// The agent's own commands per checkouts and driver, as last read.
+    agent_commands: HashMap<(Vec<CheckoutId>, String), Vec<AgentCommand>>,
+    /// The keys read since the `/` menu opened: a run may have reported more, so each opening
+    /// reads again, showing the last list meanwhile.
+    agent_commands_asked: HashSet<(Vec<CheckoutId>, String)>,
     /// The draft's images, in the order attached (plan b8f7f54e).
     attachments: Vec<DraftAttachment>,
     /// The images of other chats' drafts, kept like `drafts`.
@@ -935,9 +1183,22 @@ pub struct ComposerScreen {
     new_attachments: HashMap<Option<PlanId>, Vec<DraftAttachment>>,
     /// The last chip id handed out.
     attachment_seq: u64,
+    /// The percent sent of each chip uploading in chunks, by chip id.
+    upload_progress: HashMap<u64, u8>,
+    /// The files picked for the answers of question cards.
+    answer_files: answer_files::AnswerFiles,
+    /// The open Mark up editor.
+    markup: Option<markup::Editor>,
     /// Why the last images attached were refused.
     attachment_error: Option<String>,
     model_picker: ModelPickerState,
+    /// What `otd` holds of the drafts, and what is still to be saved.
+    draft_sync: DraftSync,
+    stashes: Stashes,
+    recall: Recall,
+    pasted: Option<long_prompt::PastedText>,
+    /// The quote chip whose comment field has yet to take the keyboard.
+    quote_focus: Option<u64>,
 }
 
 /// Where a caret (UTF-16) at `caret` in `old` lands in `new` after an edit: moved by the length
@@ -972,13 +1233,6 @@ enum SkillsState {
 }
 
 /// What the `@` menu keeps about the word it searches for, beside its entries.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Mention {
-    query: String,
-    checkouts: Vec<CheckoutId>,
-    indexing: bool,
-}
-
 /// Why the Browser toggle is off on a driver that cannot take MCP servers (the browser is one).
 pub(crate) const BROWSER_NO_MCP_REASON: &str = "This agent cannot use the browser";
 
@@ -1042,6 +1296,7 @@ impl ComposerScreen {
     #[must_use]
     pub fn new(prefs: ChatPrefs) -> Self {
         let mut screen = Self {
+            suggestion: None,
             capabilities: Vec::new(),
             agents: Vec::new(),
             checkouts: Vec::new(),
@@ -1086,6 +1341,9 @@ impl ComposerScreen {
             plan_checkout: None,
             seeded_repository: None,
             sending: None,
+            composed: None,
+            edited: None,
+            steer_send: None,
             token: 0,
             error: None,
             online: false,
@@ -1093,21 +1351,35 @@ impl ComposerScreen {
             clock: Clock::system(),
             dictation_started_ms: None,
             pending_insert: None,
+            draft_revision: 0,
             caret: None,
             worktree_repositories: Vec::new(),
             mention: PopoverSlot::default(),
+            mention_sources: MentionSources::default(),
             mention_token: 0,
             mention_seq: 0,
+            pulls: pull_requests::Pulls::default(),
             slash: PopoverSlot::default(),
             slash_actions: Vec::new(),
             slash_actions_repository: None,
+            skill_text: SkillText::default(),
             skills: HashMap::new(),
+            agent_commands: HashMap::new(),
+            agent_commands_asked: HashSet::new(),
             attachments: Vec::new(),
             stored_attachments: HashMap::new(),
             model_picker: ModelPickerState::default(),
             new_attachments: HashMap::new(),
             attachment_seq: 0,
+            upload_progress: HashMap::new(),
+            answer_files: answer_files::AnswerFiles::default(),
+            markup: None,
             attachment_error: None,
+            stashes: Stashes::default(),
+            recall: Recall::default(),
+            pasted: None,
+            quote_focus: None,
+            draft_sync: DraftSync::default(),
         };
         screen.apply_prefs();
         screen
@@ -1180,6 +1452,7 @@ impl ComposerScreen {
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {
+            self.draft_sync.offline();
             self.setup_loading = false;
         }
     }
@@ -1582,8 +1855,13 @@ impl ComposerScreen {
                 " Its own subagents get no threads: their work shows in this thread's timeline.",
             );
         }
-        if self.attachments.iter().any(|a| a.has_image()) && !caps.images {
-            notice.push_str(" It cannot take the attached images.");
+        if self
+            .attachments
+            .iter()
+            .any(|a| a.has_image() && a.mime.is_image())
+            && !caps.images
+        {
+            notice.push_str(" It gets the attached images as files, not pictures.");
         }
         Some(notice)
     }
@@ -1601,17 +1879,14 @@ impl ComposerScreen {
             return;
         };
         self.driver = caps.id.clone();
-        if !self
-            .model
-            .as_ref()
-            .is_some_and(|m| caps.models.iter().any(|o| &o.id == m))
-        {
-            self.model = caps
-                .models
+        // A thread keeps a model the user removed from the list; a new one starts elsewhere.
+        let new_thread = self.chat_id.is_none();
+        if !self.model.as_ref().is_some_and(|m| {
+            caps.models
                 .iter()
-                .find(|o| o.is_default)
-                .or_else(|| caps.models.first())
-                .map(|o| o.id.clone());
+                .any(|o| &o.id == m && !(new_thread && o.removed))
+        }) {
+            self.model = caps.default_model().map(|o| o.id.clone());
         }
         if !self
             .effort
@@ -1658,6 +1933,26 @@ impl ComposerScreen {
         vec![Effect::SaveChatPrefs {
             prefs: self.prefs.clone(),
         }]
+    }
+
+    /// `/fork` made `fork`: the fork opens with `draft` (saved in `otd`), and the `typed` command
+    /// leaves the thread it was written in.
+    pub(crate) fn forked(&mut self, source: ChatId, typed: &str, fork: ChatId, draft: String) {
+        if self.chat_id == Some(source) {
+            if self.draft == typed {
+                self.draft.clear();
+                self.caret = None;
+            }
+        } else if self.drafts.get(&source).is_some_and(|held| held == typed) {
+            self.drafts.remove(&source);
+            self.draft_sync
+                .sent(ComposerDraftTarget::Chat { chat_id: source });
+        }
+        if !draft.is_empty() {
+            self.draft_sync
+                .start(ComposerDraftTarget::Chat { chat_id: fork }, &draft);
+            self.drafts.insert(fork, draft);
+        }
     }
 
     fn store_draft(&mut self) {
@@ -1764,7 +2059,10 @@ impl ComposerScreen {
         let mut effects = self.apply(event);
         self.sync_access();
         effects.extend(self.sync_slash());
+        effects.extend(self.sync_skill_text());
         effects.extend(self.sync_mention());
+        effects.extend(self.sync_pulls());
+        self.sync_suggestion();
         effects
     }
 
@@ -1789,127 +2087,6 @@ impl ComposerScreen {
             .collect()
     }
 
-    /// The `@` word at the caret and where to search for it, when a menu is wanted.
-    fn wanted_mention(&self) -> Option<(MentionToken, Vec<CheckoutId>)> {
-        if !self.online || !self.setup_loaded || self.read_only() {
-            return None;
-        }
-        let checkouts = self.mention_checkouts();
-        if checkouts.is_empty() {
-            return None;
-        }
-        if self.slash.get().is_some() {
-            return None;
-        }
-        let token = composer_editor::mention_token(&self.draft, self.caret.unwrap_or(u32::MAX))?;
-        Some((token, checkouts))
-    }
-
-    /// Bring the `@` menu in line with the draft and caret: drop it when there is no word, ask for
-    /// a search (after the debounce) when the word or the places to search changed.
-    fn sync_mention(&mut self) -> Vec<Effect> {
-        let wanted = self.wanted_mention();
-        let Some((token, checkouts)) = wanted else {
-            if self.mention.clear().is_some() {
-                self.stale_mention_search();
-            }
-            return Vec::new();
-        };
-        let anchor = token.anchor(&self.draft);
-        if !self.mention.allows(anchor) {
-            self.close_mention();
-            return Vec::new();
-        }
-        if let Some(open) = self.mention.get()
-            && open.anchor() == anchor
-            && open.extra.query == token.query
-            && open.extra.checkouts == checkouts
-        {
-            return Vec::new();
-        }
-        // Entries belong to one `@` word in one set of checkouts. Another word or another set
-        // (a new chat's targets, a chat switch) must not offer them; typing on in the same word
-        // keeps them, to avoid flicker, until the next search answers.
-        let popover = match self.mention.take() {
-            Some(mut m) if m.anchor() == anchor && m.extra.checkouts == checkouts => {
-                m.extra.query = token.query;
-                m.restart();
-                m
-            }
-            old => {
-                if old.is_some() {
-                    // A search for the old word may still be in flight: make it stale.
-                    self.mention_seq += 1;
-                }
-                Popover::new(
-                    anchor,
-                    Mention {
-                        query: token.query,
-                        checkouts,
-                        indexing: false,
-                    },
-                )
-            }
-        };
-        self.mention.open(popover);
-        self.mention_token += 1;
-        vec![Effect::FileMentionDebounce {
-            token: self.mention_token,
-            delay: MENTION_DEBOUNCE,
-        }]
-    }
-
-    /// Close the menu and make any search in flight stale.
-    fn close_mention(&mut self) {
-        if self.mention.take().is_some() {
-            self.stale_mention_search();
-        }
-    }
-
-    fn stale_mention_search(&mut self) {
-        self.mention_token += 1;
-        self.mention_seq += 1;
-    }
-
-    /// What picking `entry` writes: the path relative to the working directory (the first checkout
-    /// searched), absolute for the others; a folder ends with `/`.
-    fn mention_path(&self, open: &Mention, entry: &FileMatch) -> String {
-        let mut path = if open.checkouts.first() == Some(&entry.checkout_id) {
-            entry.path.clone()
-        } else {
-            self.checkouts
-                .iter()
-                .find(|c| c.id == entry.checkout_id)
-                .map_or_else(
-                    || entry.path.clone(),
-                    |c| format!("{}/{}", c.path.trim_end_matches('/'), entry.path),
-                )
-        };
-        if entry.kind == FileKind::Dir && !path.ends_with('/') {
-            path.push('/');
-        }
-        path
-    }
-
-    /// Insert the entry at `index` in place of the `@` word, and close the menu.
-    fn pick_mention(&mut self, index: usize) {
-        let Some((token, _)) = self.wanted_mention() else {
-            return;
-        };
-        let Some(open) = self.mention.get() else {
-            return;
-        };
-        let Some(entry) = open.entries().get(index) else {
-            return;
-        };
-        let path = self.mention_path(&open.extra, entry);
-        let (draft, caret) = composer_editor::mention_insert(&self.draft, &token, &path);
-        self.draft = draft;
-        self.caret = Some(caret);
-        self.error = None;
-        self.close_mention();
-    }
-
     /// The `/word` at the caret, when a `/` menu is wanted.
     fn wanted_slash(&self) -> Option<SlashToken> {
         if !self.online || self.read_only() {
@@ -1930,11 +2107,43 @@ impl ComposerScreen {
         if self.chat_id.is_some() && slash_commands::whole_draft_word(&self.draft).is_some() {
             candidates.extend(SessionCommand::ALL.into_iter().map(SlashEntry::session));
         }
+        // A new thread can start with a goal.
+        if slash_commands::whole_draft_word(&self.draft).is_some() {
+            candidates.push(SlashEntry::goal());
+        }
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&self.skills_key()) {
             candidates.extend(skills.iter().map(SlashEntry::skill));
         }
+        candidates.extend(self.agent_command_candidates());
         candidates.extend(self.slash_actions.iter().cloned());
         candidates
+    }
+
+    /// The agent's own commands, offered only where the CLI would run one: at the start of the
+    /// message. One the app has itself (`/clear`, `/compact`) or lists as a skill is left out.
+    fn agent_command_candidates(&self) -> Vec<SlashEntry> {
+        let leading = &self.draft[..self.draft.len() - self.draft.trim_start().len()];
+        let first = self
+            .wanted_slash()
+            .is_some_and(|token| token.anchor == utf16_len(leading));
+        let key = self.skills_key();
+        let Some(commands) = self.agent_commands.get(&key).filter(|_| first) else {
+            return Vec::new();
+        };
+        let mut taken: HashSet<String> = SessionCommand::ALL
+            .iter()
+            .map(|command| command.slash_name().to_owned())
+            // The app's `/goal` works on every agent, so it takes the name over.
+            .chain(["goal".to_owned()])
+            .collect();
+        if let Some(SkillsState::Loaded(skills)) = self.skills.get(&key) {
+            taken.extend(skills.iter().map(|skill| skill.slug.to_lowercase()));
+        }
+        commands
+            .iter()
+            .filter(|command| !taken.contains(&command.name.to_lowercase()))
+            .map(SlashEntry::agent)
+            .collect()
     }
 
     /// The project actions of `repository` the `/` menu offers, in their order: the app sets them
@@ -1986,10 +2195,12 @@ impl ComposerScreen {
     /// no `/word`, rank its entries again when they would change, and ask for the skills when
     /// they are not known (once the setup has loaded; the session commands need nothing).
     fn sync_slash(&mut self) -> Vec<Effect> {
-        let Some(token) = self.wanted_slash() else {
+        let Some(token) = self.wanted_slash().filter(|_| !self.cycling()) else {
             if self.slash.clear().is_some() {
                 self.skills.retain(|_, state| *state != SkillsState::Failed);
             }
+            // However the menu closed (a pick takes it without clearing), the next one reads again.
+            self.agent_commands_asked.clear();
             return Vec::new();
         };
         if !self.slash.allows(token.anchor) {
@@ -2002,6 +2213,12 @@ impl ComposerScreen {
         if self.setup_loaded && !self.skills.contains_key(&key) {
             self.skills.insert(key.clone(), SkillsState::Loading);
             effects.push(Effect::LoadSlashSkills {
+                checkout_ids: key.0.clone(),
+                driver: key.1.clone(),
+            });
+        }
+        if self.setup_loaded && self.agent_commands_asked.insert(key.clone()) {
+            effects.push(Effect::LoadAgentCommands {
                 checkout_ids: key.0,
                 driver: key.1,
             });
@@ -2041,6 +2258,16 @@ impl ComposerScreen {
             .is_some_and(|open| open.entries().iter().any(|e| e.command == Some(command)))
     }
 
+    /// The `/` menu's highlighted entry is the app's `/goal`.
+    #[must_use]
+    pub(crate) fn slash_highlights_goal(&self) -> bool {
+        self.slash.get().is_some_and(|open| {
+            open.entries()
+                .get(open.highlighted())
+                .is_some_and(|e| e.slug == "goal" && e.section == SlashSection::Commands)
+        })
+    }
+
     /// Write the `/` menu's entry at `index` (a skill) in place of the `/word`, and close the menu.
     fn pick_slash(&mut self, index: usize) {
         let Some(token) = self.wanted_slash() else {
@@ -2065,6 +2292,12 @@ impl ComposerScreen {
                 self.caret = Some(caret);
                 Vec::new()
             }
+            Event::TextPasted {
+                text,
+                selection_start,
+                selection_end,
+            } => self.attach_pasted_text(text, (selection_start, selection_end)),
+            Event::PasteUndone => self.undo_pasted_text(),
             Event::NewWorktreeChanged(repository) => {
                 self.worktree_repositories = repository.into_iter().collect();
                 Vec::new()
@@ -2096,32 +2329,35 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
-            Event::MentionDebounceElapsed { token } => {
-                match self.mention.get().filter(|_| token == self.mention_token) {
-                    Some(open) => {
-                        self.mention_seq += 1;
-                        vec![Effect::SearchFiles {
-                            checkout_ids: open.extra.checkouts.clone(),
-                            query: open.extra.query.clone(),
-                            limit: MENTION_LIMIT,
-                            seq: self.mention_seq,
-                        }]
-                    }
-                    None => Vec::new(),
-                }
+            Event::PullRequestPasted {
+                url,
+                selection_start,
+                selection_end,
+            } => self.paste_pull_request(url, (selection_start, selection_end)),
+            Event::PullRequestDebounceElapsed { token } => self.pulls_debounce_elapsed(token),
+            Event::PullRequestsFound {
+                repository_id,
+                query,
+                result,
+            } => {
+                self.pulls_found(repository_id, query, result);
+                Vec::new()
             }
+            Event::MentionDebounceElapsed { token } => self.mention_debounce_elapsed(token),
             Event::FilesFound { seq, result } => {
-                if seq == self.mention_seq
-                    && let Some(open) = self.mention.get_mut()
-                {
-                    // A failed search (an unknown checkout, a daemon that went away) shows no
-                    // menu; the next keystroke tries again.
-                    let (mut entries, indexing) =
-                        result.map_or((Vec::new(), false), |r| (r.entries, r.indexing));
-                    entries.retain(|e| self.checkouts.iter().any(|c| c.id == e.checkout_id));
-                    open.set_entries(entries);
-                    open.extra.indexing = indexing;
-                }
+                self.files_found(seq, result);
+                Vec::new()
+            }
+            Event::MentionThreadsLoaded(result) => {
+                self.mention_threads_loaded(result);
+                Vec::new()
+            }
+            Event::LinkedThreadsLoaded(linked) => {
+                self.linked_threads_loaded(linked);
+                Vec::new()
+            }
+            Event::FolderMentioned(path) => {
+                self.mention_folder(&path);
                 Vec::new()
             }
             Event::MentionKey(key) if self.slash.get().is_some_and(|o| !o.entries().is_empty()) => {
@@ -2130,8 +2366,24 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
+            Event::SlashPicked(index) if self.skill_text_open() => self.pick_skill_text(index),
             Event::SlashPicked(index) => {
                 self.pick_slash(index);
+                Vec::new()
+            }
+            Event::SkillTextLoaded { request, result } => {
+                self.skill_text_loaded(request, result);
+                Vec::new()
+            }
+            Event::AgentCommandsLoaded {
+                checkout_ids,
+                driver,
+                result,
+            } => {
+                // A failed read keeps the last list.
+                if let Ok(commands) = result {
+                    self.agent_commands.insert((checkout_ids, driver), commands);
+                }
                 Vec::new()
             }
             Event::SkillsLoaded {
@@ -2146,16 +2398,21 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
+            Event::MentionKey(key) if self.skill_text_open() => self.skill_text_key(key),
+            Event::MentionKey(key) if self.pulls_open() => {
+                self.pulls_key(key);
+                Vec::new()
+            }
             Event::MentionKey(key) => {
-                match self.mention.key(key) {
-                    PopoverAction::Accept(index) => self.pick_mention(index),
-                    PopoverAction::Dismissed => self.stale_mention_search(),
-                    PopoverAction::None => {}
-                }
+                self.mention_key(key);
                 Vec::new()
             }
             Event::MentionPicked(index) => {
-                self.pick_mention(index);
+                if self.pulls_open() {
+                    self.pick_pull_request(index);
+                } else {
+                    self.pick_mention(index);
+                }
                 Vec::new()
             }
             // Loaded once: each thread, issue or dock entry asked again, and each ask after the
@@ -2246,6 +2503,8 @@ impl ComposerScreen {
                 if self.chat_id != chat_id {
                     effects.extend(self.settle_pending(Some(false)));
                 }
+                self.note_draft();
+                self.draft_sync.opened = true;
                 self.store_draft();
                 if self.chat_id != chat_id {
                     self.worktree_repositories.clear();
@@ -2253,6 +2512,10 @@ impl ComposerScreen {
                 self.chat_id = chat_id;
                 self.plan_id = plan_id;
                 self.model_picker = ModelPickerState::default();
+                self.stashes.close();
+                self.markup = None;
+                self.recall.reset();
+                self.suggestion = None;
                 self.error = None;
                 self.sending = None;
                 self.draft = match chat_id {
@@ -2310,6 +2573,7 @@ impl ComposerScreen {
                 // The caret stays where the edit left it until `CaretMoved` says: a reset to the
                 // end would make the `@` word under it look gone for a moment (Esc would forget).
                 self.caret = self.caret.map(|c| edited_caret(&self.draft, &text, c));
+                self.recall.edited(&text);
                 self.draft = text;
                 self.error = None;
                 Vec::new()
@@ -2538,6 +2802,36 @@ impl ComposerScreen {
                     prefs: self.prefs.clone(),
                 }]
             }
+            Event::FollowUpsChanged(steer) => {
+                if self.prefs.steer_follow_ups == steer {
+                    return Vec::new();
+                }
+                self.prefs.steer_follow_ups = steer;
+                vec![Effect::SaveChatPrefs {
+                    prefs: self.prefs.clone(),
+                }]
+            }
+            Event::SuggestPromptsChanged(suggest) => {
+                if self.prefs.suggest_prompts == suggest {
+                    return Vec::new();
+                }
+                self.prefs.suggest_prompts = suggest;
+                vec![Effect::SaveChatPrefs {
+                    prefs: self.prefs.clone(),
+                }]
+            }
+            Event::Suggested { turn_id, text } => {
+                self.suggested(turn_id, text);
+                Vec::new()
+            }
+            Event::SuggestionAccepted => {
+                self.suggestion_accepted();
+                Vec::new()
+            }
+            Event::SuggestionDismissed => {
+                self.suggestion = None;
+                Vec::new()
+            }
             Event::SendTapped => {
                 if self.blocker().is_some() {
                     return Vec::new();
@@ -2547,10 +2841,22 @@ impl ComposerScreen {
                 self.error = None;
                 let mut effects: Vec<Effect> =
                     self.settle_pending(Some(true)).into_iter().collect();
+                self.composed = self.composed_for_send();
+                // `/goal <criteria>` sends the criteria, as the thread's goal.
+                let mut prompt = self.send_prompt();
+                let mut goal = None;
+                if let Some(goal::GoalCommand::Set {
+                    criteria,
+                    turn_limit,
+                }) = goal::parse(&prompt)
+                {
+                    goal = Some(GoalRequest { turn_limit });
+                    prompt = criteria.to_owned();
+                }
                 effects.push(Effect::SendChat {
                     token: self.token,
                     chat_id: self.chat_id,
-                    prompt: self.send_prompt(),
+                    prompt,
                     driver: self
                         .chat_id
                         .is_none()
@@ -2578,15 +2884,23 @@ impl ComposerScreen {
                             .filter(|t| !t.is_empty() && self.new_worktree().is_none()),
                         worktree: self.new_worktree(),
                         plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
+                        goal,
                     },
                     attachments: self.send_attachments(),
                 });
                 self.attachment_error = None;
                 effects
             }
+            Event::EditFinished { chat_id, result } => {
+                self.edit_finished(chat_id, result);
+                Vec::new()
+            }
+            Event::EditUndone { chat_id } => self.edit_undone(chat_id),
             Event::Sent { token, chat } => {
                 if self.sending == Some(token) {
+                    self.edited = None;
                     self.sending = None;
+                    self.draft_sync.sent(self.draft_target());
                     self.draft.clear();
                     self.caret = None;
                     self.new_drafts.remove(&self.plan_id);
@@ -2621,11 +2935,17 @@ impl ComposerScreen {
                 files,
                 paste_has_text,
             } => {
-                if paste_has_text || files.is_empty() || self.attach_blocker().is_some() {
+                if paste_has_text || files.is_empty() {
                     return Vec::new();
                 }
-                let images_ok = self.caps().is_some_and(|c| c.images);
-                let checked = attachments::check(files, self.image_count(), images_ok);
+                if let Some(reason) = self.attach_blocker() {
+                    // A full draft says why the file did not attach.
+                    if self.image_count() >= MAX_TURN_ATTACHMENTS {
+                        self.attachment_error = Some(format!("{reason}."));
+                    }
+                    return Vec::new();
+                }
+                let checked = attachments::check(files, self.image_count());
                 self.attachment_error = checked.error;
                 checked
                     .accepted
@@ -2639,7 +2959,9 @@ impl ComposerScreen {
                             mime,
                             byte_size: image.bytes.len() as u64,
                             upload: Upload::InFlight,
-                            page: None,
+                            context: None,
+                            restored: false,
+                            markup: None,
                         });
                         Effect::UploadAttachment {
                             local,
@@ -2650,7 +2972,44 @@ impl ComposerScreen {
                     })
                     .collect()
             }
+            Event::AnswerFilesAttached {
+                turn_id,
+                request_id,
+                question,
+                files,
+            } => self.attach_answer_files(turn_id, request_id, question, files),
+            Event::AnswerFileRemoved {
+                turn_id,
+                request_id,
+                local,
+            } => self.remove_answer_file(turn_id, request_id, local),
             Event::PageChipAdded(chip) => self.add_page_chip(chip),
+            Event::ReviewCommentAdded(note) => {
+                self.add_context(|number| ContextChip::ReviewComment {
+                    number,
+                    note: note.clone(),
+                });
+                Vec::new()
+            }
+            Event::TerminalExcerptAdded(excerpt) => {
+                self.add_context(|number| ContextChip::Terminal {
+                    number,
+                    excerpt: excerpt.clone(),
+                });
+                Vec::new()
+            }
+            Event::ReplyQuoted(quote) => {
+                self.add_quote(&quote);
+                Vec::new()
+            }
+            Event::QuoteCommentChanged { local, comment } => {
+                self.set_quote_comment(local, comment);
+                Vec::new()
+            }
+            Event::QuoteCommentFocused(local) => {
+                self.quote_focused(local);
+                Vec::new()
+            }
             Event::PathMentioned(path) => {
                 if self.sending.is_none() && !self.read_only() && !path.is_empty() {
                     let mut draft = std::mem::take(&mut self.draft);
@@ -2666,8 +3025,23 @@ impl ComposerScreen {
             }
             Event::AttachmentRemoved(local) => {
                 if self.sending.is_none() {
-                    self.attachments.retain(|a| a.local != local);
                     self.attachment_error = None;
+                    return self.remove_attachment(local);
+                }
+                Vec::new()
+            }
+            Event::AttachmentProgress { local, sent } => {
+                if let Some(chip) = self
+                    .attachments
+                    .iter()
+                    .chain(self.stored_attachments.values().flatten())
+                    .chain(self.new_attachments.values().flatten())
+                    .chain(self.answer_files.chips())
+                    .find(|a| a.local == local)
+                {
+                    let percent = sent.saturating_mul(100) / chip.byte_size.max(1);
+                    let percent = u8::try_from(percent.min(100)).unwrap_or(100);
+                    self.upload_progress.insert(local, percent);
                 }
                 Vec::new()
             }
@@ -2678,10 +3052,62 @@ impl ComposerScreen {
                     .iter_mut()
                     .chain(self.stored_attachments.values_mut().flatten())
                     .chain(self.new_attachments.values_mut().flatten())
+                    .chain(self.answer_files.chips_mut())
                     .find(|a| a.local == local)
                 {
                     chip.settle(result);
                 }
+                self.upload_progress.remove(&local);
+                self.note_stored_draft(local);
+                self.settle_markup(local);
+                Vec::new()
+            }
+            Event::Markup(input) => self.markup_input(input),
+            Event::MarkupImageLoaded { id, result } => {
+                self.markup_image_loaded(id, result);
+                Vec::new()
+            }
+            Event::Recall { older, source } => self.recall_step(older, source),
+            Event::RecallResumed { source } => self.recall_resumed(source),
+            Event::RecallFailed => {
+                self.recall_failed();
+                Vec::new()
+            }
+            Event::RecentPromptsLoaded(result) => {
+                self.recent_prompts_loaded(result);
+                Vec::new()
+            }
+            Event::StashKey => self.stash_key(),
+            Event::StashesClosed => {
+                self.stashes.close();
+                Vec::new()
+            }
+            Event::StashPicked(id) => self.pick_stash(id),
+            Event::StashDeleted(id) => self.delete_stash(id),
+            Event::StashesListed(result) => {
+                self.stashes_listed(result);
+                Vec::new()
+            }
+            Event::StashAdded(result) => {
+                self.stash_added(result);
+                Vec::new()
+            }
+            Event::StashTaken(result) => {
+                self.stash_taken(result);
+                Vec::new()
+            }
+            Event::StashDeleteFailed(failure) => self.stash_delete_failed(failure),
+            Event::DraftDebounceElapsed { token } => self.save_drafts_due(token),
+            Event::DraftLoaded { target, result } => {
+                self.draft_loaded(target, result.ok());
+                Vec::new()
+            }
+            Event::DraftSaveFailed {
+                target,
+                text,
+                items,
+            } => {
+                self.draft_sync.failed(target, DraftContent { text, items });
                 Vec::new()
             }
             Event::IssueLinkFailed { message } => {
@@ -2907,7 +3333,8 @@ impl ComposerScreen {
         if !self.online {
             return Some(Blocker::Reason(OFFLINE_REASON.to_owned()));
         }
-        if self.sending.is_some() {
+        // A send while a stash is being swapped in would send the draft that is leaving.
+        if self.sending.is_some() || self.stashes.busy() {
             return Some(Blocker::Empty);
         }
         if self.read_only() {
@@ -2928,36 +3355,26 @@ impl ComposerScreen {
         if let Some(reason) = &self.access_pick {
             return Some(Blocker::Reason(reason.clone()));
         }
-        if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.page.is_some()) {
+        if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.context.is_some()) {
             return Some(Blocker::Empty);
         }
+        if let Some(reason) = self.length_refusal() {
+            return Some(Blocker::Reason(reason));
+        }
         let caps = self.caps()?;
-        // A page chip's crop counts only for a driver that takes images; without one its text
-        // goes alone.
-        let images = self
-            .attachments
-            .iter()
-            .filter(|a| a.has_image() && (a.page.is_none() || caps.images));
-        if images.clone().next().is_some() {
-            if !caps.images && images.clone().any(|a| a.mime.is_image()) {
-                return Some(Blocker::Reason(format!(
-                    "{} cannot take images: remove them to send",
-                    caps.name
-                )));
-            }
-            if images
-                .clone()
-                .any(|a| matches!(a.upload, Upload::Failed(_)))
-            {
-                return Some(Blocker::Reason(
-                    "Remove the images that failed to upload".to_owned(),
-                ));
-            }
-            if images.clone().any(|a| matches!(a.upload, Upload::InFlight)) {
-                return Some(Blocker::Reason(
-                    "Waiting for the images to upload…".to_owned(),
-                ));
-            }
+        let images = self.attachments.iter().filter(|a| a.has_image());
+        if images
+            .clone()
+            .any(|a| matches!(a.upload, Upload::Failed(_)))
+        {
+            return Some(Blocker::Reason(
+                "Remove the attachments that failed to upload".to_owned(),
+            ));
+        }
+        if images.clone().any(|a| matches!(a.upload, Upload::InFlight)) {
+            return Some(Blocker::Reason(
+                "Waiting for the attachments to upload…".to_owned(),
+            ));
         }
         if caps.target_required && self.send_targets().is_empty() && self.new_worktree().is_none() {
             return Some(Blocker::Reason(
@@ -2973,7 +3390,24 @@ impl ComposerScreen {
         None
     }
 
-    /// The attach button is drawn: every driver takes text files, and images when it can.
+    /// What happens to the draft's images on a driver that takes no picture.
+    fn image_note(&self) -> Option<String> {
+        let count = self
+            .attachments
+            .iter()
+            .filter(|a| a.has_image() && a.mime.is_image())
+            .count();
+        if count == 0 || self.caps().is_none_or(|caps| caps.images) {
+            return None;
+        }
+        Some(if count == 1 {
+            "This agent gets the image as a file, not a picture.".to_owned()
+        } else {
+            "This agent gets the images as files, not pictures.".to_owned()
+        })
+    }
+
+    /// The attach button is drawn: every driver takes files and images.
     fn attach_visible(&self) -> bool {
         self.caps().is_some() && !self.read_only()
     }
@@ -3010,6 +3444,29 @@ impl ComposerScreen {
         None
     }
 
+    /// Take the chip `local` off the draft, stopping its upload if it is still going.
+    fn remove_attachment(&mut self, local: u64) -> Vec<Effect> {
+        let uploading = self
+            .attachments
+            .iter()
+            .any(|a| a.local == local && a.upload == Upload::InFlight);
+        let token = self
+            .attachments
+            .iter()
+            .find(|a| a.local == local)
+            .and_then(|a| a.context.as_ref()?.token());
+        self.attachments.retain(|a| a.local != local);
+        if let Some(token) = token {
+            self.remove_token(&token);
+        }
+        self.upload_progress.remove(&local);
+        if uploading {
+            vec![Effect::CancelAttachmentUpload { local }]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// How many of the draft's chips carry an image: picked ones and page chips' crops.
     fn image_count(&self) -> usize {
         self.attachments.iter().filter(|a| a.has_image()).count()
@@ -3021,16 +3478,16 @@ impl ComposerScreen {
         if self.sending.is_some() || self.read_only() {
             return Vec::new();
         }
-        let name = match chip.context.kind() {
-            PageChipKind::Element => "page-element.png",
-            PageChipKind::Region => "page-region.png",
+        let name = match &chip.context {
+            PageContext::Element { .. } => "page-element.png",
+            PageContext::Region { .. } => "page-region.png",
         };
         let crop = chip.crop.and_then(|crop| {
             let crop = FileInput {
                 file_name: name.to_owned(),
                 ..crop
             };
-            attachments::check(vec![crop], self.image_count(), true)
+            attachments::check(vec![crop], self.image_count())
                 .accepted
                 .into_iter()
                 .next()
@@ -3044,7 +3501,9 @@ impl ComposerScreen {
                 mime: ot_client::domain::AttachmentMime::Png,
                 byte_size: 0,
                 upload: Upload::NoImage,
-                page: Some(chip.context),
+                context: Some(ContextChip::Page(chip.context)),
+                restored: false,
+                markup: None,
             });
             return Vec::new();
         };
@@ -3054,7 +3513,9 @@ impl ComposerScreen {
             mime,
             byte_size: image.bytes.len() as u64,
             upload: Upload::InFlight,
-            page: Some(chip.context),
+            context: Some(ContextChip::Page(chip.context)),
+            restored: false,
+            markup: None,
         });
         vec![Effect::UploadAttachment {
             local,
@@ -3064,25 +3525,25 @@ impl ComposerScreen {
         }]
     }
 
-    /// The prompt a send carries: the draft, then each page chip as untrusted page content.
+    /// The prompt a send carries: the draft, then each context chip's block.
     fn send_prompt(&self) -> String {
-        let images = self.caps().is_some_and(|c| c.images);
-        page_chips::prompt_with_chips(
+        let prompt = context_chips::prompt_with_chips(
             &self.draft,
             self.attachments.iter().filter_map(|a| {
-                let page = a.page.as_ref()?;
-                Some((page, images && a.uploaded().is_some()))
+                let context = a.context.as_ref()?;
+                Some((context, a.uploaded().is_some()))
             }),
-        )
+        );
+        match self.model_note(&prompt) {
+            Some(note) => format!("{prompt}\n\n{note}"),
+            None => prompt,
+        }
     }
 
-    /// The images a send carries, in the order attached: page chips' crops only when the driver
-    /// takes images.
+    /// The files a send carries, in the order attached, page chips' crops among them.
     fn send_attachments(&self) -> Vec<ot_client::domain::AttachmentId> {
-        let images = self.caps().is_some_and(|c| c.images);
         self.attachments
             .iter()
-            .filter(|a| a.page.is_none() || images)
             .filter_map(DraftAttachment::uploaded)
             .collect()
     }
@@ -3260,6 +3721,7 @@ impl ComposerScreen {
             choices(
                 c.models
                     .iter()
+                    .filter(|m| m.offered(self.model.as_deref()))
                     .map(|m| (m.id.clone(), m.name.clone()))
                     .collect(),
                 self.model.as_ref(),
@@ -3287,6 +3749,7 @@ impl ComposerScreen {
                 .collect()
         });
         let warning = self.warning();
+        let follow_up = self.follow_up(busy);
         ComposerView {
             driver_id: caps.map_or_else(|| self.driver.clone(), |c| c.id.clone()),
             drivers: agents::driver_choices(
@@ -3332,6 +3795,7 @@ impl ComposerScreen {
                         .resolve(&self.thread_repositories())
                         .is_none()),
             access_note: self.access_note(),
+            image_note: self.image_note(),
             warning: warning.clone(),
             ready: self.setup_loaded,
             setup_error: self.setup_error.clone(),
@@ -3344,9 +3808,11 @@ impl ComposerScreen {
                 Some(Blocker::Reason(reason)) => Some(reason),
                 _ => None,
             },
-            send_label: if busy { "Queue" } else { "Send" }.to_owned(),
-            send_hint: if busy { QUEUE_HINT } else { "Send" }.to_owned(),
-            will_queue: busy,
+            send_label: follow_up.label,
+            send_hint: follow_up.hint,
+            will_queue: busy && !follow_up.steers,
+            will_steer: follow_up.steers,
+            steer_refusal: self.steer_refusal(),
             placeholder: placeholder(&driver_name, busy, false),
             agent_summary: agent_summary(&driver_name, &models, &efforts),
             model_chip: model_chip(
@@ -3388,44 +3854,63 @@ impl ComposerScreen {
             dictation: self
                 .dictation
                 .view(self.online, (!self.online).then_some(OFFLINE_REASON)),
-            slash_commands: self.slash.get().map_or_else(Vec::new, |open| {
-                open.entries()
-                    .iter()
-                    .enumerate()
-                    .map(|(at, entry)| {
-                        let group = entry.section.group();
-                        let first = at == 0 || open.entries()[at - 1].section.group() != group;
-                        let heading = first.then(|| {
-                            if group == SlashSection::Actions {
-                                self.slash_actions_heading()
-                            } else if open
-                                .entries()
-                                .iter()
-                                .any(|e| e.section == SlashSection::Commands)
-                            {
-                                "Commands and skills".to_owned()
-                            } else {
-                                "Skills".to_owned()
-                            }
-                        });
-                        SlashCommandView::of(entry, at == open.highlighted(), heading)
-                    })
-                    .collect()
-            }),
-            file_mentions: self.mention_views(),
+            slash_commands: self.slash.get().map_or_else(
+                || self.skill_text_views(),
+                |open| {
+                    open.entries()
+                        .iter()
+                        .enumerate()
+                        .map(|(at, entry)| {
+                            let group = entry.section.group();
+                            let first = at == 0 || open.entries()[at - 1].section.group() != group;
+                            let heading = first.then(|| {
+                                if group == SlashSection::Agent {
+                                    driver_label(&self.driver).to_owned()
+                                } else if group == SlashSection::Actions {
+                                    self.slash_actions_heading()
+                                } else if open
+                                    .entries()
+                                    .iter()
+                                    .any(|e| e.section == SlashSection::Commands)
+                                {
+                                    "Commands and skills".to_owned()
+                                } else {
+                                    "Skills".to_owned()
+                                }
+                            });
+                            SlashCommandView::of(entry, at == open.highlighted(), heading)
+                        })
+                        .collect()
+                },
+            ),
+            file_mentions: {
+                let pulls = self.pull_views();
+                if pulls.is_empty() {
+                    self.mention_views()
+                } else {
+                    pulls
+                }
+            },
             mention_indexing: self.mention.get().is_some_and(|m| m.extra.indexing),
+            mention_hint: self.pull_hint().or_else(|| self.mention_hint()),
+            folder_request: self.mention_sources.folder_request,
+            mention_note: self.mention_note(),
             popover_anchor: self
                 .slash
                 .get()
                 .filter(|open| !open.entries().is_empty())
                 .map(Popover::anchor)
-                .or_else(|| self.mention.get().map(Popover::anchor)),
+                .or_else(|| self.mention.get().map(Popover::anchor))
+                .or_else(|| self.pulls_anchor()),
+            draft_revision: self.draft_revision,
+            skill_insert: self.skill_insert_view(),
             draft_caret: self
                 .caret
                 .unwrap_or(u32::MAX)
                 .min(u32::try_from(self.draft.encode_utf16().count()).unwrap_or(u32::MAX)),
             chat_refs: Vec::new(),
             live_markdown: !self.prefs.plain_composer,
+            can_chip_pasted_pull_requests: self.online && self.can_add_context(),
             can_link_pasted_issues: self.online
                 && self.chat_id.is_some()
                 && !self.targets.is_empty(),
@@ -3433,18 +3918,22 @@ impl ComposerScreen {
             attachments: self
                 .attachments
                 .iter()
-                .filter(|a| a.page.is_none())
-                .map(DraftAttachment::view)
+                .filter(|a| a.context.is_none())
+                .map(|a| ComposerAttachmentView {
+                    progress: self.upload_progress.get(&a.local).copied(),
+                    ..a.view()
+                })
                 .collect(),
-            page_chips: self
-                .attachments
-                .iter()
-                .filter_map(DraftAttachment::page_view)
-                .collect(),
+            context_chips: self.context_chip_views(),
             attach_visible: self.attach_visible(),
             can_attach: self.attach_blocker().is_none(),
             attach_disabled_reason: self.attach_blocker().filter(|_| self.attach_visible()),
             attachment_error: self.attachment_error.clone(),
+            stashes: self.stashes.view(),
+            recalled: self.recalled_view(),
+            suggestion: self.suggestion_view(busy),
+            prompt_length: self.length_view(),
+            pasted_file: self.pasted_file(),
         }
     }
 
@@ -3673,36 +4162,6 @@ impl ComposerScreen {
     }
 
     /// The `@` menu's entries.
-    fn mention_views(&self) -> Vec<FileMentionView> {
-        let Some(open) = self.mention.get() else {
-            return Vec::new();
-        };
-        open.entries()
-            .iter()
-            .enumerate()
-            .filter_map(|(at, entry)| {
-                let checkout = self.checkouts.iter().find(|c| c.id == entry.checkout_id)?;
-                let dir = entry.kind == FileKind::Dir;
-                let mut label = entry.path.clone();
-                if dir {
-                    label.push('/');
-                }
-                Some(FileMentionView {
-                    icon: file_icon(&label),
-                    label,
-                    detail: checkout.display_name.clone(),
-                    kind: if dir {
-                        FileMentionKind::Dir
-                    } else {
-                        FileMentionKind::File
-                    },
-                    highlights: highlight_ranges(&entry.match_indices),
-                    selected: at == open.highlighted(),
-                })
-            })
-            .collect()
-    }
-
     /// The draft as typed.
     #[must_use]
     pub fn draft(&self) -> &str {
@@ -3731,6 +4190,7 @@ impl ComposerScreen {
         self.error = None;
         self.mention.clear();
         self.slash.clear();
+        self.pulls.close();
         Some(discarded)
     }
 
@@ -3784,6 +4244,12 @@ impl ComposerScreen {
                 restored = true;
             }
         }
+        if restored {
+            self.note_target(match chat_id {
+                Some(chat_id) => ComposerDraftTarget::Chat { chat_id },
+                None => ComposerDraftTarget::New { plan_id },
+            });
+        }
         restored
     }
 }
@@ -3811,8 +4277,9 @@ mod tests {
     use super::*;
     use crate::attachments::AttachmentState;
     use crate::chat_list::tests::chat;
+    use ot_client::{FileKind, FileMatch};
 
-    fn caps() -> DriverCapabilities {
+    pub(super) fn caps() -> DriverCapabilities {
         DriverCapabilities {
             id: "claude".to_owned(),
             name: "Claude Code".to_owned(),
@@ -3822,12 +4289,14 @@ mod tests {
                     name: "Sonnet".to_owned(),
                     is_default: false,
                     context_window: None,
+                    removed: false,
                 },
                 ModelOption {
                     id: "opus".to_owned(),
                     name: "Opus".to_owned(),
                     is_default: true,
                     context_window: None,
+                    removed: false,
                 },
             ],
             efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),
@@ -3837,6 +4306,7 @@ mod tests {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,
@@ -3880,7 +4350,7 @@ mod tests {
         }
     }
 
-    fn ready(prefs: ChatPrefs) -> (ComposerScreen, Vec<Checkout>) {
+    pub(super) fn ready(prefs: ChatPrefs) -> (ComposerScreen, Vec<Checkout>) {
         let mut screen = ComposerScreen::new(prefs);
         screen.set_online(true);
         assert_eq!(screen.update(Event::LoadSetup), [Effect::LoadChatSetup]);
@@ -4483,6 +4953,7 @@ mod tests {
                     plan_id: None,
                     browser: None,
                     browser_profile_id: None,
+                    goal: None,
                 },
                 attachments: Vec::new(),
             }]
@@ -4937,7 +5408,7 @@ mod tests {
         let busy = screen.view(true);
         assert_eq!(busy.send_label, "Queue");
         assert_eq!(idle.send_hint, "Send");
-        assert_eq!(busy.send_hint, "Queue: sends after this turn");
+        assert!(busy.send_hint.starts_with("Queue: sends after this turn"));
         assert!(busy.placeholder.contains("Queue a message"));
         // A pending request: the send still queues, for after, and no steering is offered.
         let mut waiting = busy;
@@ -5689,6 +6160,7 @@ mod tests {
                 name: model.to_owned(),
                 is_default: true,
                 context_window: None,
+                removed: false,
             }],
             efforts: ["low", "high"].map(str::to_owned).to_vec(),
             default_effort: "low".to_owned(),
@@ -5697,6 +6169,7 @@ mod tests {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
@@ -5858,6 +6331,7 @@ mod tests {
             name: "llama3.2".to_owned(),
             is_default: false,
             context_window: None,
+            removed: false,
         });
         screen.update(Event::SetupLoaded {
             capabilities: vec![caps(), local],
@@ -6106,12 +6580,26 @@ mod tests {
 
     fn debounce(effects: &[Effect]) -> u64 {
         match effects {
-            [Effect::FileMentionDebounce { token, delay }] => {
+            // A menu that just opened loads the threads too.
+            [Effect::FileMentionDebounce { token, delay }]
+            | [
+                Effect::FileMentionDebounce { token, delay },
+                Effect::LoadMentionThreads,
+                Effect::LoadLinkedThreads,
+            ] => {
                 assert_eq!(*delay, MENTION_DEBOUNCE);
                 *token
             }
             other => panic!("not one debounce: {other:?}"),
         }
+    }
+
+    /// Whether typing `text` and running the debounce searches any files.
+    fn searches_files(screen: &mut ComposerScreen, text: &str) -> bool {
+        let token = debounce(&screen.update(Event::DraftChanged(text.to_owned())));
+        !screen
+            .update(Event::MentionDebounceElapsed { token })
+            .is_empty()
     }
 
     /// Type `text` (caret at its end) and run the debounce: the search it sends.
@@ -6142,6 +6630,7 @@ mod tests {
             slug: slug.to_owned(),
             description: Some(description.to_owned()),
             source: ot_client::SkillSource::Repository,
+            hidden: false,
         }
     }
 
@@ -6155,6 +6644,58 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_s_commands_follow_the_app_s_in_their_own_section() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        screen.update(Event::Opened {
+            chat_id: Some(ChatId::new_v7()),
+            chat: None,
+            plan_id: None,
+        });
+        screen.update(Event::DraftChanged("/".to_owned()));
+        let command = |name: &str| AgentCommand {
+            name: name.to_owned(),
+            description: format!("The {name} command"),
+        };
+        screen.update(Event::AgentCommandsLoaded {
+            checkout_ids: Vec::new(),
+            driver: "claude".to_owned(),
+            result: Ok(["clear", "Compact", "restart", "review", "probe"]
+                .map(command)
+                .to_vec()),
+        });
+        screen.update(Event::SkillsLoaded {
+            checkout_ids: Vec::new(),
+            driver: "claude".to_owned(),
+            result: Ok(vec![skill_entry("review", "Review the diff")]),
+        });
+        assert_eq!(
+            slash_names(&screen),
+            [
+                "/clear", "/compact", "/restart", "/fork", "/goal", "/review", "/probe"
+            ]
+        );
+        let view = screen.view(false);
+        assert_eq!(
+            view.slash_commands[6].heading.as_deref(),
+            Some("Claude Code")
+        );
+        assert_eq!(view.slash_commands[6].description, "The probe command");
+
+        // Picked, it is written to be sent.
+        screen.update(Event::SlashPicked(6));
+        assert_eq!(screen.view(false).draft, "/probe ");
+
+        // Mid-message a CLI would not run it, so it is not offered; a new opening reads again.
+        let effects = screen.update(Event::DraftChanged("please /pro".to_owned()));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadAgentCommands { .. }))
+        );
+        assert!(!slash_names(&screen).contains(&"/probe".to_owned()));
+    }
+
+    #[test]
     fn the_slash_menu_merges_session_commands_with_skills_loaded_once() {
         let (mut screen, _) = ready(ChatPrefs::default());
         screen.update(Event::Opened {
@@ -6165,12 +6706,21 @@ mod tests {
         let effects = screen.update(Event::DraftChanged("/".to_owned()));
         assert_eq!(
             effects,
-            [Effect::LoadSlashSkills {
-                checkout_ids: Vec::new(),
-                driver: "claude".to_owned(),
-            }]
+            [
+                Effect::LoadSlashSkills {
+                    checkout_ids: Vec::new(),
+                    driver: "claude".to_owned(),
+                },
+                Effect::LoadAgentCommands {
+                    checkout_ids: Vec::new(),
+                    driver: "claude".to_owned(),
+                }
+            ]
         );
-        assert_eq!(slash_names(&screen), ["/clear", "/compact", "/restart"]);
+        assert_eq!(
+            slash_names(&screen),
+            ["/clear", "/compact", "/restart", "/fork", "/goal"]
+        );
         assert!(screen.view(false).slash_commands[0].selected);
         assert_eq!(screen.view(false).popover_anchor, Some(0));
         screen.update(Event::SkillsLoaded {
@@ -6183,12 +6733,14 @@ mod tests {
         });
         assert_eq!(
             slash_names(&screen),
-            ["/clear", "/compact", "/restart", "/review", "/ship"]
+            [
+                "/clear", "/compact", "/restart", "/fork", "/goal", "/review", "/ship"
+            ]
         );
         let view = screen.view(false);
-        assert_eq!(view.slash_commands[3].description, "Review the diff");
+        assert_eq!(view.slash_commands[5].description, "Review the diff");
         assert_eq!(view.slash_commands[0].command, Some(SessionCommand::Clear));
-        assert_eq!(view.slash_commands[3].command, None);
+        assert_eq!(view.slash_commands[5].command, None);
 
         // Typing on ranks again; the skills are not asked for again.
         assert_eq!(screen.update(Event::DraftChanged("/rev".to_owned())), []);
@@ -6234,10 +6786,16 @@ mod tests {
         assert!(slash_names(&screen).is_empty(), "a path opens nothing");
         assert_eq!(
             screen.update(Event::DraftChanged("hi\n/r".to_owned())),
-            [Effect::LoadSlashSkills {
-                checkout_ids: vec![main],
-                driver: "claude".to_owned(),
-            }]
+            [
+                Effect::LoadSlashSkills {
+                    checkout_ids: vec![main],
+                    driver: "claude".to_owned(),
+                },
+                Effect::LoadAgentCommands {
+                    checkout_ids: vec![main],
+                    driver: "claude".to_owned(),
+                }
+            ]
         );
         assert!(
             slash_names(&screen).is_empty(),
@@ -6262,7 +6820,8 @@ mod tests {
         assert!(slash_names(&screen).is_empty());
         screen.update(Event::DraftChanged(String::new()));
         screen.update(Event::DraftChanged("/re".to_owned()));
-        assert_eq!(slash_names(&screen), ["/recap", "/review"]);
+        // `/goal` matches by its description, as a new thread can start with one.
+        assert_eq!(slash_names(&screen), ["/recap", "/review", "/goal"]);
 
         // Mid-sentence, a skill goes in at the caret and the text around it stays.
         screen.update(Event::DraftChanged("Now /rec and then push".to_owned()));
@@ -6330,19 +6889,27 @@ mod tests {
             checkout_ids: vec![main],
             driver: "claude".to_owned(),
         };
+        let commands = Effect::LoadAgentCommands {
+            checkout_ids: vec![main],
+            driver: "claude".to_owned(),
+        };
         assert_eq!(
             screen.update(Event::DraftChanged("/".to_owned())),
-            std::slice::from_ref(&load)
+            [load.clone(), commands.clone()]
         );
         screen.update(Event::SkillsLoaded {
             checkout_ids: vec![main],
             driver: "claude".to_owned(),
             result: Err(ClientFailure::unreachable("gone")),
         });
-        assert!(slash_names(&screen).is_empty());
+        // `/goal` is the app's own, so it is there without the skills.
+        assert_eq!(slash_names(&screen), ["/goal"]);
         assert_eq!(screen.update(Event::DraftChanged("/x".to_owned())), []);
         screen.update(Event::DraftChanged(String::new()));
-        assert_eq!(screen.update(Event::DraftChanged("/".to_owned())), [load]);
+        assert_eq!(
+            screen.update(Event::DraftChanged("/".to_owned())),
+            [load, commands]
+        );
     }
 
     #[test]
@@ -6616,13 +7183,9 @@ mod tests {
     }
 
     #[test]
-    fn no_target_no_menu_and_offline_no_menu() {
+    fn no_target_no_file_search_and_offline_no_menu() {
         let (mut screen, checkouts) = ready(ChatPrefs::default());
-        assert!(
-            screen
-                .update(Event::DraftChanged("@a".to_owned()))
-                .is_empty()
-        );
+        assert!(!searches_files(&mut screen, "@a"), "nowhere to search");
         screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
         screen.set_online(false);
         assert!(
@@ -6667,7 +7230,12 @@ mod tests {
             }),
         });
         let view = screen.view(false);
-        assert!(view.mention_indexing && view.file_mentions.is_empty());
+        assert!(view.mention_indexing);
+        assert!(
+            view.file_mentions
+                .iter()
+                .all(|m| m.section != MentionSection::Files)
+        );
         screen.update(Event::DraftChanged("done".to_owned()));
         assert!(!screen.view(false).mention_indexing);
     }
@@ -6732,11 +7300,160 @@ mod tests {
             "relative: the worktree has the same tree"
         );
         screen.update(Event::NewWorktreeChanged(None));
+        assert!(!searches_files(&mut screen, "@l"), "nowhere to search");
+    }
+
+    const THREAD: &str = "01a2344c-9c46-7d8e-8b63-3a266532109f";
+
+    fn thread(title: &str) -> MentionThread {
+        MentionThread {
+            id: THREAD.parse().expect("a uuid"),
+            title: title.to_owned(),
+        }
+    }
+
+    fn rows(screen: &ComposerScreen) -> Vec<(MentionSection, String)> {
+        screen
+            .view(false)
+            .file_mentions
+            .into_iter()
+            .map(|m| (m.section, m.label))
+            .collect()
+    }
+
+    /// Type `text` and have the file search answer with `files`.
+    fn type_and_find(screen: &mut ComposerScreen, text: &str, files: Vec<FileMatch>) {
+        let (_, _, seq) = type_and_search(screen, text);
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(files),
+        });
+    }
+
+    #[test]
+    fn a_thread_is_found_by_its_title_and_written_as_a_chip() {
+        let (mut screen, _) = mentioning();
+        screen.update(Event::DraftChanged("see @".to_owned()));
+        screen.update(Event::MentionThreadsLoaded(Ok(vec![thread(
+            "Fix flaky test",
+        )])));
+        type_and_find(&mut screen, "see @flak", Vec::new());
+        assert_eq!(
+            rows(&screen),
+            [(MentionSection::Threads, "Fix flaky test".to_owned())]
+        );
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(
+            screen.view(false).draft,
+            format!("see [Fix flaky test](openthrottle://chat/{THREAD}) ")
+        );
+    }
+
+    #[test]
+    fn a_linked_thread_names_its_machine_and_joins_without_moving_the_highlight() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        type_and_find(
+            &mut screen,
+            "@flak",
+            vec![
+                file(main, "flak.rs", FileKind::File),
+                file(main, "flake.nix", FileKind::File),
+            ],
+        );
+        screen.update(Event::MentionKey(MentionKey::Down));
+        screen.update(Event::LinkedThreadsLoaded(vec![
+            LinkedThreads {
+                machine: "attic".to_owned(),
+                result: Err("could not reach attic".to_owned()),
+            },
+            LinkedThreads {
+                machine: "studio".to_owned(),
+                result: Ok(vec![thread("Flaky CI")]),
+            },
+        ]));
+        let view = screen.view(false);
+        assert_eq!(view.mention_hint.as_deref(), Some("Could not reach attic"));
+        let selected: Vec<_> = view.file_mentions.iter().filter(|m| m.selected).collect();
+        assert_eq!(selected[0].label, "flake.nix");
+        let at = view
+            .file_mentions
+            .iter()
+            .position(|m| m.label == "Flaky CI")
+            .expect("the linked thread");
+        screen.update(Event::MentionPicked(at));
+        assert_eq!(
+            screen.view(false).draft,
+            format!("[Flaky CI (on studio)](openthrottle://chat/{THREAD}?machine=studio) ")
+        );
+    }
+
+    #[test]
+    fn a_model_chip_tells_the_agent_and_leaves_the_threads_model() {
+        let (mut screen, _) = mentioning();
+        let model = screen.view(false).model_chip.clone();
+        type_and_find(&mut screen, "ask @sonn", Vec::new());
+        assert_eq!(
+            rows(&screen),
+            [(MentionSection::Models, "Claude Code · Sonnet".to_owned())]
+        );
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        let view = screen.view(false);
+        assert_eq!(
+            view.draft,
+            "ask [Claude Code · Sonnet](openthrottle://model/claude/sonnet) "
+        );
+        assert_eq!(view.model_chip, model, "the thread's model stays");
+        assert_eq!(view.mention_note, None);
+        let prompt = screen.send_prompt();
+        assert!(prompt.contains("`delegate_chat`"), "{prompt}");
+        assert!(
+            prompt.contains("driver `claude`, model `sonnet`"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn a_driver_without_mcp_says_so_and_gets_no_note() {
+        let (mut screen, _) = mentioning();
+        for caps in &mut screen.capabilities {
+            caps.mcp = false;
+        }
+        screen.update(Event::DraftChanged(
+            "[x](openthrottle://model/claude/sonnet) do it".to_owned(),
+        ));
+        assert_eq!(
+            screen.view(false).mention_note.as_deref(),
+            Some("Claude Code has no MCP support, so it cannot hand work to a mentioned model.")
+        );
+        assert!(!screen.send_prompt().contains("delegate_chat"));
+    }
+
+    #[test]
+    fn a_folder_goes_in_as_its_path_and_uploads_nothing() {
+        let (mut screen, _) = mentioning();
+        type_and_find(&mut screen, "look in @fold", Vec::new());
+        assert_eq!(
+            rows(&screen),
+            [(MentionSection::Folder, "Choose a folder…".to_owned())]
+        );
+        let asked = screen.view(false).folder_request;
         assert!(
             screen
-                .update(Event::DraftChanged("@l".to_owned()))
+                .update(Event::MentionKey(MentionKey::Accept))
                 .is_empty()
         );
+        assert_eq!(screen.view(false).folder_request, asked + 1);
+        assert_eq!(screen.view(false).draft, "look in ");
+        let effects = screen.update(Event::FolderMentioned("/Users/me/My Docs".to_owned()));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::UploadAttachment { .. }))
+        );
+        let view = screen.view(false);
+        assert_eq!(view.draft, "look in @\"/Users/me/My Docs/\" ");
+        assert!(view.attachments.is_empty());
     }
 
     #[test]
@@ -6994,7 +7711,7 @@ mod tests {
         assert!(!v.can_send);
         assert_eq!(
             v.send_disabled_reason.as_deref(),
-            Some("Waiting for the images to upload…")
+            Some("Waiting for the attachments to upload…")
         );
 
         let (done, id) = uploaded(*local);
@@ -7042,7 +7759,7 @@ mod tests {
         );
         assert_eq!(
             v.send_disabled_reason.as_deref(),
-            Some("Remove the images that failed to upload")
+            Some("Remove the attachments that failed to upload")
         );
 
         screen.update(Event::AttachmentRemoved(locals[1]));
@@ -7054,7 +7771,7 @@ mod tests {
 
     fn page_element() -> PageChipInput {
         PageChipInput {
-            context: crate::page_chips::PageContext::Element {
+            context: crate::context_chips::PageContext::Element {
                 url: "https://example.com/login".to_owned(),
                 selector: "form > button".to_owned(),
                 text: "Sign in".to_owned(),
@@ -7098,10 +7815,10 @@ mod tests {
         assert_eq!(file_name, "page-element.png");
         let v = screen.view(false);
         assert!(v.attachments.is_empty(), "not drawn as an image chip");
-        let [page] = v.page_chips.as_slice() else {
-            panic!("one page chip: {:?}", v.page_chips);
+        let [page] = v.context_chips.as_slice() else {
+            panic!("one page chip: {:?}", v.context_chips);
         };
-        assert_eq!(page.kind, PageChipKind::Element);
+        assert_eq!(page.kind, crate::context_chips::ContextChipKind::Element);
         assert_eq!(
             (page.title.as_str(), page.detail.as_str()),
             ("Sign in", "example.com")
@@ -7109,7 +7826,7 @@ mod tests {
         assert_eq!(page.image_key, Some(format!("local-{local}")));
         assert_eq!(
             v.send_disabled_reason.as_deref(),
-            Some("Waiting for the images to upload…")
+            Some("Waiting for the attachments to upload…")
         );
 
         let (done, id) = uploaded(*local);
@@ -7128,7 +7845,10 @@ mod tests {
         assert_eq!(attachments, &[id]);
         assert_eq!(
             prompt,
-            &page_chips::prompt_with_chips("look", [(&chip.context, true)])
+            &context_chips::prompt_with_chips(
+                "look",
+                [(&ContextChip::Page(chip.context.clone()), true)]
+            )
         );
         assert!(
             prompt.starts_with("look\n\nThe user pointed at this page element:\n<page-content")
@@ -7136,8 +7856,95 @@ mod tests {
         assert!(prompt.contains("(screenshot attached)"));
     }
 
+    fn review_note() -> ReviewNote {
+        ReviewNote {
+            path: "src/lib.rs".to_owned(),
+            line: 12,
+            removed: false,
+            repository: None,
+            line_text: "log();".to_owned(),
+            comment: "Why?".to_owned(),
+        }
+    }
+
     #[test]
-    fn a_driver_without_images_gets_page_chips_as_text_alone() {
+    fn two_quotes_stay_apart_and_in_order_with_each_comment_under_its_own() {
+        let mut screen = imaging();
+        let quote = |turn: &str, text: &str| {
+            ReplyQuote::new(turn, "Explain the parser", text).expect("a quote")
+        };
+        screen.update(Event::ReplyQuoted(quote("t1", "one token")));
+        let first = screen.view(false).context_chips[0].clone();
+        assert!(first.focus_comment);
+        assert_eq!(first.turn_id.as_deref(), Some("t1"));
+        let first: u64 = first.id.parse().expect("a local id");
+        screen.update(Event::QuoteCommentFocused(first));
+        screen.update(Event::QuoteCommentChanged {
+            local: first,
+            comment: "Why?".to_owned(),
+        });
+        screen.update(Event::ReplyQuoted(quote("t2", "the column")));
+        let chips = screen.view(false).context_chips;
+        assert!(!chips[0].focus_comment && chips[1].focus_comment);
+        assert!(
+            screen.draft().contains("[Quote 1] [Quote 2]"),
+            "{}",
+            screen.draft()
+        );
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { prompt, .. }] = sent.as_slice() else {
+            panic!("a send: {sent:?}");
+        };
+        let at = |part: &str| {
+            prompt
+                .find(part)
+                .unwrap_or_else(|| panic!("{part}: {prompt}"))
+        };
+        assert!(at("> one token\n\nWhy?") < at("> the column"), "{prompt}");
+    }
+
+    #[test]
+    fn a_chip_puts_its_token_at_the_caret_and_takes_it_along_when_removed() {
+        let mut screen = imaging();
+        screen.update(Event::DraftChanged("look at this please".to_owned()));
+        screen.update(Event::CaretMoved(7));
+        screen.update(Event::ReviewCommentAdded(review_note()));
+        assert_eq!(screen.draft(), "look at [Comment 1] this please");
+        let excerpt = TerminalExcerpt::new("zsh", "boom").expect("an excerpt");
+        screen.update(Event::TerminalExcerptAdded(excerpt.clone()));
+        screen.update(Event::TerminalExcerptAdded(excerpt));
+        assert_eq!(
+            screen.draft(),
+            "look at [Comment 1] [Terminal 1] [Terminal 2] this please"
+        );
+        let v = screen.view(false);
+        assert_eq!(
+            v.context_chips
+                .iter()
+                .map(|c| (c.title.as_str(), c.comment.as_deref()))
+                .collect::<Vec<_>>(),
+            [("lib.rs:12", Some("Why?")), ("zsh", None), ("zsh", None)]
+        );
+        let prompt = screen.send_prompt();
+        assert!(
+            prompt.contains(
+                "[Comment 1] The user commented on this line of the diff:\n> src/lib.rs:12\n"
+            ),
+            "{prompt}"
+        );
+
+        let id = v.context_chips[1].id.parse().expect("a local id");
+        screen.update(Event::AttachmentRemoved(id));
+        assert_eq!(
+            screen.draft(),
+            "look at [Comment 1] [Terminal 2] this please"
+        );
+        assert_eq!(screen.view(false).context_chips.len(), 2);
+        assert!(screen.view(false).draft_revision > v.draft_revision);
+    }
+
+    #[test]
+    fn a_driver_without_images_gets_a_page_chips_crop_as_a_file() {
         let mut screen = imaging();
         let repositories = screen.repositories.clone();
         let checkouts = screen.checkouts.clone();
@@ -7148,9 +7955,9 @@ mod tests {
         });
         screen.update(Event::DraftChanged(String::new()));
         let region = PageChipInput {
-            context: crate::page_chips::PageContext::Region {
+            context: crate::context_chips::PageContext::Region {
                 url: "https://example.com/".to_owned(),
-                rect: crate::page_chips::PageRect {
+                rect: crate::context_chips::PageRect {
                     x: 0,
                     y: 10,
                     width: 200,
@@ -7162,15 +7969,17 @@ mod tests {
         };
         assert_eq!(screen.update(Event::PageChipAdded(region.clone())), []);
         let element = page_element();
-        let _ = screen.update(Event::PageChipAdded(element.clone()));
+        let cropped = screen.update(Event::PageChipAdded(element.clone()));
+        let [Effect::UploadAttachment { local, .. }] = cropped.as_slice() else {
+            panic!("the crop uploads: {cropped:?}");
+        };
         let v = screen.view(false);
-        assert!(v.attach_visible, "text files attach to any driver");
-        assert_eq!(v.page_chips.len(), 2, "but page chips all the same");
-        assert_eq!(v.page_chips[0].image_key, None, "a region with no crop");
-        assert!(
-            v.can_send,
-            "a chip is enough, its crop upload does not hold it"
-        );
+        assert_eq!(v.context_chips.len(), 2);
+        assert_eq!(v.context_chips[0].image_key, None, "a region with no crop");
+        assert!(v.image_note.is_some(), "the crop goes as a file");
+        assert!(!v.can_send, "the crop is still uploading");
+        let (event, crop) = uploaded(*local);
+        screen.update(event);
 
         let sent = screen.update(Event::SendTapped);
         let [
@@ -7183,22 +7992,24 @@ mod tests {
         else {
             panic!("a send: {sent:?}");
         };
-        assert!(attachments.is_empty());
+        assert_eq!(attachments, &[crop]);
         assert_eq!(
             prompt,
-            &page_chips::prompt_with_chips(
+            &context_chips::prompt_with_chips(
                 "",
-                [(&region.context, false), (&element.context, false)]
+                [
+                    (&ContextChip::Page(region.context.clone()), false),
+                    (&ContextChip::Page(element.context.clone()), true)
+                ]
             )
         );
-        assert!(!prompt.contains("screenshot"), "{prompt}");
 
         screen.update(Event::Sent {
             token: 1,
             chat: chat("t", 0, false),
         });
         assert!(
-            screen.view(false).page_chips.is_empty(),
+            screen.view(false).context_chips.is_empty(),
             "sent with the turn"
         );
     }
@@ -7216,54 +8027,86 @@ mod tests {
         );
         assert!(screen.view(false).attachments.is_empty());
 
-        let bin = FileInput {
-            file_name: "notes.bin".to_owned(),
-            mime: String::new(),
-            bytes: vec![1, 0, 2],
-        };
-        assert!(attach(&mut screen, vec![bin]).is_empty());
-        assert_eq!(
-            screen.view(false).attachment_error.as_deref(),
-            Some(
-                "notes.bin: That file is binary and can't be attached. Drop an image or a text file."
-            )
-        );
-
-        let nine: Vec<FileInput> = (0..9).map(|n| png(&format!("{n}.png"))).collect();
-        assert_eq!(attach(&mut screen, nine).len(), MAX_TURN_ATTACHMENTS);
+        let most: Vec<FileInput> = (0..MAX_TURN_ATTACHMENTS)
+            .map(|n| png(&format!("{n}.png")))
+            .collect();
+        assert_eq!(attach(&mut screen, most).len(), MAX_TURN_ATTACHMENTS);
         let v = screen.view(false);
         assert_eq!(v.attachments.len(), MAX_TURN_ATTACHMENTS);
-        assert_eq!(
-            v.attachment_error.as_deref(),
-            Some("A message can carry at most 8 attachments.")
-        );
         assert!(!v.can_attach);
         assert_eq!(
             v.attach_disabled_reason.as_deref(),
-            Some("A message can carry at most 8 attachments")
+            Some("A message can carry at most 100 attachments")
         );
         assert!(attach(&mut screen, vec![png("x.png")]).is_empty(), "full");
+        let v = screen.view(false);
+        assert_eq!(v.attachments.len(), MAX_TURN_ATTACHMENTS, "they stay");
+        assert_eq!(
+            v.attachment_error.as_deref(),
+            Some("A message can carry at most 100 attachments.")
+        );
     }
 
     #[test]
-    fn a_driver_without_images_takes_text_files_but_refuses_images() {
-        let (mut screen, _) = ready(ChatPrefs::default());
+    fn a_large_upload_reports_progress_and_removing_its_chip_cancels_it() {
+        let mut screen = imaging();
+        let big = FileInput {
+            file_name: "big.zip".to_owned(),
+            mime: String::new(),
+            bytes: vec![0; 4 * 1024 * 1024],
+        };
+        let locals = attach(&mut screen, vec![big]);
+        let local = locals[0];
+        assert_eq!(screen.view(false).attachments[0].progress, None);
+        screen.update(Event::AttachmentProgress {
+            local,
+            sent: 1024 * 1024,
+        });
+        assert_eq!(screen.view(false).attachments[0].progress, Some(25));
+        assert_eq!(
+            screen.update(Event::AttachmentRemoved(local)),
+            [Effect::CancelAttachmentUpload { local }]
+        );
+        assert!(screen.view(false).attachments.is_empty());
+
+        // A finished upload has nothing to cancel.
+        let done = attach(&mut screen, vec![png("a.png")])[0];
+        screen.update(uploaded(done).0);
+        assert_eq!(screen.update(Event::AttachmentRemoved(done)), []);
+    }
+
+    #[test]
+    fn a_driver_without_images_takes_them_and_says_they_go_as_files() {
+        let mut screen = imaging();
+        let (repositories, checkouts) = (screen.repositories.clone(), screen.checkouts.clone());
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts,
+            repositories,
+        });
         let v = screen.view(false);
         assert!(v.attach_visible && v.can_attach);
-        assert!(attach(&mut screen, vec![png("a.png")]).is_empty());
-        assert_eq!(
-            screen.view(false).attachment_error.as_deref(),
-            Some("a.png: this agent cannot take images.")
-        );
         let text = FileInput {
             file_name: "lib.rs".to_owned(),
             mime: String::new(),
             bytes: b"fn main() {}".to_vec(),
         };
-        assert_eq!(attach(&mut screen, vec![text]).len(), 1);
+        let code = attach(&mut screen, vec![text])[0];
+        assert_eq!(screen.view(false).image_note, None, "no picture");
+        screen.update(Event::AttachmentRemoved(code));
+        let local = attach(&mut screen, vec![png("a.png")])[0];
+        let v = screen.view(false);
+        assert_eq!(v.attachment_error, None);
         assert_eq!(
-            screen.view(false).attachments[0].kind,
-            crate::AttachmentKind::Text
+            v.image_note.as_deref(),
+            Some("This agent gets the image as a file, not a picture.")
+        );
+        screen.update(uploaded(local).0);
+        screen.update(Event::DraftChanged("look".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        assert!(
+            matches!(sent.as_slice(), [Effect::SendChat { attachments, .. }] if attachments.len() == 1),
+            "{sent:?}"
         );
 
         let mut screen = imaging();
@@ -7433,6 +8276,7 @@ mod tests {
                         name: format!("Model {n}"),
                         is_default: n == 0,
                         context_window: None,
+                        removed: false,
                     })
                     .collect();
                 c

@@ -5,7 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::common::{Daemon, PATIENCE, Timing, is_code};
-use ot_client::domain::{AttachmentMime, MAX_ATTACHMENT_BYTES, SettingKey, SettingsScope};
+use ot_client::domain::{
+    ATTACHMENT_CHUNK_BYTES, Attachment, AttachmentMime, MAX_ATTACHMENT_BYTES,
+    MAX_INLINE_ATTACHMENT_BYTES, SettingKey, SettingsScope,
+};
 use ot_client::{Base64Bytes, ClientError, Conflict, OtApiClient, codes};
 use serde_json::json;
 
@@ -114,20 +117,20 @@ async fn the_largest_image_travels_over_a_phone_connection() -> anyhow::Result<(
         .await?;
     // A phone over TCP sends the bytes, never a path on the Mac.
     let phone = otd.tcp().await?;
-    let bytes = png(MAX_ATTACHMENT_BYTES);
+    let bytes = png(MAX_INLINE_ATTACHMENT_BYTES);
     let attachment = phone
         .attachment_upload("big.png".to_owned(), Base64Bytes(bytes.clone()))
         .await?;
-    assert_eq!(attachment.byte_size, MAX_ATTACHMENT_BYTES as u64);
+    assert_eq!(attachment.byte_size, MAX_INLINE_ATTACHMENT_BYTES as u64);
     assert_eq!(files(&folder)?, [format!("{}.png", attachment.id)]);
     let read = phone.attachment_get(attachment.id).await?;
-    assert_eq!(read.data.0.len(), MAX_ATTACHMENT_BYTES);
+    assert_eq!(read.data.0.len(), MAX_INLINE_ATTACHMENT_BYTES);
     assert!(read.data.0 == bytes);
     Ok(())
 }
 
 #[tokio::test]
-async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
+async fn the_type_comes_from_the_bytes_and_one_message_is_bounded() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
@@ -160,18 +163,14 @@ async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
         b"%PDF-1.7\0\x01".to_vec(),
         b"<svg/>\xff\xfe".to_vec(),
         b"RIFF\0\0\0\0WAVE".to_vec(),
-        b"a\0b".to_vec(),
+        b"PK\x03\x04".to_vec(),
     ] {
-        assert_eq!(
-            conflict(
-                client
-                    .attachment_upload("x.png".to_owned(), Base64Bytes(bytes))
-                    .await
-            )?,
-            Conflict::AttachmentType
-        );
+        let attachment = client
+            .attachment_upload("x.png".to_owned(), Base64Bytes(bytes))
+            .await?;
+        assert_eq!(attachment.mime, AttachmentMime::File);
     }
-    let len = MAX_ATTACHMENT_BYTES + 1;
+    let len = MAX_INLINE_ATTACHMENT_BYTES + 1;
     assert_eq!(
         conflict(
             client
@@ -180,7 +179,7 @@ async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
         )?,
         Conflict::AttachmentTooLarge {
             len: len as u64,
-            max: MAX_ATTACHMENT_BYTES as u64
+            max: MAX_INLINE_ATTACHMENT_BYTES as u64
         }
     );
     assert!(is_code(
@@ -189,13 +188,13 @@ async fn uploads_that_are_not_small_images_are_refused() -> anyhow::Result<()> {
             .await,
         codes::INVALID
     ));
-    // A refused upload leaves no file behind: only the three accepted ones are there.
-    assert_eq!(files(&folder)?.len(), 3);
+    // A refused upload leaves no file behind: only the seven accepted ones are there.
+    assert_eq!(files(&folder)?.len(), 7);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_text_file_is_stored_and_read_back_up_to_256_kib() -> anyhow::Result<()> {
+async fn a_text_file_is_stored_and_read_back() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
@@ -223,21 +222,12 @@ async fn a_text_file_is_stored_and_read_back_up_to_256_kib() -> anyhow::Result<(
         .await?;
     assert_eq!(unnamed.file_name, "file");
 
-    let max = ot_client::domain::CONTEXT_TEXT_MAX_BYTES;
-    client
-        .attachment_upload("ok.txt".to_owned(), Base64Bytes(vec![b'a'; max]))
+    // Longer than is inlined into a prompt, it is still text.
+    let long = vec![b'a'; ot_client::domain::CONTEXT_TEXT_MAX_BYTES + 1];
+    let long = client
+        .attachment_upload("big.txt".to_owned(), Base64Bytes(long))
         .await?;
-    assert_eq!(
-        conflict(
-            client
-                .attachment_upload("big.txt".to_owned(), Base64Bytes(vec![b'a'; max + 1]))
-                .await
-        )?,
-        Conflict::AttachmentTooLarge {
-            len: max as u64 + 1,
-            max: max as u64
-        }
-    );
+    assert_eq!(long.mime, AttachmentMime::Text);
     Ok(())
 }
 
@@ -282,6 +272,101 @@ async fn the_cleanup_pass_deletes_unsent_images() -> anyhow::Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    Ok(())
+}
+
+/// Upload `bytes` as a phone or the app does a large file.
+async fn upload_in_chunks(
+    client: &impl OtApiClient,
+    name: &str,
+    bytes: &[u8],
+) -> anyhow::Result<Attachment> {
+    let id = client
+        .attachment_upload_begin(name.to_owned(), bytes.len() as u64)
+        .await?;
+    let mut offset = 0;
+    for chunk in bytes.chunks(ATTACHMENT_CHUNK_BYTES) {
+        client
+            .attachment_upload_chunk(id, offset, Base64Bytes(chunk.to_vec()))
+            .await?;
+        offset += chunk.len() as u64;
+    }
+    let attachment = client.attachment_upload_finish(id).await?;
+    assert_eq!(attachment.id, id);
+    Ok(attachment)
+}
+
+#[tokio::test]
+async fn a_large_file_uploads_in_chunks_and_can_be_cancelled() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.tcp().await?;
+    let folder = dir.path().join("attachments");
+    otd.unix()
+        .await?
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::AttachmentsLocation,
+            json!(folder.to_string_lossy()),
+        )
+        .await?;
+
+    let max = MAX_ATTACHMENT_BYTES as u64;
+    assert_eq!(
+        conflict(
+            client
+                .attachment_upload_begin("big.bin".to_owned(), max + 1)
+                .await
+        )?,
+        Conflict::AttachmentTooLarge { len: max + 1, max }
+    );
+    assert!(is_code(
+        &client.attachment_upload_begin("none".to_owned(), 0).await,
+        codes::INVALID
+    ));
+
+    // Cancelled half way: nothing is left, and the upload is gone.
+    let chunk = vec![0_u8; ATTACHMENT_CHUNK_BYTES];
+    let id = client
+        .attachment_upload_begin("big.bin".to_owned(), max)
+        .await?;
+    client
+        .attachment_upload_chunk(id, 0, Base64Bytes(chunk.clone()))
+        .await?;
+    // Out of order, and unfinished.
+    assert!(is_code(
+        &client
+            .attachment_upload_chunk(id, 0, Base64Bytes(chunk.clone()))
+            .await,
+        codes::INVALID
+    ));
+    assert!(is_code(
+        &client.attachment_upload_finish(id).await,
+        codes::INVALID
+    ));
+    client.attachment_upload_cancel(id).await?;
+    assert!(files(&folder)?.is_empty());
+    assert!(is_code(
+        &client
+            .attachment_upload_chunk(id, chunk.len() as u64, Base64Bytes(chunk))
+            .await,
+        codes::NOT_FOUND
+    ));
+
+    let bytes = vec![0_u8; MAX_ATTACHMENT_BYTES];
+    let attachment = upload_in_chunks(&client, "big.bin", &bytes).await?;
+    assert_eq!(attachment.mime, AttachmentMime::File);
+    assert_eq!(attachment.byte_size, max);
+    let stored = folder.join(format!("{}.bin", attachment.id));
+    assert!(std::fs::read(stored)? == bytes);
+    // Too large to read back in one message.
+    assert_eq!(
+        conflict(client.attachment_get(attachment.id).await)?,
+        Conflict::AttachmentTooLarge {
+            len: max,
+            max: MAX_INLINE_ATTACHMENT_BYTES as u64
+        }
+    );
     Ok(())
 }
 
@@ -370,7 +455,7 @@ async fn a_sent_image_reaches_claude_staged_and_is_kept_by_its_turn() -> anyhow:
         .await?;
 
     // Too many, or one twice, is refused before anything is written.
-    let many = vec![image.id; 9];
+    let many = vec![image.id; 101];
     let refused = client
         .chat_send(None, "look".to_owned(), None, settings(), Some(many))
         .await;
@@ -468,6 +553,139 @@ async fn a_sent_image_reaches_claude_staged_and_is_kept_by_its_turn() -> anyhow:
         )
         .await;
     assert!(is_code(&again, codes::INVALID), "{again:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pdf_and_a_zip_are_staged_for_the_turn_and_removed_after_it() -> anyhow::Result<()> {
+    use ot_client::TurnSettings;
+    use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, TurnStatus};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let folder = home.join(".openthrottle/attachments");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(
+        dir.path().join("plain.out"),
+        recorded_stdout("simple-turn")?,
+    )?;
+    // While it runs, the fake CLI reads every staged file: they are there for the whole turn.
+    let fake = dir.path().join("fake-claude");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n{probe}printf '%s\\n' \"$*\" >> '{argv}'\nhead -n 1 >> '{stdin}'\ncat '{folder}'/.turn-*/*/* >> '{staged}'\ncat '{plain}'\n",
+            probe = crate::common::FAKE_CLI_PROBE,
+            argv = dir.path().join("argv.log").display(),
+            stdin = dir.path().join("stdin.log").display(),
+            folder = folder.display(),
+            staged = dir.path().join("staged.log").display(),
+            plain = dir.path().join("plain.out").display(),
+        ),
+    )?;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    let otd = Daemon::start_with_env(
+        dir.path(),
+        FAST,
+        &[],
+        &[("HOME", &home), ("OT_CLAUDE_BIN", fake.as_path())],
+    )
+    .await?;
+    let client = otd.unix().await?;
+    let repository = client
+        .repository_register(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let target = client
+        .checkout_register(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: dir.path().display().to_string(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?
+        .id;
+    let pdf = client
+        .attachment_upload(
+            "report.pdf".to_owned(),
+            Base64Bytes(b"%PDF-1.7 one;".to_vec()),
+        )
+        .await?;
+    let zip = client
+        .attachment_upload(
+            "../../x".to_owned(),
+            Base64Bytes(b"PK\x03\x04two;".to_vec()),
+        )
+        .await?;
+    let sent = client
+        .chat_send(
+            None,
+            "look".to_owned(),
+            None,
+            Some(TurnSettings {
+                targets: Some(vec![target]),
+                ..TurnSettings::default()
+            }),
+            Some(vec![pdf.id, zip.id]),
+        )
+        .await?;
+
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let turns = client.chat_turns(sent.chat.id, None, None).await?.turns;
+        let turn = &turns
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no turn"))?
+            .turn;
+        if turn.status.is_settled() {
+            assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.outcome);
+            break;
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "the turn never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let stdin = std::fs::read_to_string(dir.path().join("stdin.log"))?;
+    let line: serde_json::Value = serde_json::from_str(stdin.trim())?;
+    let prompt = line["message"]["content"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("no prompt in {stdin}"))?;
+    let listed: Vec<&Path> = prompt
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|line| line.split_once(" (").map(|(path, _)| Path::new(path)))
+        .collect();
+    assert_eq!(listed.len(), 2, "{prompt}");
+    let staging = listed[0]
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| anyhow::anyhow!("no folder"))?;
+    assert_eq!(staging.parent(), Some(folder.canonicalize()?.as_path()));
+    for path in &listed {
+        // Inside the turn's folder, whatever the client called it.
+        assert_eq!(path.parent().and_then(Path::parent), Some(staging));
+        assert!(!path.exists(), "removed after the turn");
+    }
+    assert!(listed.iter().any(|path| path.ends_with("report.pdf")));
+    assert!(listed.iter().any(|path| path.ends_with("x")));
+    assert!(prompt.contains("(PDF file, 13 bytes)"), "{prompt}");
+    assert!(prompt.contains("(ZIP file, 8 bytes)"), "{prompt}");
+    let argv = std::fs::read_to_string(dir.path().join("argv.log"))?;
+    assert!(
+        argv.contains(&format!("--add-dir {}", staging.display())),
+        "{argv}"
+    );
+    let read = std::fs::read_to_string(dir.path().join("staged.log"))?;
+    assert!(read.contains("one;") && read.contains("two;"), "{read}");
     Ok(())
 }
 

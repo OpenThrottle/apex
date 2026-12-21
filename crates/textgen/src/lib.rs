@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 pub use cli::CliGenerator;
 pub use http::{HttpGenerator, Provider, key_ref};
 pub use kind::{
-    MAX_BRANCH, MAX_HEADER, MAX_TITLE, Prompt, PullRequestText, TextContext, TextKind, clean,
-    clean_styled,
+    MAX_BRANCH, MAX_HEADER, MAX_SUGGESTION, MAX_TITLE, Prompt, PullRequestText, TextContext,
+    TextKind, clean, clean_styled,
 };
 
 /// How long one generation may take before it is given up on.

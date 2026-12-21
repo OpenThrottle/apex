@@ -242,6 +242,13 @@ term.registerLinkProvider({
     callback(links.length ? links : undefined);
   },
 });
+// Whether there is a selection for Add to chat: said when it changes.
+let selected = false;
+term.onSelectionChange(() => {
+  if (term.hasSelection() === selected) return;
+  selected = !selected;
+  dioxus.send({ k: 'selected', on: selected });
+});
 const fit = new window.FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(host);
@@ -448,6 +455,10 @@ while (true) {
   } else if (message.k === 'look') {
     look = message;
     retheme();
+  } else if (message.k === 'excerpt') {
+    // Add to chat: the selection's text as xterm has it (no escape codes), then let it go.
+    dioxus.send({ k: 'excerpt', text: term.getSelection() });
+    term.clearSelection();
   } else if (message.k === 'urls') {
     urls = message.urls || [];
   }
@@ -525,6 +536,10 @@ enum Heard {
     },
     /// ⌘K while the widget had the keyboard.
     Clear,
+    /// Whether the terminal has a selection.
+    Selected(bool),
+    /// The selection's text, asked for by Add to chat.
+    Excerpt(String),
     /// A click on a link: an OSC 8 target or a local URL the daemon found.
     Link(String),
     /// A hop the widget stamped (`OT_TERMINAL_TIMING`).
@@ -542,6 +557,8 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
             cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
         }),
         "clear" => Some(Heard::Clear),
+        "selected" => Some(Heard::Selected(message.get("on")?.as_bool()?)),
+        "excerpt" => Some(Heard::Excerpt(message.get("text")?.as_str()?.to_owned())),
         "link" => Some(Heard::Link(message.get("url")?.as_str()?.to_owned())),
         "timing" => {
             if timing() {
@@ -699,6 +716,7 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
                                 hit: panel.search.as_ref().filter(|_| shown).and_then(|s| s.current.clone()),
                                 finding: shown && panel.search.is_some(),
                                 confirming: shown && panel.close_confirm.is_some(),
+                                can_add: shown && panel.can_add_to_chat,
                             }
                         }
                     }
@@ -1009,7 +1027,9 @@ fn TerminalPane(
     hit: Option<TerminalSearchHit>,
     finding: bool,
     confirming: bool,
+    can_add: bool,
 ) -> Element {
+    let mut selected = use_signal(|| false);
     let controller: Controller = use_context();
     let appearance = try_use_context::<Signal<AppearancePrefs>>();
     let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
@@ -1091,6 +1111,11 @@ fn TerminalPane(
                         Some(Heard::Clear) => send(Intent::ClearTerminal {
                             terminal_id: id.clone(),
                         }),
+                        Some(Heard::Selected(on)) => selected.set(on),
+                        Some(Heard::Excerpt(text)) => send(Intent::AddTerminalExcerpt {
+                            terminal_id: id.clone(),
+                            text,
+                        }),
                         Some(Heard::Link(url)) => {
                             if let Some(intent) = terminal_link_intent(&url) {
                                 send(intent);
@@ -1163,6 +1188,18 @@ fn TerminalPane(
                 div { class: "term-note error", "{error}" }
             }
             div { id: "{dom_id}", class: "term-host" }
+            if can_add && selected() {
+                button {
+                    r#type: "button",
+                    class: "btn term-add",
+                    // The terminal keeps the keyboard and its selection through the press.
+                    onmousedown: move |event| event.prevent_default(),
+                    onclick: move |_| {
+                        let _ = widget.send(serde_json::json!({ "k": "excerpt" }));
+                    },
+                    "Add to chat"
+                }
+            }
         }
     }
 }

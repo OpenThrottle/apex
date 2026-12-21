@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (rewound_by IS NOT NULL) AS \"hidden!: bool\" FROM chat_turns WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "hidden!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e72d98dbf09236b72dbe238a372c210d4bea5330f579b1910c9a0152a0884bb3"
+}

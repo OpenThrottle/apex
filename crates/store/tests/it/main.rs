@@ -43,6 +43,7 @@ mod migration_0091;
 mod migration_0099;
 mod migration_0101;
 mod migration_0105;
+mod migration_0124;
 mod plan_issue_links;
 mod planning;
 mod plans_and_tasks;

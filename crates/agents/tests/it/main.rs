@@ -27,4 +27,5 @@ mod replays_hermes;
 mod replays_local;
 mod replays_opencode;
 mod replays_pi;
+mod replays_steer;
 mod tool_output;

@@ -6,8 +6,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, RewindInput, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
-    RewindView, Tone, TurnView,
+    EditUndoView, Intent, RewindInput, RewindResultView, RewindScopeView, RewindStage,
+    RewindUndoRowView, RewindView, Tone, TurnView,
 };
 
 use crate::common::{Banner, Modal, copy, send};
@@ -21,6 +21,12 @@ fn rewind(input: RewindInput) {
 #[component]
 pub fn MessageFooter(turn: TurnView) -> Element {
     let id = turn.id.clone();
+    let edit_id = turn.id.clone();
+    let edit_tip = if turn.can_rewind {
+        "Put this message back in the composer and continue from before it".to_owned()
+    } else {
+        turn.rewind_disabled_reason.clone().unwrap_or_default()
+    };
     let prompt = turn.prompt.clone();
     let can_rewind_here = !turn.rewind_label.is_empty() && !turn.is_running;
     let tip = if turn.can_rewind {
@@ -41,10 +47,40 @@ pub fn MessageFooter(turn: TurnView) -> Element {
                     "{turn.rewind_label}"
                 }
             }
+            if !turn.edit_label.is_empty() && !turn.is_running {
+                button {
+                    class: "msg-action",
+                    "data-edit-turn": "{turn.id}",
+                    disabled: !turn.can_rewind,
+                    "data-tip": "{edit_tip}",
+                    onclick: move |_| rewind(RewindInput::StartEdit { turn_id: edit_id.clone() }),
+                    "{turn.edit_label}"
+                }
+            }
             button {
                 class: "msg-action",
                 onclick: move |_| copy(&prompt, "message"),
                 "{turn.copy_label}"
+            }
+        }
+    }
+}
+
+/// The line after the thread while what Edit from here hid can be brought back.
+#[component]
+pub fn EditUndo(undo: EditUndoView) -> Element {
+    rsx! {
+        div { class: "rewind-marker", role: "status",
+            span { class: "rewind-marker-line" }
+            span { class: "rewind-marker-label", "{undo.label}" }
+            span { class: "rewind-marker-line" }
+            div { class: "turn-actions",
+                button {
+                    class: "link edit-undo",
+                    disabled: !undo.enabled,
+                    onclick: move |_| send(Intent::UndoEdit),
+                    "{undo.action_label}"
+                }
             }
         }
     }
@@ -117,7 +153,13 @@ pub fn RewindDialog(view: RewindView) -> Element {
     rsx! {
         Modal {
             title: view.title.clone(),
-            focus: if done { None } else { Some(".rewind-scope input".to_owned()) },
+            focus: if done {
+                None
+            } else if view.edit.is_some() {
+                Some(".rewind-restore input".to_owned())
+            } else {
+                Some(".rewind-scope input".to_owned())
+            },
             onclose: move |()| rewind(RewindInput::Cancel),
             footer: rsx! {
                 match view.stage {
@@ -170,12 +212,23 @@ pub fn RewindDialog(view: RewindView) -> Element {
                     if let Some(error) = &view.error {
                         Banner { text: error.clone(), tone: Tone::Danger }
                     }
-                    div {
-                        class: "rewind-scopes",
-                        role: "radiogroup",
-                        aria_label: "{view.scopes_label}",
-                        for scope in view.scopes.iter().cloned() {
-                            ScopeRow { key: "{scope.id}", scope }
+                    if let Some(edit) = &view.edit {
+                        label { class: "remember rewind-restore",
+                            input {
+                                r#type: "checkbox",
+                                checked: edit.restore_files,
+                                onchange: move |e| rewind(RewindInput::SetRestoreFiles { value: e.checked() }),
+                            }
+                            "{edit.restore_label}"
+                        }
+                    } else {
+                        div {
+                            class: "rewind-scopes",
+                            role: "radiogroup",
+                            aria_label: "{view.scopes_label}",
+                            for scope in view.scopes.iter().cloned() {
+                                ScopeRow { key: "{scope.id}", scope }
+                            }
                         }
                     }
                     section { class: "rewind-undo", aria_label: "{view.undo_heading}",

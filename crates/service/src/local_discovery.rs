@@ -60,6 +60,7 @@ fn options(json: &Value) -> Option<Vec<ModelOption>> {
                 name: id.to_owned(),
                 is_default: at == 0,
                 context_window: None,
+                removed: false,
             })
             .collect(),
     )

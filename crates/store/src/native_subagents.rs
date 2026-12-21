@@ -4,7 +4,7 @@
 
 use ot_api::domain::{Chat, ChatAccess, ChatId, ChatTurn, NewChat, NewChatTurn};
 
-use crate::chats::{append_turn_in, get_chat_in, insert_chat_in};
+use crate::chats::{append_turn_in, get_chat_in, insert_chat_in, mark_app_sent_in};
 use crate::{Store, StoreError};
 
 impl Store {
@@ -50,7 +50,7 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
-        let turn = append_turn_in(
+        let mut turn = append_turn_in(
             &mut tx,
             &NewChatTurn {
                 chat_id: chat.id,
@@ -67,6 +67,7 @@ impl Store {
             None,
         )
         .await?;
+        mark_app_sent_in(&mut tx, &mut turn).await?;
         let chat = get_chat_in(&mut tx, &key)
             .await?
             .ok_or(StoreError::NotFound("chat"))?;

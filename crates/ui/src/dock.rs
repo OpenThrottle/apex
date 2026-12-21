@@ -15,6 +15,7 @@ use ot_app_core::{ComposerStyle, DockView, Intent, PlanTab, TurnItemView};
 use crate::chat::{LiveStatus, StatusStrip, Thread};
 use crate::common::{Icon, Wide, send};
 use crate::composer::Composer;
+use crate::goal::GoalStrip;
 use crate::request_card::DockedAsks;
 
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
@@ -84,6 +85,9 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                                 span { class: "asks-strip-what", "Open the chat to answer" }
                             }
                         }
+                    }
+                    if let Some(goal) = &thread.goal {
+                        GoalStrip { goal: goal.clone() }
                     }
                     div { class: if dock.finding { "dock-composer busy" } else { "dock-composer" },
                         // Keyed by chat, so a plan's chat found later starts the typing state afresh.

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET steer_into = ?2\n             WHERE id = ?1 AND status = 'QUEUED' AND job_id IS NULL\n               AND (steer_into IS NULL OR steer_into = ?2)\n               AND EXISTS (SELECT 1 FROM chat_turns r\n                           WHERE r.id = ?2 AND r.chat_id = chat_turns.chat_id\n                             AND r.status = 'RUNNING' AND r.cancel_requested_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c6f2ea9a95955ce3cdb8c2344e170504fb6973682107bff85a6c400d18fef069"
+}

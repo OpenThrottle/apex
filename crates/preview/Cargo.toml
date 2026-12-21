@@ -1,0 +1,15 @@
+[package]
+name = "ot-preview"
+description = "What an attachment's preview shows, worked out from its bytes: CSV, ZIP listing, PDF pages and code, with no UI framework."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-markdown.workspace = true
+hayro.workspace = true

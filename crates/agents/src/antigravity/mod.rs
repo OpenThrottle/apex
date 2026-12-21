@@ -265,6 +265,7 @@ impl AgentDriver for AntigravityDriver {
                 name: "Gemini 4 Hydrogen".to_owned(),
                 is_default: true,
                 context_window: None,
+                removed: false,
             }],
             efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
             default_effort: DEFAULT_EFFORT.to_owned(),
@@ -275,6 +276,7 @@ impl AgentDriver for AntigravityDriver {
             fork: false,
             // Over ACP (plan 01a2804e, PR3), live-tested on 1.6.1: see the module docs.
             permission_prompts: true,
+            steer: true,
             native_compact: false,
             // The app answers a request its schedule allows (over ACP); live-tested on 1.6.0 and
             // 1.6.1 (plan 01a2804e): see the module docs.
@@ -282,7 +284,7 @@ impl AgentDriver for AntigravityDriver {
             hide_skills: false,
             no_tools: false,
             mcp: false,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -301,6 +303,13 @@ impl AgentDriver for AntigravityDriver {
             close_stdin: true,
             duplex: false,
         }
+    }
+
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
@@ -328,7 +337,8 @@ impl AgentDriver for AntigravityDriver {
             AcpRun::from_request(request)?;
             Self::acp_args(request)
         } else {
-            Self::args(request)
+            // Headless has no flag for a picture: the agent opens it by path.
+            Self::args(&request.clone().with_image_paths().with_image_dirs())
         };
         Ok(CommandSpec {
             program: self.program.clone(),
@@ -339,6 +349,11 @@ impl AgentDriver for AntigravityDriver {
     }
 
     /// A run that asks the app goes over ACP ([`acp::asks_the_app`]).
+    /// Only a run over ACP takes a message while it runs: the headless one reads nothing.
+    fn steers_run(&self, access: PermissionMode, unattended: bool) -> bool {
+        !unattended && !matches!(access, PermissionMode::Bypass | PermissionMode::Auto)
+    }
+
     fn duplex_for(&self, request: &RunRequest) -> bool {
         acp::asks_the_app(request)
     }
@@ -365,6 +380,7 @@ impl AgentDriver for AntigravityDriver {
         {
             run.mode = Some(Self::acp_mode(request.permission).to_owned());
             run.model = Self::acp_model(request);
+            run.steer = request.steerable;
             return Box::new(AcpDecoder::new(run));
         }
         self.decoder_for(spec)

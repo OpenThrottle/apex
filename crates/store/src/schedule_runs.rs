@@ -21,7 +21,7 @@ use sqlx::SqliteConnection;
 use crate::chat_hub::KIND_TURN_ADDED;
 use crate::chats::{
     JobWhen, append_turn_in, append_turn_with_job_in, chat_running_in, get_chat_in, get_turn_in,
-    insert_chat_in, turn_event_in,
+    insert_chat_in, mark_app_sent_in, turn_event_in,
 };
 use crate::events::record_change;
 use crate::schedules::{
@@ -613,7 +613,8 @@ impl Store {
             subject: None,
             attachments: Vec::new(),
         };
-        let turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
+        let mut turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
+        mark_app_sent_in(&mut tx, &mut turn).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &draft.allowed_commands)
             .await?;
         let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
@@ -795,8 +796,9 @@ impl Store {
                 attachments: Vec::new(),
             },
         };
-        let turn =
+        let mut turn =
             append_turn_with_job_in(&mut tx, &new_turn, Some(JobWhen::After(at)), None).await?;
+        mark_app_sent_in(&mut tx, &mut turn).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &allowed_commands).await?;
         let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         let schedule_id = run.schedule_id.to_string();

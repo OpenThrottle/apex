@@ -34,6 +34,7 @@ use ot_client::{
 };
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
+use crate::agent_models_settings::{self, AgentModelsSettings, AgentModelsSettingsView};
 use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::browser_settings::{self, BrowserSettings, BrowserSettingsView};
 use crate::common::{OFFLINE_REASON, Tone};
@@ -292,7 +293,7 @@ impl SettingsPage {
     pub fn of_anchor(anchor: &str) -> Option<Self> {
         Some(match anchor {
             dictation_settings::ANCHOR => Self::Dictation,
-            local_models_settings::ANCHOR => Self::Models,
+            local_models_settings::ANCHOR | agent_models_settings::ANCHOR => Self::Models,
             browser_settings::ANCHOR => Self::Browser,
             mcp_settings::ANCHOR => Self::Mcp,
             agent_clients_settings::ANCHOR => Self::ConnectedAgents,
@@ -472,6 +473,7 @@ pub enum Event {
     Browser(browser_settings::Event),
     /// Something in the Agents page's local models section (plan 22da6d99).
     LocalModels(local_models_settings::Event),
+    AgentModels(agent_models_settings::Event),
     /// Something on the Connected agents page (plan 01a23a7f).
     AgentClients(agent_clients_settings::Event),
     /// Something in the Source control section.
@@ -720,6 +722,7 @@ pub struct SettingsView {
     pub textgen: TextGenSettingsView,
     /// The local models endpoint the `local` agent runs on (Models page).
     pub local_models: LocalModelsSettingsView,
+    pub agent_models: AgentModelsSettingsView,
     /// The browser profile: its folder, the sign-in window and clearing it (Browser page).
     pub browser: BrowserSettingsView,
     /// The outside agents connected through `ot-mcp` (Connected agents page).
@@ -769,6 +772,17 @@ pub struct SettingsView {
     pub live_markdown_label: String,
     /// What the switch does, under its label.
     pub live_markdown_description: String,
+    /// Settings › Composer: a message sent while the agent works steers, else it queues (change
+    /// it with `Intent::SetSteerFollowUps`).
+    pub steer_follow_ups: bool,
+    /// "Messages sent while the agent works".
+    pub follow_ups_label: String,
+    pub follow_ups_description: String,
+    /// Settings › Composer: suggest the next message (the app fills it in from the composer's
+    /// preferences; change it with `Intent::SetSuggestPrompts`).
+    pub suggest_prompts: bool,
+    pub suggest_prompts_label: String,
+    pub suggest_prompts_description: String,
 }
 
 /// A request to scroll Settings to one section. `token` changes with every request, so a UI scrolls
@@ -837,6 +851,7 @@ pub struct SettingsScreen {
     mcp: McpSettings,
     textgen: TextGenSettings,
     local_models: LocalModelsSettings,
+    agent_models: AgentModelsSettings,
     browser: BrowserSettings,
     agent_clients: AgentClientsSettings,
     /// The devices there were when the code was made: a new one means the code was used.
@@ -905,6 +920,7 @@ impl SettingsScreen {
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
             local_models: LocalModelsSettings::new(),
+            agent_models: AgentModelsSettings::default(),
             browser: BrowserSettings::new(),
             agent_clients: AgentClientsSettings::new(),
             baseline: BTreeSet::new(),
@@ -1098,6 +1114,7 @@ impl SettingsScreen {
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
+        self.agent_models.set_online(online);
         self.browser.set_online(online);
         self.agent_clients.set_online(online);
         self.mcp.set_online(online);
@@ -1417,6 +1434,7 @@ impl SettingsScreen {
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
+            Event::AgentModels(event) => self.agent_models.update(event),
             Event::Browser(event) => self.browser.update(event),
             Event::AgentClients(event) => self.agent_clients.update(event),
             Event::Mcp(event) => self.mcp.update(event),
@@ -1524,6 +1542,10 @@ impl SettingsScreen {
                 effects.extend(
                     self.local_models
                         .update(local_models_settings::Event::Opened),
+                );
+                effects.extend(
+                    self.agent_models
+                        .update(agent_models_settings::Event::Opened),
                 );
                 effects
             }
@@ -1882,6 +1904,7 @@ impl SettingsScreen {
                 .textgen
                 .view(self.agents.as_deref().unwrap_or_default()),
             local_models: self.local_models.view(),
+            agent_models: self.agent_models.view(),
             browser: self.browser.view(),
             agent_clients: self.agent_clients.view(),
             can_pair: self.can_pair() && !self.busy,
@@ -1920,6 +1943,20 @@ impl SettingsScreen {
             live_markdown_description: "Style Markdown as you type, continue lists and quotes on \
                 Return, and turn pasted chat links into chips. Off, the composer is a plain text \
                 field. Either way the message sent is the same Markdown."
+                .to_owned(),
+            steer_follow_ups: false,
+            suggest_prompts: false,
+            suggest_prompts_label: "Suggest the next message".to_owned(),
+            suggest_prompts_description: "Show a likely next message in the empty composer after \
+                                          a turn; Tab puts it in the draft. Makes a model call \
+                                          after each turn, with the model chosen for background \
+                                          text."
+                .to_owned(),
+            follow_ups_label: "Messages sent while the agent works".to_owned(),
+            follow_ups_description: "What Return does while a turn runs: Queue sends the message \
+                after the turn, Steer hands it to the turn without stopping it. ⌘↵ does the \
+                other. An agent that cannot be steered queues both. ⇧⌘S steers the oldest queued \
+                message and ⇧⌘E edits the latest."
                 .to_owned(),
         }
     }
@@ -2025,7 +2062,11 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Models),
-            [Effect::LoadTextGen, Effect::LoadLocalModels]
+            [
+                Effect::LoadTextGen,
+                Effect::LoadLocalModels,
+                Effect::LoadAgentModels
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Browser),
@@ -2107,7 +2148,11 @@ mod tests {
         open(&mut screen, SettingsPage::Models);
         assert_eq!(
             screen.update(Event::Refresh),
-            [Effect::LoadTextGen, Effect::LoadLocalModels]
+            [
+                Effect::LoadTextGen,
+                Effect::LoadLocalModels,
+                Effect::LoadAgentModels
+            ]
         );
     }
 
