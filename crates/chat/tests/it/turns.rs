@@ -2457,6 +2457,63 @@ async fn a_delegated_chat_gets_the_core_ot_tools_and_a_thread_gets_every_one() -
     h.stop(worker).await
 }
 
+/// A fresh session's history points at `get_chat` only in a chat whose ot-mcp serves the chats
+/// toolset, and never on a driver that takes no MCP servers.
+#[tokio::test]
+async fn the_handoff_points_at_get_chat_only_with_the_chats_toolset() -> anyhow::Result<()> {
+    for no_mcp in [false, true] {
+        let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+        h.builtin = Some(ot_agents::mcp::BuiltinMcp {
+            command: "/bin/sh".into(),
+            socket: h.dir.path().join("otd.sock"),
+        });
+        h.stub = Arc::new(StubDriver {
+            no_mcp,
+            ..StubDriver::default()
+        });
+        let worker = h.start_worker();
+        let parent = h.stub_chat().await?;
+        let child = |title: &str| NewChat {
+            id: None,
+            title: title.to_owned(),
+            title_set_by_user: true,
+            driver: "stub".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        };
+        let core = h.store.create_child_chat(child("core"), parent.id).await?;
+        let given = h.store.create_child_chat(child("given"), parent.id).await?;
+        let chats = McpToolsets::none().with(McpToolset::Chats);
+        h.store.set_chat_mcp_toolsets(given.id, chats).await?;
+
+        for (chat, has_tool) in [(&parent, true), (&core, false), (&given, true)] {
+            let one = h.send(chat, "first question").await?;
+            h.wait_status(one.id, TurnStatus::Completed).await?;
+            h.store
+                .begin_agent_session(chat.id, AgentSessionEnd::ContextFull, false, None)
+                .await?;
+            let two = h.send(chat, "carry on").await?;
+            h.wait_status(two.id, TurnStatus::Completed).await?;
+            let requests = h.stub.requests.lock().expect("requests").clone();
+            let system = requests
+                .last()
+                .and_then(|request| request.append_system_prompt.clone())
+                .context("a handoff")?;
+            assert!(system.contains("first question"), "{system}");
+            assert_eq!(
+                system.contains("get_chat"),
+                has_tool && !no_mcp,
+                "{} without mcp: {no_mcp}: {system}",
+                chat.title
+            );
+        }
+        h.stop(worker).await?;
+    }
+    Ok(())
+}
+
 fn tracker_issue(key: &str, title: &str, body: &str) -> Issue {
     let summary = IssueSummary {
         tracker: IssueTrackerKind::GitHub,
