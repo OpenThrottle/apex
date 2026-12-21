@@ -114,27 +114,61 @@ v1 shares stay.
 
 ## Cutting a release
 
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+**Every merge to main that touches code publishes a patch release.** Nothing is run by hand.
+`.github/workflows/release.yml` starts on the push, picks the version, builds, and publishes.
 
-`.github/workflows/release.yml` runs on `v*` tags only. It imports the certificate into a temporary
-keychain, installs `dx` at the `dioxus` version in `Cargo.lock`, runs
-`cargo xtask package-dioxus --require-notarized` (bundle, add the daemon, sign with the hardened
-runtime, DMG, notarize, staple, SHA-256), uploads the DMG and its `.sha256` to the
-GitHub release (created as a draft if missing), and, when the iOS profile secret exists, runs
-`cargo xtask package-dioxus-mobile --upload`, which signs the IPA and uploads it to TestFlight. The tag becomes the
-bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run number becomes the build number.
+- **Version:** a patch bump of the highest `vX.Y.Z` tag (`v0.1.0` becomes `v0.1.1`). Prerelease and
+  test tags such as `v0.0.1-rc.1` are ignored. `Cargo.toml` stays at `0.0.0`; the tag is the only
+  version source.
+- **Docs-only merges do not release.** A push that changes only `docs/**`, `*.md` files or
+  `.github/ISSUE_TEMPLATE/**` is ignored.
+- **Merges that land close together:** the workflow uses `concurrency: { group: release,
+  cancel-in-progress: false }`. The running release is never cancelled, so no draft is left half
+  filled. GitHub keeps only the newest waiting run and cancels older waiting ones, so the newest
+  merge wins and the ones it replaced get no release of their own (their changes ship in it). A
+  release takes about 50 minutes, so expect it to trail the merge.
+- **A minor or major release:** push the tag by hand, from the commit to release.
+
+  ```bash
+  git tag v0.2.0 && git push origin v0.2.0     # vX.Y.0 is a minor release, vX.0.0 a major one
+  ```
+
+  The workflow uses that tag as it is. A main push for a commit that already carries a `v*` tag
+  makes no second release. Later merges bump the patch from the new tag (`v0.2.1`).
+- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); a run on `main`
+  behaves like a main push.
+
+A release made by the workflow does not push a tag: a tag or release made with `GITHUB_TOKEN`
+starts no other workflow. It builds first, then `gh release create vX.Y.Z --target $GITHUB_SHA`
+creates the tag at the built commit, and the last job calls `homebrew.yml` itself. If a ruleset
+restricts creating `v*` tags, the token that creates the release needs a bypass.
+
+The run imports the certificate into a temporary keychain, installs `dx` at the `dioxus` version in
+`Cargo.lock`, runs `cargo xtask package-dioxus --require-notarized` (bundle, add the daemon, sign
+with the hardened runtime, DMG, notarize, staple, SHA-256), uploads the assets to a draft release
+(reusing a draft a failed run left), and, when the iOS profile secret exists, runs
+`cargo xtask package-dioxus-mobile --upload`, which signs the IPA and uploads it to TestFlight.
+Only then does it check the assets and publish, so a TestFlight failure leaves a draft and holds
+back the release. The tag becomes the bundle version (`v1.2.3-rc.1` becomes `1.2.3`); the run
+number becomes the build number.
 
 `--require-notarized` fails before the build when `APPLE_SIGNING_IDENTITY` or a notary credential is
 missing, and after it unless the DMG is stapled and Gatekeeper accepts it, so a DMG that is not
 notarized never reaches a release. The DMG cannot be downloaded without signing in to GitHub until
 the draft is published. Check a download with `shasum -a 256 -c OpenThrottle-<version>-macos-arm64.dmg.sha256`.
 
-The release also carries the same DMG as `OpenThrottle-macos-arm64.dmg`. The website links to it through
-`https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
-name. The Homebrew cask uses the versioned file. Published releases are immutable: check that the draft
-has all three files before you publish it, because none can be added afterwards.
+A release carries three assets:
+
+- `OpenThrottle-<version>-macos-arm64.dmg`, the versioned DMG (the Homebrew cask uses it);
+- `OpenThrottle-<version>-macos-arm64.dmg.sha256`, its checksum;
+- `OpenThrottle-macos-arm64.dmg`, the same DMG under an unversioned name. The website links to it through
+  `https://github.com/OpenThrottle/apex/releases/latest/download/OpenThrottle-macos-arm64.dmg`, so keep the
+  name.
+
+**Published releases are immutable: no file can be added or replaced afterwards.** Before publishing,
+the workflow checks that all three files are present and that the unversioned DMG has the same
+SHA-256 as the versioned one, and does not publish otherwise. If you publish a draft by hand, make the
+same checks first.
 
 ## Secrets (repository settings, Actions)
 
@@ -156,14 +190,19 @@ The API key needs the App Manager role or higher for TestFlight uploads. Registe
 ## Homebrew
 
 The cask lives in [OpenThrottle/homebrew-tap](https://github.com/OpenThrottle/homebrew-tap). Publishing
-a GitHub release runs `.github/workflows/homebrew.yml`, which downloads the DMG, checks its SHA-256,
+a GitHub release updates the cask through `.github/workflows/homebrew.yml`. The release workflow calls
+it as a reusable workflow (`workflow_call`, with the tag and `HOMEBREW_TAP_TOKEN`), because publishing
+with `GITHUB_TOKEN` does not fire `release: published`. It still runs on that event, for a release a
+person publishes by hand. It downloads the DMG, checks its SHA-256,
 its notarization ticket and that Gatekeeper accepts it, then pushes the new version and checksum to
 `Casks/openthrottle.rb`. Creating the draft does nothing, since a draft cannot be downloaded.
 
 - A release marked as a prerelease is skipped. Any other tag must be exactly `v<major>.<minor>.<patch>`.
 - A cask that already has a newer version is left alone, so an old release published late is harmless.
 - While the tap has no cask, the run ends with a warning that gives the version and checksum to add.
-- If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat.
+- If the run fails, fix the cause and re-run it from the Actions tab; it is safe to repeat. To run it
+  by hand for a tag, use `workflow_dispatch` with the tag (`gh workflow run homebrew.yml -f tag=v0.1.1`).
+  A tag given this way is always processed, even if its release is marked as a prerelease.
 
 ## Running the steps locally
 
@@ -268,6 +307,6 @@ The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
-- The release workflow has run only from a test tag (2026-12-19: signed, notarized and stapled DMG).
-  Its iOS and TestFlight step has never run: the iOS secrets are not set.
+- The release workflow has run on GitHub only from a test tag (2026-12-19: signed, notarized and
+  stapled DMG); the merge-triggered path has not run yet. Its iOS and TestFlight step has never run: the iOS secrets are not set.
 - No in-app updates (ADR-19: after the first release).
