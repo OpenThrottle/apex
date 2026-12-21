@@ -136,6 +136,10 @@ impl Git {
             .args(args)
             .envs(env.iter().copied())
             .env("GIT_TERMINAL_PROMPT", "0")
+            // A read (`git status`) would otherwise take `index.lock` to refresh the index, so
+            // a status otd runs on a loop's worktree made that loop's own `git add` fail with
+            // "index.lock: File exists" (OT plan 01a28c49). Required locks are still taken.
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .stdin(Stdio::null())
             .kill_on_drop(true);
         let output = tokio::select! {
@@ -157,5 +161,27 @@ impl Git {
             stdout,
             combined,
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Every git otd runs skips optional locks, so its reads never hold `index.lock` against a
+    /// loop's `git add` in the same worktree.
+    #[tokio::test]
+    async fn git_runs_without_optional_locks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("git");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s' \"$GIT_OPTIONAL_LOCKS\"\n")
+            .expect("write fake git");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let out = Git::new(&program)
+            .run(dir.path(), &["status"], &CancellationToken::new())
+            .await
+            .expect("run");
+        assert_eq!(out, "0");
     }
 }
