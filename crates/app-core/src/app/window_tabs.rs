@@ -7,13 +7,15 @@
 //! `Intent::HistoryBack` enters an earlier one, so the screen reloads (drafts live in the
 //! composer per chat and per plan, so they survive the swap).
 
-use ot_client::domain::ChatId;
+use ot_client::domain::{ChatId, PlanId};
 
 use super::open_tabs::TabWatch;
 use super::saved_tabs::{load_tab, moving_tab};
 use super::tab_targets::{Place, TabTarget};
 use super::{App, History, Route, Tab};
+use crate::detail::{self, PlanDetailScreen};
 use crate::effect::Effect;
+use crate::plan_layout::PlanTab;
 use crate::window_group::TabDestination;
 use crate::window_tabs_file::SavedTab;
 
@@ -24,8 +26,8 @@ pub(super) const CLOSED_CAP: usize = 20;
 /// does not parse, or names no open tab, is ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowTabInput {
-    /// Open a tab on the route the active one is on (⌘T, the strip's `+`), right after it, and
-    /// select it. It starts with no history.
+    /// Open a tab on a new thread (⌘T, the strip's `+`), right after the active one, select it
+    /// and focus the composer. It starts with no history.
     New,
     /// Close a tab (its close button, middle-click), or the active one when `id` is `None` (⌘W).
     /// Closing the active tab selects its right neighbour, or the left one when it was last. The
@@ -84,6 +86,9 @@ pub(super) struct WindowTab {
     /// new thread, `None` when it showed no thread. The app has one conversation, so selecting
     /// the tab again puts this one back (its draft is kept per thread by the composer).
     pub(super) thread: Option<Option<ChatId>>,
+    /// The sub-tab this tab had on the plan its stack is on, when it was left. The app has one
+    /// plan screen, so it gets this back when it next shows that plan, and this is then cleared.
+    pub(super) plan_tab: Option<(PlanId, PlanTab)>,
     /// What the tab strip remembers of the tab: its last title and state.
     pub(super) watch: TabWatch,
     /// Brought back from the last launch and not moved since: a plan, thread, schedule, project
@@ -102,6 +107,8 @@ impl WindowTab {
     pub(super) fn on(id: u64, stack: Vec<Route>) -> Self {
         Self {
             id,
+            // A tab not left yet shows a plan's first sub-tab, not another tab's.
+            plan_tab: stack_plan(&stack).map(|plan_id| (plan_id, PlanTab::default())),
             stack,
             ..Self::default()
         }
@@ -133,6 +140,16 @@ impl WindowTab {
             self.settings_return.clear();
         }
     }
+}
+
+/// The plan `stack` is on: the topmost plan, task or run screen's.
+pub(super) fn stack_plan(stack: &[Route]) -> Option<PlanId> {
+    stack.iter().rev().find_map(|route| match route {
+        Route::Detail(plan_id) | Route::Task { plan_id, .. } | Route::Run { plan_id, .. } => {
+            Some(*plan_id)
+        }
+        _ => None,
+    })
 }
 
 /// The window's tabs other than the active one, and the ones closed lately.
@@ -245,9 +262,10 @@ impl App {
     pub(super) fn window_tab_intent(&mut self, input: WindowTabInput) -> Vec<Effect> {
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
+        let pending = self.keep_plan_tab();
         let mut effects = Vec::new();
         match input {
-            WindowTabInput::New => self.new_window_tab(),
+            WindowTabInput::New => effects = self.new_window_tab(),
             WindowTabInput::Close { id } => {
                 let id = match id {
                     None if self.tab.pinned => None,
@@ -327,7 +345,29 @@ impl App {
             }
         }
         self.reconcile_split(before);
-        self.entered_if_switched(before, effects)
+        self.entered_if_switched(before, pending, effects)
+    }
+
+    /// The active tab may be left: note the plan sub-tab on it. Returns what it was waiting to
+    /// get back, for [`App::entered_if_switched`] to put back if the tab stays.
+    fn keep_plan_tab(&mut self) -> Option<(PlanId, PlanTab)> {
+        let on_show = self.plan_tab_on_show();
+        std::mem::replace(&mut self.tab.plan_tab, on_show)
+    }
+
+    /// The sub-tab of the plan the active tab is on: the one it still waits to get back, else
+    /// the plan screen's.
+    pub(super) fn plan_tab_on_show(&self) -> Option<(PlanId, PlanTab)> {
+        let plan_id = stack_plan(&self.tab.stack)?;
+        self.tab
+            .plan_tab
+            .filter(|(id, _)| *id == plan_id)
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .filter(|detail| detail.plan_id() == plan_id)
+                    .map(|detail| (plan_id, detail.tab()))
+            })
     }
 
     /// After a change to the tabs, `before` having been active: keep the split valid. A split
@@ -348,8 +388,14 @@ impl App {
 
     /// After a change to the tabs: `effects`, and when the active tab is no longer `before`,
     /// what showing the new one takes.
-    fn entered_if_switched(&mut self, before: u64, mut effects: Vec<Effect>) -> Vec<Effect> {
+    fn entered_if_switched(
+        &mut self,
+        before: u64,
+        pending: Option<(PlanId, PlanTab)>,
+        mut effects: Vec<Effect>,
+    ) -> Vec<Effect> {
         if self.tab.id == before {
+            self.tab.plan_tab = pending;
             return effects;
         }
         effects.extend(match self.tab.thread {
@@ -384,9 +430,20 @@ impl App {
         if thread {
             return None;
         }
+        // On the focused pane's plan, the one plan screen shows this pane's sub-tab for a moment.
+        let focused = self.detail.as_ref().map(PlanDetailScreen::tab);
+        let own = other.plan_tab;
+        if let (Some(detail), Some((plan_id, tab))) = (&mut self.detail, own)
+            && detail.plan_id() == plan_id
+        {
+            detail.update(detail::Event::TabPicked(tab));
+        }
         std::mem::swap(&mut self.tab, &mut self.window_tabs.others[at]);
         let view = self.view();
         std::mem::swap(&mut self.tab, &mut self.window_tabs.others[at]);
+        if let (Some(detail), Some(tab)) = (&mut self.detail, focused) {
+            detail.update(detail::Event::TabPicked(tab));
+        }
         Some(super::BesidePaneView {
             screen: view.screen,
             title: view.title,
@@ -403,6 +460,7 @@ impl App {
     pub(super) fn take_window_tab(&mut self, saved: &SavedTab, to: u32) -> Vec<Effect> {
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
+        let pending = self.keep_plan_tab();
         let id = self.window_tabs.next_id;
         self.window_tabs.next_id += 1;
         let tab = load_tab(id, saved);
@@ -413,7 +471,7 @@ impl App {
             *active = at;
         });
         self.reconcile_split(before);
-        self.entered_if_switched(before, Vec::new())
+        self.entered_if_switched(before, pending, Vec::new())
     }
 
     /// Give up the tab `id` names (the active one for `None`) to `to`, with its back and forward
@@ -426,9 +484,10 @@ impl App {
         }
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
+        let pending = self.keep_plan_tab();
         let effects = self.give_up_tab(id, to);
         self.reconcile_split(before);
-        self.entered_if_switched(before, effects)
+        self.entered_if_switched(before, pending, effects)
     }
 
     fn give_up_tab(&mut self, id: Option<&str>, to: TabDestination) -> Vec<Effect> {
@@ -476,18 +535,13 @@ impl App {
         self.conversation.as_ref().map(|c| c.chat_id())
     }
 
-    /// A tab on the active tab's route, right after it, selected.
-    fn new_window_tab(&mut self) {
-        let id = self.window_tabs.next_id;
-        self.window_tabs.next_id += 1;
-        let mut tab = WindowTab::on(id, self.tab.stack.clone());
-        tab.scroll_offset = self.tab.scroll_offset;
-        tab.settings_return.clone_from(&self.tab.settings_return);
-        tab.thread = self.tab.thread;
-        with_all(&mut self.tab, &mut self.window_tabs, |all, active, _| {
-            *active += 1;
-            all.insert(*active, tab);
-        });
+    /// A tab on a new thread, right after the active one, selected: what
+    /// `Intent::OpenChat { chat_id: None }` shows, in a tab of its own.
+    fn new_window_tab(&mut self) -> Vec<Effect> {
+        // No stack yet: `open_chat` puts the Threads section on an empty one and loads its
+        // list, as when a thread is opened from another section.
+        self.open_window_tab(Place::on(Vec::new()), false);
+        self.open_chat_focused(None, true)
     }
 
     /// A tab on `place`, right after the active one; selected unless in the `background`.
@@ -665,7 +719,7 @@ mod tests {
     use ot_client::domain::{ChatId, PlanId, RepositoryId, TaskId};
 
     use super::WindowTabInput as Input;
-    use crate::app::{App, AppConfig, Event, Intent, Route, Tab};
+    use crate::app::{App, AppConfig, Event, Intent, Route, Tab, TabTarget};
     use crate::connection::ConnectionEvent;
     use crate::effect::Effect;
     use crate::window_group::{TabDestination, WindowEvent};
@@ -688,6 +742,12 @@ mod tests {
     /// The ids of the tabs in order, and where the active one is.
     fn order(app: &App) -> (Vec<u64>, usize) {
         (app.window_tabs.ids(app.tab.id), app.window_tabs.active)
+    }
+
+    /// A second tab on `target`, selected.
+    fn open_here(app: &mut App, target: TabTarget) {
+        let background = false;
+        tabs(app, Input::Open { target, background });
     }
 
     fn select(app: &mut App, id: u64) {
@@ -997,23 +1057,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_tab_starts_on_the_same_route_right_after_its_opener_and_is_active() {
+    fn a_new_tab_starts_on_a_new_thread_right_after_its_opener_and_is_active() {
         let mut app = app();
         let plan_id = PlanId::new_v7();
         open_plan(&mut app, plan_id);
         tabs(&mut app, Input::New);
         assert_eq!(order(&app), (vec![1, 2], 1));
-        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+        assert_eq!(app.tab.stack, [Route::Chats, Route::Chat]);
         assert!(!app.view().can_go_history_back, "a new tab has no history");
 
         select(&mut app, 1);
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
         tabs(&mut app, Input::New);
         assert_eq!(
             order(&app),
             (vec![1, 3, 2], 1),
             "right after the tab it came from"
         );
-        assert_eq!(app.view().sidebar_tab, Tab::Plans);
+        assert_eq!(app.view().sidebar_tab, Tab::Chats);
     }
 
     #[test]
@@ -1024,7 +1085,11 @@ mod tests {
         open_task(&mut app, plan_id, task_id);
         let first = app.tab.stack.clone();
 
-        tabs(&mut app, Input::New);
+        let target = TabTarget::Task {
+            plan_id: plan_id.to_string(),
+            task_id: task_id.to_string(),
+        };
+        open_here(&mut app, target);
         open_section(&mut app, Tab::Repositories);
         assert_eq!(
             app.view().sidebar_tab,
@@ -1060,7 +1125,7 @@ mod tests {
     #[test]
     fn selecting_a_tab_is_no_step_in_either_history_and_puts_its_page_back_where_it_was() {
         let mut app = app();
-        tabs(&mut app, Input::New);
+        open_here(&mut app, TabTarget::Section { tab: Tab::Plans });
         open_section(&mut app, Tab::Search);
         intent(&mut app, Intent::SetPageScroll { offset: 300 });
         select(&mut app, 1);
@@ -1143,7 +1208,7 @@ mod tests {
     fn reopen_brings_back_the_last_closed_tab_where_it_was_with_its_stack() {
         let mut app = app();
         let plan_id = PlanId::new_v7();
-        tabs(&mut app, Input::New);
+        open_here(&mut app, TabTarget::Section { tab: Tab::Plans });
         open_plan(&mut app, plan_id);
         tabs(&mut app, Input::New);
         open_section(&mut app, Tab::Search);
@@ -1280,7 +1345,10 @@ mod tests {
         open_section(&mut app, Tab::Repositories);
         let repository_id = gone.to_string();
         intent(&mut app, Intent::OpenRepository { repository_id });
-        tabs(&mut app, Input::New);
+        let target = TabTarget::Repository {
+            repository_id: gone.to_string(),
+        };
+        open_here(&mut app, target);
         tabs(&mut app, Input::Close { id: None });
         select(&mut app, 1);
 
@@ -1337,7 +1405,7 @@ mod tests {
     fn move_tab_to_new_window_takes_the_active_tab_with_its_back_and_forward() {
         let mut app = grouped();
         let (first, second) = (PlanId::new_v7(), PlanId::new_v7());
-        tabs(&mut app, Input::New);
+        open_here(&mut app, TabTarget::Section { tab: Tab::Plans });
         open_plan(&mut app, first);
         open_section(&mut app, Tab::Usage);
         open_plan(&mut app, second);

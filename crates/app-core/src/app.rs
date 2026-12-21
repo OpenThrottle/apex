@@ -6659,6 +6659,13 @@ impl App {
                     }
                     self.detail = Some(screen);
                 }
+                // A window tab selected again gets its sub-tab back, loaded or still loading.
+                if let Some((id, tab)) = self.tab.plan_tab.take()
+                    && id == plan_id
+                    && let Some(detail) = self.detail.as_mut()
+                {
+                    detail.update(detail::Event::TabPicked(tab));
+                }
                 // A step between the plan and its tasks (J/K, Back) keeps what is loaded: each
                 // reload read the plan, every task and the runs, and parsed every description.
                 let fresh = within_plan
@@ -7572,7 +7579,14 @@ impl App {
             Route::Detail(plan_id) => {
                 let mut view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
                     Some(screen) => screen.view(),
-                    None => PlanDetailScreen::new(*plan_id).view(),
+                    // The split's other pane on a plan that is not loaded.
+                    None => {
+                        let mut screen = PlanDetailScreen::new(*plan_id);
+                        if let Some((_, tab)) = self.tab.plan_tab.filter(|(id, _)| id == plan_id) {
+                            screen.update(detail::Event::TabPicked(tab));
+                        }
+                        screen.view()
+                    }
                 };
                 view.inspector_open = self.composer.inspector_open(self.inspector_width());
                 view.dock = self.dock_view(*plan_id, None);

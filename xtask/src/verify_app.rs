@@ -451,9 +451,21 @@ const SCENARIOS: &[Scenario] = &[
         window: None,
         remote: false,
         bundled: false,
-        script: "sleep:1500,shot:one-tab,newtab,tab:chats,sleep:1500,shot:two-tabs,\
+        script: "sleep:1500,shot:one-tab,newtab,sleep:1500,shot:new-tab,tab:chats,sleep:1500,shot:two-tabs,\
                  opentab:1,sleep:800,shot:three-tabs,selecttab:1,sleep:1200,shot:back-on-plan,\
                  closetab:3,sleep:600,shot:closed-one",
+    },
+    Scenario {
+        name: "tabs-plan-tab",
+        about: "two window tabs on a plan, one on Tasks and one on Loop, each keeping its own across switches",
+        open_task: false,
+        open_plan: true,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,plantab:tasks,sleep:500,newtab,tab:plans,sleep:1200,opentab:1,sleep:500,\
+                 selecttab:3,sleep:1000,plantab:loop,sleep:800,shot:second-on-loop,selecttab:1,sleep:1000,\
+                 shot:first-on-tasks,selecttab:3,sleep:1000,shot:second-still-loop",
     },
     Scenario {
         name: "tabs-move",

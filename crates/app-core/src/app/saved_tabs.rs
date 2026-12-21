@@ -4,12 +4,13 @@
 
 use std::str::FromStr;
 
-use ot_client::domain::ChatId;
+use ot_client::domain::{ChatId, PlanId};
 
-use super::window_tabs::{WindowTab, WindowTabs};
+use super::window_tabs::{WindowTab, WindowTabs, stack_plan};
 use super::{App, History, HistoryEntry, Route};
 use crate::effect::Effect;
 use crate::loops::StackKey;
+use crate::plan_layout::PlanTab;
 use crate::settings::SettingsPage;
 use crate::window_tabs_file::{
     SavedHistory, SavedRoute, SavedStep, SavedTab, SavedThread, SavedWindow, SavedWindows, VERSION,
@@ -153,7 +154,11 @@ const fn on_threads(stack: &[Route]) -> bool {
     matches!(stack.last(), Some(Route::Chats | Route::Chat))
 }
 
-fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
+fn save_tab(
+    tab: &WindowTab,
+    thread: Option<Option<ChatId>>,
+    plan_tab: Option<(PlanId, PlanTab)>,
+) -> SavedTab {
     let on_settings = matches!(tab.stack.last(), Some(Route::Settings(_)));
     SavedTab {
         stack: save_stack(&tab.stack),
@@ -168,6 +173,9 @@ fn save_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
             Vec::new()
         },
         pinned: tab.pinned,
+        plan_tab: plan_tab
+            .map(|(_, tab)| tab)
+            .filter(|tab| *tab != PlanTab::default()),
         history: None,
     }
 }
@@ -196,13 +204,14 @@ fn load_steps(saved: &[SavedStep]) -> Vec<HistoryEntry> {
 }
 
 /// `tab` as it moves to another window: as saved, with its back and forward.
+/// Its thread and plan sub-tab are the ones noted on it when it was left.
 pub(super) fn moving_tab(tab: &WindowTab, thread: Option<Option<ChatId>>) -> SavedTab {
     SavedTab {
         history: Some(SavedHistory {
             back: save_steps(&tab.history.back),
             forward: save_steps(&tab.history.forward),
         }),
-        ..save_tab(tab, thread)
+        ..save_tab(tab, thread, tab.plan_tab)
     }
 }
 
@@ -212,6 +221,8 @@ pub(super) fn load_tab(id: u64, saved: &SavedTab) -> WindowTab {
     let mut tab = WindowTab::on(id, load_stack(&saved.stack));
     tab.restored = true;
     tab.pinned = saved.pinned;
+    tab.plan_tab =
+        stack_plan(&tab.stack).map(|plan_id| (plan_id, saved.plan_tab.unwrap_or_default()));
     if let Some(history) = &saved.history {
         tab.history = History {
             back: load_steps(&history.back),
@@ -237,10 +248,13 @@ impl App {
         let mut tabs: Vec<SavedTab> = self
             .window_tabs
             .others()
-            .map(|tab| save_tab(tab, tab.thread))
+            .map(|tab| save_tab(tab, tab.thread, tab.plan_tab))
             .collect();
         let active = self.window_tabs.active_index();
-        tabs.insert(active, save_tab(&self.tab, self.thread_on_show()));
+        tabs.insert(
+            active,
+            save_tab(&self.tab, self.thread_on_show(), self.plan_tab_on_show()),
+        );
         let split = self.window_tabs.split().and_then(|beside| {
             self.window_tabs
                 .ids(self.tab.id)
@@ -273,7 +287,7 @@ impl App {
 
     /// The active tab as the file keeps it: what a new window opened from this one starts on.
     pub fn active_saved_tab(&self) -> SavedTab {
-        save_tab(&self.tab, self.thread_on_show())
+        save_tab(&self.tab, self.thread_on_show(), self.plan_tab_on_show())
     }
 
     /// `target` as one saved tab, with the stack it would get in a new tab: what a new window
@@ -281,7 +295,8 @@ impl App {
     /// compared with.
     pub(super) fn saved_tab_of(&self, target: &super::TabTarget) -> Option<SavedTab> {
         let place = self.place_of(target)?;
-        Some(save_tab(&WindowTab::on(0, place.stack), place.thread))
+        let tab = WindowTab::on(0, place.stack);
+        Some(save_tab(&tab, place.thread, tab.plan_tab))
     }
 
     /// The tabs changed since they were last handed out to be saved: keep the change for
@@ -397,6 +412,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{ChatId, PlanId, TaskId};
+
+    use crate::PlanTab;
 
     use super::super::WindowTabInput as Input;
     use crate::app::{App, AppConfig, Event, Intent, OpenTabKind, Route, ScreenView, Tab};
@@ -614,6 +631,137 @@ mod tests {
             ids.iter().collect::<std::collections::HashSet<_>>().len() == 4,
             "a new tab takes an id of its own: {ids:?}"
         );
+    }
+
+    fn shown(app: &App) -> PlanTab {
+        match app.view().screen {
+            ScreenView::PlanDetail { view } => view.tab,
+            other => panic!("a plan on screen: {other:?}"),
+        }
+    }
+
+    fn open_plan(app: &mut App, plan_id: PlanId) {
+        intent(
+            app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+    }
+
+    fn select(app: &mut App, id: &str) {
+        tabs(app, Input::Select { id: id.to_owned() });
+    }
+
+    /// Tab 1 on one plan's Tasks, tab 2 on another's (or the same one's) Loop.
+    fn two_plan_tabs(first: PlanId, second: PlanId) -> App {
+        let mut app = launch(None);
+        open_plan(&mut app, first);
+        intent(
+            &mut app,
+            Intent::SetPlanTab {
+                tab: PlanTab::Tasks,
+            },
+        );
+        tabs(&mut app, Input::New);
+        open_plan(&mut app, second);
+        intent(&mut app, Intent::SetPlanTab { tab: PlanTab::Runs });
+        app
+    }
+
+    #[test]
+    fn each_window_tab_keeps_its_plan_tab_across_switches_and_a_launch() {
+        let first = PlanId::new_v7();
+        for second in [PlanId::new_v7(), first] {
+            let mut app = two_plan_tabs(first, second);
+            for _ in 0..3 {
+                select(&mut app, "1");
+                assert_eq!(shown(&app), PlanTab::Tasks);
+                select(&mut app, "2");
+                assert_eq!(shown(&app), PlanTab::Runs);
+            }
+
+            let saved = app.take_tabs_to_save().expect("the tabs changed");
+            let json = serde_json::to_vec(&saved).expect("serialises");
+            let read: SavedWindows = serde_json::from_slice(&json).expect("reads back");
+            let mut again = launch(Some(read));
+            assert_eq!(shown(&again), PlanTab::Runs);
+            assert_eq!(again.take_tabs_to_save(), None, "nothing to write");
+            select(&mut again, "1");
+            assert_eq!(shown(&again), PlanTab::Tasks);
+            select(&mut again, "2");
+            assert_eq!(shown(&again), PlanTab::Runs);
+        }
+    }
+
+    #[test]
+    fn a_plan_tab_picked_after_a_tab_change_is_not_undone_by_a_task_and_back() {
+        let plan_id = PlanId::new_v7();
+        let mut app = two_plan_tabs(PlanId::new_v7(), plan_id);
+        tabs(&mut app, Input::Pin { id: "2".to_owned() });
+        intent(
+            &mut app,
+            Intent::SetPlanTab {
+                tab: PlanTab::Output,
+            },
+        );
+        intent(
+            &mut app,
+            Intent::OpenTask {
+                plan_id: plan_id.to_string(),
+                task_id: TaskId::new_v7().to_string(),
+            },
+        );
+        // Left on the task, with another plan loaded meanwhile.
+        select(&mut app, "1");
+        select(&mut app, "2");
+        intent(&mut app, Intent::Back);
+        assert_eq!(shown(&app), PlanTab::Output);
+    }
+
+    #[test]
+    fn a_tab_left_on_a_run_keeps_its_plan_tab_for_the_way_back() {
+        let plan_id = PlanId::new_v7();
+        let mut app = two_plan_tabs(PlanId::new_v7(), plan_id);
+        intent(
+            &mut app,
+            Intent::OpenRun {
+                plan_id: plan_id.to_string(),
+                run_id: None,
+            },
+        );
+        select(&mut app, "1");
+        select(&mut app, "2");
+        select(&mut app, "1");
+        select(&mut app, "2");
+        intent(&mut app, Intent::Back);
+        assert_eq!(shown(&app), PlanTab::Runs);
+    }
+
+    #[test]
+    fn the_pane_beside_shows_its_own_plan_tab() {
+        let first = PlanId::new_v7();
+        for second in [PlanId::new_v7(), first] {
+            let mut app = two_plan_tabs(first, second);
+            tabs(&mut app, Input::ShowBeside { id: "1".to_owned() });
+            assert_eq!(shown(&app), PlanTab::Tasks);
+            let beside = app.view_split().beside.expect("a split");
+            match beside.screen {
+                ScreenView::PlanDetail { view } => assert_eq!(view.tab, PlanTab::Runs),
+                other => panic!("a plan beside: {other:?}"),
+            }
+            assert_eq!(shown(&app), PlanTab::Tasks);
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_plan_tabs_were_saved_opens_the_plan_on_its_first() {
+        let plan_id = PlanId::new_v7();
+        let json = format!(
+            r#"{{"version":1,"windows":[{{"tabs":[{{"stack":[{{"route":"plan","plan_id":"{plan_id}"}}]}}],"active":0}}]}}"#
+        );
+        let read: SavedWindows = serde_json::from_str(&json).expect("reads");
+        assert_eq!(shown(&launch(Some(read))), PlanTab::Brief);
     }
 
     #[test]

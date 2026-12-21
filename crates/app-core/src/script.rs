@@ -95,7 +95,7 @@
 //! `inwindow:<n>` hands the rest of the script to the nth window, in the order they opened (1 is
 //! the first), once it is open: that window comes to the front and runs the steps after it, so a
 //! `shot:` there captures it. With the intents the strip and the
-//! keys send: `newtab` opens a tab on the route the active one is on (⌘T), `selecttab:<n>` and
+//! keys send: `newtab` opens a tab on a new thread (⌘T), `selecttab:<n>` and
 //! `closetab:<n>` select and close the window's nth tab, and `opentab:<n>` opens the nth row of
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
@@ -414,7 +414,7 @@ enum Step {
     Gesture(String, usize, Gesture),
     /// Tap the `n`th row (1-based) of the open View sheet.
     ViewRow(usize),
-    /// Open a tab on the route the active one is on, as ⌘T does.
+    /// Open a tab on a new thread, as ⌘T does.
     NewTab,
     /// Select the window's `n`th tab (1-based).
     SelectTab(usize),

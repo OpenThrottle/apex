@@ -87,9 +87,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`docksend`), and the Chat tab at full height (`plantab:chat`).
 - `plan-tabs-narrow`: the seeded plan in a 520 px window: icon tabs with only the selected one
   labelled, on Tasks and on Chat.
-- `tabs`: the tab strip over the seeded plan: one tab, a new tab (`newtab`) moved to Threads, the
+- `tabs`: the tab strip over the seeded plan: one tab, a new tab (`newtab`) on a new thread, moved to Threads, the
   first thread opened behind it (`opentab:1`), back on the plan (`selecttab:1`), and the thread's
   tab closed (`closetab:3`).
+- `tabs-plan-tab`: two window tabs on the seeded plan, one on Tasks and one on Loop, each
+  keeping its own sub-tab across switches.
 - `tabs-move`: two tabs over the seeded plan, the second moved through Threads to Usage; its
   right-click menu, then Move Tab to New Window: the new window in front, holding that tab with
   its back (`inwindow:2` brings it forward for the shot).
@@ -194,7 +196,7 @@ screen), `attachvisual` and `attachpick:<n>` (Attach to plan… on the open thre
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `docksend:<text>` (send from the plan
 chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
-list's nth row and cross), `newtab` (a tab on the active one's route, as ⌘T), `selecttab:<n>` and
+list's nth row and cross), `newtab` (a tab on a new thread, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
 to New Window, Close Tab), `opentab:<n>` (the nth row of the Plans or Threads list on
 screen, in a background tab), `window:<w>x<h>` (resize the window the script runs in, in points), `newwindow` (open another
