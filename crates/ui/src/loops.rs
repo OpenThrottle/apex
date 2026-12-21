@@ -152,6 +152,7 @@ pub(crate) fn LoopsScreen(view: LoopsView) -> Element {
     rsx! {
         div {
             class: "pg-page loops-list",
+            "data-text-menu": "true",
             aria_label: "Loops",
             "data-list-keys": "",
             ListKeys {
@@ -535,7 +536,7 @@ pub(crate) fn LoopDetailScreen(view: LoopsView) -> Element {
     let loaded = view.loaded;
     let choices = view.plan_choices.clone();
     rsx! {
-        div { class: "pg-page loop-detail", "data-page-keys": "leave",
+        div { class: "pg-page loop-detail", "data-page-keys": "leave", "data-text-menu": "true",
             PageKeys {
                 onkey: move |key: PageKey| match key {
                     PageKey::Next => loops(LoopsInput::StepStack { delta: 1 }),

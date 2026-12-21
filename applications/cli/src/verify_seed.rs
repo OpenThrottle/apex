@@ -120,7 +120,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 .plan_create(NewPlan {
                     id: Some(plan),
                     title: "Review the fixture change".to_owned(),
-                    description: Some("A plan whose one task waits in review.".to_owned()),
+                    description: Some(
+                        "A plan whose one task waits in review. See \
+                         [the fixture notes](https://example.com/notes)."
+                            .to_owned(),
+                    ),
                     author: "verify".to_owned(),
                     category: "feature".to_owned(),
                     assignee: None,
@@ -140,6 +144,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             client
                 .task_create(NewTask {
                     id: Some(task),
+                    description: Some(
+                        "Write the change, following \
+                         [the fixture spec](https://example.com/spec)."
+                            .to_owned(),
+                    ),
                     ..NewTask::new(plan, "Add the scripted change")
                 })
                 .await

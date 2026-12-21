@@ -278,6 +278,10 @@ impl App {
                 self.commander.adopt_prefs(prefs);
                 Vec::new()
             }
+            WindowEvent::LinkPrefs(prefs) => {
+                self.settings.set_link_prefs(prefs);
+                Vec::new()
+            }
             WindowEvent::OfflineQueue(change) => self
                 .chat_list
                 .update(crate::chat_list::Event::QueueChanged(change)),

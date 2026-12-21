@@ -843,6 +843,7 @@ pub fn Shell(view: AppView) -> Element {
                 crate::feedback::FeedbackSheet { sheet }
             }
             crate::open_in_tab::RowMenuHost {}
+            crate::text_menu::TextMenuHost {}
             crate::toasts::Toasts { toasts: toasts, overflow: toast_overflow, dock_key }
             crate::tooltip::TipLayer {}
         }

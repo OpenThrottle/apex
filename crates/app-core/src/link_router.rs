@@ -13,7 +13,10 @@
 //!   [`LinkFeatures::prompt_links`] says they exist, and a browser tab until then (where an
 //!   `openthrottle:` address opens nothing, so the link is dropped);
 //! - an `http` or `https` page opens in a browser tab, drawn by the engine
-//!   [`EngineHost::engine_for`] picks (a page on this machine natively, any other streamed);
+//!   [`EngineHost::engine_for`] picks (a page on this machine natively, any other streamed). With
+//!   Settings › Browser's **Open links in** on the system browser ([`OpenLinksIn`]), a page (a
+//!   pull request that would open as a tab too) opens in the default browser instead, or, while
+//!   that is OpenThrottle, in the one before it; with that one unknown it stays a tab;
 //! - any other scheme (`mailto:`, `tel:`, `zoommtg:`) goes to the browser that was the default
 //!   before OpenThrottle, which knows what to do with it;
 //! - anything else (a relative path, an `openthrottle:` link the app does not know) opens nothing.
@@ -22,6 +25,8 @@ use ot_client::domain::{ChatId, Repository, RepositoryId};
 
 use crate::browser_engine::{BrowserEngine, EngineHost, is_local_host, url_host};
 use crate::chat_ref::parse_chat_link;
+use crate::default_browser::{DefaultBrowserStatus, other_browser};
+use crate::link_prefs::OpenLinksIn;
 
 /// What a prompt link starts with: `openthrottle://prompt?text=<percent-encoded prompt>`.
 pub const PROMPT_LINK_PREFIX: &str = "openthrottle://prompt";
@@ -55,6 +60,11 @@ pub struct LinkContext<'a> {
     pub features: LinkFeatures,
     /// Where the client runs, for the engine that draws a page.
     pub engine_host: &'a EngineHost,
+    /// Where a web page opens: Settings › Browser's **Open links in**.
+    pub open_links_in: OpenLinksIn,
+    /// What the system says about its default browser; `None` where it cannot be asked, and
+    /// OpenThrottle then cannot be the default. Read only with [`OpenLinksIn::SystemBrowser`].
+    pub default_browser: Option<&'a DefaultBrowserStatus>,
 }
 
 /// The forge whose URL shape a pull request link has.
@@ -108,6 +118,8 @@ pub enum LinkDestination {
     Draft { text: String },
     /// An in-app browser tab, drawn by `engine`.
     BrowserTab { url: String, engine: BrowserEngine },
+    /// The system's default browser, which is not OpenThrottle.
+    SystemBrowser { url: String },
     /// The browser that was the default before OpenThrottle.
     PreviousBrowser { url: String },
     /// Nowhere: the link is dropped.
@@ -156,6 +168,22 @@ pub fn route(url: &str, context: &LinkContext<'_>) -> LinkDestination {
         url: url.to_owned(),
         engine: context.engine_host.engine_for(url),
     };
+    let page = || match (context.open_links_in, context.default_browser) {
+        (OpenLinksIn::OpenThrottle, _) => tab(),
+        // The system would hand the link straight back: the browser before, when known.
+        (OpenLinksIn::SystemBrowser, Some(status)) if status.is_default => {
+            if other_browser(status).is_some() {
+                LinkDestination::PreviousBrowser {
+                    url: url.to_owned(),
+                }
+            } else {
+                tab()
+            }
+        }
+        (OpenLinksIn::SystemBrowser, _) => LinkDestination::SystemBrowser {
+            url: url.to_owned(),
+        },
+    };
     let own_name = context.engine_host.host_name.as_deref();
     match classify(url, context.repositories, own_name) {
         LinkKind::Thread { chat_id } => LinkDestination::Thread { chat_id },
@@ -168,7 +196,7 @@ pub fn route(url: &str, context: &LinkContext<'_>) -> LinkDestination {
             number,
             url: url.to_owned(),
         },
-        LinkKind::PullRequest { .. } | LinkKind::LocalPage | LinkKind::PublicPage => tab(),
+        LinkKind::PullRequest { .. } | LinkKind::LocalPage | LinkKind::PublicPage => page(),
         LinkKind::Prompt { text } if context.features.prompt_links => {
             LinkDestination::Draft { text }
         }

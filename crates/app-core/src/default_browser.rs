@@ -5,6 +5,8 @@
 //! browser that was the default before. [`DefaultBrowserStatus`] is what it found; [`row`] is the
 //! Settings › Browser row both UIs draw from it. Pure, so the copy is tested here.
 
+use crate::link_prefs::OpenLinksIn;
+
 /// The browser that opened web links before OpenThrottle, remembered when the user made the app
 /// the default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,37 @@ pub fn other_browser(status: &DefaultBrowserStatus) -> Option<String> {
 #[must_use]
 pub fn open_in_label(browser: &str) -> String {
     format!("Open in {browser}")
+}
+
+/// Settings › Browser's **Open links in** row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenLinksRow {
+    pub label: String,
+    pub description: String,
+    /// The two choices, in order, each with whether it is the current one.
+    pub options: [(OpenLinksIn, String, bool); 2],
+}
+
+/// The **Open links in** row for `current`. `status` is `None` where nothing tells which browser
+/// is the default.
+#[must_use]
+pub fn open_links_row(current: OpenLinksIn, status: Option<&DefaultBrowserStatus>) -> OpenLinksRow {
+    let system = status
+        .and_then(other_browser)
+        .unwrap_or_else(|| "System browser".to_owned());
+    let mut description = "Where a web page you click in OpenThrottle opens.".to_owned();
+    if status.is_some_and(|status| status.is_default) {
+        description.push_str(" Links other apps send to OpenThrottle still open here.");
+    }
+    let option = |choice, label| (choice, label, choice == current);
+    OpenLinksRow {
+        label: "Open links in".to_owned(),
+        description,
+        options: [
+            option(OpenLinksIn::OpenThrottle, "OpenThrottle".to_owned()),
+            option(OpenLinksIn::SystemBrowser, system),
+        ],
+    }
 }
 
 /// The row for `status`.
@@ -178,5 +211,30 @@ mod tests {
         assert_eq!(row.value, "None");
         assert_eq!(row.action, None);
         assert!(row.description.contains("outside an app bundle"));
+    }
+
+    #[test]
+    fn open_links_in_names_the_system_browser_and_notes_links_from_other_apps() {
+        let elsewhere = DefaultBrowserStatus {
+            current: Some("Chrome".to_owned()),
+            ..DefaultBrowserStatus::default()
+        };
+        let row = open_links_row(OpenLinksIn::SystemBrowser, Some(&elsewhere));
+        assert_eq!(row.options[1].1, "Chrome");
+        assert!(row.options[1].2 && !row.options[0].2);
+        assert!(!row.description.contains("other apps"));
+
+        let default = DefaultBrowserStatus {
+            is_default: true,
+            previous: Some(safari()),
+            ..DefaultBrowserStatus::default()
+        };
+        let row = open_links_row(OpenLinksIn::OpenThrottle, Some(&default));
+        assert_eq!(row.options[1].1, "Safari");
+        assert!(row.options[0].2);
+        assert!(row.description.contains("other apps"));
+
+        let row = open_links_row(OpenLinksIn::OpenThrottle, None);
+        assert_eq!(row.options[1].1, "System browser");
     }
 }

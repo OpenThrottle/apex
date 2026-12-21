@@ -126,7 +126,7 @@ fn step_focus(delta: i32) {
 }
 
 /// Gives the keyboard back to what had it before the menu opened.
-fn return_focus() {
+pub(crate) fn return_focus() {
     document::eval(
         "requestAnimationFrame(() => { const el = window.__otMenuReturn; window.__otMenuReturn = null; if (el && el.isConnected) el.focus(); });",
     );

@@ -7,17 +7,20 @@
 //! link that launched the app still lands once it is up.
 //!
 //! What macOS says and does lives in the launcher, behind [`DefaultBrowserHost`]; without one (iOS,
-//! Linux, Windows) the row is not drawn.
+//! Linux, Windows) the Default browser row is not drawn, and **Open links in** calls the other
+//! choice "System browser".
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use dioxus::prelude::*;
-use ot_app_core::default_browser::{DefaultBrowserStatus, open_in_label, other_browser, row};
+use ot_app_core::default_browser::{
+    DefaultBrowserStatus, open_in_label, open_links_row, other_browser, row,
+};
 use ot_app_core::driver::Controller;
-use ot_app_core::{Event, Intent};
+use ot_app_core::{Event, Intent, OpenLinksIn};
 
-use crate::settings_rows::{PlainRow, RowButton, RowButtonKind};
+use crate::settings_rows::{PlainRow, RowButton, RowButtonKind, SegmentedRow};
 
 /// Links no app has taken yet, in the order they came.
 static WAITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -70,6 +73,12 @@ pub fn set_default_browser_host(host: DefaultBrowserHost) {
     let _ = HOST.set(host);
 }
 
+/// What the driver asks about the default browser ([`DefaultBrowserHost::status`]); `None`
+/// without a host.
+pub(crate) fn status_probe() -> Option<fn() -> DefaultBrowserStatus> {
+    HOST.get().map(|host| host.status)
+}
+
 /// A browser tab's **Open in …** item: its label ("Open in Safari"), or `None` with no other
 /// browser to hand a page to (no host, or the one before OpenThrottle is unknown).
 pub(crate) fn open_in_other_label() -> Option<String> {
@@ -86,10 +95,8 @@ pub(crate) fn open_in_other_browser(url: &str) -> bool {
 /// dialog and a change made in another browser.
 const POLL: Duration = Duration::from_secs(2);
 
-/// Settings › Browser's Default browser row: what opens links now, and **Make OpenThrottle the
-/// default browser** while it is not. Nothing without a [`DefaultBrowserHost`].
-#[component]
-pub(crate) fn DefaultBrowserRow() -> Element {
+/// What [`DefaultBrowserHost::status`] says, asked again every [`POLL`]; `None` without a host.
+fn use_status() -> Option<DefaultBrowserStatus> {
     let host = HOST.get().copied();
     let mut status = use_signal(|| host.map(|host| (host.status)()));
     use_future(move || async move {
@@ -104,7 +111,41 @@ pub(crate) fn DefaultBrowserRow() -> Element {
             }
         }
     });
-    let (Some(host), Some(now)) = (host, status()) else {
+    status()
+}
+
+/// Settings › Browser's **Open links in** row (plan 01a29767): OpenThrottle or the system's
+/// browser, by name when known. Drawn with and without a [`DefaultBrowserHost`].
+#[component]
+pub(crate) fn OpenLinksRow(current: OpenLinksIn) -> Element {
+    let controller: Controller = use_context();
+    let row = open_links_row(current, use_status().as_ref());
+    let choices = row.options.each_ref().map(|option| option.0);
+    rsx! {
+        SegmentedRow {
+            id: "browser-open-links-in".to_owned(),
+            label: row.label.clone(),
+            description: row.description.clone(),
+            items: row
+                .options
+                .iter()
+                .map(|(_, label, selected)| (label.clone(), *selected))
+                .collect::<Vec<_>>(),
+            onpick: move |index: usize| {
+                if let Some(&open_links_in) = choices.get(index) {
+                    controller.intent(Intent::SetOpenLinksIn { open_links_in });
+                }
+            },
+        }
+    }
+}
+
+/// Settings › Browser's Default browser row: what opens links now, and **Make OpenThrottle the
+/// default browser** while it is not. Nothing without a [`DefaultBrowserHost`].
+#[component]
+pub(crate) fn DefaultBrowserRow() -> Element {
+    let host = HOST.get().copied();
+    let (Some(host), Some(now)) = (host, use_status()) else {
         return rsx! {};
     };
     let row = row(&now);

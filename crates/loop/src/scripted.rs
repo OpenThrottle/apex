@@ -21,6 +21,9 @@
 //! answer and a second request for a saved rule to cover. Nothing runs either command.
 //! `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
 //!
+//! **A links turn.** The prompt `scripted-links <url>` replies with Markdown that links to the
+//! address, so a thread has a link to right-click.
+//!
 //! **A subagents turn** (OT plan 95d8cd91). The prompt `scripted-subagents` starts two subagents at
 //! once, each with its own steps, and ends them: a thread whose agent has subagents of its own.
 //!
@@ -69,6 +72,9 @@ pub(crate) const PUSH_COMMAND: &str = "git push origin main";
 
 /// How long after its first request an asking turn makes its second.
 pub(crate) const ASK_AGAIN_SECS: u32 = 30;
+
+/// What a links turn's prompt starts with, before the address.
+pub(crate) const LINKS_PREFIX: &str = "scripted-links ";
 
 /// What a subagents turn's prompt is.
 pub(crate) const SUBAGENTS_PROMPT: &str = "scripted-subagents";
@@ -318,6 +324,22 @@ impl AgentDriver for ScriptedDriver {
                     format!(
                         "printf 'session {SESSION}\\npush push-1\\n'; \
                          sleep {BROWSE_HOLD_SECS}; printf 'done\\n'"
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if let Some(url) = request.prompt.trim().strip_prefix(LINKS_PREFIX) {
+            let reply = format!("say The steps are in [the setup guide]({url}).");
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\n'; printf '%s\\n' {}; printf 'done\\n'",
+                        quoted(&reply)
                     )
                     .into(),
                 ],

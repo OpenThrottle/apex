@@ -393,7 +393,7 @@ pub(crate) fn Thread(view: ChatView) -> Element {
     rsx! {
         // column-reverse keeps the newest content in view without any scrolling code.
         div { class: "thread",
-            div { class: "thread-inner",
+            div { class: "thread-inner", "data-text-menu": "true",
                 if let Some(banner) = &view.banner {
                     Banner { text: banner.clone(), tone: view.banner_tone }
                 }

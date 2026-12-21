@@ -121,6 +121,7 @@ pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
+pub mod link_prefs;
 pub mod link_router;
 pub mod local_models_settings;
 pub mod loop_validation;
@@ -197,6 +198,7 @@ pub mod terminal_settings;
 pub mod terminal_themes;
 #[cfg(test)]
 mod testing;
+pub mod text_menu;
 pub mod text_scale;
 pub mod textgen_settings;
 pub mod thread_chrome;
@@ -337,6 +339,7 @@ pub use issues::{
     parse_filter,
 };
 pub use issues_prefs::IssuesPrefs;
+pub use link_prefs::{LinkPrefs, OpenLinksIn};
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
 };

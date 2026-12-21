@@ -6,6 +6,7 @@
 //! one shows them as a segmented control at the top of the screen.
 
 use dioxus::prelude::*;
+use ot_app_core::OpenLinksIn;
 use ot_app_core::{
     AgentRowView, AnnouncementLevel, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView,
     BrowserInput, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
@@ -128,7 +129,9 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                     TextGenSection { view: view.textgen }
                     LocalModelsSection { view: view.local_models }
                 },
-                SettingsPage::Browser => rsx! { BrowserSection { view: view.browser } },
+                SettingsPage::Browser => rsx! {
+                    BrowserSection { view: view.browser, open_links_in: view.open_links_in }
+                },
                 SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
                 SettingsPage::ScheduledRuns => rsx! {
                     if let Some(wake) = view.wake.clone() {
@@ -1281,7 +1284,7 @@ fn BrowserProfiles(view: BrowserProfilesView) -> Element {
 /// the style of the folder rows above it, the allowed sites, then the profiles (plan
 /// 01a27bad-f70c), each with its own Sign in and Clear, and Clear or Delete ask first.
 #[component]
-fn BrowserSection(view: BrowserSettingsView) -> Element {
+fn BrowserSection(view: BrowserSettingsView, open_links_in: OpenLinksIn) -> Element {
     rsx! {
         div { id: "{view.anchor}", class: "ws-page",
             SettingsSection { title: view.title.clone(),
@@ -1298,6 +1301,7 @@ fn BrowserSection(view: BrowserSettingsView) -> Element {
                     onreset: |_| browser(BrowserInput::ResetLocation),
                 }
                 crate::default_browser::DefaultBrowserRow {}
+                crate::default_browser::OpenLinksRow { current: open_links_in }
                 BrowserSites { view: view.sites.clone() }
             }
             BrowserProfiles { view: view.profiles.clone() }

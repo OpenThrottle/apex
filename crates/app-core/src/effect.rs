@@ -1425,6 +1425,10 @@ pub enum Effect {
     },
     /// Notifications were turned on: let the platform ask for permission now.
     PrepareNotifications,
+    /// Write where web links open (the driver's own: a file beside the chat prefs).
+    SaveLinkPrefs {
+        prefs: crate::link_prefs::LinkPrefs,
+    },
     /// Write the notification setting (the driver's own: a file beside the chat prefs).
     SaveNotifyPrefs {
         prefs: NotifyPrefs,

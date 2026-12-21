@@ -1,3 +1,5 @@
+use crate::default_browser::{DefaultBrowserStatus, PreviousBrowser};
+use crate::link_prefs::OpenLinksIn;
 use ot_client::domain::UnixMillis;
 
 use super::*;
@@ -186,6 +188,8 @@ fn route_with(url: &str, features: LinkFeatures, host: &EngineHost) -> LinkDesti
             repositories: &repositories,
             features,
             engine_host: host,
+            open_links_in: OpenLinksIn::OpenThrottle,
+            default_browser: None,
         },
     )
 }
@@ -307,4 +311,87 @@ fn a_client_on_another_machine_streams_local_pages() {
         ),
         tab("http://localhost:3000/", Streamed)
     );
+}
+
+fn route_in(
+    url: &str,
+    open_links_in: OpenLinksIn,
+    default_browser: Option<&DefaultBrowserStatus>,
+) -> LinkDestination {
+    let repositories = known();
+    let host = EngineHost::local(Some("studio".to_owned()));
+    route(
+        url,
+        &LinkContext {
+            repositories: &repositories,
+            features: LinkFeatures::SHIPPED,
+            engine_host: &host,
+            open_links_in,
+            default_browser,
+        },
+    )
+}
+
+#[test]
+fn web_pages_follow_the_setting_and_nothing_else_does() {
+    let status = |is_default: bool, previous: bool| DefaultBrowserStatus {
+        can_register: true,
+        is_default,
+        current: Some(if is_default { "OpenThrottle" } else { "Chrome" }.to_owned()),
+        previous: previous.then(|| PreviousBrowser {
+            bundle_id: "com.apple.Safari".to_owned(),
+            name: "Safari".to_owned(),
+        }),
+    };
+    let elsewhere = status(false, false);
+    let ours = status(true, true);
+    let ours_alone = status(true, false);
+    let pages = [
+        "http://localhost:3000/",
+        "https://example.com/",
+        // No PR page yet, so these would be tabs.
+        "https://github.com/OpenThrottle/apex/pull/245",
+        "https://github.com/rust-lang/rust/pull/1",
+    ];
+    for url in pages {
+        let as_before = route_with(
+            url,
+            LinkFeatures::SHIPPED,
+            &EngineHost::local(Some("studio".to_owned())),
+        );
+        assert!(matches!(as_before, LinkDestination::BrowserTab { .. }));
+        let system = LinkDestination::SystemBrowser {
+            url: url.to_owned(),
+        };
+        let previous = LinkDestination::PreviousBrowser {
+            url: url.to_owned(),
+        };
+        for status in [None, Some(&elsewhere), Some(&ours), Some(&ours_alone)] {
+            assert_eq!(route_in(url, OpenLinksIn::OpenThrottle, status), as_before);
+        }
+        for (status, want) in [
+            (None, &system),
+            (Some(&elsewhere), &system),
+            (Some(&ours), &previous),
+            (Some(&ours_alone), &as_before),
+        ] {
+            assert_eq!(&route_in(url, OpenLinksIn::SystemBrowser, status), want);
+        }
+    }
+    let others = [
+        format!("openthrottle://chat/{CHAT}"),
+        "openthrottle://prompt?text=hi".to_owned(),
+        "openthrottle://plan/1".to_owned(),
+        "mailto:someone@example.com".to_owned(),
+        "README.md".to_owned(),
+    ];
+    for url in &others {
+        for status in [&elsewhere, &ours, &ours_alone] {
+            assert_eq!(
+                route_in(url, OpenLinksIn::SystemBrowser, Some(status)),
+                route_in(url, OpenLinksIn::OpenThrottle, Some(status)),
+                "{url}"
+            );
+        }
+    }
 }

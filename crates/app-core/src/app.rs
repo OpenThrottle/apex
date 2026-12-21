@@ -39,6 +39,7 @@ use crate::conversation::{
     self, APP_MESSAGE_TOKEN, ActivityFilter, ChatView, ConversationScreen, QuestionReply,
     RETRY_TOKEN,
 };
+use crate::default_browser::DefaultBrowserStatus;
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::dictation;
 use crate::dictation_model::{self, DictationModel};
@@ -49,6 +50,7 @@ use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::issues_prefs::IssuesPrefs;
+use crate::link_prefs::{LinkPrefs, OpenLinksIn};
 use crate::loop_validation::{self, LoopValidation, LoopValidationInput};
 use crate::loops::{self, LoopsInput, LoopsModel, LoopsView, StackKey};
 use crate::mcp_settings::{self, McpInput};
@@ -584,6 +586,10 @@ pub enum Intent {
     /// On settings: turn notifications about scheduled runs on or off (this device only).
     SetNotificationsEnabled {
         enabled: bool,
+    },
+    /// On settings › Browser: where web links clicked in the app open (this device only).
+    SetOpenLinksIn {
+        open_links_in: OpenLinksIn,
     },
     /// On settings: notify about every run that completes (true) or about failures only.
     SetNotifyEveryRun {
@@ -1888,6 +1894,11 @@ pub struct AppConfig {
     pub home: Option<String>,
     /// This device's notification setting, read by the driver at startup.
     pub notify_prefs: NotifyPrefs,
+    /// Where web links open, read by the driver at startup.
+    pub link_prefs: LinkPrefs,
+    /// Asks the system about its default browser (the driver sets it from
+    /// `Options::default_browser`); `None` where it cannot be asked.
+    pub default_browser: Option<fn() -> DefaultBrowserStatus>,
     /// The app notifies about scheduled runs (the driver sets it): it follows the schedule list
     /// even when the list is not on screen.
     pub notifications_available: bool,
@@ -1936,6 +1947,8 @@ impl Default for AppConfig {
             issues_prefs: IssuesPrefs::default(),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
             notify_prefs: NotifyPrefs::default(),
+            link_prefs: LinkPrefs::default(),
+            default_browser: None,
             notifications_available: false,
             notifications_log_only: false,
             timezone: schedule_editor::device_timezone(),
@@ -2572,6 +2585,7 @@ impl App {
                 .then_some(config.notify_prefs),
             config.notifications_log_only,
         );
+        settings.set_link_prefs(config.link_prefs);
         settings.set_dictation(config.dictation_available, dictation_model.view());
         settings.set_dictation_usage(dictation_usage_text(
             config.dictation_available,
@@ -5357,6 +5371,9 @@ impl App {
             Intent::SetNotificationsEnabled { enabled } => {
                 self.change_notifications(settings::Event::NotifyEnabledTapped { enabled })
             }
+            Intent::SetOpenLinksIn { open_links_in } => self
+                .settings
+                .update(settings::Event::OpenLinksInTapped { open_links_in }),
             Intent::SetNotifyEveryRun { every_run } => {
                 self.change_notifications(settings::Event::NotifyScopeTapped { every_run })
             }
@@ -8437,6 +8454,40 @@ mod tests {
                     chat_id: Some(chat.to_owned())
                 }
             )
+        );
+    }
+
+    #[test]
+    fn open_links_in_moves_clicked_links_and_not_the_ones_macos_hands_over() {
+        let mut app = app();
+        pages_read(&mut app, ot_client::domain::OpenedLinkTarget::BrowserPage);
+        app.config.default_browser = Some(|| DefaultBrowserStatus {
+            is_default: true,
+            previous: Some(crate::default_browser::PreviousBrowser {
+                bundle_id: "com.apple.Safari".to_owned(),
+                name: "Safari".to_owned(),
+            }),
+            ..DefaultBrowserStatus::default()
+        });
+        let saved = intent(
+            &mut app,
+            Intent::SetOpenLinksIn {
+                open_links_in: OpenLinksIn::SystemBrowser,
+            },
+        );
+        assert!(matches!(
+            saved.as_slice(),
+            [Effect::SaveLinkPrefs { prefs }]
+                if prefs.open_links_in == OpenLinksIn::SystemBrowser
+        ));
+        let url = "https://example.com/".to_owned();
+        assert_eq!(
+            intent(&mut app, Intent::OpenLink { url: url.clone() }),
+            [Effect::OpenInPreviousBrowser { url: url.clone() }]
+        );
+        assert_eq!(
+            intent(&mut app, Intent::OpenOpenedLink { url: url.clone() }),
+            [Effect::CreateBrowserPage { url: Some(url) }]
         );
     }
 

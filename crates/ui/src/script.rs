@@ -323,6 +323,12 @@ fn page_code(step: &PageStep) -> String {
                if (!last) dioxus.send('no context item on the page');
                else { last.scrollIntoView({ block: 'end' }); dioxus.send(''); }"
             .to_owned(),
+        PageStep::SelectPage => "const area = document.querySelector('.thread-inner')
+                   || document.querySelector('.detail-main') || document.querySelector('.main');
+               if (!area) dioxus.send('nothing to select on the page');
+               else { getSelection().selectAllChildren(area);
+                      dioxus.send(getSelection().isCollapsed ? 'nothing was selected' : ''); }"
+            .to_owned(),
         PageStep::TranscriptShown => "const look = () => {
                const thread = document.querySelector('.thread');
                const inner = thread && thread.querySelector('.thread-inner');
@@ -392,6 +398,16 @@ fn page_code(step: &PageStep) -> String {
                      const entered = [];
                      for (let n = el; n && n.nodeType === 1; n = n.parentElement) entered.unshift(n);
                      for (const n of entered) n.dispatchEvent(new MouseEvent('mouseenter', { ...at, bubbles: false }));"
+                }
+                Gesture::SelectRightClick => {
+                    "window.getSelection().selectAllChildren(el);
+                     const line = window.getSelection().getRangeAt(0).getClientRects()[0] || r;
+                     el.dispatchEvent(new MouseEvent('contextmenu', { ...at, button: 2, clientX: line.left + line.width / 2, clientY: line.top + line.height / 2 }));"
+                }
+                Gesture::SelectMenuKey => {
+                    "document.activeElement?.blur();
+                     window.getSelection().selectAllChildren(el);
+                     document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'F10', code: 'F10', shiftKey: true }));"
                 }
                 Gesture::RangeDrag { to } => &format!(
                     "const rows = [...document.querySelectorAll('.chat-row')];

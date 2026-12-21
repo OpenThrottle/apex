@@ -22,6 +22,7 @@ use crate::chat_changes::{ChangesInput, SidePane};
 use crate::client::ClientFailure;
 use crate::conversation;
 use crate::effect::Effect;
+use crate::link_prefs::OpenLinksIn;
 use crate::link_router::{self, LinkContext, LinkDestination, LinkFeatures};
 use crate::toasts::Toast;
 
@@ -184,15 +185,24 @@ impl App {
 
     /// `Intent::OpenLink`: a link clicked in the app, where [`link_router::route`] sends it. A
     /// page (and, until the PR page exists, a pull request) opens in the Browser pane of the
-    /// thread on screen, or the system browser with none; another scheme the browser before
-    /// OpenThrottle opens.
+    /// thread on screen, or the system browser with none, unless Settings › Browser says web
+    /// links open in the system browser; another scheme the browser before OpenThrottle opens.
     pub(super) fn open_link(&mut self, url: &str) -> Vec<Effect> {
+        let open_links_in = self.settings.open_links_in();
+        // Asked only when it matters: the answer comes from the system.
+        let default_browser = self
+            .config
+            .default_browser
+            .filter(|_| open_links_in == OpenLinksIn::SystemBrowser)
+            .map(|status| status());
         let destination = link_router::route(
             url,
             &LinkContext {
                 repositories: self.catalog.repositories(),
                 features: LinkFeatures::SHIPPED,
                 engine_host: self.browser_pane.engine_host(),
+                open_links_in,
+                default_browser: default_browser.as_ref(),
             },
         );
         match destination {
@@ -202,6 +212,9 @@ impl App {
             LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
                 self.open_in_browser_pane(url)
             }
+            LinkDestination::SystemBrowser { url } if crate::markdown::is_safe_link(&url) => {
+                vec![Effect::OpenUrl { url }]
+            }
             // The browser before OpenThrottle (the default browser while it is not), for the
             // schemes it is safe to hand over.
             LinkDestination::PreviousBrowser { url } if crate::markdown::is_safe_link(&url) => {
@@ -209,6 +222,7 @@ impl App {
             }
             // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
             LinkDestination::Draft { .. }
+            | LinkDestination::SystemBrowser { .. }
             | LinkDestination::PreviousBrowser { .. }
             | LinkDestination::Nothing => Vec::new(),
         }
@@ -246,6 +260,10 @@ impl App {
                 repositories: self.catalog.repositories(),
                 features: LinkFeatures::SHIPPED,
                 engine_host: self.browser_pane.engine_host(),
+                // macOS handed it over because this app opens links: sending it to the system
+                // browser would bounce it back.
+                open_links_in: OpenLinksIn::OpenThrottle,
+                default_browser: None,
             },
         );
         match destination {
@@ -265,7 +283,9 @@ impl App {
                 vec![Effect::OpenInPreviousBrowser { url }]
             }
             // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
-            LinkDestination::Draft { .. }
+            // Never with `OpenLinksIn::OpenThrottle`.
+            LinkDestination::SystemBrowser { .. }
+            | LinkDestination::Draft { .. }
             | LinkDestination::PreviousBrowser { .. }
             | LinkDestination::Nothing => Vec::new(),
         }
