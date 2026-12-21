@@ -302,6 +302,16 @@ pub enum ChatStreamEvent {
         turn_id: ChatTurnId,
         text: String,
     },
+    /// The latest lines a running tool call has printed, to show in place of any held for that
+    /// call. Not stored; the call's `toolResult` event supersedes them. Sent a few times a
+    /// second at most, and once per running call when joining mid-turn or after a lag. Only for
+    /// agents whose CLI streams a command's output.
+    ToolOutput {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        output: String,
+    },
     /// The chat's session changed (OT plan 180bae08): a turn started or ended, a tool call came or
     /// went, usage arrived, the queue changed, or the settings or targets did. Derived from the
     /// store, never stored; it carries the whole new value, and is only sent when it differs from

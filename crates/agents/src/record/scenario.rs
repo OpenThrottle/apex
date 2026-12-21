@@ -263,6 +263,31 @@ pub fn scenarios() -> Vec<Scenario> {
             )
         },
         Scenario {
+            drivers: &[
+                "claude",
+                "codex",
+                "antigravity",
+                "cursor",
+                "grok",
+                "opencode",
+                "copilot",
+                "pi",
+                "goose",
+                "cline",
+                "hermes",
+            ],
+            ..Scenario::new(
+                "slow-command",
+                "A command that prints a line every two seconds, to show what the CLI streams while it runs.",
+                vec![Turn {
+                    permission: PermissionMode::Bypass,
+                    ..Turn::new(
+                        "Run this exact shell command once, in the foreground, and wait for it to finish: for i in 1 2 3 4 5 6; do echo \"tick $i\"; sleep 2; done . Then reply with: done.",
+                    )
+                }],
+            )
+        },
+        Scenario {
             expect_absent: &["out.txt"],
             ..Scenario::new(
                 "permission-denied",
@@ -631,10 +656,11 @@ mod tests {
             .collect();
         // 28, then the Auto live tests: two turns for each of seven drivers, and Claude's
         // prompting one; then subagents.
-        assert_eq!(stems.len(), 44, "{stems:?}");
+        assert_eq!(stems.len(), 45, "{stems:?}");
         assert!(stems.contains(&"auto-review.turn-2".to_owned()));
         assert!(stems.contains(&"auto-review-prompt".to_owned()));
         assert!(stems.contains(&"subagents".to_owned()));
+        assert!(stems.contains(&"slow-command".to_owned()));
         assert!(stems.contains(&"automation-denied".to_owned()));
         assert!(stems.contains(&"mcp-strict".to_owned()));
         assert!(stems.contains(&"command-denied".to_owned()));

@@ -8,11 +8,14 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
-use ot_app_core::markdown::{Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link};
+use ot_app_core::markdown::{
+    Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link, to_aligned_text,
+};
 use ot_app_core::{Intent, ReferenceView};
 
 use crate::common::send;
 use crate::open_in_tab::tab_attr;
+use crate::table_copy::TableFrame;
 
 /// The resolved references of a document by id; a reference not in it is unresolved.
 type Refs<'a> = HashMap<&'a str, &'a ReferenceView>;
@@ -90,7 +93,7 @@ fn block(block: &Block, refs: &Refs) -> Element {
                 format!("text-align: {side}")
             };
             rsx! {
-                div { class: "md-table",
+                TableFrame { text: to_aligned_text(alignments, header, rows),
                     table {
                         thead {
                             tr {

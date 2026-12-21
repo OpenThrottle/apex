@@ -5,9 +5,13 @@
 //! the running turn's deltas per chat, so a subscriber that joins mid-turn gets the text so far.
 //! The broadcast only wakes subscribers; `chat_events` is the record, and a subscriber that lags
 //! re-reads it.
+//!
+//! A running command's output is live only too: the hub keeps each running call's latest lines,
+//! and sends them at most once per [`TOOL_OUTPUT_EVERY`], however fast the command prints.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use ot_api::domain::{ChatEvent, ChatId, ChatListItem, ChatTurnId};
 use tokio::sync::broadcast;
@@ -15,6 +19,13 @@ use tokio::sync::broadcast;
 /// How many unread items one subscriber may fall behind by. Deltas are frequent, so this is far
 /// above the task-status channel's.
 const CHAT_BUFFER: usize = 8192;
+
+/// How often one call's output tail is sent, at most.
+pub const TOOL_OUTPUT_EVERY: Duration = Duration::from_millis(300);
+/// The most running calls of one chat whose tails are kept; the oldest goes first.
+const MAX_TAILED_CALLS: usize = 16;
+/// The `chat_events.kind` of a tool call's result, which supersedes the call's output tail.
+const KIND_TOOL_RESULT: &str = "toolResult";
 
 /// The `chat_events.kind` of a complete assistant text block. It supersedes the deltas before it.
 pub const KIND_TEXT: &str = "text";
@@ -42,6 +53,8 @@ pub enum ChatStreamItem {
         turn_id: ChatTurnId,
         text: String,
     },
+    /// The latest lines of a running call, replacing those sent before. Never stored.
+    ToolOutput(LiveOutput),
     /// A chat's sidebar row changed: created, renamed, pinned, deleted, restored, started or
     /// finished a turn (so the running flag and the order).
     ListChanged(ChatListItem),
@@ -54,6 +67,8 @@ pub struct ChatJoin {
     pub rx: broadcast::Receiver<ChatStreamItem>,
     /// The text of the running turn so far, if any deltas are buffered.
     pub buffered: Option<BufferedText>,
+    /// The output tail of each call of the chat still running, oldest first.
+    pub outputs: Vec<LiveOutput>,
     /// The highest event id published so far. The buffered text is consistent with the events up
     /// to here: replay from the table only up to it, and the rest arrives on `rx`.
     pub published_up_to: i64,
@@ -66,9 +81,40 @@ pub struct BufferedText {
     pub text: String,
 }
 
+/// A running call's latest output lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveOutput {
+    pub chat_id: ChatId,
+    pub turn_id: ChatTurnId,
+    pub call_id: String,
+    pub output: String,
+}
+
+#[derive(Debug)]
+struct TailedCall {
+    live: LiveOutput,
+    sent_at: Option<Instant>,
+    /// `live` holds lines no subscriber was sent.
+    unsent: bool,
+}
+
+impl TailedCall {
+    fn send_if_due(&mut self, tx: &broadcast::Sender<ChatStreamItem>, now: Instant) {
+        let due = self
+            .sent_at
+            .is_none_or(|at| now.duration_since(at) >= TOOL_OUTPUT_EVERY);
+        if self.unsent && due {
+            self.unsent = false;
+            self.sent_at = Some(now);
+            let _ = tx.send(ChatStreamItem::ToolOutput(self.live.clone()));
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct HubState {
     buffers: HashMap<ChatId, BufferedText>,
+    outputs: HashMap<ChatId, Vec<TailedCall>>,
     published_up_to: i64,
     /// Whether `published_up_to` has been taken from the table (events from before this run were
     /// never published, so the first join must start from what is stored).
@@ -105,6 +151,14 @@ impl ChatHub {
         {
             state.buffers.remove(&event.chat_id);
         }
+        if event.kind == KIND_TOOL_RESULT
+            && let Some(call_id) = event.payload.get("id").and_then(|id| id.as_str())
+            && let Some(calls) = state.outputs.get_mut(&event.chat_id)
+        {
+            calls.retain(|call| {
+                call.live.call_id != call_id || Some(call.live.turn_id) != event.turn_id
+            });
+        }
         state.published_up_to = state.published_up_to.max(event.id);
         // No subscribers is not an error.
         let _ = self.tx.send(ChatStreamItem::Event(event));
@@ -134,7 +188,45 @@ impl ChatHub {
         });
     }
 
-    /// Drop the buffered deltas of a turn that ended.
+    /// Keep `live` as its call's tail, and send it unless the call's was just sent: then
+    /// [`ChatHub::flush_tool_output`] sends it when it is due.
+    pub(crate) fn publish_tool_output(&self, live: LiveOutput) {
+        let mut state = self.lock();
+        let calls = state.outputs.entry(live.chat_id).or_default();
+        let at = calls
+            .iter()
+            .position(|c| c.live.call_id == live.call_id && c.live.turn_id == live.turn_id);
+        let at = match at {
+            Some(at) if calls[at].live.output == live.output => return,
+            Some(at) => {
+                calls[at].live = live;
+                calls[at].unsent = true;
+                at
+            }
+            None => {
+                if calls.len() >= MAX_TAILED_CALLS {
+                    calls.remove(0);
+                }
+                calls.push(TailedCall {
+                    live,
+                    sent_at: None,
+                    unsent: true,
+                });
+                calls.len() - 1
+            }
+        };
+        calls[at].send_if_due(&self.tx, Instant::now());
+    }
+
+    /// Send the tails held back by the rate limit that are now due.
+    pub(crate) fn flush_tool_output(&self) {
+        let now = Instant::now();
+        for call in self.lock().outputs.values_mut().flatten() {
+            call.send_if_due(&self.tx, now);
+        }
+    }
+
+    /// Drop the buffered deltas and output tails of a turn that ended.
     pub(crate) fn clear_turn(&self, chat_id: ChatId, turn_id: ChatTurnId) {
         let mut state = self.lock();
         if state
@@ -143,6 +235,12 @@ impl ChatHub {
             .is_some_and(|buffer| buffer.turn_id == turn_id)
         {
             state.buffers.remove(&chat_id);
+        }
+        if let Some(calls) = state.outputs.get_mut(&chat_id) {
+            calls.retain(|call| call.live.turn_id != turn_id);
+            if calls.is_empty() {
+                state.outputs.remove(&chat_id);
+            }
         }
     }
 
@@ -169,6 +267,13 @@ impl ChatHub {
         ChatJoin {
             rx: self.tx.subscribe(),
             buffered: state.buffers.get(&chat_id).cloned(),
+            outputs: state
+                .outputs
+                .get(&chat_id)
+                .into_iter()
+                .flatten()
+                .map(|call| call.live.clone())
+                .collect(),
             published_up_to: state.published_up_to,
         }
     }

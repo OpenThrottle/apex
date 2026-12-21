@@ -35,6 +35,7 @@ use crate::chat_ref::pr_label;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, count_of};
 use crate::effect::Effect;
+use crate::step_diff;
 use crate::stepper::StepDirection;
 use crate::toasts::{Toast, ToastAction};
 
@@ -189,6 +190,11 @@ pub enum ChangesInput {
     /// properties column's changed files). `key` is `ChangeGroupView::key`.
     Reveal {
         key: String,
+        path: String,
+    },
+    /// Open the panel at the file at this absolute path (an edit step's "Open diff"): the changes
+    /// are read again first, and a file with no change left says so instead.
+    RevealPath {
         path: String,
     },
     /// Pick the file the review shows (`ChangeGroupView::key` and the file's path).
@@ -847,6 +853,8 @@ pub struct ChatChangesModel {
     /// The diff line the comment box is about.
     comment_line: Option<CommentLine>,
     comment_text: String,
+    /// The absolute path [`ChangesInput::RevealPath`] asked for, waiting for the changes.
+    reveal: Option<String>,
 }
 
 fn group_key(group: &RepoChanges) -> String {
@@ -964,6 +972,7 @@ impl ChatChangesModel {
             self.loading = false;
             self.busy.clear();
             self.shipping = false;
+            self.reveal = None;
         }
     }
 
@@ -1012,14 +1021,20 @@ impl ChatChangesModel {
                     return Vec::new();
                 }
                 self.loading = false;
+                let reveal = self.reveal.take();
                 match outcome {
                     Ok(changes) => {
                         self.error = None;
                         self.changes = Some(changes);
+                        reveal.map_or_else(Vec::new, |path| self.reveal_path(&path))
                     }
-                    Err(failure) => self.error = failure.display(),
+                    Err(failure) => {
+                        self.error = failure.display();
+                        reveal.map_or_else(Vec::new, |_| {
+                            Toast::action_failed("Could not open the diff", &failure)
+                        })
+                    }
                 }
-                Vec::new()
             }
             Event::ActionDone {
                 checkout_id,
@@ -1037,6 +1052,61 @@ impl ChatChangesModel {
                 }
             },
         }
+    }
+
+    /// The repositories the changes list, by their working tree's path.
+    pub(crate) fn roots(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.changes
+            .iter()
+            .flat_map(|c| &c.groups)
+            .map(|g| (g.path.as_str(), g.name.as_str()))
+    }
+
+    /// Reveal the file at the absolute `path` in the changes read, or say why there is none.
+    fn reveal_path(&mut self, path: &str) -> Vec<Effect> {
+        let groups = self.changes.as_ref().map_or(&[][..], |c| &c.groups);
+        let found = step_diff::locate(path, groups.iter().map(|g| g.path.as_str()))
+            .map(|(index, relative)| (&groups[index], relative));
+        let Some((group, relative)) = found else {
+            return vec![Effect::Toast(
+                Toast::info(format!("No change in {path}"))
+                    .with_body("It is not in a repository the changes list."),
+            )];
+        };
+        if let Some(error) = &group.error {
+            return vec![Effect::Toast(Toast::error(
+                format!("Could not read the changes of {}", group.name),
+                error,
+            ))];
+        }
+        // A file renamed since the edit is listed where it went.
+        let file = group
+            .diff
+            .files
+            .iter()
+            .find(|f| f.path == relative)
+            .or_else(|| {
+                group
+                    .diff
+                    .files
+                    .iter()
+                    .find(|f| f.original_path.as_deref() == Some(relative.as_str()))
+            });
+        let Some(file) = file else {
+            let why = match self.base {
+                ChangesBaseChoice::MergeBase => {
+                    "It was reverted, or its change is already in the default branch."
+                }
+                ChangesBaseChoice::Head => {
+                    "It was reverted or committed. Compare the whole branch to see commits."
+                }
+            };
+            return vec![Effect::Toast(
+                Toast::info(format!("No change left in {relative}")).with_body(why),
+            )];
+        };
+        let (key, path) = (group_key(group), file.path.clone());
+        self.input(ChangesInput::Reveal { key, path })
     }
 
     /// Whether `file` of `group` can be marked: the group is a checkout git could read, the file
@@ -1464,6 +1534,7 @@ impl ChatChangesModel {
                 Vec::new()
             }
             ChangesInput::SetOpen { open } => {
+                self.reveal = None;
                 if !open {
                     // Closing the changes leaves a browser where it is.
                     if self.open() {
@@ -1475,6 +1546,7 @@ impl ChatChangesModel {
                 Vec::new()
             }
             ChangesInput::SetPane { pane } => {
+                self.reveal = None;
                 self.pane = if self.chat_id.is_some() {
                     pane
                 } else {
@@ -1491,6 +1563,18 @@ impl ChatChangesModel {
                 self.open_files.insert((key.clone(), path.clone()));
                 self.selected = Some((key, path));
                 Vec::new()
+            }
+            ChangesInput::RevealPath { path } => {
+                if self.online {
+                    self.reveal = Some(path);
+                    self.load()
+                } else if self.changes.is_some() {
+                    self.reveal_path(&path)
+                } else {
+                    vec![Effect::Toast(
+                        Toast::warning("Could not open the diff").with_body(OFFLINE_REASON),
+                    )]
+                }
             }
             ChangesInput::SelectFile { key, path } => {
                 self.selected = Some((key, path));
@@ -2990,5 +3074,75 @@ mod tests {
             append_to_draft("Please look \n", "> a:1\n> x\nhi"),
             "Please look\n\n> a:1\n> x\nhi\n"
         );
+    }
+
+    /// Press an edit step's "Open diff" and answer the read it asks for with `groups`.
+    fn reveal(model: &mut ChatChangesModel, path: &str, groups: Vec<RepoChanges>) -> Vec<Effect> {
+        let effects = model.update(Event::Input(ChangesInput::RevealPath {
+            path: path.to_owned(),
+        }));
+        let Some(Effect::LoadChatChanges { generation, .. }) = effects.first() else {
+            panic!("no load: {effects:?}");
+        };
+        model.update(Event::Loaded {
+            generation: *generation,
+            outcome: Ok(ChatChanges { groups }),
+        })
+    }
+
+    #[test]
+    fn a_path_opens_its_file_in_the_repository_that_holds_it() {
+        let chat = ChatId::new_v7();
+        let (a, mut b) = (
+            group("apex", &["src/lib.rs"]),
+            group("web", &["x.ts", "src/lib.rs"]),
+        );
+        // Nothing read yet: the press reads, then reveals.
+        let mut model = ChatChangesModel::new(Some(chat));
+        model.set_online(true);
+        let groups = vec![a, b.clone()];
+        assert!(reveal(&mut model, "/work/web/src/lib.rs", groups.clone()).is_empty());
+        let view = model.view();
+        assert!(view.open);
+        let selected = view
+            .review
+            .and_then(|r| r.selected)
+            .expect("a selected file");
+        assert_eq!(
+            (selected.key.as_str(), selected.path.as_str()),
+            (key(&b).as_str(), "src/lib.rs")
+        );
+        assert!(!selected.hunks.is_empty());
+        assert!(view.groups[1].files[1].expanded);
+        assert!(!view.groups[0].files[0].expanded);
+
+        // A file renamed since opens where it went.
+        b.diff.files[0].original_path = Some("old.ts".to_owned());
+        assert!(reveal(&mut model, "/work/web/old.ts", vec![b]).is_empty());
+        let selected = model.view().review.and_then(|r| r.selected);
+        assert_eq!(selected.map(|s| s.path).as_deref(), Some("x.ts"));
+    }
+
+    #[test]
+    fn a_file_with_no_change_left_says_so_and_opens_nothing() {
+        let chat = ChatId::new_v7();
+        let groups = vec![group("apex", &["src/lib.rs"])];
+        let mut model = open(chat, groups.clone());
+        let effects = reveal(&mut model, "/work/apex/reverted.rs", groups.clone());
+        assert_eq!(titles(&effects), ["No change left in reverted.rs"]);
+        assert!(!model.view().open);
+
+        // Offline, what was read last answers; with nothing read, the press says why not.
+        model.set_online(false);
+        let press = |model: &mut ChatChangesModel| {
+            model.update(Event::Input(ChangesInput::RevealPath {
+                path: "/work/apex/src/lib.rs".to_owned(),
+            }))
+        };
+        assert!(press(&mut model).is_empty());
+        assert!(model.view().open);
+        let mut unread = ChatChangesModel::new(Some(chat));
+        assert_eq!(titles(&press(&mut unread)), ["Could not open the diff"]);
+        assert!(!unread.view().open);
     }
 }

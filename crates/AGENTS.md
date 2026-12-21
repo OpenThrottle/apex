@@ -54,6 +54,23 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   report one. The chat runner answers an overflow of a resumed session once, in a fresh session (`contextFull`) with a
   half-size handoff history, unless the run already called a tool that may change something (every tool not known to only
   read): then it starts the fresh session and fails the turn, and the user's next message runs in it. Loop runs keep their own rules.
+  A running command's output is carried as `AgentEvent::ToolOutput { id, output }`: the latest lines so far
+  (`domain`'s `OutputTail`: at most 40 lines and 4 KB, colour codes dropped, a carriage return overwriting its line),
+  whether the CLI sends the whole output or only what is new. It goes to `chat.subscribe` as a live `toolOutput`,
+  never stored, at most once per 300 ms and call, and a client that joins mid-command gets the current tail; the
+  stored `toolResult` replaces it. Which agents stream it, checked with the `slow-command` recordings on 2026-12-21:
+
+  | Agent | While a command runs |
+  | --- | --- |
+  | Copilot | streams, headless (`tool.shell_output`) and over ACP (`tool_call_update` content) |
+  | Grok | streams (`tool_call_update`, `in_progress`) |
+  | Pi | streams (`tool_execution_update`) |
+  | Codex | nothing from codex-cli 0.177.3; an `item.updated` with `aggregated_output` is read if one comes |
+  | OpenCode | nothing, headless or over ACP (so also not on local models) |
+  | Claude Code, Antigravity, Cursor, Goose | nothing headless; Antigravity over ACP was not checked |
+  | Cline, Hermes | not checked: no `slow-command` recording |
+
+  A step on an agent that does not stream shows only that it is running, and for how long.
   A subagent the agent starts itself (OT plan 95d8cd91, P8) is carried as `AgentEvent::SubagentStarted { id, parent,
   call_id, title, prompt }`, `AgentEvent::Subagent { id, event }` (its text, thinking, tool calls and results, never
   the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports only what its CLI's stream says:

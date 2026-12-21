@@ -133,6 +133,9 @@ mod native_browser;
 mod daemon_agent;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
+mod image_clipboard;
+
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 mod default_browser;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
@@ -146,8 +149,8 @@ use std::path::PathBuf;
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
 use ot_ui::{
-    App, Credentials, Dictation, FolderPanel, Intent, Launch, NARROW_MAX_WIDTH, OptionsSpec,
-    PairingScreen, Tab, WidthClass, WorkspacePanel,
+    App, Credentials, Dictation, FolderPanel, ImageClipboard, Intent, Launch, NARROW_MAX_WIDTH,
+    OptionsSpec, PairingScreen, Tab, WidthClass, WorkspacePanel,
 };
 
 /// The native folder panel behind Add folder, where the platform has one.
@@ -182,6 +185,18 @@ fn workspace_panel() -> Option<WorkspacePanel> {
         })))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// The native image clipboard behind a table's "Copy as image": macOS only for now.
+fn image_clipboard() -> Option<ImageClipboard> {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    {
+        Some(ImageClipboard(std::sync::Arc::new(image_clipboard::copy)))
+    }
+    #[cfg(not(all(feature = "desktop", target_os = "macos")))]
     {
         None
     }
@@ -783,6 +798,7 @@ fn main() {
             dictation: dictation::engine().map(Dictation),
             folder_panel: folder_panel(),
             workspace_panel: workspace_panel(),
+            image_clipboard: image_clipboard(),
         },
         changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
         script: script(),
@@ -950,6 +966,8 @@ pub(crate) fn Root() -> Element {
                 dioxus::desktop::window().close();
             }
         });
+        // Only the window in front speaks a thread to a screen reader.
+        use_context_provider(|| ot_ui::InFront::new(move || windows::is_front(key)));
         dioxus::desktop::use_wry_event_handler(move |event, _| {
             use dioxus::desktop::tao::event::{Event, WindowEvent};
             match event {

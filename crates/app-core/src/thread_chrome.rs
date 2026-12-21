@@ -16,11 +16,12 @@ use crate::PropertyRowView;
 use crate::chat_changes::{ChangesInput, ChangesView};
 use crate::chat_list::RowAction;
 use crate::common::Tone;
+use crate::conversation::ActivityVisibility;
 use crate::dev_servers::DevServerRowView;
 use crate::drawer::{ContextView, SessionView};
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
-    ToolbarStatusView,
+    ToolbarMenuView, ToolbarStatusView,
 };
 use crate::session_commands::SessionActionView;
 use crate::thread_repositories::{ThreadRepositoriesInput, ThreadRepositoriesView};
@@ -144,6 +145,28 @@ pub struct ToolbarInput<'a> {
     pub can_regenerate_title: bool,
     /// A new title is being written.
     pub regenerating_title: bool,
+    /// How much of a turn's work threads show: the view menu's choice.
+    pub visibility: ActivityVisibility,
+}
+
+/// The thread's view menu: how much of each turn's work shows.
+fn view_menu(current: ActivityVisibility) -> ToolbarMenuView {
+    ToolbarMenuView {
+        // A longer label crowds the title out; the menu checks the current choice.
+        label: "View".to_owned(),
+        tone: Tone::Neutral,
+        disabled_reason: None,
+        entries: ActivityVisibility::ALL
+            .into_iter()
+            .map(|visibility| {
+                ToolbarActionView::new(
+                    visibility.label(),
+                    Intent::SetActivityVisibility { visibility },
+                )
+                .with_checked(visibility == current)
+            })
+            .collect(),
+    }
 }
 
 /// The thread's title-bar toolbar.
@@ -266,6 +289,7 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
     RouteToolbarView {
         breadcrumb: Some(breadcrumb),
         secondary: vec![diff, terminal, worktree],
+        menus: vec![view_menu(input.visibility)],
         more,
         primary,
         status: input.status.map(|status| ToolbarStatusView {
@@ -620,6 +644,7 @@ mod tests {
         actions: &'a [SessionActionView],
     ) -> ToolbarInput<'a> {
         ToolbarInput {
+            visibility: ActivityVisibility::default(),
             title: "Fix login",
             chat_id: Some("c1"),
             status: None,
@@ -1109,6 +1134,26 @@ mod tests {
             Intent::Changes {
                 input: ChangesInput::SetOpen { open: true }
             }
+        );
+    }
+
+    #[test]
+    fn the_view_menu_checks_the_current_choice() {
+        let menu = view_menu(ActivityVisibility::Zen);
+        assert_eq!(menu.label, "View");
+        let checked: Vec<_> = menu
+            .entries
+            .iter()
+            .map(|e| (e.label.as_str(), e.checked))
+            .collect();
+        assert_eq!(
+            checked,
+            [
+                ("Show all", Some(false)),
+                ("Hide successful", Some(false)),
+                ("Hide all", Some(false)),
+                ("Zen", Some(true)),
+            ]
         );
     }
 }

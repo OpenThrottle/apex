@@ -125,7 +125,7 @@ mod watch;
 mod window_tabs;
 pub use open_tabs::{OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView};
 pub use tab_targets::TabTarget;
-use toasts::{copy_text_effects, sample_toasts};
+use toasts::{copy_text_effects, image_copied_toast, sample_toasts};
 pub use window_tabs::WindowTabInput;
 use window_tabs::{WindowTab, WindowTabs};
 
@@ -1277,6 +1277,18 @@ pub enum Intent {
     },
     /// Open every activity group of the thread, or close them all when every one is open.
     ToggleAllActivityGroups,
+    /// How much of a turn's work every thread shows.
+    SetActivityVisibility {
+        visibility: conversation::ActivityVisibility,
+    },
+    /// How much of a thread a screen reader is told (Settings › Appearance).
+    SetAnnouncementLevel {
+        level: conversation::AnnouncementLevel,
+    },
+    /// On a conversation: a turn's "12 steps hidden" line.
+    ToggleHiddenSteps {
+        turn_id: String,
+    },
     /// Pick which steps an open activity line lists.
     SetActivityFilter {
         group_id: String,
@@ -1432,6 +1444,14 @@ pub enum Intent {
     CopyText {
         text: String,
         label: String,
+    },
+    /// Copy a picture (a reply's table) as a PNG; `ImageCopied` confirms it.
+    CopyImage {
+        png: Vec<u8>,
+    },
+    /// How a `CopyImage` went, or why the picture could not be drawn: a toast either way.
+    ImageCopied {
+        error: Option<String>,
     },
     // ----- the run screen (plans UX round) -----
     /// A row of the run's task rail: show that task's output only, and close the narrow sheet.
@@ -3750,10 +3770,21 @@ impl App {
                 .is_some_and(ConversationScreen::has_open_turn);
             self.chat_list.upsert_chat(chat, running);
         }
+        // An "Open diff" opens its pane once the changes arrive: remember it for the thread.
+        let changes_read = matches!(
+            event,
+            conversation::Event::Changes {
+                event: crate::chat_changes::Event::Loaded { .. },
+                ..
+            }
+        );
         let mut effects = self
             .conversation
             .as_mut()
             .map_or_else(Vec::new, |c| c.update(event));
+        if changes_read {
+            self.remember_thread_pane();
+        }
         if let Some(chat) = loaded_chat
             && self
                 .conversation
@@ -3878,6 +3909,8 @@ impl App {
             conversation.restore(snapshot.clone());
         }
         conversation.set_online(self.online());
+        conversation.set_visibility(self.composer.activity_visibility());
+        conversation.set_announcement_level(self.composer.announcements());
         if let Some(pane) = chat_id.and_then(|id| self.thread_panes.get(&id)) {
             conversation.restore_changes_pane(*pane);
         }
@@ -4825,6 +4858,8 @@ impl App {
                 Vec::new()
             }
             Intent::CopyText { text, label } => copy_text_effects(text, &label),
+            Intent::CopyImage { png } => vec![Effect::CopyImage { png }],
+            Intent::ImageCopied { error } => vec![Effect::Toast(image_copied_toast(error))],
             Intent::ShowSampleToasts => sample_toasts(),
             Intent::LinkNotOpened { reason } => vec![Effect::Toast(
                 crate::Toast::error("Link not opened", reason).with_key("link-not-opened"),
@@ -5955,10 +5990,19 @@ impl App {
                 input,
             } => self.agent_tabs_intent(slot, &owner_id, input),
             Intent::Changes { input } => {
-                let effects = self.conversation_intent(conversation::Event::Changes {
+                // A plan's chat has no changes panel: an edit's diff opens in its thread.
+                let mut effects = if self.conversation_plan.is_some()
+                    && matches!(input, crate::chat_changes::ChangesInput::RevealPath { .. })
+                {
+                    self.open_dock_chat()
+                } else {
+                    Vec::new()
+                };
+                let more = self.conversation_intent(conversation::Event::Changes {
                     chat_id: None,
                     event: crate::chat_changes::Event::Input(input),
                 });
+                effects.extend(more);
                 self.remember_thread_pane();
                 effects
             }
@@ -6011,6 +6055,21 @@ impl App {
             }
             Intent::ToggleActivityStep { group_id, step_id } => self
                 .conversation_intent(conversation::Event::ToggleActivityStep { group_id, step_id }),
+            Intent::SetActivityVisibility { visibility } => {
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.set_visibility(visibility);
+                }
+                self.composer.remember_activity_visibility(visibility)
+            }
+            Intent::SetAnnouncementLevel { level } => {
+                if let Some(conversation) = &mut self.conversation {
+                    conversation.set_announcement_level(level);
+                }
+                self.composer.remember_announcements(level)
+            }
+            Intent::ToggleHiddenSteps { turn_id } => {
+                self.conversation_intent(conversation::Event::ToggleHiddenSteps { turn_id })
+            }
             Intent::ToggleAllActivityGroups => {
                 self.conversation_intent(conversation::Event::ToggleAllActivityGroups)
             }
@@ -6192,6 +6251,7 @@ impl App {
             pair,
             wide: self.width == WidthClass::Wide,
             sidebar_hidden: self.sidebar_hidden,
+            visibility: self.composer.activity_visibility(),
             actions: self.action_commands(),
         })
     }
@@ -7007,6 +7067,7 @@ impl App {
             archived: view.archived.is_some(),
             can_regenerate_title,
             regenerating_title,
+            visibility: self.composer.activity_visibility(),
         });
         let (Some(drawer), true) = (view.drawer.as_mut(), started) else {
             return;
@@ -7644,6 +7705,7 @@ impl App {
                     connection.detail.as_deref(),
                 ));
                 view.live_markdown = self.composer.live_markdown();
+                view.announcements = self.composer.announcements();
                 view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }
@@ -10969,6 +11031,28 @@ mod tests {
                 .any(|e| matches!(e, Effect::LoadConversation { before: None, .. }))
         );
         assert!(effects.contains(&Effect::LoadChatSetup));
+    }
+
+    #[test]
+    fn the_activity_choice_is_saved_and_offered_by_the_view_menu_and_the_palette() {
+        use crate::conversation::ActivityVisibility;
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        let effects = intent(
+            &mut app,
+            Intent::SetActivityVisibility {
+                visibility: ActivityVisibility::Zen,
+            },
+        );
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!(prefs.activity_visibility, ActivityVisibility::Zen);
+        let commands = app.screen_and_commands().1;
+        let command = |id: &str| commands.iter().find(|c| c.id.0 == id).expect("listed");
+        assert!(command("activity-zen").enabled.is_err());
+        assert!(command("activity-hide-all").enabled.is_ok());
     }
 
     #[test]

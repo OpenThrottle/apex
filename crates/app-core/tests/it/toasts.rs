@@ -438,6 +438,26 @@ fn copy_text_copies_and_confirms_with_one_keyed_toast() {
     );
 }
 
+#[test]
+fn a_copied_image_is_confirmed_only_once_the_platform_answers() {
+    let mut h = Harness::new();
+    let sent = h.send(Intent::CopyImage { png: vec![1, 2] });
+    assert_eq!(sent, vec![Effect::CopyImage { png: vec![1, 2] }]);
+    assert!(h.view().toasts.is_empty());
+
+    h.send(Intent::ImageCopied { error: None });
+    assert_eq!(h.view().toasts[0].title, "Copied table image");
+
+    let mut h = Harness::new();
+    h.send(Intent::ImageCopied {
+        error: Some("macOS refused the picture".to_owned()),
+    });
+    let toast = &h.view().toasts[0];
+    assert_eq!(toast.tone, ToastTone::Error);
+    assert_eq!(toast.title, "Table image not copied");
+    assert_eq!(toast.body.as_deref(), Some("macOS refused the picture"));
+}
+
 #[derive(Default)]
 struct Recorder(Mutex<Vec<String>>);
 

@@ -8,6 +8,8 @@ use std::path::Path;
 use ot_client::domain::{ChatAccess, CheckoutId};
 use serde::{Deserialize, Serialize};
 
+use crate::conversation::{ActivityVisibility, AnnouncementLevel};
+
 /// The file's name inside the cache directory.
 pub const FILE: &str = "chat-prefs.json";
 
@@ -117,6 +119,12 @@ pub struct ChatPrefs {
     /// The details a thread row shows (Row details), per device; none until the user changes it.
     #[serde(default)]
     pub row_details: Option<crate::chat_list::RowDetails>,
+    /// How much of a turn's work the thread shows, for every thread.
+    #[serde(default)]
+    pub activity_visibility: ActivityVisibility,
+    /// How much of a thread a screen reader is told.
+    #[serde(default)]
+    pub announcements: AnnouncementLevel,
 }
 
 impl ChatPrefs {
@@ -229,6 +237,18 @@ impl ChatPrefs {
         self.row_details.unwrap_or_default()
     }
 
+    /// Remember how much of a turn's work the thread shows.
+    pub fn set_activity_visibility(&mut self, visibility: ActivityVisibility) {
+        self.version = VERSION;
+        self.activity_visibility = visibility;
+    }
+
+    /// Remember how much of a thread a screen reader is told.
+    pub fn set_announcements(&mut self, level: AnnouncementLevel) {
+        self.version = VERSION;
+        self.announcements = level;
+    }
+
     /// Record `prefs`, replacing that driver's earlier ones.
     pub fn set(&mut self, prefs: DriverPrefs) {
         self.version = VERSION;
@@ -338,6 +358,16 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &theirs.collapsed_projects,
         ),
         row_details: pick(&base.row_details, &mine.row_details, &theirs.row_details),
+        activity_visibility: pick(
+            &base.activity_visibility,
+            &mine.activity_visibility,
+            &theirs.activity_visibility,
+        ),
+        announcements: pick(
+            &base.announcements,
+            &mine.announcements,
+            &theirs.announcements,
+        ),
     }
 }
 
@@ -409,6 +439,29 @@ mod tests {
         );
         std::fs::write(dir.join(FILE), b"junk")?;
         assert_eq!(load(&dir), ChatPrefs::default());
+        Ok(())
+    }
+
+    #[test]
+    fn the_activity_visibility_survives_a_restart_and_a_merge() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        let base = ChatPrefs::default();
+        assert_eq!(base.activity_visibility, ActivityVisibility::ShowAll);
+        let mut prefs = base.clone();
+        prefs.set_activity_visibility(ActivityVisibility::Zen);
+        assert_eq!(base.announcements, AnnouncementLevel::StatusOnly);
+        prefs.set_announcements(AnnouncementLevel::Everything);
+        save(&dir, &prefs)?;
+        assert_eq!(
+            load(&dir).for_new_session().activity_visibility,
+            ActivityVisibility::Zen
+        );
+        let mut theirs = base.clone();
+        theirs.plain_composer = true;
+        let merged = merge(&base, &prefs, &theirs);
+        assert_eq!(merged.activity_visibility, ActivityVisibility::Zen);
+        assert_eq!(load(&dir).announcements, AnnouncementLevel::Everything);
+        assert_eq!(merged.announcements, AnnouncementLevel::Everything);
         Ok(())
     }
 

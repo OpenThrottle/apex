@@ -91,6 +91,7 @@ impl Lines {
             AgentEvent::SessionStarted { .. }
             | AgentEvent::Thinking(_)
             | AgentEvent::ToolResult { .. }
+            | AgentEvent::ToolOutput { .. }
             | AgentEvent::PermissionRequested { .. }
             | AgentEvent::QuestionAsked { .. }
             // A subagent's own steps are not the task's: the loop log keeps the agent's.

@@ -38,7 +38,7 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSDat
 block2.workspace = true
 # The default browser: what opens web links, asking macOS to make it this app, and handing a
 # link to the browser before it (`src/default_browser.rs`).
-objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSRunningApplication", "NSWorkspace", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSWorkspace", "block2"] }
 objc2-core-foundation.workspace = true
 objc2-web-kit = { workspace = true, features = ["WKSnapshotConfiguration", "WKWebView"] }
 objc2-service-management.workspace = true

@@ -70,8 +70,9 @@ use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    ChatPageKey, ChatPageQuery, ChatRest, ChatStreamItem, FeedFilter, NewChain, PlanKey,
-    PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
+    ChatPageKey, ChatPageQuery, ChatRest, ChatStreamItem, FeedFilter, LiveOutput, NewChain,
+    PlanKey, PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard,
+    StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -302,6 +303,16 @@ const SESSION_EVENT_KINDS: [&str; 6] = [
     "toolResult",
     "finished",
 ];
+
+/// A running call's output as `chat.subscribe` sends it.
+fn tool_output(live: LiveOutput) -> ChatStreamEvent {
+    ChatStreamEvent::ToolOutput {
+        chat_id: live.chat_id,
+        turn_id: live.turn_id,
+        call_id: live.call_id,
+        output: live.output,
+    }
+}
 
 impl Service {
     /// One cleanup pass over a scope: a preview removes and records nothing.
@@ -5128,6 +5139,10 @@ impl OtApiServer for Service {
                 sink.send(serde_json::value::to_raw_value(&snapshot)?)
                     .await?;
             }
+            for live in std::mem::take(&mut join.outputs) {
+                let output = tool_output(live);
+                sink.send(serde_json::value::to_raw_value(&output)?).await?;
+            }
             loop {
                 tokio::select! {
                     item = join.rx.recv() => match item {
@@ -5153,6 +5168,10 @@ impl OtApiServer for Service {
                         {
                             let delta = ChatStreamEvent::Delta { chat_id, turn_id, text };
                             sink.send(serde_json::value::to_raw_value(&delta)?).await?;
+                        }
+                        Ok(ChatStreamItem::ToolOutput(live)) if live.chat_id == chat_id => {
+                            let output = tool_output(live);
+                            sink.send(serde_json::value::to_raw_value(&output)?).await?;
                         }
                         Ok(_) => {}
                         Err(RecvError::Lagged(missed)) => {

@@ -2242,6 +2242,12 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
             }));
         }
+        Effect::AnnounceChat { generation, delay } => {
+            tokio::time::sleep(delay).await;
+            out.send(Event::Conversation(conversation::Event::AnnouncementDue {
+                generation,
+            }));
+        }
         Effect::RunSessionCommand { chat_id, command } => {
             let result = match command {
                 SessionCommand::Clear => client.chat_clear(chat_id).await.map(Some),
@@ -3443,6 +3449,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Toast(_)
         | Effect::ToastTimer { .. }
         | Effect::CopyText { .. }
+        | Effect::CopyImage { .. }
         | Effect::RevealPath { .. }
         | Effect::OpenInEditor { .. }
         | Effect::OpenUrl { .. }

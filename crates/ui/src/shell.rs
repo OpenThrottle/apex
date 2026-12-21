@@ -1078,6 +1078,8 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
 fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
     let mut open = use_signal(|| false);
     let blocked = menu.disabled_reason.is_some();
+    // A menu of checked choices (the thread's View) is not a status: no dot.
+    let choices = menu.entries.iter().any(|e| e.checked.is_some());
     rsx! {
         div {
             class: "split-btn",
@@ -1088,13 +1090,15 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
                 }
             },
             button {
-                class: "btn toolbar-btn choice-btn",
+                class: if choices { "btn toolbar-btn choice-btn view-menu" } else { "btn toolbar-btn choice-btn" },
                 aria_haspopup: "menu",
                 aria_expanded: "{open()}",
                 disabled: blocked,
                 "data-tip": menu.disabled_reason.clone().unwrap_or_default(),
                 onclick: move |_| open.toggle(),
-                Dot { tone: menu.tone, active: false }
+                if !choices {
+                    Dot { tone: menu.tone, active: false }
+                }
                 "{menu.label}"
                 span { aria_hidden: "true", "\u{25be}" }
             }
@@ -1104,7 +1108,8 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
                     for (at , entry) in menu.entries.iter().enumerate() {
                         button {
                             key: "{at}",
-                            role: "menuitem",
+                            role: if entry.checked.is_some() { "menuitemradio" } else { "menuitem" },
+                            aria_checked: entry.checked.map(|c| c.to_string()),
                             disabled: !entry.enabled(),
                             "data-tip": entry.disabled_reason.clone().unwrap_or_default(),
                             onclick: {
@@ -1114,6 +1119,11 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
                                     send(intent.clone());
                                 }
                             },
+                            if let Some(checked) = entry.checked {
+                                span { class: "menu-check", aria_hidden: "true",
+                                    if checked { "\u{2713}" }
+                                }
+                            }
                             "{entry.label}"
                         }
                     }

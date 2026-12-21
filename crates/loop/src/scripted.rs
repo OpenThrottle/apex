@@ -23,8 +23,17 @@
 //!
 //! **A subagents turn** (OT plan 95d8cd91). The prompt `scripted-subagents` starts two subagents at
 //! once, each with its own steps, and ends them: a thread whose agent has subagents of its own.
+//!
+//! **A steps turn.** The prompt `scripted-steps` thinks, reads, runs a command that passes and one
+//! that fails, with text between them and a final reply: a turn with an activity line.
+//!
+//! **An edits turn.** The prompt `scripted-edits` writes [`EDITS_FILES`] and reports edit steps as
+//! Claude (`Edit`) and Codex (`file_change`, two files) name them, plus one of a file it left
+//! unchanged and one outside the repository: the steps "Open diff" is offered on.
 
 use std::sync::Arc;
+
+use ot_store::domain::OutputTail;
 
 use ot_agents::{
     AgentDriver, AgentEvent, ChatAccess, CommandSpec, Decoder, DriverCapabilities, Outcome,
@@ -63,6 +72,78 @@ pub(crate) const ASK_AGAIN_SECS: u32 = 30;
 
 /// What a subagents turn's prompt is.
 pub(crate) const SUBAGENTS_PROMPT: &str = "scripted-subagents";
+
+/// What a steps turn's prompt is.
+pub(crate) const STEPS_PROMPT: &str = "scripted-steps";
+
+/// A turn with a command that prints nothing for a while, then one that prints a line a second
+/// and stays running: what a live output tail looks like, and a step with none.
+pub(crate) const SLOW_PROMPT: &str = "scripted-slow";
+const SLOW_SCRIPT: &str = r#"printf 'session scripted-session\nrun s1 cargo build --workspace\n'
+sleep 20
+printf 'ran s1 Finished\nrun s2 cargo nextest run --workspace\n'
+tail='Starting 1181 tests across 42 binaries'
+i=0
+while [ $i -lt 120 ]; do
+  i=$((i+1))
+  tail=$tail'\n        PASS [   0.014s] ot-agents replays::case_'$i
+  printf 'output s2 %s\n' "$tail"
+  sleep 1
+done
+printf 'ran s2 ok\ndone\n'
+"#;
+
+/// What a tables turn's prompt is: a reply with a table of wide characters and mixed
+/// alignment, and one too wide for the window.
+pub(crate) const TABLES_PROMPT: &str = "scripted-tables";
+const TABLES_LINES: &str = "session scripted-session
+md \
+    Here is what each driver does:\\n\
+    \\n\
+    | Driver | Status | Tests | Note |\\n\
+    |:---|:---:|---:|---|\\n\
+    | **Claude Code** | ✅ | 1181 | `stream-json`, see [the docs](https://example.com) |\\n\
+    | Codex | ⚠️ | 42 | ~~partial~~ 部分的な出力 |\\n\
+    | Gemini 🚀 | 👩‍💻 | 7 | plain |\\n\
+    \\n\
+    And the same run by week:\\n\
+    \\n\
+    | Driver | W1 | W2 | W3 | W4 | W5 | W6 | W7 | W8 | W9 | W10 | W11 | W12 | W13 | W14 | W15 | W16 | W17 | W18 | W19 | W20 | W21 | W22 | W23 | W24 | W25 | W26 | W27 | W28 | W29 | W30 | W31 | W32 | W33 | W34 | W35 | W36 | W37 | W38 | W39 | W40 | Total |\\n\
+    |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|\\n\
+    | claude-code-headless-driver | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 | 132 | 133 | 134 | 135 | 136 | 137 | 138 | 139 | 140 | 4,820 |\\n\
+    | codex-app-server-driver | 201 | 202 | 203 | 204 | 205 | 206 | 207 | 208 | 209 | 210 | 211 | 212 | 213 | 214 | 215 | 216 | 217 | 218 | 219 | 220 | 221 | 222 | 223 | 224 | 225 | 226 | 227 | 228 | 229 | 230 | 231 | 232 | 233 | 234 | 235 | 236 | 237 | 238 | 239 | 240 | 8,820 |\\n\
+    \ndone\n";
+
+/// What an edits turn's prompt is.
+pub(crate) const EDITS_PROMPT: &str = "scripted-edits";
+
+/// The files an edits turn writes, under the working directory.
+pub(crate) const EDITS_FILES: [&str; 3] = ["src/lib.rs", "src/app.rs", "src/notes.txt"];
+
+/// The lines an edits turn prints: `edit <id> <tool> <input>`.
+const EDITS_LINES: &str = r#"session scripted-session
+edit edit-1 Edit {"file_path":"src/lib.rs","old_string":"","new_string":"scripted work"}
+edit edit-2 file_change {"changes":[{"path":"src/app.rs","kind":"add"},{"path":"src/notes.txt","kind":"add"}]}
+edit edit-3 Edit {"file_path":"src/reverted.rs","old_string":"a","new_string":"b"}
+edit edit-4 Write {"file_path":"/etc/hosts","content":"x"}
+say Edited the files.
+done
+"#;
+
+/// The lines a steps turn prints; `think`, `say`, `run` and `ran`/`failed` are read below.
+const STEPS_LINES: &str = "session scripted-session
+think The notes say which tests matter, so read them first.
+say I will read the notes, then run the tests.
+run step-ls ls -la
+ran step-ls notes.md scripted.txt
+run step-test cargo test -p notes
+failed step-test 2 failed
+say Two tests fail. Running the linter too.
+run step-lint cargo clippy
+ran step-lint Finished, no warnings.
+say **Done.** The linter is clean; two tests in `notes` still fail.
+done
+";
 
 /// The lines a subagents turn prints: two subagents started together, their steps interleaved,
 /// then both ended. `subagent <verb> <id> <rest>`; the decoder below reads them.
@@ -255,6 +336,53 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        if request.prompt.trim() == STEPS_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf '%s' {}", quoted(STEPS_LINES)).into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == TABLES_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf '%s' {}", quoted(TABLES_LINES)).into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == SLOW_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), SLOW_SCRIPT.into()],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == EDITS_PROMPT {
+            let files = EDITS_FILES.join(" ");
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "mkdir -p src; for f in {files}; do echo 'scripted work' >> $f; done; \
+                         printf '%s' {}",
+                        quoted(EDITS_LINES)
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if request.prompt.trim() == ASK_PROMPT {
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
@@ -318,6 +446,23 @@ impl Decoder for ScriptedDecoder {
                 model: None,
             }],
             Some("subagent") => decode_subagent(line),
+            Some(verb @ ("think" | "say" | "run" | "ran" | "failed")) => decode_step(verb, line),
+            Some("edit") => decode_edit(line),
+            // `md <text>`: one reply of several lines, `\n` between them.
+            Some("md") => vec![AgentEvent::Text(
+                line.strip_prefix("md ")
+                    .unwrap_or_default()
+                    .replace("\\n", "\n"),
+            )],
+            // `output <id> <tail>`: a running call's output so far, `\n` between its lines.
+            Some("output") => {
+                let id = words.next().unwrap_or_default().to_owned();
+                let text = line.splitn(3, ' ').nth(2).unwrap_or_default();
+                vec![AgentEvent::ToolOutput {
+                    id,
+                    output: OutputTail::of(&text.replace("\\n", "\n")).text(),
+                }]
+            }
             Some("tool") => {
                 let id = words.next().unwrap_or_default().to_owned();
                 let rest = line.trim_start().splitn(3, char::is_whitespace).nth(2);
@@ -362,6 +507,47 @@ impl Decoder for ScriptedDecoder {
             _ => Vec::new(),
         }
     }
+}
+
+/// One line of an edits turn: a finished call of `tool` with `input`.
+fn decode_edit(line: &str) -> Vec<AgentEvent> {
+    let mut words = line.trim().splitn(4, ' ').skip(1);
+    let (Some(id), Some(name), Some(input)) = (words.next(), words.next(), words.next()) else {
+        return Vec::new();
+    };
+    vec![
+        AgentEvent::ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            input: serde_json::from_str(input).unwrap_or_default(),
+        },
+        AgentEvent::ToolResult {
+            id: id.to_owned(),
+            output: "Done.".to_owned(),
+            is_error: false,
+        },
+    ]
+}
+
+/// One line of a steps turn: `think <text>`, `say <text>`, `run <id> <command>`, and its
+/// result, `ran <id> <output>` or `failed <id> <output>`.
+fn decode_step(verb: &str, line: &str) -> Vec<AgentEvent> {
+    let rest = line.trim().strip_prefix(verb).unwrap_or_default().trim();
+    let (id, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+    vec![match verb {
+        "think" => AgentEvent::Thinking(rest.to_owned()),
+        "say" => AgentEvent::Text(rest.to_owned()),
+        "run" => AgentEvent::ToolCall {
+            id: id.to_owned(),
+            name: "Bash".to_owned(),
+            input: serde_json::json!({ "command": tail }),
+        },
+        _ => AgentEvent::ToolResult {
+            id: id.to_owned(),
+            output: tail.to_owned(),
+            is_error: verb == "failed",
+        },
+    }]
 }
 
 /// One `subagent <verb> <id> <rest>` line of a subagents turn.

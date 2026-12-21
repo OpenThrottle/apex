@@ -47,6 +47,7 @@ mod tools;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
+use ot_api::domain::OutputTail;
 use serde_json::{Value, json};
 
 use crate::driver::{AgentEvent, Decoder, Outcome, PermissionDecision, PermissionMode, Session};
@@ -628,7 +629,23 @@ impl AcpDecoder {
                     return;
                 };
                 let status = call.fields.get("status").and_then(Value::as_str);
-                if call.ended || !matches!(status, Some("completed" | "failed")) {
+                if call.ended {
+                    return;
+                }
+                if !matches!(status, Some("completed" | "failed")) {
+                    // A running command's output so far: an update's content replaces what
+                    // came before. Copilot streams it; other kinds' content is not output.
+                    let command =
+                        call.fields.get("kind").and_then(Value::as_str) == Some("execute");
+                    if command && kind == "tool_call_update" && update.get("content").is_some() {
+                        let text = update.as_object().map(output_of).unwrap_or_default();
+                        if !text.is_empty() {
+                            events.push(AgentEvent::ToolOutput {
+                                id,
+                                output: OutputTail::of(&text).text(),
+                            });
+                        }
+                    }
                     return;
                 }
                 call.ended = true;

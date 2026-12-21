@@ -12,7 +12,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{ComposerStyle, DockView, Intent, PlanTab, TurnItemView};
 
-use crate::chat::{StatusStrip, Thread};
+use crate::chat::{LiveStatus, StatusStrip, Thread};
 use crate::common::{Icon, Wide, send};
 use crate::composer::Composer;
 use crate::request_card::DockedAsks;
@@ -61,6 +61,10 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                 }
             } else {
                 Strip { dock: dock.clone() }
+            }
+            // Outside the expanded thread: the collapsed dock still says what needs the user.
+            LiveStatus {
+                text: dock.thread.as_ref().map(|t| t.status_strip.announcement.clone()).unwrap_or_default(),
             }
             match &dock.thread {
                 Some(thread) => rsx! {

@@ -1,0 +1,84 @@
+{"backend":"grok","cliVersion":"grok 1.0.116 (d45bc0d81417) [stable]","model":null,"recordedAt":"2026-12-21T09:06:33.371Z","scenario":"slow-command","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["--single=Run this exact shell command once, in the foreground, and wait for it to finish: for i in 1 2 3 4 5 6; do echo \"tick $i\"; sleep 2; done . Then reply with: done.","--output-format","streaming-json","--cwd","<CWD>","--permission-mode","bypassPermissions","--session-id","00000000-0000-4000-8000-000000000001"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wants\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" run\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" a\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" specific\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" shell\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" command\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" once\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" in\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" foreground\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\",\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" and\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wait\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" for\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" it\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" finish\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" Then\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"\\n\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"I'll\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" run\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" that\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" loop\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" in\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" the\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" foreground\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" and\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" wait\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" until\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" it\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" finishes\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"4soykfOs3tlMhikIIAIAtrHq5HLKequ973uWHVZQDiXsmnlFM0Z/0RhBd9fbCjCl9yaPLIzbhM0EaOKcPrDXpdbxdMSjFOZvT5r3HxUj5iheCcX3e0Sxd5xJ9TNMIqGfQsOVlVKPtIIsF4l7uWfSSRi7H9lKjucEtMxUNgIhSa4LlcBCrQAV1T+uYUvq5ONL19djzTtQeCOHlqgDOHOwexBp2y1rddsgxHopQ8/dPDY0pkRo1wMtf7d2d2N7Mt4qD/+kEt6588YtfZmHWqPEe+jaCqLau9PGvsIE4bxrL6f2PBIW6hmVzF8Fp6/8/ZDUi38klZu3LmjMCKwoxmVmk4xI0wFMwKJiYt9Z3CrHOglQy/xAVRRp9U4hT8keBOqbqP6GMh/rJPms//1cHYATXgkHRItPVC8gcLA/QhWuEGia/H1cZIw2VrYGx9RINZp1DOfvOGzwefF3KiAHmc0OSpUdxNxcSzkSkCEk2pSzk+ZH29aEzb2Hb5U4yyGMhMS000oSOhqd8+KNGMAyO2PM2OOmteCdEvOCDf2xUGx81LnVe7pji4Sm9V63moWt+cmCWlU0OiyxxUFSGHXvW9deYTpqrsNPSC0ZFlsBO38enU4wCphL/wlya0KaiXV/Awv2a6V4j0u/fbOmTTwSeD22btqopFA9WyyWdX/tC0dtcyzEBQ2JH9ExkVVzW+x5fRFnbF17juQz\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":1152,\"input_tokens\":16400,\"output_tokens\":283,\"reasoning_tokens\":210}}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[],\"kind\":\"execute\",\"locations\":[],\"rawInput\":{\"block_until_ms\":20000,\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"description\":\"Run six ticks with 2s sleeps\"},\"status\":\"pending\",\"title\":\"run_terminal_command\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"toolName\":\"run_terminal_command\",\"type\":\"tool_call\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"Run six ticks with 2s sleeps\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":null,\"status\":null,\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[],\"output_file\":\"\",\"output_for_prompt\":\"\",\"signal\":null,\"timed_out\":false,\"total_bytes\":0,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":7,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\ntick 2\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":14,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\ntick 3\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10,116,105,99,107,32,51,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\ntick 2\\ntick 3\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":21,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10,116,105,99,107,32,51,10,116,105,99,107,32,52,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":28,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10,116,105,99,107,32,51,10,116,105,99,107,32,52,10,116,105,99,107,32,53,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":35,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\ntick 6\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":null,\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10,116,105,99,107,32,51,10,116,105,99,107,32,52,10,116,105,99,107,32,53,10,116,105,99,107,32,54,10],\"output_file\":\"\",\"output_for_prompt\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\ntick 6\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":42,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"in_progress\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"content\":[{\"content\":{\"text\":\"tick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\ntick 6\\n\",\"type\":\"text\"},\"type\":\"content\"}],\"locations\":[],\"rawOutput\":{\"command\":\"for i in 1 2 3 4 5 6; do echo \\\"tick $i\\\"; sleep 2; done\",\"current_dir\":\"<CWD>\",\"description\":\"Run six ticks with 2s sleeps\",\"exit_code\":0,\"output\":[116,105,99,107,32,49,10,116,105,99,107,32,50,10,116,105,99,107,32,51,10,116,105,99,107,32,52,10,116,105,99,107,32,53,10,116,105,99,107,32,54,10],\"output_file\":\"<GROK_HOME>/sessions/%2Fprivate%2Fvar%2Ffolders%2Fdq%2Ft8fhq_8s0_7chwh18f8b29kh0000gn%2FT%2Fot-record-cwd-DHCI77/00000000-0000-4000-8000-000000000001/terminal/call-00000000-0000-4000-8000-000000000002-0.log\",\"output_for_prompt\":\"exit: 0\\ntick 1\\ntick 2\\ntick 3\\ntick 4\\ntick 5\\ntick 6\\n\",\"signal\":null,\"timed_out\":false,\"total_bytes\":42,\"truncated\":false,\"type\":\"Bash\"},\"status\":\"completed\",\"toolCallId\":\"call-00000000-0000-4000-8000-000000000002-0\",\"type\":\"tool_call_update\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" command\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" finished\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" successfully\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" The\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" user\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" asked\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" me\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" to\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" reply\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" with\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" \\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\\\"\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" That's\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\" it\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"thought\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\"done\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"data\":\".\",\"type\":\"text\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"commands\":\"<REDACTED>\",\"tools\":\"<REDACTED>\",\"type\":\"available_commands\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"signature\":\"LKgZ7gKp9fXw1/aj9C7sKOF5VMAw0iNQsugha9treefanGayW/e/nbd8Plxg7pHN17veaqN9FHSvxwoN5BvMzRccm5a/Q8gOmCFjwX3Wte+oz/n3S+BuMuGP6zCkFb7WpVzMUY877YOX19K2nW1oGiIaXESnBxy1eyib8R6H6HQZXjVZ+eI+6IO+gH8PPc4VJKpG/fnihGOsQr40taNK\",\"type\":\"usage\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":17536,\"input_tokens\":339,\"output_tokens\":20,\"reasoning_tokens\":18}}","type":"inbound"}
+{"channel":"stdout","data":"{\"cwd\":\"<CWD>\",\"modelUsage\":{\"grok-4.7\":{\"cacheCreationInputTokens\":0,\"cacheReadInputTokens\":18688,\"costUSD\":0.04464,\"inputTokens\":16739,\"modelCalls\":2,\"outputTokens\":303}},\"num_turns\":2,\"requestId\":\"00000000-0000-4000-8000-000000000003\",\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"stopReason\":\"end_turn\",\"total_cost_usd\":0.04464,\"total_cost_usd_ticks\":446400000,\"type\":\"end\",\"usage\":{\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":18688,\"input_tokens\":16739,\"output_tokens\":303,\"reasoning_tokens\":228,\"total_tokens\":35730}}","type":"inbound"}
+{"channel":"stderr","data":"Hooks loaded with 5 errors. See /hooks or grok inspect.\n","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

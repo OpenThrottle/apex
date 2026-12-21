@@ -441,6 +441,10 @@ enum Step {
     SidebarHidden(bool),
     /// Group the threads list by `key` (`yourGroups`, `status` or `project`).
     Grouping(crate::chat_list::ChatGrouping),
+    /// Show as much of each turn's work as this (`activity:<show-all|hide-successful|hide-all|zen>`).
+    Activity(crate::conversation::ActivityVisibility),
+    /// Tell a screen reader this much of a thread (`announcements:<status|messages|everything>`).
+    Announcements(crate::conversation::AnnouncementLevel),
     /// Answer Archive all's question with Archive.
     ConfirmGroupArchive,
     /// Drop the threads list's `n`th drawn row on its `onto`th, as a drag does.
@@ -1179,6 +1183,17 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        "tabletext" | "tableimage" => {
+            let button = if verb == "tabletext" {
+                ".md-copy-text"
+            } else {
+                ".md-copy-image"
+            };
+            match arg.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::Gesture(button.to_owned(), n, Gesture::Click)),
+                _ => Err(format!("`{raw}`: pick a table by its position, from 1")),
+            }
+        }
         "menuescape" => one(Step::Gesture(MENU_ITEM.to_owned(), 1, Gesture::Escape)),
         "reveal" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Reveal)),
         "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
@@ -1330,6 +1345,53 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             None => Err(format!(
                 "`{raw}`: use `grouping:yourGroups`, `status` or `project`"
             )),
+        },
+        "activity" => match crate::conversation::ActivityVisibility::ALL
+            .into_iter()
+            .find(|v| v.slug() == arg)
+        {
+            Some(visibility) => one(Step::Activity(visibility)),
+            None => Err(format!(
+                "`{raw}`: use `activity:show-all`, `hide-successful`, `hide-all` or `zen`"
+            )),
+        },
+        "announcements" => match crate::conversation::AnnouncementLevel::ALL
+            .into_iter()
+            .find(|level| level.slug() == arg)
+        {
+            Some(level) => one(Step::Announcements(level)),
+            None => Err(format!(
+                "`{raw}`: use `announcements:status`, `messages` or `everything`"
+            )),
+        },
+        "viewmenu" => one(Step::Gesture(".view-menu".to_owned(), 1, Gesture::Click)),
+        "viewmenuitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".split-menu [role=menuitemradio]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a View menu item by its number, from 1")),
+        },
+        "activityline" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".act-head".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick an activity line by its number, from 1")),
+        },
+        "activitystep" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".act-step .act-line > button".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick an activity step by its number, from 1")),
+        },
+        "stepdiff" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".act-diff".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick an Open diff button by its number, from 1")),
+        },
+        "hiddenline" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".turn-hidden".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: pick a hidden-steps line by its number, from 1")),
         },
         "projecttoggle" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
@@ -2358,6 +2420,15 @@ impl Step {
             Self::SidebarHidden(hidden) => {
                 Act::Send(vec![Intent::SetSidebarHidden { hidden: *hidden }], None)
             }
+            Self::Activity(visibility) => Act::Send(
+                vec![Intent::SetActivityVisibility {
+                    visibility: *visibility,
+                }],
+                None,
+            ),
+            Self::Announcements(level) => {
+                Act::Send(vec![Intent::SetAnnouncementLevel { level: *level }], None)
+            }
             Self::Grouping(grouping) => Act::Send(
                 vec![Intent::SetChatGrouping {
                     grouping: *grouping,
@@ -3144,6 +3215,28 @@ fn import_act(view: &AppView, step: &ImportStep) -> Act {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_copy_step_presses_the_nth_tables_button() {
+        let step = |selector: &str| vec![Step::Gesture(selector.to_owned(), 2, Gesture::Click)];
+        assert_eq!(
+            Script::parse("tabletext:2").map(|s| s
+                .steps
+                .into_iter()
+                .map(|(_, step)| step)
+                .collect::<Vec<_>>()),
+            Ok(step(".md-copy-text"))
+        );
+        assert_eq!(
+            Script::parse("tableimage:2").map(|s| s
+                .steps
+                .into_iter()
+                .map(|(_, step)| step)
+                .collect::<Vec<_>>()),
+            Ok(step(".md-copy-image"))
+        );
+        assert!(Script::parse("tableimage:0").is_err());
+    }
 
     #[test]
     fn typing_expands_to_one_step_per_keystroke_with_pauses_and_an_echo() {

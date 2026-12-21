@@ -414,6 +414,14 @@ pub enum AgentEvent {
         output: String,
         is_error: bool,
     },
+    /// The latest lines of a call that is still running. Each one replaces the one before, whether
+    /// the CLI sends the whole output so far or only what is new: the driver keeps the tail
+    /// ([`ot_api::domain::OutputTail`]). Live only, never stored; the call's
+    /// [`AgentEvent::ToolResult`] replaces it.
+    ToolOutput {
+        id: String,
+        output: String,
+    },
     /// The CLI compacted the conversation natively (Claude Code's `/compact`): the session goes on
     /// under the same id from `summary`. Token counts are the context before and after.
     Compacted {

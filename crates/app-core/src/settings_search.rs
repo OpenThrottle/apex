@@ -155,6 +155,17 @@ const INDEX: &[Indexed] = &[
     ),
     card(
         P::Appearance,
+        "Accessibility",
+        "What a screen reader is told.",
+    ),
+    row(
+        P::Appearance,
+        "Accessibility",
+        "Announcements",
+        "How much of a thread a screen reader is told. VoiceOver.",
+    ),
+    card(
+        P::Appearance,
         "Preview",
         "A sample of the interface and of code in your language.",
     ),

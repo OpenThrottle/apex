@@ -209,7 +209,9 @@ impl SettingsPage {
     pub const fn description(self) -> &'static str {
         match self {
             Self::General => "The daemon connection, search, the offline cache and the composer.",
-            Self::Appearance => "Colour scheme, palette, accent, fonts and text size.",
+            Self::Appearance => {
+                "Colour scheme, palette, accent, fonts, text size and accessibility."
+            }
             Self::Terminal => "The shell the integrated terminal runs, and how it looks.",
             Self::Dictation => "The speech model dictation runs on, and how much you have used it.",
             Self::AgentClis => {
@@ -753,6 +755,9 @@ pub struct SettingsView {
     /// Settings › Composer: the live Markdown editor is on (the app fills it from the composer's
     /// preferences; change it with `Intent::SetLiveMarkdown`).
     pub live_markdown: bool,
+    /// Appearance › Accessibility: how much of a thread a screen reader is told; the app fills
+    /// it in from this device's preferences.
+    pub announcements: crate::conversation::AnnouncementLevel,
     /// The switch's label: "Live Markdown".
     pub live_markdown_label: String,
     /// What the switch does, under its label.
@@ -1883,6 +1888,7 @@ impl SettingsScreen {
             model: ModelFetch::new().view(self.online),
             reveal: self.reveal.clone(),
             live_markdown: true,
+            announcements: crate::conversation::AnnouncementLevel::default(),
             live_markdown_label: "Live Markdown".to_owned(),
             live_markdown_description: "Style Markdown as you type, continue lists and quotes on \
                 Return, and turn pasted chat links into chips. Off, the composer is a plain text \

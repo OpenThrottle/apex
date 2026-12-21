@@ -56,7 +56,7 @@ use std::ffi::OsString;
 
 use ot_api::domain::{
     ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
-    McpServerSpec, ModelOption, TokenUsage,
+    McpServerSpec, ModelOption, OutputTail, TokenUsage,
 };
 use serde_json::{Value, json};
 
@@ -609,7 +609,7 @@ impl CodexDecoder {
         events
     }
 
-    /// `item.started` and `item.completed`; `item.updated` is progress only.
+    /// `item.started` and `item.completed`.
     fn item(&mut self, item: Open<Item>, completed: bool) -> Vec<AgentEvent> {
         let item = match item {
             Open::Known(item) => item,
@@ -718,7 +718,19 @@ impl CodexDecoder {
                 model: None,
             }],
             ThreadEvent::TurnStarted {} => vec![other("turn.started", raw)],
-            ThreadEvent::ItemUpdated { .. } => vec![other("item.updated", raw)],
+            // A running command's output so far. codex-cli 0.177.3 sends none (the
+            // `slow-command` recording), so it is read for the versions that do.
+            ThreadEvent::ItemUpdated { item } => match item {
+                Open::Known(Item::CommandExecution(command))
+                    if !command.aggregated_output.is_empty() =>
+                {
+                    vec![AgentEvent::ToolOutput {
+                        id: command.id,
+                        output: OutputTail::of(&command.aggregated_output).text(),
+                    }]
+                }
+                _ => vec![other("item.updated", raw)],
+            },
             ThreadEvent::ItemStarted { item } => self.item(item, false),
             ThreadEvent::ItemCompleted { item } => self.item(item, true),
             ThreadEvent::TurnCompleted { usage } => {

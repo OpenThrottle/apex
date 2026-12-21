@@ -3,8 +3,8 @@
 //! The transcript does not repeat any of it, so the strip is the only place a running turn shows.
 //!
 //! The strip keeps its height in every state, idle too, so nothing below it moves when a turn
-//! starts or ends. Its `announcement` changes only with the state, never with the step or the
-//! clock, so a screen reader hears each change once.
+//! starts or ends. Its `announcement` is the thread's live region, built in [`super::announce`]:
+//! never from the step on show or the clock.
 
 use crate::common::Tone;
 use crate::thread_chrome::ThreadStatus;
@@ -48,7 +48,7 @@ pub struct StatusStripView {
     pub stop_title: String,
     /// The key that stops the turn, drawn as a hint beside Stop.
     pub stop_key: String,
-    /// What the polite live region says: the state alone, so it is spoken once per change.
+    /// What the polite live region says; empty until something happens in the open thread.
     pub announcement: String,
 }
 
@@ -64,11 +64,13 @@ pub(super) struct StripInput<'a> {
     pub now_ms: i64,
     pub can_stop: bool,
     pub stop_disabled_reason: Option<&'a str>,
+    pub announcement: &'a str,
 }
 
 const STOP_TITLE: &str = "Stop the running turn (Esc)";
 
-pub(super) fn build(input: &StripInput<'_>) -> StatusStripView {
+/// The state the strip is in and the word for it.
+pub(super) fn state_of(input: &StripInput<'_>) -> (StripState, String, Tone) {
     let open = input.started_ms.is_some();
     let state = if input.phase == ChatPhase::Connecting {
         StripState::Connecting
@@ -94,6 +96,12 @@ pub(super) fn build(input: &StripInput<'_>) -> StatusStripView {
             _ => ("Ready".to_owned(), Tone::Neutral),
         },
     };
+    (state, label, tone)
+}
+
+pub(super) fn build(input: &StripInput<'_>) -> StatusStripView {
+    let open = input.started_ms.is_some();
+    let (state, label, tone) = state_of(input);
     let doing = open.then(|| doing(input, state)).flatten();
     let elapsed_label = input
         .started_ms
@@ -101,11 +109,7 @@ pub(super) fn build(input: &StripInput<'_>) -> StatusStripView {
     StatusStripView {
         state,
         active: matches!(state, StripState::Working | StripState::Connecting) && open,
-        announcement: match (&doing, state) {
-            // Say what it waits for: that is what the user has to act on.
-            (Some(what), StripState::Waiting) => format!("{label}: {what}"),
-            _ => label.clone(),
-        },
+        announcement: input.announcement.to_owned(),
         label,
         tone,
         doing,
@@ -169,6 +173,7 @@ mod tests {
             now_ms: 849_000,
             can_stop: true,
             stop_disabled_reason: None,
+            announcement: "Working",
         }
     }
 
@@ -197,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_turn_says_what_it_needs_and_announces_it() {
+    fn a_waiting_turn_says_what_it_needs() {
         let s = build(&input(
             ChatPhase::Thinking,
             Some(ThreadStatus::NeedsYou { since_ms: None }),
@@ -206,7 +211,7 @@ mod tests {
         assert_eq!(s.label, "Waiting on you");
         assert_eq!(s.tone, Tone::Warning);
         assert!(!s.active);
-        assert_eq!(s.announcement, "Waiting on you: Needs your answer");
+        assert_eq!(s.doing.as_deref(), Some("Needs your answer"));
     }
 
     #[test]

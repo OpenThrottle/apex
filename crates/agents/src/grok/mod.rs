@@ -44,7 +44,7 @@ pub mod events;
 use std::collections::HashSet;
 use std::ffi::OsString;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
+use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, OutputTail, TokenUsage};
 use serde_json::Value;
 
 use self::events::{End, Event, Line, ToolCallUpdate, parse_line};
@@ -388,7 +388,17 @@ impl GrokDecoder {
                     });
                 }
             }
-            // `null` (the call's description) and `in_progress`.
+            // The output so far, whole each time.
+            Some("in_progress") => {
+                let text = update.text();
+                if !text.is_empty() {
+                    events.push(AgentEvent::ToolOutput {
+                        id: update.tool_call_id.clone(),
+                        output: OutputTail::of(&text).text(),
+                    });
+                }
+            }
+            // `null`: the call's description.
             _ => {}
         }
         events

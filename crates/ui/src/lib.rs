@@ -31,6 +31,7 @@ mod drawer;
 mod drop_zone;
 mod feedback;
 mod file_icon;
+mod front;
 mod history;
 mod inspector;
 mod issue_settings;
@@ -84,6 +85,7 @@ mod skill_library;
 mod skills_tab;
 mod source_control;
 mod stepper;
+mod table_copy;
 mod target_picker;
 mod task;
 mod task_rail;
@@ -110,6 +112,7 @@ pub use connection_state::{
 };
 pub use default_browser::{DefaultBrowserHost, open_opened_links, set_default_browser_host};
 use dioxus::prelude::*;
+pub use front::InFront;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
 pub use native_browser::{
     NativeBrowserHost, NativeEvents, NativePane, NativeRect, NativeTab, set_native_browser_host,
@@ -150,6 +153,7 @@ pub use shortcuts::{
     terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
     toggle_session_details, toggle_sidebar, toggle_terminal,
 };
+pub use table_copy::{CopyPng, ImageClipboard};
 pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom, zoom_text_or_page};
 use tokio::sync::{broadcast, mpsc};
@@ -263,6 +267,8 @@ pub struct OptionsSpec {
     pub folder_panel: Option<FolderPanel>,
     /// The platform's native file panel for a `.code-workspace` (Import workspace on a project).
     pub workspace_panel: Option<WorkspacePanel>,
+    /// The platform's image clipboard; none leaves out "Copy as image" on a table.
+    pub image_clipboard: Option<ImageClipboard>,
 }
 
 /// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
@@ -283,9 +289,10 @@ impl std::fmt::Debug for Dictation {
     }
 }
 
-/// What the driver asked of the page: `Effect::CopyText` and `Effect::OpenUrl`.
+/// What the driver asked of the page: `Effect::CopyText`, `Effect::CopyImage` and `Effect::OpenUrl`.
 enum PlatformRequest {
     Copy(String),
+    CopyImage(Vec<u8>),
     Open(String),
     /// `Effect::OpenInPreviousBrowser`: a scheme the app does not handle.
     OpenInPrevious(String),
@@ -298,6 +305,10 @@ impl ot_app_core::Platform for ChannelPlatform {
     fn copy_text(&self, text: &str) {
         // The page is gone when the receiver is: nothing left to copy to.
         let _ = self.0.send(PlatformRequest::Copy(text.to_owned()));
+    }
+
+    fn copy_image(&self, png: Vec<u8>) {
+        let _ = self.0.send(PlatformRequest::CopyImage(png));
     }
 
     fn open_url(&self, url: &str) {
@@ -318,6 +329,8 @@ fn perform(
 ) {
     match request {
         PlatformRequest::Copy(text) => common::copy_text(&text),
+        // Handled by the caller, which holds the launcher's image clipboard.
+        PlatformRequest::CopyImage(_) => {}
         PlatformRequest::Open(url) => common::open_with(&url, opener, failed),
         // The browser before OpenThrottle, when the launcher knows one; else the system's opener.
         PlatformRequest::OpenInPrevious(url) => {
@@ -407,9 +420,18 @@ pub fn App(launch: Launch) -> Element {
         });
         // The clipboard and the browser are reached through the page, which only this thread can
         // talk to: the driver's calls arrive here.
+        let images = launch.options.image_clipboard.clone();
         spawn(async move {
             while let Some(request) = platform_rx.recv().await {
                 let controller: Controller = consume_context();
+                if let PlatformRequest::CopyImage(png) = &request {
+                    let error = match &images {
+                        Some(clipboard) => (clipboard.0)(png).err(),
+                        None => Some("This device cannot copy images".to_owned()),
+                    };
+                    controller.intent(Intent::ImageCopied { error });
+                    continue;
+                }
                 perform(request, common::native_open, move |reason| {
                     controller.intent(Intent::LinkNotOpened { reason });
                 });
@@ -458,6 +480,9 @@ pub fn App(launch: Launch) -> Element {
     }
     if let Some(panel) = launch.options.workspace_panel.clone() {
         use_hook(|| provide_context(panel));
+    }
+    if let Some(clipboard) = launch.options.image_clipboard.clone() {
+        use_hook(|| provide_context(clipboard));
     }
     let changes_open = launch.changes_open;
     use_hook(|| provide_context(changes::ChangesOpen(changes_open)));

@@ -8,6 +8,7 @@
 //! start the turn ── turnUpdated ── RunRequest (resume the chat's session, cwd = first target,
 //!   │                              add_dirs = the rest) ── process::run
 //!   │   TextDelta ──▶ Store::publish_delta only (live, never stored)
+//!   │   ToolOutput ──▶ Store::publish_tool_output only (live, never stored, rate limited)
 //!   │   every other complete event ──▶ chat_events (ChatAgentEvent)
 //!   │   cancel requested (polled) / lease lost ──▶ child killed, settle CANCELLED / INTERRUPTED
 //!   ▼

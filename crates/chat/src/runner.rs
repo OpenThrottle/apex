@@ -18,7 +18,7 @@ use ot_store::domain::{
     RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted,
     TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
 };
-use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
+use ot_store::{CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::added_repositories::apply_pending_repositories;
@@ -656,6 +656,9 @@ impl ChatRunner {
                 tokio::pin!(run);
                 let mut tick = tokio::time::interval(self.config.cancel_poll);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // Sends the command output the rate limit held back.
+                let mut flush = tokio::time::interval(ot_store::TOOL_OUTPUT_EVERY);
+                flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tokio::select! {
                         res = &mut run => break Ended::Exited(res),
@@ -666,6 +669,7 @@ impl ChatRunner {
                             }
                             self.deliver_answers(&*driver, &started, &mut seen, &answers).await;
                         }
+                        _ = flush.tick() => self.store.flush_tool_output(),
                         () = cancel.cancelled() => break Ended::LeaseLost,
                     }
                 }
@@ -1405,6 +1409,15 @@ impl ChatRunner {
                 self.store.publish_delta(turn.chat_id, turn.id, &text);
                 return;
             }
+            AgentEvent::ToolOutput { id, output } => {
+                self.store.publish_tool_output(LiveOutput {
+                    chat_id: turn.chat_id,
+                    turn_id: turn.id,
+                    call_id: id,
+                    output,
+                });
+                return;
+            }
             AgentEvent::Other { kind, .. } => {
                 tracing::debug!(kind, "agent event not shown in chat");
                 return;
@@ -1634,6 +1647,15 @@ impl ChatRunner {
             return;
         };
         let stored = match event {
+            AgentEvent::ToolOutput { id: call, output } => {
+                self.store.publish_tool_output(LiveOutput {
+                    chat_id: thread.chat,
+                    turn_id: thread.turn,
+                    call_id: call,
+                    output,
+                });
+                return;
+            }
             AgentEvent::Text(text) => ChatAgentEvent::Text { text },
             AgentEvent::Thinking(text) => ChatAgentEvent::Thinking { text },
             AgentEvent::ToolCall {

@@ -84,7 +84,7 @@ pub use attachments::StoredAttachment;
 pub use chains::{ChainEntryBegin, ChainEntryStart, NewChain};
 pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
-    KIND_TURN_REMOVED, KIND_TURN_UPDATED,
+    KIND_TURN_REMOVED, KIND_TURN_UPDATED, LiveOutput, TOOL_OUTPUT_EVERY,
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{
