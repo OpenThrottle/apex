@@ -145,7 +145,7 @@ pub(super) struct Place {
 }
 
 impl Place {
-    fn on(stack: Vec<Route>) -> Self {
+    pub(super) fn on(stack: Vec<Route>) -> Self {
         Self {
             stack,
             thread: None,
@@ -439,6 +439,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_tab_opens_on_a_new_thread_with_the_composer_focused() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        intent(&mut app, Intent::SetPageScroll { offset: 240 });
+        let focus = app.composer_focus;
+
+        let effects = app.update(Event::Intent(Intent::WindowTab {
+            input: WindowTabInput::New,
+        }));
+        assert_eq!(order(&app), (vec![1, 2], 1), "right after, selected");
+        assert_eq!(app.tab.stack, [Route::Chats, Route::Chat]);
+        assert_eq!(app.thread_on_show(), Some(None), "a new thread");
+        assert!(app.composer_focus > focus, "the composer takes focus");
+        assert_eq!(app.view().page_scroll.offset, 0);
+        assert!(!app.view().can_go_history_back, "it starts with no history");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChats { .. })),
+            "the Threads list beside it loads: {effects:?}"
+        );
+
+        intent(
+            &mut app,
+            Intent::WindowTab {
+                input: WindowTabInput::Previous,
+            },
+        );
+        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
+        assert_eq!(app.tab.scroll_offset, 240);
+        assert_eq!(app.thread_on_show(), None);
+    }
+
+    #[test]
     fn a_task_a_schedule_and_a_section_open_over_their_lists() {
         let mut app = app();
         let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
@@ -595,7 +635,6 @@ mod tests {
                 plan_id: plan_id.to_string(),
             },
         );
-        // ⌘T duplicates on purpose: the already-open rule is the commander's only.
         intent(
             &mut app,
             Intent::WindowTab {
@@ -603,7 +642,6 @@ mod tests {
             },
         );
         assert_eq!(order(&app), (vec![1, 2], 1));
-        assert_eq!(app.tab.stack, [Route::Plans, Route::Detail(plan_id)]);
         intent(&mut app, Intent::OpenTab { tab: Tab::Search });
 
         intent(&mut app, Intent::OpenCommander);
@@ -697,6 +735,7 @@ mod tests {
             thread: None,
             settings_return: Vec::new(),
             pinned: false,
+            plan_tab: None,
             history: None,
         }
     }

@@ -1011,6 +1011,7 @@ mod tests {
             }),
             settings_return: Vec::new(),
             pinned: false,
+            plan_tab: None,
             history: None,
         }
     }
@@ -1021,6 +1022,7 @@ mod tests {
             thread: None,
             settings_return: Vec::new(),
             pinned: false,
+            plan_tab: None,
             history: None,
         }
     }

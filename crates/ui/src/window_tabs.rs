@@ -1,7 +1,7 @@
 //! The window's tab strip (plan 01a2785b, boards 01 and 03): a row of tabs at the top of the main
 //! column, over the page header and beside the sidebar. Each tab shows the kind of thing it is on,
-//! its title, a state dot and a close button; `+` after the last one opens a copy of the active
-//! tab. Middle-click closes a tab and dragging one along the strip moves it.
+//! its title, a state dot and a close button; `+` after the last one opens a tab on a new
+//! thread. Middle-click closes a tab and dragging one along the strip moves it.
 //!
 //! Tabs share the strip's width up to a maximum each and shrink to a minimum
 //! (`--ot-layout-window-tab-*`). Past that the rest go behind the overflow button at the right end,
@@ -765,7 +765,7 @@ pub(crate) fn SplitSwitch(view: OpenTabsView) -> Element {
 /// A narrow window's stand-in for the strip (board 06), in the page header: how many tabs are
 /// open, with an amber dot when one needs the user. It opens the list of the tabs in their order:
 /// a row switches to its tab and shuts the list, its cross closes the tab and keeps the list open,
-/// and New tab at the foot opens a copy of the active one.
+/// and New tab at the foot opens one on a new thread.
 #[component]
 pub(crate) fn NarrowTabsButton(view: OpenTabsView) -> Element {
     let mut open = use_signal(|| false);

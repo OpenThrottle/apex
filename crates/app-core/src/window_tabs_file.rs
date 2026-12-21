@@ -144,6 +144,9 @@ pub struct SavedTab {
     /// Pinned: it sits with the pinned tabs and the close-tab key skips it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    /// The sub-tab of the plan its stack is on; `None`: the first (Brief), or no plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tab: Option<crate::plan_layout::PlanTab>,
     /// Its back and forward, while the tab moves to another window (Move Tab to New Window, a
     /// tab dragged out). Never written: the file keeps no history.
     #[serde(skip)]
@@ -269,6 +272,7 @@ mod tests {
                         }),
                         settings_return: Vec::new(),
                         pinned: false,
+                        plan_tab: None,
                         history: None,
                     },
                 ],

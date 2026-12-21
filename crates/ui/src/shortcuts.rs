@@ -29,7 +29,7 @@
 //! the window's. Cmd+F while the keyboard is in the pane opens its find bar over the page, ahead
 //! of the chat filter's Cmd+F.
 //!
-//! The window's tabs (plan 01a2785b): Cmd+T opens a copy of the active tab, Cmd+W closes it
+//! The window's tabs (plan 01a2785b): Cmd+T opens a tab on a new thread, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
 //! one closed, Cmd+Option+O moves focus to a split view's other pane, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
 //! Cmd+Option+Left / Right step to the next and previous. Off macOS Ctrl stands for Cmd, and a
@@ -334,7 +334,7 @@ fn window_tab(shortcut: &'static str, input: WindowTabInput) {
     send_once(shortcut, Intent::WindowTab { input });
 }
 
-/// Opens a tab on the route the active one is on (Cmd+T), right after it. Safe to call twice for
+/// Opens a tab on a new thread (Cmd+T), right after the active one. Safe to call twice for
 /// one press, like [`toggle_sidebar`].
 pub fn new_window_tab() {
     window_tab("tab-new", WindowTabInput::New);

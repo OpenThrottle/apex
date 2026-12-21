@@ -14,7 +14,10 @@ use crate::route_toolbar::{
 use crate::{Intent, Tab};
 
 /// The tabs under the plan's header.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum PlanTab {
     /// The tasks grouped by wave.
     Tasks,
