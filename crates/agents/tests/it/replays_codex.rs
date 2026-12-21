@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ot_agents::codex::CodexDriver;
 use ot_agents::codex::events::{Line, parse_line};
+use ot_agents::record::{swap_args, turn_swaps};
 use ot_agents::replay::Recording;
 use ot_agents::{
     AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
@@ -153,14 +154,22 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 effort: Some("max".to_owned()),
                 ..request(&prompt)
             },
+            // The Auto live tests: accept-edits with the scenario's swap (plan 01a29438).
+            "auto-review.turn-1" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                ..request(&prompt)
+            },
+            "auto-review.turn-2" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                session: Session::Resume(SESSION.to_owned()),
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
-        assert_eq!(
-            CodexDriver::args(&expected),
-            recording.argv,
-            "{}",
-            recording.header.scenario
-        );
+        let mut args = CodexDriver::args(&expected);
+        swap_args(&mut args, turn_swaps("codex", &recording.header.scenario))
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(args, recording.argv, "{}", recording.header.scenario);
     }
     Ok(())
 }

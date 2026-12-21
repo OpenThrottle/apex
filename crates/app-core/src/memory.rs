@@ -19,11 +19,11 @@ use ot_client::domain::{
     NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
     PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
     ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RuleSpec, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
-    SearchSource, SettingsScope, Task, TaskId, TaskReviewComment, TaskReviewCommentId,
-    TaskReviewRound, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId,
+    RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit,
+    SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TaskReviewComment,
+    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
     WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::domain::{ArtifactId, WorkArtifact};
@@ -4261,6 +4261,11 @@ impl AppClient for MemoryDaemon {
         Ok(self.chat_capabilities_now())
     }
 
+    async fn chat_access_defaults(&self) -> Fallible<ot_client::domain::AccessDefaults> {
+        self.reach()?;
+        Ok(self.access_defaults_now())
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         self.reach()?;
         Ok(self.agents_now())
@@ -4798,6 +4803,43 @@ impl AppClient for MemoryDaemon {
         Ok(self.schedule_offer_now(chat_id, turn_id))
     }
 
+    async fn chat_permission_push_hooks(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _request_id: String,
+    ) -> Fallible<Vec<ot_client::PushConfirmation>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn chat_permission_repository_offer(
+        &self,
+        chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _request_id: String,
+    ) -> Fallible<Option<ot_client::RepositoryGrantOffer>> {
+        self.reach()?;
+        Ok(self.repository_offer_now(chat_id))
+    }
+
+    async fn repository_rules_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<RepositoryRule>> {
+        self.reach()?;
+        Ok(self.repository_rules_now(repository_id))
+    }
+
+    async fn repository_rules_revoke(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.repository_rules_revoke_now(repository_id, rule_id)
+    }
+
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> Fallible<()> {
         self.reach()?;
         self.chat_rules_revoke_now(chat_id, rule_id)
@@ -5294,6 +5336,7 @@ impl AppClient for MemoryDaemon {
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        _confirm_hooks: bool,
     ) -> Fallible<RepoActionResult> {
         self.reach()?;
         self.chat_push_now(chat_id, checkout_id)
@@ -5304,6 +5347,7 @@ impl AppClient for MemoryDaemon {
         chat_id: ChatId,
         checkout_id: CheckoutId,
         _draft: Option<bool>,
+        _confirm_hooks: bool,
     ) -> Fallible<RepoActionResult> {
         self.reach()?;
         self.chat_open_pull_request_now(chat_id, checkout_id)
@@ -5314,6 +5358,7 @@ impl AppClient for MemoryDaemon {
         chat_id: ChatId,
         messages: Option<ShipMessages>,
         _draft: Option<bool>,
+        _confirm_hooks: bool,
     ) -> Fallible<Vec<RepoActionResult>> {
         self.reach()?;
         self.chat_ship_all_now(chat_id, messages.as_ref())

@@ -213,7 +213,8 @@ async fn run(
         match choice {
             PermissionChoice::Allow
             | PermissionChoice::AlwaysAllow
-            | PermissionChoice::AllowOnSchedule => "allow",
+            | PermissionChoice::AllowOnSchedule
+            | PermissionChoice::AlwaysAllowInRepository => "allow",
             PermissionChoice::Deny => "deny",
         }
     );

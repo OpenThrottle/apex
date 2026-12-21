@@ -129,11 +129,16 @@ impl AcpRun {
 }
 
 /// Whether `request` is a run a driver that speaks ACP only where it must (Antigravity, Copilot)
-/// sends over ACP: one that asks the app ([`RunRequest::permission_prompts`]) outside full access.
+/// sends over ACP: one that asks the app ([`RunRequest::permission_prompts`]) outside full access
+/// and Auto (the agent's own review decides, so there is nothing to ask).
 /// A full-access run has nothing to ask, so it keeps the CLI's headless mode and its recordings.
 #[must_use]
 pub fn asks_the_app(request: &RunRequest) -> bool {
-    request.permission_prompts && request.permission != PermissionMode::Bypass
+    request.permission_prompts
+        && !matches!(
+            request.permission,
+            PermissionMode::Bypass | PermissionMode::Auto
+        )
 }
 
 /// The lines a run starts with: the `initialize` request.

@@ -89,20 +89,32 @@ pub enum ChatAccess {
     #[default]
     Supervised,
     AutoAcceptEdits,
+    /// The agent's own review approves routine actions and refuses risky ones. Offered only by
+    /// an agent whose review a live test proved (OT plan 01a29438, P1).
+    Auto,
     FullAccess,
 }
 
 impl ChatAccess {
     /// Every mode, in declaration order.
-    pub const ALL: [Self; 3] = [Self::Supervised, Self::AutoAcceptEdits, Self::FullAccess];
+    pub const ALL: [Self; 4] = [
+        Self::Supervised,
+        Self::AutoAcceptEdits,
+        Self::Auto,
+        Self::FullAccess,
+    ];
 
-    /// How much the mode allows: supervised < autoAcceptEdits < fullAccess.
+    /// Every mode but [`Self::Auto`]: what an agent without a proven review offers.
+    pub const WITHOUT_AUTO: [Self; 3] = [Self::Supervised, Self::AutoAcceptEdits, Self::FullAccess];
+
+    /// How much the mode allows: supervised < autoAcceptEdits < auto < fullAccess.
     #[must_use]
     pub const fn rank(self) -> u8 {
         match self {
             Self::Supervised => 0,
             Self::AutoAcceptEdits => 1,
-            Self::FullAccess => 2,
+            Self::Auto => 2,
+            Self::FullAccess => 3,
         }
     }
 
@@ -125,6 +137,7 @@ impl ChatAccess {
         match self {
             Self::Supervised => "supervised",
             Self::AutoAcceptEdits => "autoAcceptEdits",
+            Self::Auto => "auto",
             Self::FullAccess => "fullAccess",
         }
     }
@@ -251,6 +264,63 @@ impl TokenUsage {
     }
 }
 
+/// The default permission modes new threads start in (plan 01a29438): the global
+/// `chat.defaultAccess` and each repository's own. The one place the rule lives, so otd and the
+/// composer's preview of it cannot disagree.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessDefaults {
+    pub global: Option<ChatAccess>,
+    /// Only the repositories that override the global value.
+    pub repositories: Vec<RepositoryAccessDefault>,
+}
+
+/// A repository's own default; `None` sets none there, whatever the global one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryAccessDefault {
+    pub repository_id: RepositoryId,
+    pub access: Option<ChatAccess>,
+}
+
+/// Which setting a new thread's default came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessDefaultSource {
+    Repository,
+    Global,
+}
+
+impl AccessDefaults {
+    /// The default for a new thread in `repositories`: each one's own, else the global one, and
+    /// the lowest of those. `None` when nothing is set.
+    #[must_use]
+    pub fn resolve(
+        &self,
+        repositories: &[RepositoryId],
+    ) -> Option<(ChatAccess, AccessDefaultSource)> {
+        let global = self
+            .global
+            .map(|access| (access, AccessDefaultSource::Global));
+        if repositories.is_empty() {
+            return global;
+        }
+        repositories
+            .iter()
+            .filter_map(|id| {
+                match self.repositories.iter().find(|r| r.repository_id == *id) {
+                    Some(own) => own
+                        .access
+                        .map(|access| (access, AccessDefaultSource::Repository)),
+                    None => global,
+                }
+            })
+            // On a tie the repository's is named: it is the more specific reason.
+            .min_by_key(|(access, source)| {
+                (access.rank(), *source != AccessDefaultSource::Repository)
+            })
+    }
+}
+
 /// What one agent driver supports, in terms no CLI owns (ADR-24). The composer offers only what
 /// this lists, so a new driver brings its own table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +387,19 @@ impl DriverCapabilities {
     #[must_use]
     pub fn preselected_effort(&self) -> Option<String> {
         Some(self.default_effort.clone()).filter(|effort| !effort.is_empty())
+    }
+
+    /// The mode a saved or inherited `wanted` runs in on this driver: itself when offered, else the
+    /// highest offered mode below it, and never a higher one. `None` when nothing at or below it
+    /// is offered (Goose offers only full access), so the caller refuses rather than widen
+    /// (OT plan 01a29438, P1).
+    #[must_use]
+    pub fn access_for(&self, wanted: ChatAccess) -> Option<ChatAccess> {
+        ChatAccess::ALL
+            .into_iter()
+            .rev()
+            .filter(|access| !access.exceeds(wanted))
+            .find(|access| self.access_modes.contains(access))
     }
 
     /// The mode the composer falls back to when the chosen one is not offered: the one that
@@ -1256,6 +1339,10 @@ pub enum PermissionChoice {
     /// later run of it is allowed the command too (plan 01a2804e, decisions Q4 to Q7). Only a shell
     /// command, only on a turn a schedule started; refused otherwise, with nothing answered.
     AllowOnSchedule,
+    /// Allow this one, and every later request of any thread of the request's repository that the
+    /// rule formed from it covers ([`crate::RepositoryScopes`], plan 01a29438). Refused when no
+    /// safe rule can be formed or the repository cannot be told, with nothing answered.
+    AlwaysAllowInRepository,
 }
 
 /// How a permission request was answered, as stored and as the resolving event carries it.
@@ -1283,7 +1370,8 @@ impl PermissionAnswer {
         match choice {
             PermissionChoice::Allow
             | PermissionChoice::AlwaysAllow
-            | PermissionChoice::AllowOnSchedule => Self::Allow,
+            | PermissionChoice::AllowOnSchedule
+            | PermissionChoice::AlwaysAllowInRepository => Self::Allow,
             PermissionChoice::Deny => Self::Deny {
                 message: message.filter(|m| !m.trim().is_empty()),
             },
@@ -1317,6 +1405,8 @@ pub enum PermissionResolvedBy {
     /// The allowed commands of the schedule that started the turn covered it: nobody was asked
     /// (plan 01a2804e, decision Q9). Only a shell command of a turn the schedule started.
     Schedule,
+    /// An "always allow in this repository" rule covered it: nobody was asked (plan 01a29438).
+    RepositoryRule,
 }
 
 impl PermissionResolvedBy {
@@ -1328,6 +1418,7 @@ impl PermissionResolvedBy {
             Self::Interrupted => "interrupted",
             Self::Rule => "rule",
             Self::Schedule => "schedule",
+            Self::RepositoryRule => "repositoryRule",
         }
     }
 }
@@ -1342,6 +1433,7 @@ impl FromStr for PermissionResolvedBy {
             "interrupted" => Ok(Self::Interrupted),
             "rule" => Ok(Self::Rule),
             "schedule" => Ok(Self::Schedule),
+            "repositoryRule" => Ok(Self::RepositoryRule),
             _ => Err(ChatParseError {
                 what: "permission resolver",
                 value: s.to_owned(),
@@ -1571,8 +1663,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_threads_default_is_the_lowest_of_its_repositories() {
+        let (a, b) = (RepositoryId::new_v7(), RepositoryId::new_v7());
+        let mut defaults = AccessDefaults::default();
+        assert_eq!(defaults.resolve(&[a]), None);
+        defaults.repositories = vec![RepositoryAccessDefault {
+            repository_id: a,
+            access: Some(ChatAccess::FullAccess),
+        }];
+        let own = Some((ChatAccess::FullAccess, AccessDefaultSource::Repository));
+        assert_eq!(defaults.resolve(&[a]), own);
+        assert_eq!(defaults.resolve(&[a, b]), own);
+        assert_eq!(defaults.resolve(&[]), None);
+        defaults.global = Some(ChatAccess::Supervised);
+        let global = Some((ChatAccess::Supervised, AccessDefaultSource::Global));
+        assert_eq!(defaults.resolve(&[a]), own);
+        assert_eq!(defaults.resolve(&[a, b]), global);
+        assert_eq!(defaults.resolve(&[]), global);
+        defaults.repositories[0].access = None;
+        assert_eq!(defaults.resolve(&[a]), None);
+    }
+
+    #[test]
     fn a_mode_is_capped_at_its_ceiling() {
-        use ChatAccess::{AutoAcceptEdits, FullAccess, Supervised};
+        use ChatAccess::{Auto, AutoAcceptEdits, FullAccess, Supervised};
+        assert_eq!(FullAccess.capped_at(Auto), Auto);
+        assert_eq!(Auto.capped_at(AutoAcceptEdits), AutoAcceptEdits);
+        assert!(Auto.exceeds(AutoAcceptEdits) && FullAccess.exceeds(Auto) && !Auto.exceeds(Auto));
+        assert_eq!("auto".parse::<ChatAccess>().ok(), Some(Auto));
         assert_eq!(FullAccess.capped_at(Supervised), Supervised);
         assert_eq!(Supervised.capped_at(FullAccess), Supervised);
         assert_eq!(FullAccess.capped_at(AutoAcceptEdits), AutoAcceptEdits);

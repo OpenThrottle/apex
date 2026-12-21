@@ -22,8 +22,8 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    Intent, PermissionCardView, QuestionCardView, QuestionReply, QuestionView, ScheduleChoiceView,
-    TurnItemView,
+    Intent, PermissionCardView, QuestionCardView, QuestionReply, QuestionView, RuleScopeView,
+    ScheduleChoiceView, TurnItemView,
 };
 
 use crate::common::{Icon, send};
@@ -135,6 +135,8 @@ fn AskItem(turn_id: String, item: TurnItemView) -> Element {
 enum Picker {
     /// "Always allow" in this thread.
     Always,
+    /// "Always allow in this repository".
+    Repository,
     /// "Allow on every run of <schedule>".
     Schedule,
 }
@@ -144,6 +146,7 @@ impl Picker {
     const fn of(choice: PermissionChoice) -> Option<Self> {
         match choice {
             PermissionChoice::AlwaysAllow => Some(Self::Always),
+            PermissionChoice::AlwaysAllowInRepository => Some(Self::Repository),
             PermissionChoice::AllowOnSchedule => Some(Self::Schedule),
             _ => None,
         }
@@ -152,6 +155,7 @@ impl Picker {
     const fn choice(self) -> PermissionChoice {
         match self {
             Self::Always => PermissionChoice::AlwaysAllow,
+            Self::Repository => PermissionChoice::AlwaysAllowInRepository,
             Self::Schedule => PermissionChoice::AllowOnSchedule,
         }
     }
@@ -161,6 +165,7 @@ impl Picker {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ScopeCounts {
     always: usize,
+    repository: usize,
     schedule: usize,
 }
 
@@ -168,6 +173,7 @@ impl ScopeCounts {
     const fn of(self, picker: Picker) -> usize {
         match picker {
             Picker::Always => self.always,
+            Picker::Repository => self.repository,
             Picker::Schedule => self.schedule,
         }
     }
@@ -249,6 +255,7 @@ pub(crate) fn PermissionCard(
     let schedule = card.schedule.clone();
     let scopes = ScopeCounts {
         always: card.scopes.len(),
+        repository: card.repository.as_ref().map_or(0, |r| r.scopes.len()),
         schedule: schedule
             .as_ref()
             .filter(|s| s.can_choose)
@@ -260,8 +267,14 @@ pub(crate) fn PermissionCard(
             .as_ref()
             .and_then(|s| usize::try_from(s.default_scope).ok())
             .unwrap_or_default();
+        let in_repository = card
+            .repository
+            .as_ref()
+            .and_then(|r| usize::try_from(r.default_scope).ok())
+            .unwrap_or_default();
         move |picker: Picker| match picker {
             Picker::Always => always,
+            Picker::Repository => in_repository,
             Picker::Schedule => on_schedule,
         }
     };
@@ -294,6 +307,7 @@ pub(crate) fn PermissionCard(
     let active_id = match active() {
         Spot::Row(i) => format!("{id}-row-{i}"),
         Spot::Scope(Picker::Always, i) => format!("{id}-scope-{i}"),
+        Spot::Scope(Picker::Repository, i) => format!("{id}-repo-{i}"),
         Spot::Scope(Picker::Schedule, i) => format!("{id}-every-{i}"),
     };
     rsx! {
@@ -371,6 +385,9 @@ pub(crate) fn PermissionCard(
             } else if card.target.is_empty() && !summary.is_empty() {
                 pre { class: "perm-summary mono", "{summary}" }
             }
+            if !card.push_hooks.is_empty() {
+                div { class: "caption warn perm-note", "{card.push_hooks}" }
+            }
             div { class: "perm-why caption",
                 if !card.why.is_empty() {
                     span { "{card.why}" }
@@ -447,26 +464,26 @@ pub(crate) fn PermissionCard(
                                     onclick: move |_| run(Act::Scope(picker, default_scope)),
                                 }
                             }
-                            if is_open && opens == Some(Picker::Always) {
+                            if let Some((picker, scopes, prefix, place)) = rule_list(&card, opens.filter(|_| is_open)) {
                                 div {
                                     key: "scopes-{index}",
                                     class: "choice-scopes",
                                     role: "group",
-                                    aria_label: "How much to allow",
-                                    for (scope_index , scope) in card.scopes.iter().enumerate() {
+                                    aria_label: "How much to allow in this {place}",
+                                    for (scope_index , scope) in scopes.iter().enumerate() {
                                         {
-                                            let on = active() == Spot::Scope(Picker::Always, scope_index);
+                                            let on = active() == Spot::Scope(picker, scope_index);
                                             rsx! {
                                                 div {
                                                     key: "{scope_index}",
-                                                    id: "{id}-scope-{scope_index}",
+                                                    id: "{id}-{prefix}-{scope_index}",
                                                     class: if on { "scope-row active" } else { "scope-row" },
                                                     role: "option",
                                                     aria_selected: "{on}",
-                                                    "data-tip": "Always allow {scope.subject} in this thread",
+                                                    "data-tip": "Always allow {scope.subject} in this {place}",
                                                     onclick: move |_| {
-                                                        active.set(Spot::Scope(Picker::Always, scope_index));
-                                                        run(Act::Scope(Picker::Always, scope_index));
+                                                        active.set(Spot::Scope(picker, scope_index));
+                                                        run(Act::Scope(picker, scope_index));
                                                     },
                                                     span { class: "scope-mark" }
                                                     span { class: "scope-label", "{scope.label}" }
@@ -558,6 +575,22 @@ pub(crate) fn PermissionCard(
                 }
             }
         }
+    }
+}
+
+/// The rules an open "Always allow" row lists: its picker, the scopes, the id part of their
+/// elements and where the rule holds.
+fn rule_list(
+    card: &PermissionCardView,
+    open: Option<Picker>,
+) -> Option<(Picker, Vec<RuleScopeView>, &'static str, &'static str)> {
+    match open? {
+        Picker::Always => Some((Picker::Always, card.scopes.clone(), "scope", "thread")),
+        Picker::Repository => card
+            .repository
+            .as_ref()
+            .map(|r| (Picker::Repository, r.scopes.clone(), "repo", "repository")),
+        Picker::Schedule => None,
     }
 }
 
@@ -950,7 +983,11 @@ mod tests {
     ];
 
     const fn counts(always: usize, schedule: usize) -> ScopeCounts {
-        ScopeCounts { always, schedule }
+        ScopeCounts {
+            always,
+            repository: 0,
+            schedule,
+        }
     }
 
     #[test]

@@ -814,3 +814,31 @@ async fn a_delegated_chat_joins_its_parents_group_once() -> anyhow::Result<()> {
     assert_eq!(pinned_child.group_id, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn auto_is_stored_on_a_chat_and_its_turn_and_a_child_is_capped_at_it() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store
+        .create_chat(NewChat {
+            access: ChatAccess::Auto,
+            ..new_chat("auto")
+        })
+        .await?;
+    assert_eq!(chat.access, ChatAccess::Auto);
+    let queued = store
+        .append_turn(NewChatTurn {
+            access: ChatAccess::Auto,
+            ..turn(chat.id, "go", true)
+        })
+        .await?;
+    assert_eq!(
+        store.get_chat(chat.id).await?.map(|c| c.access),
+        Some(ChatAccess::Auto)
+    );
+    assert_eq!(queued.access, ChatAccess::Auto);
+    assert_eq!(
+        ChatAccess::FullAccess.capped_at(ChatAccess::Auto),
+        ChatAccess::Auto
+    );
+    Ok(())
+}

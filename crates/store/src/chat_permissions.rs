@@ -22,13 +22,14 @@
 //! still fail with [`Refusal::PermissionAlreadyAnswered`] when the request is already answered.
 
 use ot_api::domain::{
-    CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatTurnId, ChildRequest,
+    CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatTurnId, CheckoutId, ChildRequest,
     PermissionAnswer, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question,
     QuestionAnswers, TurnStatus, UnixMillis,
 };
 
 use crate::chat_rules::rules_in;
 use crate::chats::{get_chat_in, get_turn_in, insert_chat_event_in};
+use crate::repository_rules::{repository_rules_in, thread_checkouts_in};
 use crate::schedule_runs::turn_allowed_commands_in;
 use crate::{Refusal, Store, StoreError};
 
@@ -119,6 +120,30 @@ fn schedule_allows(
             .get("command")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|command| ot_schedule::command_matches(allowed, command))
+}
+
+/// Whether a rule of a repository the turn works in covers a request.
+async fn repository_allows(
+    conn: &mut sqlx::SqliteConnection,
+    targets: &[CheckoutId],
+    tool: &str,
+    input: &serde_json::Value,
+    blocked_path: Option<&str>,
+) -> Result<bool, StoreError> {
+    let checkouts = thread_checkouts_in(conn, targets).await?;
+    let mut repositories: Vec<_> = checkouts.iter().map(|c| c.repository_id).collect();
+    repositories.sort_unstable();
+    repositories.dedup();
+    for repository in repositories {
+        if repository_rules_in(conn, repository)
+            .await?
+            .iter()
+            .any(|rule| rule.matches(tool, input, blocked_path, &checkouts))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A request to record.
@@ -337,11 +362,18 @@ impl Store {
                 .await?
                 .iter()
                 .any(|rule| rule.spec.matches(tool, input, blocked_path));
+        // So is one a rule of the request's repository covers (plan 01a29438): the checkouts the
+        // turn works in say which repository that is, and where a file rule's path starts.
+        let by_repository_rule = !by_rule
+            && questions.is_none()
+            && repository_allows(&mut tx, &turn.targets, tool, input, blocked_path).await?;
         // A shell command the schedule that started the turn allows is answered the same way
         // (plan 01a2804e, Q9). Only a scheduled turn carries the schedule's commands, so a
         // follow-up the user sends in the thread is never answered from them (Q7).
         let by = if by_rule {
             Some(PermissionResolvedBy::Rule)
+        } else if by_repository_rule {
+            Some(PermissionResolvedBy::RepositoryRule)
         } else if questions.is_none()
             && schedule_allows(
                 &turn_allowed_commands_in(&mut tx, &turn_key).await?,

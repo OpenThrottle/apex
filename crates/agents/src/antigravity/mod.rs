@@ -151,7 +151,8 @@ impl AntigravityDriver {
                 };
                 args.extend(["--settings".to_owned(), settings]);
             }
-            PermissionMode::AcceptEdits => {
+            // No Auto here: `--mode auto` is no review (live tests), so it runs as accept-edits.
+            PermissionMode::AcceptEdits | PermissionMode::Auto => {
                 args.extend(["--mode".to_owned(), "accept-edits".to_owned()]);
                 if !request.allowed_commands.is_empty() {
                     let settings = json!({
@@ -203,7 +204,7 @@ impl AntigravityDriver {
     #[must_use]
     pub fn acp_mode(permission: PermissionMode) -> &'static str {
         match permission {
-            PermissionMode::AcceptEdits => "accept-edits",
+            PermissionMode::AcceptEdits | PermissionMode::Auto => "accept-edits",
             PermissionMode::Default | PermissionMode::Bypass => "default",
         }
     }
@@ -267,7 +268,7 @@ impl AgentDriver for AntigravityDriver {
             }],
             efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
             default_effort: DEFAULT_EFFORT.to_owned(),
-            access_modes: ChatAccess::ALL.to_vec(),
+            access_modes: ChatAccess::WITHOUT_AUTO.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
             // No forked session is built for this CLI yet, so `chat.fork` refuses its chats.
@@ -1030,7 +1031,7 @@ mod tests {
         assert_eq!(caps.id, "antigravity");
         assert!(caps.efforts.contains(&caps.default_effort));
         assert_eq!(caps.models.iter().filter(|m| m.is_default).count(), 1);
-        assert_eq!(caps.access_modes, ChatAccess::ALL);
+        assert_eq!(caps.access_modes, ChatAccess::WITHOUT_AUTO);
         assert_eq!(caps.max_targets, 4);
         assert!(caps.target_required);
     }

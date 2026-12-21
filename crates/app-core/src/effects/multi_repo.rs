@@ -209,8 +209,12 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         Effect::PushChat {
             chat_id,
             checkout_id,
+            confirm_hooks,
         } => {
-            let outcome = settle(out, client.chat_push(chat_id, checkout_id).await);
+            let outcome = settle(
+                out,
+                client.chat_push(chat_id, checkout_id, confirm_hooks).await,
+            );
             out.send(changes(
                 chat_id,
                 chat_changes::Event::ActionDone {
@@ -224,11 +228,12 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             chat_id,
             checkout_id,
             draft,
+            confirm_hooks,
         } => {
             let outcome = settle(
                 out,
                 client
-                    .chat_open_pull_request(chat_id, checkout_id, draft)
+                    .chat_open_pull_request(chat_id, checkout_id, draft, confirm_hooks)
                     .await,
             );
             out.send(changes(
@@ -244,11 +249,17 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             chat_id,
             messages,
             draft,
+            confirm_hooks,
         } => {
             let outcome = settle(
                 out,
                 client
-                    .chat_ship_all(chat_id, Some(messages).filter(|m| !m.is_empty()), draft)
+                    .chat_ship_all(
+                        chat_id,
+                        Some(messages).filter(|m| !m.is_empty()),
+                        draft,
+                        confirm_hooks,
+                    )
                     .await,
             );
             out.send(changes(chat_id, chat_changes::Event::ShipDone { outcome }));

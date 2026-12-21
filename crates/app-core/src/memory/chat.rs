@@ -14,8 +14,9 @@ use ot_client::domain::{
     ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy,
     ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
     ChildState, CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption,
-    PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RuleSpec, ScheduleId,
-    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RepositoryRule,
+    RepositoryRuleId, RepositoryScopes, RuleSpec, ScheduleId, ThreadCheckout, TokenUsage, TurnEdit,
+    TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent,
@@ -82,6 +83,8 @@ pub(super) struct ChatState {
     asks: HashMap<ChatId, DemoAsk>,
     /// The seeded repositories' names, for a row's place.
     repository_names: HashMap<RepositoryId, String>,
+    /// The repositories' "always allow" rules.
+    repository_rules: Vec<RepositoryRule>,
     /// The chats the demo says changed files, so they can be to review.
     reviewable: HashSet<ChatId>,
     /// The looked-at marks: the fingerprint of the file's diff when it was marked.
@@ -724,6 +727,21 @@ impl ChatState {
         if let Some(spec) = RuleSpec::for_request(tool, input, None) {
             self.add_spec(chat_id, spec);
         }
+    }
+
+    /// The checkouts the chat works in, each with its repository.
+    fn thread_checkouts(&self, chat_id: ChatId) -> Vec<ThreadCheckout> {
+        let Some(chat) = self.chats.iter().find(|chat| chat.id == chat_id) else {
+            return Vec::new();
+        };
+        chat.targets
+            .iter()
+            .filter_map(|id| self.checkouts.iter().find(|c| c.id == *id))
+            .map(|c| ThreadCheckout {
+                repository_id: c.repository_id,
+                path: c.path.clone(),
+            })
+            .collect()
     }
 
     fn add_spec(&mut self, chat_id: ChatId, spec: RuleSpec) {
@@ -3011,6 +3029,29 @@ impl MemoryDaemon {
         choice: PermissionChoice,
         rule: Option<RuleSpec>,
     ) -> Fallible<()> {
+        if choice == PermissionChoice::AlwaysAllowInRepository {
+            let offer = self.repository_offer_now(chat_id);
+            let mut state = self.state();
+            let picked = offer.and_then(|offer| {
+                let spec = rule.or_else(|| offer.scopes.get(offer.default_scope as usize).cloned());
+                spec.filter(|spec| offer.scopes.contains(spec))
+                    .map(|spec| (offer.repository_id, spec))
+            });
+            let Some((repository_id, spec)) = picked else {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    "that rule is not one this request offers",
+                ));
+            };
+            state.chat.repository_rules.push(RepositoryRule {
+                id: RepositoryRuleId::new_v7(),
+                repository_id,
+                spec,
+                created_at: UnixMillis::now(),
+            });
+            state.chat.publish_chat(chat_id);
+            return Ok(());
+        }
         if !matches!(
             choice,
             PermissionChoice::AlwaysAllow | PermissionChoice::AllowOnSchedule
@@ -3074,6 +3115,58 @@ impl MemoryDaemon {
         }
         let schedule = state.schedule.schedule_of_turn(turn_id)?;
         Some(super::scheduling::demo_offer(schedule, tool, input))
+    }
+
+    /// `chat.permission.repositoryOffer`: the demo chat's pending prompt, in the repository of
+    /// its checkouts.
+    pub(super) fn repository_offer_now(
+        &self,
+        chat_id: ChatId,
+    ) -> Option<ot_client::RepositoryGrantOffer> {
+        let state = self.state();
+        let Some(DemoAsk::Approval { tool, input }) = state.chat.asks.get(&chat_id) else {
+            return None;
+        };
+        let checkouts = state.chat.thread_checkouts(chat_id);
+        let found = RepositoryScopes::for_request(tool, input, None, &checkouts)?;
+        Some(ot_client::RepositoryGrantOffer {
+            repository_id: found.repository_id,
+            repository_name: state
+                .chat
+                .repository_names
+                .get(&found.repository_id)
+                .cloned()
+                .unwrap_or_default(),
+            default_scope: u32::try_from(found.default_scope).unwrap_or_default(),
+            scopes: found.scopes,
+        })
+    }
+
+    /// `repository.rules.list`.
+    pub(super) fn repository_rules_now(&self, repository_id: RepositoryId) -> Vec<RepositoryRule> {
+        self.state()
+            .chat
+            .repository_rules
+            .iter()
+            .filter(|rule| rule.repository_id == repository_id)
+            .cloned()
+            .collect()
+    }
+
+    /// `repository.rules.revoke`.
+    pub(super) fn repository_rules_revoke_now(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> Fallible<()> {
+        let mut state = self.state();
+        let rules = &mut state.chat.repository_rules;
+        let before = rules.len();
+        rules.retain(|rule| rule.id != rule_id || rule.repository_id != repository_id);
+        if rules.len() == before {
+            return Err(ClientFailure::new(FailureKind::NotFound, "rule not found"));
+        }
+        Ok(())
     }
 
     /// `chat.rules.revoke`.

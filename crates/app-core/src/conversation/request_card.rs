@@ -12,13 +12,13 @@
 //! ([`ScheduleChoiceView`], plan 01a2804e): its own scopes, only those the schedule's agent can
 //! take, with the wider grant spelled out when the agent widens one.
 //!
-//! Keys: `1` allows once, `2` always allows in this thread, `3` denies and `4` allows on every run
-//! of the schedule, and a
+//! Keys: `1` allows once, `2` always allows in this thread, `5` in this repository (drawn beside
+//! it), `3` denies and `4` allows on every run of the schedule, and a
 //! question's options are numbered `1` to `9` in the order they are drawn, across all of the
 //! card's questions. A UI acts on a number key only while no text field has the keyboard.
 
-use ot_client::ScheduleGrantOffer;
-use ot_client::domain::{PermissionChoice, RuleKind, RuleSpec};
+use ot_client::domain::{PermissionChoice, RuleKind, RuleSpec, git_pushes};
+use ot_client::{PushConfirmation, RepositoryGrantOffer, ScheduleGrantOffer};
 use serde_json::Value;
 
 use crate::common::clip;
@@ -33,6 +33,9 @@ pub const DENY_KEY: &str = "3";
 /// The key that allows a permission request on every run of the schedule that started the turn.
 /// It has no key while the choice cannot be made ([`ScheduleChoiceView::can_choose`]).
 pub const SCHEDULE_KEY: &str = "4";
+/// The key that always allows in the request's repository. It has a button only once otd has said
+/// which rule that saves ([`PermissionCardView::repository`]).
+pub const REPOSITORY_KEY: &str = "5";
 /// A question's options are numbered up to this; later ones have no key.
 const MAX_OPTION_KEYS: usize = 9;
 
@@ -112,6 +115,22 @@ pub struct ScheduleScopeView {
     pub widened: Option<String>,
 }
 
+/// "Always allow in this repository" (plan 01a29438): every later request of any thread of the
+/// repository that the picked rule covers is allowed. The user revokes it in Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AlwaysInRepositoryView {
+    /// "Always allow in this repository".
+    pub label: String,
+    /// The rule its key and an unopened row save, and the repository: "cargo test, in apex".
+    pub detail: String,
+    /// [`REPOSITORY_KEY`].
+    pub key: String,
+    /// The rules that can be saved, narrowest first. A file's path is relative to its checkout.
+    /// The index of the picked one is `PermissionAnswerTapped::scope`.
+    pub scopes: Vec<RuleScopeView>,
+    pub default_scope: u32,
+}
+
 /// One line of an edit card's diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CardDiffLine {
@@ -146,6 +165,9 @@ pub struct PermissionCardView {
     pub default_scope: u32,
     /// One line on why the request is waiting.
     pub why: String,
+    /// The local Git hooks a `git push` request would run (plan 01a29438): "This push runs local
+    /// Git hooks: pre-push in apex". Empty for any other request, or with no hook.
+    pub push_hooks: String,
     /// "Waiting 18 minutes"; empty when the request's time is not known.
     pub waiting_label: String,
     /// "Allow once", and the number key that presses it. (The `answers` rows say the same; these
@@ -163,6 +185,9 @@ pub struct PermissionCardView {
     /// "Allow on every run of <schedule>": only on a turn a schedule started, once its offer is
     /// read (plan 01a2804e). Its row is in `answers` (key `4`) only while it can be chosen.
     pub schedule: Option<ScheduleChoiceView>,
+    /// "Always allow in this repository", once otd's offer is read (plan 01a29438). Its row is in
+    /// `answers` (key `5`), after the thread's.
+    pub repository: Option<AlwaysInRepositoryView>,
 }
 
 /// A question's card, ready to draw.
@@ -440,6 +465,7 @@ pub fn permission_card(
         scopes,
         default_scope,
         why,
+        push_hooks: String::new(),
         waiting_label: waited_ms.map(waiting_label).unwrap_or_default(),
         allow_label: "Allow once".to_owned(),
         allow_key: ALLOW_KEY.to_owned(),
@@ -448,7 +474,92 @@ pub fn permission_card(
         deny_label: "Deny".to_owned(),
         deny_key: DENY_KEY.to_owned(),
         schedule: None,
+        repository: None,
     }
+}
+
+/// Whether a request of `tool` with `input` is a shell line with a `git push` in it.
+#[must_use]
+pub fn asks_to_push(tool: &str, input: &Value) -> bool {
+    tool == "Bash"
+        && field(input, &["command"]).is_some_and(|command| !git_pushes(command).is_empty())
+}
+
+/// The line that names the hooks a push would run; empty with none.
+#[must_use]
+pub fn push_hooks_line(hooks: &[PushConfirmation]) -> String {
+    if hooks.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = hooks
+        .iter()
+        .map(|found| format!("{} in {}", found.hooks.join(", "), found.repository_name))
+        .collect();
+    format!("This push runs local Git hooks: {}", each.join("; "))
+}
+
+/// `card` naming the hooks its push would run.
+#[must_use]
+pub fn with_push_hooks(
+    mut card: PermissionCardView,
+    hooks: &[PushConfirmation],
+) -> PermissionCardView {
+    card.push_hooks = push_hooks_line(hooks);
+    card
+}
+
+/// The repository choice for `offer`; none when it offers no rule.
+#[must_use]
+pub fn repository_choice(offer: &RepositoryGrantOffer) -> Option<AlwaysInRepositoryView> {
+    let default = usize::try_from(offer.default_scope)
+        .unwrap_or_default()
+        .min(offer.scopes.len().saturating_sub(1));
+    let subject = offer.scopes.get(default)?.subject();
+    let name = offer.repository_name.trim();
+    let name = if name.is_empty() {
+        "this repository"
+    } else {
+        name
+    };
+    let pick = if offer.scopes.len() > 1 {
+        ". Pick how much"
+    } else {
+        ""
+    };
+    Some(AlwaysInRepositoryView {
+        label: "Always allow in this repository".to_owned(),
+        detail: format!("{subject}, in {name}{pick}"),
+        key: REPOSITORY_KEY.to_owned(),
+        scopes: offer.scopes.iter().map(scope_view).collect(),
+        default_scope: u32::try_from(default).unwrap_or_default(),
+    })
+}
+
+/// `card` with the repository choice `offer` makes, its row beside the thread's.
+#[must_use]
+pub fn with_repository(
+    mut card: PermissionCardView,
+    offer: &RepositoryGrantOffer,
+) -> PermissionCardView {
+    let Some(choice) = repository_choice(offer) else {
+        return card;
+    };
+    let after = card
+        .answers
+        .iter()
+        .position(|row| row.choice == PermissionChoice::Deny)
+        .unwrap_or(card.answers.len());
+    card.answers.insert(
+        after,
+        AnswerRowView {
+            choice: PermissionChoice::AlwaysAllowInRepository,
+            label: choice.label.clone(),
+            detail: choice.detail.clone(),
+            key: choice.key.clone(),
+        },
+    );
+    card.repository = Some(choice);
+    card
 }
 
 /// How wide a scope is, for the schedule choice's default: the family, then the prefix, then the
@@ -940,5 +1051,25 @@ mod tests {
     fn the_question_title_counts_the_questions() {
         assert_eq!(question_card(1, None).title, "The agent asks");
         assert_eq!(question_card(3, None).title, "The agent asks 3 questions");
+    }
+
+    #[test]
+    fn a_push_request_is_recognised_and_its_hooks_are_named() {
+        let push = serde_json::json!({ "command": "cd a && git push" });
+        assert!(asks_to_push("Bash", &push));
+        assert!(!asks_to_push("Edit", &push));
+        let status = serde_json::json!({ "command": "git status" });
+        assert!(!asks_to_push("Bash", &status));
+
+        let card = permission_card("Bash", &push, None, None, None);
+        assert_eq!(card.push_hooks, "");
+        let found = |name: &str| PushConfirmation {
+            repository_name: name.to_owned(),
+            hooks: vec!["pre-push".to_owned()],
+        };
+        assert_eq!(
+            with_push_hooks(card, &[found("apex"), found("lib")]).push_hooks,
+            "This push runs local Git hooks: pre-push in apex; pre-push in lib"
+        );
     }
 }

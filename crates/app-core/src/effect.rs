@@ -9,9 +9,9 @@ use ot_client::domain::{
     IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
     McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment,
     PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, RepositoryId, RuleSpec, RunId, RunStatus, ScheduleId, ScheduleRunId,
-    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, TaskReviewCommentId,
-    UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
+    QuestionAnswers, RepositoryId, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleId,
+    ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId,
+    TaskReviewCommentId, UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -642,6 +642,17 @@ pub enum Effect {
     SaveIssuesPrefs {
         prefs: crate::issues_prefs::IssuesPrefs,
     },
+    /// Read what Settings > Permissions shows for a scope.
+    LoadPermissionSettings {
+        scope: SettingsScope,
+    },
+    /// Override (`Some`) or clear (`None`) `chat.defaultAccess` at a scope.
+    WritePermissionSetting {
+        scope: SettingsScope,
+        value: Option<serde_json::Value>,
+    },
+    /// Read the default permission modes again for the composer (`chat.accessDefaults`).
+    LoadAccessDefaults,
     /// Read what Settings > Issues shows for a scope (`issues.status`).
     LoadIssueSettings {
         scope: SettingsScope,
@@ -885,6 +896,14 @@ pub enum Effect {
         range: UsageRange,
         provider: Option<String>,
         generation: u64,
+    },
+
+    /// `chat.permission.pushHooks` for a prompt that asks to `git push` (plan 01a29438).
+    /// Answered as [`Self::LoadScheduleOffer`].
+    LoadPushHooks {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
     },
 
     // ----- chat (ADR-24) -----
@@ -1141,6 +1160,22 @@ pub enum Effect {
         chat_id: ChatId,
         turn_id: ChatTurnId,
         request_id: String,
+    },
+    /// Read what "Always allow in this repository" offers on a pending permission request
+    /// (`chat.permission.repositoryOffer`, plan 01a29438). Answered as [`Self::LoadScheduleOffer`].
+    LoadRepositoryOffer {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    },
+    /// Read a repository's "always allow" rules (`repository.rules.list`) for Settings.
+    LoadRepositoryRules {
+        repository_id: RepositoryId,
+    },
+    /// Revoke one of them (`repository.rules.revoke`).
+    RevokeRepositoryRule {
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
     },
     /// Revoke one of a thread's "always allow" rules (`chat.rules.revoke`). The thread's session
     /// arrives again without it.
@@ -1660,18 +1695,21 @@ pub enum Effect {
     PushChat {
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: bool,
     },
     /// `chat.openPullRequest` for one checkout; no `draft` uses the repository's default.
     OpenChatPullRequest {
         chat_id: ChatId,
         checkout_id: CheckoutId,
         draft: Option<bool>,
+        confirm_hooks: bool,
     },
     /// `chat.shipAll`.
     ShipChat {
         chat_id: ChatId,
         messages: ShipMessages,
         draft: Option<bool>,
+        confirm_hooks: bool,
     },
     /// `chat.addRepositories`.
     AddChatRepositories {

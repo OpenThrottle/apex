@@ -101,7 +101,14 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
 
 /// Title, description, error and the source line with its Reset, and the control to the right.
 #[component]
-pub(crate) fn Row(info: SourceControlRowInfo, locked: bool, children: Element) -> Element {
+pub(crate) fn Row(
+    info: SourceControlRowInfo,
+    locked: bool,
+    /// Where "Reset" goes; the Source control section when absent.
+    #[props(default)]
+    onreset: Option<EventHandler<()>>,
+    children: Element,
+) -> Element {
     let off = locked || !info.enabled;
     let class = if off { "ws-row disabled" } else { "ws-row" };
     rsx! {
@@ -114,7 +121,7 @@ pub(crate) fn Row(info: SourceControlRowInfo, locked: bool, children: Element) -
                 if let Some(error) = &info.error {
                     div { class: "ws-error", role: "alert", "{error}" }
                 }
-                SourceLine { info: info.clone(), locked }
+                SourceLine { info: info.clone(), locked, onreset }
             }
             div { class: "ws-row-control", {children} }
         }
@@ -123,7 +130,11 @@ pub(crate) fn Row(info: SourceControlRowInfo, locked: bool, children: Element) -
 
 /// "Inherited from All repositories" and its Reset button.
 #[component]
-fn SourceLine(info: SourceControlRowInfo, locked: bool) -> Element {
+fn SourceLine(
+    info: SourceControlRowInfo,
+    locked: bool,
+    #[props(default)] onreset: Option<EventHandler<()>>,
+) -> Element {
     let shown = info.source != SourceControlSourceKind::Default || info.can_reset;
     let key = info.key.clone();
     rsx! {
@@ -137,7 +148,10 @@ fn SourceLine(info: SourceControlRowInfo, locked: bool) -> Element {
                         r#type: "button",
                         class: "ws-reset",
                         disabled: locked || !info.enabled,
-                        onclick: move |_| reset(key.clone()),
+                        onclick: move |_| match onreset {
+                            Some(onreset) => onreset.call(()),
+                            None => reset(key.clone()),
+                        },
                         "{info.reset_label}"
                     }
                 }

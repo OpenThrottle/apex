@@ -15,8 +15,17 @@ each run) with no real agent, and exits non-zero naming the step that failed.
 
 Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 
+- `repository-rules`: a thread whose (scripted) agent asks to run a command (`{askchat}` in a
+  script starts it): its card with Always allow in this repository, the scopes that row opens
+  (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
+  it, and the rule listed with Revoke in Settings › Permissions.
 - `changes-tab`: the seeded task's Changes tab and its first file's diff.
+- `push-hooks`: a repository with a `pre-push` hook: the permission card of an agent's
+  `git push` naming it, then Ship all (`shipall`) asking before it runs.
 - `model-picker`: the Threads tab's composer with its model picker open (the `modelpicker` step).
+- `default-access`: Settings › Permissions (`permissions`), a repository picked in its scope bar
+  (`permissionscope:<n>`) and given Auto (`defaultaccess:<mode>`), then a new thread's (`newthread`) access
+  popover (`accessmenu`) saying where the mode came from.
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
 - `threads-groups`: two groups made (`newgroup:<name>`) and filled (`rowgroup:<row>:<group>`), the
   second pinned (`pingroup:2`) so it comes first, the other's header menu (`groupmenu:2`) with its

@@ -48,28 +48,29 @@ use ot_app_core::{
     ActivityLiveView, ActivityState, ActivityStepView, ActivityView, AddAction, AddActionView,
     AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView, AgentClientRowView,
     AgentClientsInput, AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView,
-    AgentSetupView, AgentTestView, AllowedCommandNoteView, AlreadyClonedView, AnswerRowView,
-    AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage,
-    AttachmentKind, AttachmentState, AvatarImage, AvatarRef, AvatarState, BannerAction,
-    BreadcrumbView, BrowserAccessView, BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView,
-    BrowserCustomSearchView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
-    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView,
-    BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
-    BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView,
-    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
-    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
-    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
-    FileInput, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupActionsView, GroupBulkAction, GroupTargetKind,
-    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
-    IssuedTokenView, LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
+    AgentSetupView, AgentTestView, AllowedCommandNoteView, AlreadyClonedView,
+    AlwaysInRepositoryView, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, AppView,
+    ArchivedBarView, AttachmentImage, AttachmentKind, AttachmentState, AvatarImage, AvatarRef,
+    AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
+    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
+    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus,
+    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
+    DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView, FileInput,
+    FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView,
+    ForgeTabView, GroupActionsView, GroupBulkAction, GroupTargetKind, GroupTargetView,
+    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView,
+    LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
     LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
     LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
     LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
@@ -178,7 +179,8 @@ use ot_app_core::{
     IssueSettingsView, IssueSortChoiceView, IssueStateIcon, IssueTab, IssueTrackerChoiceView,
     IssueTrackerPickerView, IssueTransitionView, IssueTypeView, IssueUserView, IssuesInput,
     IssuesUnavailableView, IssuesView, JiraSettingsView, LinearSettingsView, LinkedWorkView,
-    NewIssueSheetView, PickerRowView, PickerView,
+    NewIssueSheetView, PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView,
+    PickerRowView, PickerView, RepositoryRuleView,
 };
 use ot_app_core::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
 use ot_app_core::{
@@ -192,10 +194,10 @@ use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, FolderInput,
     FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView, GroupResultView,
-    LineCommentView, ProjectFoldersView, PullRequestLinkView, ReviewCommentView, ReviewDirView,
-    ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
-    RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
-    RewindView, RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput,
+    LineCommentView, ProjectFoldersView, PullRequestLinkView, PushConfirmView, ReviewCommentView,
+    ReviewDirView, ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView,
+    ReviewTabView, RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage,
+    RewindUndoRowView, RewindView, RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput,
     ThreadRepositoriesView, ThreadRepositoryChipView, ThreadRepositoryChoiceView,
     ThreadRepositoryPickerView, WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView,
     WorktreePromptView, WorktreeRepositoryView,
@@ -658,6 +660,7 @@ pub enum Tab {
 pub enum ChatAccess {
     Supervised,
     AutoAcceptEdits,
+    Auto,
     FullAccess,
 }
 
@@ -668,6 +671,7 @@ pub enum PermissionChoice {
     AlwaysAllow,
     Deny,
     AllowOnSchedule,
+    AlwaysAllowInRepository,
 }
 
 #[uniffi::remote(Enum)]
@@ -804,6 +808,8 @@ pub enum ChangesInput {
     OpenPullRequest { key: String },
     SetDraft { draft: bool },
     ShipAll,
+    ConfirmPush,
+    CancelPush,
     DismissResult { key: String },
     ToggleLookedAt { key: String, path: String },
     ToggleSelectedLookedAt,
@@ -840,6 +846,15 @@ pub struct ChangesBaseOptionView {
 }
 
 #[uniffi::remote(Record)]
+pub struct PushConfirmView {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub note: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct ChangesView {
     pub visible: bool,
     pub loading: bool,
@@ -858,6 +873,7 @@ pub struct ChangesView {
     pub ship_all_disabled_reason: Option<String>,
     pub shipping: bool,
     pub ship_all_label: String,
+    pub push_confirmation: Option<PushConfirmView>,
     pub open: bool,
     pub pane: ThreadPane,
     pub can_split: bool,
@@ -1384,6 +1400,9 @@ pub enum Intent {
     IssueSettings {
         input: IssueSettingsInput,
     },
+    PermissionSettings {
+        input: PermissionSettingsInput,
+    },
     LinkPastedIssue {
         url: String,
     },
@@ -1811,6 +1830,9 @@ pub enum Intent {
         request_id: String,
     },
     NeedsYouAllowOnSchedule {
+        request_id: String,
+    },
+    NeedsYouAlwaysAllowInRepository {
         request_id: String,
     },
     NeedsYouDeny {
@@ -3338,6 +3360,7 @@ pub struct NeedsYouPermissionView {
     pub title: String,
     pub command: String,
     pub why: String,
+    pub push_hooks: String,
     pub waiting_label: String,
     pub allow_label: String,
     pub allow_key: String,
@@ -3346,6 +3369,8 @@ pub struct NeedsYouPermissionView {
     pub deny_label: String,
     pub deny_key: String,
     pub schedule: Option<NeedsYouScheduleView>,
+    pub repository_label: String,
+    pub repository_key: String,
     pub in_flight: bool,
     pub can_answer: bool,
     pub disabled_reason: Option<String>,
@@ -3637,6 +3662,7 @@ pub enum PermissionOutcome {
     Allowed,
     AllowedByRule,
     AllowedBySchedule,
+    AllowedByRepositoryRule,
     Denied,
     Cancelled,
     Interrupted,
@@ -3683,6 +3709,7 @@ pub struct PermissionCardView {
     pub scopes: Vec<RuleScopeView>,
     pub default_scope: u32,
     pub why: String,
+    pub push_hooks: String,
     pub waiting_label: String,
     pub allow_label: String,
     pub allow_key: String,
@@ -3691,6 +3718,16 @@ pub struct PermissionCardView {
     pub deny_label: String,
     pub deny_key: String,
     pub schedule: Option<ScheduleChoiceView>,
+    pub repository: Option<AlwaysInRepositoryView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AlwaysInRepositoryView {
+    pub label: String,
+    pub detail: String,
+    pub key: String,
+    pub scopes: Vec<RuleScopeView>,
+    pub default_scope: u32,
 }
 
 #[uniffi::remote(Record)]
@@ -4156,6 +4193,7 @@ pub struct ComposerView {
     pub target_required: bool,
     pub remember_access: bool,
     pub can_remember_access: bool,
+    pub access_note: Option<String>,
     pub warning: Option<String>,
     pub ready: bool,
     pub setup_error: Option<String>,
@@ -8726,6 +8764,7 @@ pub enum SettingsPage {
     Worktrees,
     SourceControl,
     Issues,
+    Permissions,
     ScheduledRuns,
     Devices,
 }
@@ -8801,6 +8840,7 @@ pub struct SettingsView {
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
     pub issues: IssueSettingsView,
+    pub thread_permissions: PermissionSettingsView,
     pub terminal: TerminalSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
@@ -9883,6 +9923,53 @@ pub struct IssueCredentialView {
     pub can_clear: bool,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PermissionSettingsInput {
+    Open,
+    ResetScope,
+    ScopeChanged { repository_id: Option<String> },
+    DefaultAccessChosen { id: String },
+    Reset,
+    RevokeRule { id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryRuleView {
+    pub id: String,
+    pub rule: String,
+    pub added_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct PermissionModeOptionView {
+    pub id: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct PermissionSettingsView {
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_repository_id: Option<String>,
+    pub scope_status: String,
+    pub scope_reset_label: String,
+    pub scope_can_reset: bool,
+    pub scope_enabled: bool,
+    pub read_only: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+    pub heading: String,
+    pub default_access: SourceControlRowInfo,
+    pub options: Vec<PermissionModeOptionView>,
+    pub selected: String,
+    pub rules_heading: String,
+    pub rules_note: String,
+    pub rules: Vec<RepositoryRuleView>,
+    pub revoke_label: String,
+    pub can_revoke: bool,
 }
 
 #[uniffi::remote(Record)]

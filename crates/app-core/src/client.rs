@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    ActionSuggestion, AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository,
-    DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
-    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam, LinkedWork, McpField,
-    McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote, NewTaskReviewComment,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
-    PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey, SettingsScope,
-    SkillName, SkillScope, SkillVisibility, TaskReviewComment, TaskReviewCommentId,
+    AccessDefaults, ActionSuggestion, AddedFolder, CloneEvent, CloneStart, CloneStatus,
+    CreatedRepository, DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam,
+    LinkedWork, McpField, McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote,
+    NewTaskReviewComment, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
+    SettingsScope, SkillName, SkillScope, SkillVisibility, TaskReviewComment, TaskReviewCommentId,
     TaskReviewRound, UnixMillis, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
     WorktreeSettingsPatch,
 };
@@ -24,9 +24,10 @@ use ot_client::domain::{
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
     DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
     PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RuleSpec,
-    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task,
-    TaskId, TaskPatch, TurnEdit, UsageRange, WorkStatus,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
+    RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange,
+    WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -1303,6 +1304,8 @@ pub trait AppClient: Send + Sync + 'static {
 
     /// What each agent driver offers: models, efforts, access modes, target limits.
     fn chat_capabilities(&self) -> impl Future<Output = Fallible<Vec<DriverCapabilities>>> + Send;
+    /// The default permission modes of new threads (`chat.accessDefaults`).
+    fn chat_access_defaults(&self) -> impl Future<Output = Fallible<AccessDefaults>> + Send;
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
@@ -1632,6 +1635,33 @@ pub trait AppClient: Send + Sync + 'static {
         turn_id: ChatTurnId,
         request_id: String,
     ) -> impl Future<Output = Fallible<Option<ot_client::ScheduleGrantOffer>>> + Send;
+    /// The hooks a pending permission request's `git push` would run
+    /// (`chat.permission.pushHooks`, plan 01a29438).
+    fn chat_permission_push_hooks(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::PushConfirmation>>> + Send;
+    /// What "Always allow in this repository" offers on a pending permission request
+    /// (`chat.permission.repositoryOffer`, plan 01a29438).
+    fn chat_permission_repository_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> impl Future<Output = Fallible<Option<ot_client::RepositoryGrantOffer>>> + Send;
+    /// The repository's "always allow" rules (`repository.rules.list`).
+    fn repository_rules_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Vec<RepositoryRule>>> + Send;
+    /// Revoke one of them (`repository.rules.revoke`).
+    fn repository_rules_revoke(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// Answer a pending permission prompt (`chat.permission.respond`).
     fn chat_permission_respond(
         &self,
@@ -1978,6 +2008,7 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: bool,
     ) -> impl Future<Output = Fallible<RepoActionResult>> + Send;
     /// Open the chat's pull request in one checkout's repository (`chat.openPullRequest`).
     fn chat_open_pull_request(
@@ -1985,6 +2016,7 @@ pub trait AppClient: Send + Sync + 'static {
         chat_id: ChatId,
         checkout_id: CheckoutId,
         draft: Option<bool>,
+        confirm_hooks: bool,
     ) -> impl Future<Output = Fallible<RepoActionResult>> + Send;
     /// Commit, push and open a pull request for every changed repository (`chat.shipAll`).
     fn chat_ship_all(
@@ -1992,6 +2024,7 @@ pub trait AppClient: Send + Sync + 'static {
         chat_id: ChatId,
         messages: Option<ShipMessages>,
         draft: Option<bool>,
+        confirm_hooks: bool,
     ) -> impl Future<Output = Fallible<Vec<RepoActionResult>>> + Send;
     /// Queue repositories for the thread's next turn (`chat.addRepositories`).
     fn chat_add_repositories(
@@ -3790,6 +3823,12 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_capabilities(self).await.map_err(failure)
     }
 
+    async fn chat_access_defaults(&self) -> Fallible<AccessDefaults> {
+        OtApiClient::chat_access_defaults(self)
+            .await
+            .map_err(failure)
+    }
+
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_list(self).await.map_err(failure)
     }
@@ -4295,6 +4334,47 @@ impl AppClient for ot_client::Client {
         request_id: String,
     ) -> Fallible<Option<ot_client::ScheduleGrantOffer>> {
         OtApiClient::chat_permission_schedule_offer(self, chat_id, turn_id, request_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_permission_push_hooks(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> Fallible<Vec<ot_client::PushConfirmation>> {
+        OtApiClient::chat_permission_push_hooks(self, chat_id, turn_id, request_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_permission_repository_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> Fallible<Option<ot_client::RepositoryGrantOffer>> {
+        OtApiClient::chat_permission_repository_offer(self, chat_id, turn_id, request_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_rules_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<RepositoryRule>> {
+        OtApiClient::repository_rules_list(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_rules_revoke(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> Fallible<()> {
+        OtApiClient::repository_rules_revoke(self, repository_id, rule_id)
             .await
             .map_err(failure)
     }
@@ -4869,8 +4949,9 @@ impl AppClient for ot_client::Client {
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: bool,
     ) -> Fallible<RepoActionResult> {
-        OtApiClient::chat_push(self, chat_id, checkout_id)
+        OtApiClient::chat_push(self, chat_id, checkout_id, Some(confirm_hooks))
             .await
             .map_err(failure)
     }
@@ -4880,10 +4961,19 @@ impl AppClient for ot_client::Client {
         chat_id: ChatId,
         checkout_id: CheckoutId,
         draft: Option<bool>,
+        confirm_hooks: bool,
     ) -> Fallible<RepoActionResult> {
-        OtApiClient::chat_open_pull_request(self, chat_id, checkout_id, None, None, draft)
-            .await
-            .map_err(failure)
+        OtApiClient::chat_open_pull_request(
+            self,
+            chat_id,
+            checkout_id,
+            None,
+            None,
+            draft,
+            Some(confirm_hooks),
+        )
+        .await
+        .map_err(failure)
     }
 
     async fn chat_ship_all(
@@ -4891,8 +4981,9 @@ impl AppClient for ot_client::Client {
         chat_id: ChatId,
         messages: Option<ShipMessages>,
         draft: Option<bool>,
+        confirm_hooks: bool,
     ) -> Fallible<Vec<RepoActionResult>> {
-        OtApiClient::chat_ship_all(self, chat_id, messages, draft)
+        OtApiClient::chat_ship_all(self, chat_id, messages, draft, Some(confirm_hooks))
             .await
             .map_err(failure)
     }

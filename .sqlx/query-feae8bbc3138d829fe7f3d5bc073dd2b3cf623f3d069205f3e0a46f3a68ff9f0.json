@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\", path AS \"path!\"\n               FROM repository_checkouts WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "feae8bbc3138d829fe7f3d5bc073dd2b3cf623f3d069205f3e0a46f3a68ff9f0"
+}

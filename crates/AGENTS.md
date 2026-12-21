@@ -440,6 +440,18 @@ refuse. A refusal is a plan-output line, `[guard] refused <tool> (<rule>): <call
 writes it as it answers; for a hook it is read from the tool error carrying the message. Hermes'
 sandbox and deny form is not given to loop runs yet, so its line says it is not applied.
 
+### Pushes that run Git hooks
+
+Below full access, a push that would run local hooks asks first (plan 01a29438, P4). `ot_git::push_hooks`
+lists them (`pre-push`, `reference-transaction`, and git 2.54's `hook.<name>.event`; hooks folder from
+`git rev-parse --git-path hooks`). `chat.push`, `chat.openPullRequest` and `chat.shipAll` answer
+`needsConfirmation` until the call carries `confirmHooks`; nothing is remembered. An agent's permission
+request with a `git push` names the hooks on its card (`chat.permission.pushHooks`), and an existing
+"always allow" rule keeps answering it. **This only reaches an agent that asks the app** (Claude Code,
+OpenCode, Antigravity, Copilot, outside full access and Auto). Codex, Cursor, Grok and the other agents
+whose CLI never asks cannot be stopped this way, nor can any agent's Auto review: their own sandbox or
+review decides. Loop runs' pushes are unchanged.
+
 ## Consuming app-core
 
 `app-core` is the whole app minus pixels. One `App` model holds navigation (plans list → plan detail →

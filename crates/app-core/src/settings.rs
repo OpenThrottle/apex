@@ -43,6 +43,9 @@ use crate::local_models_settings::{self, LocalModelsSettings, LocalModelsSetting
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::model_fetch::{ModelDownloadView, ModelFetch};
 use crate::notifications::{NotifyPrefs, NotifyScope};
+use crate::permission_settings::{
+    self, PermissionSettings, PermissionSettingsInput, PermissionSettingsView,
+};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
@@ -81,6 +84,8 @@ pub enum SettingsPage {
     SourceControl,
     /// Which issue tracker a repository's issues come from, and the Linear and Jira logins.
     Issues,
+    /// The default permission mode of new threads (plan 01a29438).
+    Permissions,
     /// Waking the Mac, notifying about runs and the worktrees scheduled runs left behind. Was
     /// split over "General" and "Worktrees".
     ScheduledRuns,
@@ -139,7 +144,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -152,6 +157,7 @@ impl SettingsPage {
         Self::Worktrees,
         Self::SourceControl,
         Self::Issues,
+        Self::Permissions,
         Self::ScheduledRuns,
         Self::Devices,
     ];
@@ -166,7 +172,9 @@ impl SettingsPage {
             Self::AgentClis | Self::Models | Self::Mcp | Self::Browser | Self::ConnectedAgents => {
                 SettingsGroup::Agents
             }
-            Self::Worktrees | Self::SourceControl | Self::Issues => SettingsGroup::Repositories,
+            Self::Worktrees | Self::SourceControl | Self::Issues | Self::Permissions => {
+                SettingsGroup::Repositories
+            }
             Self::ScheduledRuns => SettingsGroup::Automation,
             Self::Devices => SettingsGroup::Access,
         }
@@ -188,6 +196,7 @@ impl SettingsPage {
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
+            Self::Permissions => "Permissions",
             Self::ScheduledRuns => "Scheduled runs",
             Self::Devices => "Devices",
         }
@@ -215,6 +224,7 @@ impl SettingsPage {
             }
             Self::SourceControl => "Version control, forges and pull request defaults.",
             Self::Issues => "Where each repository's issues come from, and tracker logins.",
+            Self::Permissions => "What a new thread may do without asking.",
             Self::ScheduledRuns => {
                 "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
             }
@@ -225,7 +235,10 @@ impl SettingsPage {
     /// The page has per-repository overrides, so it shows the scope bar under its header.
     #[must_use]
     pub const fn per_repository(self) -> bool {
-        matches!(self, Self::Worktrees | Self::SourceControl | Self::Issues)
+        matches!(
+            self,
+            Self::Worktrees | Self::SourceControl | Self::Issues | Self::Permissions
+        )
     }
 
     /// The page's stable identifier, for deep links (`OT_APP_SETTINGS_SECTION`).
@@ -244,6 +257,7 @@ impl SettingsPage {
             Self::Worktrees => "worktrees",
             Self::SourceControl => "source-control",
             Self::Issues => "issues",
+            Self::Permissions => "permissions",
             Self::ScheduledRuns => "scheduled-runs",
             Self::Devices => "devices",
         }
@@ -457,6 +471,8 @@ pub enum Event {
     OverridesLoaded(Vec<ot_client::RepositoryOverrides>),
     /// Something in the Issues section.
     Issues(issue_settings::Event),
+    /// Something on the Permissions page (plan 01a29438).
+    Permissions(permission_settings::Event),
     /// Something in the shell rows (General page).
     Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
@@ -713,6 +729,7 @@ pub struct SettingsView {
     pub source_control: SourceControlView,
     /// Which tracker issues come from, and the Linear and Jira logins and bindings.
     pub issues: IssueSettingsView,
+    pub thread_permissions: PermissionSettingsView,
     /// The shell terminals run and its arguments (Terminal page). The terminal's font, size and
     /// theme rows sit on the same page, from the device's prefs:
     /// [`crate::AppearancePrefs::terminal_page`].
@@ -796,6 +813,7 @@ pub struct SettingsScreen {
     worktrees: WorktreesSettings,
     source_control: SourceControl,
     issues: IssueSettings,
+    thread_permissions: PermissionSettings,
     terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
@@ -861,6 +879,7 @@ impl SettingsScreen {
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
             issues: IssueSettings::new(),
+            thread_permissions: PermissionSettings::new(),
             terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
@@ -946,6 +965,7 @@ impl SettingsScreen {
         self.mcp.set_read_only(reason.clone());
         self.source_control.set_read_only(reason.clone());
         self.issues.set_read_only(reason.clone());
+        self.thread_permissions.set_read_only(reason.is_some());
         self.agent_clients.set_read_only(reason.clone());
         self.terminal.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
@@ -964,8 +984,14 @@ impl SettingsScreen {
         self.search = mode;
     }
 
+    /// The zone Settings words dates in.
+    pub(crate) fn set_utc_offset(&mut self, seconds: i32) {
+        self.thread_permissions.set_utc_offset(seconds);
+    }
+
     pub(crate) fn set_worktrees_clock(&mut self, clock: crate::common::Clock) {
         self.agent_clients.set_clock(clock.clone());
+        self.thread_permissions.set_clock(clock.clone());
         self.worktrees.set_clock(clock);
     }
 
@@ -982,6 +1008,7 @@ impl SettingsScreen {
         self.mcp.set_catalog(catalog);
         let mut effects = self.source_control.set_catalog(catalog);
         effects.extend(self.issues.set_catalog(catalog));
+        effects.extend(self.thread_permissions.set_catalog(catalog));
         effects.extend(self.worktrees.set_catalog(catalog));
         effects
     }
@@ -1036,6 +1063,7 @@ impl SettingsScreen {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
         self.issues.set_online(online);
+        self.thread_permissions.set_online(online);
         self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
@@ -1332,7 +1360,17 @@ impl SettingsScreen {
                 let written = matches!(event, issue_settings::Event::Written { .. });
                 with_overrides(self.issues.update(event), written)
             }
+            Event::Permissions(event) => {
+                let written = matches!(event, permission_settings::Event::Written { .. });
+                let mut effects = with_overrides(self.thread_permissions.update(event), written);
+                // The composer previews the default, so it reads it again.
+                if written {
+                    effects.push(Effect::LoadAccessDefaults);
+                }
+                effects
+            }
             Event::OverridesLoaded(overrides) => {
+                self.thread_permissions.set_overrides(&overrides);
                 self.worktrees.set_overrides(&overrides);
                 self.source_control.set_overrides(&overrides);
                 self.issues.set_overrides(&overrides);
@@ -1473,6 +1511,13 @@ impl SettingsScreen {
             SettingsPage::Issues => with_overrides(
                 self.issues
                     .update(issue_settings::Event::Input(IssueSettingsInput::Open)),
+                self.online,
+            ),
+            SettingsPage::Permissions => with_overrides(
+                self.thread_permissions
+                    .update(permission_settings::Event::Input(
+                        PermissionSettingsInput::Open,
+                    )),
                 self.online,
             ),
             SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
@@ -1813,6 +1858,7 @@ impl SettingsScreen {
             worktrees: self.worktrees.view(),
             source_control: self.source_control.view(),
             issues: self.issues.view(),
+            thread_permissions: self.thread_permissions.view(),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
@@ -2232,7 +2278,7 @@ mod tests {
     }
 
     #[test]
-    fn fourteen_pages_are_listed_in_five_groups_in_order() {
+    fn fifteen_pages_are_listed_in_five_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -2261,7 +2307,7 @@ mod tests {
                 ),
                 (
                     "Repositories",
-                    vec!["Worktrees", "Source control", "Issues"]
+                    vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
                 ("Automation", vec!["Scheduled runs"]),
                 ("Access", vec!["Devices"]),
@@ -2302,7 +2348,8 @@ mod tests {
             [
                 SettingsPage::Worktrees,
                 SettingsPage::SourceControl,
-                SettingsPage::Issues
+                SettingsPage::Issues,
+                SettingsPage::Permissions
             ]
         );
         assert!(

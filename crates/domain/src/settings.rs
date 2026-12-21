@@ -17,7 +17,7 @@ use crate::browser_pages::{
     check_search_template,
 };
 use crate::{
-    DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
+    ChatAccess, DEFAULT_ATTACHMENTS_ROOT, DEFAULT_BROWSER_ROOT, DEFAULT_MAX_CONCURRENT_LOOPS,
     DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, MAX_LOOP_SLOTS, SettingSource,
     check_location,
 };
@@ -43,6 +43,8 @@ pub enum SettingType {
     OptionalString,
     /// A non-empty string, or `null` for "none"; one of [`FORGE_KINDS`].
     OptionalForgeKind,
+    /// `null` for "no default", or one of [`ChatAccess`]'s string forms.
+    OptionalChatAccess,
     /// An object of host to one of [`FORGE_KINDS`].
     HostMappings,
     /// A folder: an absolute path or `~/...`, as [`check_location`] accepts.
@@ -126,6 +128,9 @@ pub enum SettingKey {
     TerminalShellArgs,
     /// How many loops run at once (global only); a loop beyond it waits for a slot.
     LoopsMaxConcurrent,
+    /// The permission mode a new thread starts in; `null` sets none, so the app's remembered one
+    /// stands (plan 01a29438). Agents cannot write it.
+    ChatDefaultAccess,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -147,7 +152,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -177,6 +182,7 @@ impl SettingKey {
         Self::TerminalShell,
         Self::TerminalShellArgs,
         Self::LoopsMaxConcurrent,
+        Self::ChatDefaultAccess,
     ];
 
     /// The stored and wire name.
@@ -212,6 +218,7 @@ impl SettingKey {
             Self::TerminalShell => "terminal.shell",
             Self::TerminalShellArgs => "terminal.shellArgs",
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
+            Self::ChatDefaultAccess => "chat.defaultAccess",
         }
     }
 
@@ -256,6 +263,7 @@ impl SettingKey {
             Self::TerminalShell => SettingType::OptionalExecutable,
             Self::TerminalShellArgs => SettingType::OptionalArguments,
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
+            Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
         }
     }
 
@@ -296,6 +304,7 @@ impl SettingKey {
             SettingType::String => Value::String("origin".to_owned()),
             SettingType::OptionalString
             | SettingType::OptionalForgeKind
+            | SettingType::OptionalChatAccess
             | SettingType::OptionalIssueTracker
             | SettingType::OptionalExecutable
             | SettingType::OptionalArguments => Value::Null,
@@ -359,6 +368,16 @@ impl SettingKey {
                 other => {
                     let kind = forge_kind(&text(other)?)?;
                     Ok(Value::String(kind.as_str().to_owned()))
+                }
+            },
+            SettingType::OptionalChatAccess => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let access = text(other)?.parse::<ChatAccess>().map_err(|_| {
+                        let modes: Vec<_> = ChatAccess::ALL.iter().map(|a| a.as_str()).collect();
+                        bad(&format!("must be one of {}", modes.join(", ")))
+                    })?;
+                    Ok(Value::String(access.as_str().to_owned()))
                 }
             },
             SettingType::OptionalIssueTracker => match value {

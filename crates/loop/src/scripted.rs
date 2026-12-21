@@ -15,6 +15,11 @@
 //!
 //! **A visual turn.** The prompt `scripted-visual` ends the turn with a finished `show_visual`
 //! call drawing [`VISUAL_HTML`], so a thread has a visual to attach.
+//!
+//! **An asking turn** (plan 01a29438). The prompt `scripted-ask` asks to run [`ASK_COMMAND`],
+//! waits [`ASK_AGAIN_SECS`], asks again and stays running, so a sandbox has a permission card to
+//! answer and a second request for a saved rule to cover. Nothing runs either command.
+//! `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
 
 use std::sync::Arc;
 
@@ -37,6 +42,21 @@ pub(crate) const BROWSE_PREFIX: &str = "scripted-browse ";
 
 /// What a visual turn's prompt is: the agent draws [`VISUAL_HTML`] with `show_visual`.
 pub(crate) const VISUAL_PROMPT: &str = "scripted-visual";
+
+/// What an asking turn's prompt is.
+pub(crate) const ASK_PROMPT: &str = "scripted-ask";
+
+/// The command an asking turn asks to run, twice.
+pub(crate) const ASK_COMMAND: &str = "cargo test --workspace";
+
+/// What a pushing turn's prompt is.
+pub(crate) const PUSH_PROMPT: &str = "scripted-push";
+
+/// The command a pushing turn asks to run.
+pub(crate) const PUSH_COMMAND: &str = "git push origin main";
+
+/// How long after its first request an asking turn makes its second.
+pub(crate) const ASK_AGAIN_SECS: u32 = 30;
 
 /// The HTML a visual turn's `show_visual` call carries. A sandbox that wants the call's visual
 /// kept (`visual.record`) records this same text.
@@ -186,6 +206,36 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        if request.prompt.trim() == PUSH_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\npush push-1\\n'; \
+                         sleep {BROWSE_HOLD_SECS}; printf 'done\\n'"
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == ASK_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\nask ask-1\\n'; sleep {ASK_AGAIN_SECS}; \
+                         printf 'ask ask-2\\n'; sleep {BROWSE_HOLD_SECS}; printf 'done\\n'"
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if request.prompt.trim() == VISUAL_PROMPT {
             let input = serde_json::json!({ "html": VISUAL_HTML }).to_string();
             return Ok(CommandSpec {
@@ -248,6 +298,22 @@ impl Decoder for ScriptedDecoder {
                 id: words.next().unwrap_or_default().to_owned(),
                 output: "Shown.".to_owned(),
                 is_error: false,
+            }],
+            Some("ask") => vec![AgentEvent::PermissionRequested {
+                request_id: words.next().unwrap_or_default().to_owned(),
+                tool: "Bash".to_owned(),
+                input: serde_json::json!({ "command": ASK_COMMAND }),
+                tool_use_id: None,
+                description: Some("Run the tests".to_owned()),
+                blocked_path: None,
+            }],
+            Some("push") => vec![AgentEvent::PermissionRequested {
+                request_id: words.next().unwrap_or_default().to_owned(),
+                tool: "Bash".to_owned(),
+                input: serde_json::json!({ "command": PUSH_COMMAND }),
+                tool_use_id: None,
+                description: Some("Push the branch".to_owned()),
+                blocked_path: None,
             }],
             Some("done") => vec![AgentEvent::Finished {
                 outcome: Outcome::Success,

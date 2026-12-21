@@ -83,6 +83,9 @@ impl ClaudeDriver {
             PermissionMode::AcceptEdits => {
                 args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()])
             }
+            PermissionMode::Auto => {
+                args.extend(["--permission-mode".to_owned(), "auto".to_owned()])
+            }
             PermissionMode::Bypass => {
                 args.extend([
                     "--permission-mode".to_owned(),
@@ -585,7 +588,8 @@ impl ClaudeDecoder {
                 system @ (System::Status(_)
                 | System::ThinkingTokens(_)
                 | System::TaskSummary(_)
-                | System::PostTurnSummary(_)),
+                | System::PostTurnSummary(_)
+                | System::PermissionCheckStatus(_)),
             )) => {
                 vec![other("system", system)]
             }
@@ -1053,7 +1057,26 @@ mod tests {
         };
         assert!(flag(ChatAccess::Supervised).is_empty());
         assert_eq!(flag(ChatAccess::AutoAcceptEdits), ["acceptEdits"]);
+        assert_eq!(flag(ChatAccess::Auto), ["auto"]);
         assert_eq!(flag(ChatAccess::FullAccess), ["bypassPermissions"]);
+    }
+
+    #[test]
+    fn auto_falls_back_to_the_highest_offered_mode_below_it_never_above() {
+        use crate::driver::AgentDriver as _;
+        let claude = ClaudeDriver::default().capabilities();
+        assert_eq!(claude.access_for(ChatAccess::Auto), Some(ChatAccess::Auto));
+        let agy = crate::antigravity::AntigravityDriver::default().capabilities();
+        assert_eq!(
+            agy.access_for(ChatAccess::Auto),
+            Some(ChatAccess::AutoAcceptEdits)
+        );
+        let goose = crate::goose::GooseDriver::default().capabilities();
+        assert_eq!(goose.access_for(ChatAccess::Auto), None);
+        assert_eq!(
+            goose.access_for(ChatAccess::FullAccess),
+            Some(ChatAccess::FullAccess)
+        );
     }
 
     #[test]
@@ -1128,7 +1151,8 @@ mod tests {
         assert_eq!(json["targetRequired"], true);
         assert_eq!(json["permissionPrompts"], true);
         assert_eq!(json["defaultEffort"], "medium");
-        assert_eq!(json["accessModes"][2], "fullAccess");
+        assert_eq!(json["accessModes"][2], "auto");
+        assert_eq!(json["accessModes"][3], "fullAccess");
         assert_eq!(json["models"][0]["isDefault"], true);
     }
 

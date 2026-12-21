@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ot_agents::antigravity::AntigravityDriver;
 use ot_agents::antigravity::events::{Line, parse_line};
+use ot_agents::record::{swap_args, turn_swaps};
 use ot_agents::replay::Recording;
 use ot_agents::{
     AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
@@ -161,14 +162,29 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 effort: Some("xhigh".to_owned()),
                 ..request(&prompt)
             },
+            // The Auto live tests: accept-edits with the scenario's swap (plan 01a29438).
+            "auto-review.turn-1" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                ..request(&prompt)
+            },
+            "auto-review.turn-2" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                session: Session::Resume(SESSION.to_owned()),
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
         let spec = driver.command(&expected).map_err(anyhow::Error::msg)?;
-        let args: Vec<String> = spec
+        let mut args: Vec<String> = spec
             .args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        swap_args(
+            &mut args,
+            turn_swaps("antigravity", &recording.header.scenario),
+        )
+        .map_err(anyhow::Error::msg)?;
         assert_eq!(args, recording.argv, "{}", recording.header.scenario);
         assert_eq!(spec.cwd.as_deref(), Some(Path::new("<CWD>")));
     }

@@ -141,6 +141,10 @@ pub enum ScheduleGuard {
     /// Agents may not make a schedule that runs with full access.
     #[error("an agent may not create or change a schedule with full access")]
     FullAccess,
+    /// Agents may not make a schedule that runs in Auto: nobody is there for a review's refusal
+    /// to be answered, and the user chose that mode for a thread they watch.
+    #[error("an agent may not create or change a schedule with Auto access")]
+    Auto,
     /// Agents have made as many live schedules as they may.
     #[error("agents may have at most {max} schedules; delete one first")]
     CapReached { max: u32 },

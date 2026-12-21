@@ -746,7 +746,8 @@ impl SourceControl {
             | SettingKey::IssuesJiraProject
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
-            | SettingKey::LoopsMaxConcurrent => return None,
+            | SettingKey::LoopsMaxConcurrent
+            | SettingKey::ChatDefaultAccess => return None,
         })
     }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ot_agents::grok::GrokDriver;
 use ot_agents::grok::events::{Line, parse_line};
+use ot_agents::record::{swap_args, turn_swaps};
 use ot_agents::replay::Recording;
 use ot_agents::{
     AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
@@ -169,14 +170,22 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 },
                 ..request(&prompt)
             },
+            // The Auto live tests: accept-edits with the scenario's swap (plan 01a29438).
+            "auto-review.turn-1" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                ..request(&prompt)
+            },
+            "auto-review.turn-2" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                session: Session::Resume(FIRST.to_owned()),
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
-        assert_eq!(
-            GrokDriver::args(&expected),
-            recording.argv,
-            "{}",
-            recording.header.scenario
-        );
+        let mut args = GrokDriver::args(&expected);
+        swap_args(&mut args, turn_swaps("grok", &recording.header.scenario))
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(args, recording.argv, "{}", recording.header.scenario);
     }
     Ok(())
 }

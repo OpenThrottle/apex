@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use ot_api::RepositoryOverrides;
 use ot_api::domain::{
-    RepositoryId, ResolvedSetting, SettingKey, SettingsScope, UnixMillis, resolve_setting,
+    AccessDefaults, ChatAccess, RepositoryAccessDefault, RepositoryId, ResolvedSetting, SettingKey,
+    SettingsScope, UnixMillis, resolve_setting,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -166,6 +167,34 @@ impl Store {
 }
 
 impl Store {
+    /// The global default permission mode and every repository's override of it.
+    pub async fn access_defaults(&self) -> Result<AccessDefaults, StoreError> {
+        let key = SettingKey::ChatDefaultAccess.as_str();
+        let rows = sqlx::query!(
+            "SELECT scope, value_json FROM settings WHERE key = ?1 ORDER BY scope",
+            key
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut defaults = AccessDefaults::default();
+        for row in rows {
+            let value = parse_value(&row.value_json)?;
+            let access = value
+                .as_str()
+                .map(|text| text.parse::<ChatAccess>().map_err(StoreError::corrupt))
+                .transpose()?;
+            if row.scope == GLOBAL {
+                defaults.global = access;
+            } else {
+                defaults.repositories.push(RepositoryAccessDefault {
+                    repository_id: row.scope.parse().map_err(StoreError::corrupt)?,
+                    access,
+                });
+            }
+        }
+        Ok(defaults)
+    }
+
     /// Every repository that stores something of its own: its overridden `settings` keys (in
     /// [`SettingKey::ALL`] order) and whether its worktree row sets any field. Repositories that
     /// store nothing are left out; the list is ordered by repository id.

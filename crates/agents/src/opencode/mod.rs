@@ -367,7 +367,7 @@ impl OpencodeDriver {
     ) -> String {
         let (edit, bash, automation) = match permission {
             PermissionMode::Default => (refused, refused, "deny"),
-            PermissionMode::AcceptEdits => ("allow", refused, "deny"),
+            PermissionMode::AcceptEdits | PermissionMode::Auto => ("allow", refused, "deny"),
             PermissionMode::Bypass => ("allow", "allow", "allow"),
         };
         let mut dirs = vec![format!("{}:\"deny\"", quoted("*"))];
@@ -488,7 +488,7 @@ impl OpencodeDriver {
             models,
             efforts: Vec::new(),
             default_effort: String::new(),
-            access_modes: ChatAccess::ALL.to_vec(),
+            access_modes: ChatAccess::WITHOUT_AUTO.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
             fork: true,

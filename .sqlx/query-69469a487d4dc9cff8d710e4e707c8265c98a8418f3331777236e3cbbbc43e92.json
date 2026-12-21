@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM repository_rules WHERE id = ?1 AND repository_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "69469a487d4dc9cff8d710e4e707c8265c98a8418f3331777236e3cbbbc43e92"
+}

@@ -290,10 +290,12 @@ pub(crate) fn next_fire_for(
     Ok(next_fire(spec, timezone, anchor, after)?)
 }
 
-/// Agents may not make a schedule that runs with full access.
+/// Agents may not make a schedule that runs with full access or in Auto.
 fn check_agent_access(access: ChatAccess) -> Result<(), StoreError> {
-    if access == ChatAccess::FullAccess {
-        return Err(ScheduleGuard::FullAccess.into());
+    match access {
+        ChatAccess::FullAccess => return Err(ScheduleGuard::FullAccess.into()),
+        ChatAccess::Auto => return Err(ScheduleGuard::Auto.into()),
+        ChatAccess::Supervised | ChatAccess::AutoAcceptEdits => {}
     }
     Ok(())
 }

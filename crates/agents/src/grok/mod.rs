@@ -128,6 +128,10 @@ impl GrokDriver {
             PermissionMode::AcceptEdits => args.extend(
                 ["--permission-mode", "acceptEdits", "--tools", EDIT_TOOLS].map(str::to_owned),
             ),
+            // Every tool, as full access: the classifier judges each call (live tests, plan 01a29438).
+            PermissionMode::Auto => {
+                args.extend(["--permission-mode".to_owned(), "auto".to_owned()]);
+            }
             PermissionMode::Bypass => {
                 args.extend([
                     "--permission-mode".to_owned(),

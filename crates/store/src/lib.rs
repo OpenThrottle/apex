@@ -24,6 +24,7 @@ mod chat_pull_requests;
 mod chat_rules;
 mod chat_snapshots;
 mod chat_tasks;
+mod repository_rules;
 pub use chat_pending_repositories::PendingRepository;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
 pub use chat_pull_requests::UnmergedChatPullRequest;

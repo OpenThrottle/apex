@@ -27,6 +27,7 @@ mod loops_rpc;
 mod mcp_secrets;
 mod model_fetch;
 mod permissions;
+mod repository_rules;
 mod scheduler;
 mod scheduling;
 mod task_status_stream;

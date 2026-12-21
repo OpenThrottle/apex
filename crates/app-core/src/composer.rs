@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    AgentStatus, Attachment, BrowserProfileId, Chat, ChatAccess, ChatId, ChatSubject, Checkout,
-    CheckoutId, CheckoutKind, DriverCapabilities, MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId,
-    Repository, RepositoryId, WorktreeRepository,
+    AccessDefaultSource, AccessDefaults, AgentStatus, Attachment, BrowserProfileId, Chat,
+    ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind, DriverCapabilities,
+    MAX_TURN_ATTACHMENTS, PlanId, ProjectActionId, Repository, RepositoryId, WorktreeRepository,
 };
 use ot_client::{
     BrowserProfile, BrowserStatus, FileKind, FileMatch, FileSearchResult, NewWorktree, SkillEntry,
@@ -55,6 +55,8 @@ pub enum Event {
     /// Read the composer's setup again even when it is loaded: after reconnecting, and when the
     /// threads list opens, so a repository added meanwhile shows up.
     ReloadSetup,
+    /// The default permission modes of new threads (`chat.accessDefaults`).
+    AccessDefaultsLoaded(AccessDefaults),
     SetupLoaded {
         capabilities: Vec<DriverCapabilities>,
         checkouts: Vec<Checkout>,
@@ -476,8 +478,10 @@ pub struct ComposerView {
     pub max_targets: u32,
     pub target_required: bool,
     pub remember_access: bool,
-    /// The "remember" box matters: the chosen access is elevated.
+    /// The "remember" box matters: the chosen access is elevated and no default overrides it.
     pub can_remember_access: bool,
+    /// For a new thread: "Default for this repository", or why a mode must be picked.
+    pub access_note: Option<String>,
     /// One line, e.g. full access on a primary checkout.
     pub warning: Option<String>,
     /// The capabilities have loaded.
@@ -648,6 +652,7 @@ fn model_chip(
 fn access_shield(
     modes: &[AccessChoiceView],
     warning: Option<&str>,
+    note: Option<&str>,
     place: AccessPlace,
 ) -> AccessShieldView {
     let chosen = modes.iter().find(|mode| mode.selected);
@@ -656,6 +661,10 @@ fn access_shield(
         || "Access".to_owned(),
         |mode| format!("{}: {}", mode.label, mode.description),
     );
+    if let Some(note) = note {
+        title.push('\n');
+        title.push_str(note);
+    }
     if let Some(warning) = warning {
         title.push('\n');
         title.push_str(warning);
@@ -837,6 +846,15 @@ pub struct ComposerScreen {
     model: Option<String>,
     effort: Option<String>,
     access: ChatAccess,
+    /// The default permission modes, as `chat.accessDefaults` last said.
+    access_defaults: AccessDefaults,
+    /// The mode the user picked for a thread not started yet, kept like `new_drafts`.
+    new_access: HashMap<Option<PlanId>, ChatAccess>,
+    /// The setting that chose `access` for a new thread; `None` when the user or memory did.
+    access_from: Option<AccessDefaultSource>,
+    /// A new thread's wanted mode that the agent offers neither itself nor anything below: the
+    /// user must pick before sending.
+    access_unmet: Option<ChatAccess>,
     /// The thread has the browser toolset. Never remembered: a new thread starts with it off.
     browser: bool,
     /// The browser as `browser.status` last said; `None` until it has.
@@ -968,11 +986,33 @@ pub(crate) const fn access_text(access: ChatAccess) -> (&'static str, &'static s
             "Asks before editing files or running commands",
         ),
         ChatAccess::AutoAcceptEdits => ("Auto-accept edits", "Edits files without asking"),
+        ChatAccess::Auto => (
+            "Auto",
+            "The agent's own review approves routine actions and blocks risky ones",
+        ),
         ChatAccess::FullAccess => (
             "Full access",
             "Edits files and runs commands without asking",
         ),
     }
+}
+
+/// [`access_text`] for one agent: Auto is that agent's own review, so the line names what it does
+/// there (OT plan 01a29438's live tests); every other mode reads the same everywhere.
+pub(crate) fn access_text_for(access: ChatAccess, driver_id: &str) -> (&'static str, &'static str) {
+    let (label, description) = access_text(access);
+    if access != ChatAccess::Auto {
+        return (label, description);
+    }
+    let description = match driver_id {
+        "claude" => "Claude's classifier approves routine actions and blocks risky ones",
+        "codex" => "Codex's automatic review decides what leaves its sandbox",
+        "cursor" => "Cursor's Smart Auto runs safe calls and refuses the rest",
+        "grok" => "Grok's classifier approves routine actions and refuses risky ones",
+        "copilot" => "Copilot's safety judge approves what it judges safe and denies the rest",
+        _ => description,
+    };
+    (label, description)
 }
 
 impl ComposerScreen {
@@ -1009,6 +1049,10 @@ impl ComposerScreen {
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
+            access_defaults: AccessDefaults::default(),
+            new_access: HashMap::new(),
+            access_from: None,
+            access_unmet: None,
             browser: false,
             browser_status: None,
             browser_profiles: Vec::new(),
@@ -1318,6 +1362,72 @@ impl ComposerScreen {
         let (from, targets) = self.default_targets();
         self.targets = targets;
         self.targets_default = Some(from);
+        self.sync_access();
+    }
+
+    /// The repositories a new thread works in.
+    fn thread_repositories(&self) -> Vec<RepositoryId> {
+        if !self.worktree_repositories.is_empty() {
+            return self.worktree_repositories.clone();
+        }
+        self.targets
+            .iter()
+            .filter_map(|id| self.checkouts.iter().find(|c| c.id == *id))
+            .map(|c| c.repository_id)
+            .collect()
+    }
+
+    /// Set a new thread's mode where a default permission mode applies (plan 01a29438): what the
+    /// user picked for it, else the default, never above what the agent offers. Without a
+    /// default, the remembered mode stands; an existing thread keeps its own.
+    fn sync_access(&mut self) {
+        let was_default = self.access_from.take().is_some() | self.access_unmet.take().is_some();
+        if self.chat_id.is_some() {
+            return;
+        }
+        let Some(caps) = self.caps() else {
+            return;
+        };
+        let remembered = self
+            .prefs
+            .driver(&caps.id)
+            .map_or(ChatAccess::Supervised, |p| p.access);
+        let picked = self.new_access.get(&self.plan_id).copied();
+        let (wanted, from) = match self.access_defaults.resolve(&self.thread_repositories()) {
+            Some((default, source)) => {
+                picked.map_or((default, Some(source)), |picked| (picked, None))
+            }
+            None if was_default => (picked.unwrap_or(remembered), None),
+            None => return,
+        };
+        match caps.access_for(wanted) {
+            Some(access) => {
+                self.access = access;
+                self.access_from = from;
+            }
+            None => self.access_unmet = Some(wanted),
+        }
+    }
+
+    /// Where the mode came from, or why one must be picked.
+    fn access_note(&self) -> Option<String> {
+        if let Some(wanted) = self.access_unmet {
+            let agent = self.caps().map_or("This agent", |c| c.name.as_str());
+            return Some(format!(
+                "{agent} does not offer {} or anything below it: pick an access level",
+                access_text(wanted).0
+            ));
+        }
+        self.access_from.map(|source| {
+            match source {
+                AccessDefaultSource::Repository if self.thread_repositories().len() > 1 => {
+                    "Lowest default of these repositories"
+                }
+                AccessDefaultSource::Repository => "Default for this repository",
+                AccessDefaultSource::Global => "Default for all repositories",
+            }
+            .to_owned()
+        })
     }
 
     fn apply_chat(&mut self, chat: &Chat) {
@@ -1375,13 +1485,24 @@ impl ComposerScreen {
             self.effort = caps.preselected_effort();
         }
         if !caps.access_modes.contains(&self.access) {
-            self.access = caps.least_access();
+            // A saved Auto on an agent without it drops to the highest mode it offers below it.
+            self.access = caps
+                .access_for(self.access)
+                .unwrap_or_else(|| caps.least_access());
         }
     }
 
     fn remember_choices(&mut self) -> Vec<Effect> {
         // Default targets are not a choice: remembering them would make a plan's checkout the
         // Chats tab's last-used folder.
+        // Nor is a default permission mode: it must not become the agent's remembered one.
+        let access = if self.access_from.is_some() || self.access_unmet.is_some() {
+            self.prefs
+                .driver(&self.driver)
+                .map_or(ChatAccess::Supervised, |p| p.access)
+        } else {
+            self.access
+        };
         let targets = if self.targets_default.is_some() {
             self.prefs
                 .driver(&self.driver)
@@ -1394,7 +1515,7 @@ impl ComposerScreen {
             driver: self.driver.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
-            access: self.access,
+            access,
             targets,
             remember_access: self.remember,
         });
@@ -1505,6 +1626,7 @@ impl ComposerScreen {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = self.apply(event);
+        self.sync_access();
         effects.extend(self.sync_slash());
         effects.extend(self.sync_mention());
         effects
@@ -1927,6 +2049,10 @@ impl ComposerScreen {
                 self.resolve_default_targets();
                 self.attach_pending_drop()
             }
+            Event::AccessDefaultsLoaded(defaults) => {
+                self.access_defaults = defaults;
+                Vec::new()
+            }
             Event::SetupFailed { failure } => {
                 self.setup_loading = false;
                 self.setup_error = failure.display();
@@ -2005,6 +2131,10 @@ impl ComposerScreen {
                         self.browser = false;
                         self.browser_profile = None;
                         self.browser_profile_saved = None;
+                        // A default may have been set since the last new thread.
+                        if chat_id.is_none() && self.setup_loaded && self.online {
+                            effects.push(Effect::LoadAccessDefaults);
+                        }
                     }
                 }
                 effects
@@ -2127,6 +2257,11 @@ impl ComposerScreen {
                     .is_some_and(|c| c.access_modes.contains(&access));
                 if offered && self.online {
                     self.access = access;
+                    if self.chat_id.is_none() {
+                        self.new_access.insert(self.plan_id, access);
+                        self.access_from = None;
+                        self.access_unmet = None;
+                    }
                     return self.remember_choices();
                 }
                 Vec::new()
@@ -2268,7 +2403,8 @@ impl ComposerScreen {
                         subject: self.subject,
                         model: self.model.clone(),
                         effort: self.effort.clone(),
-                        access: Some(self.access),
+                        // Left to the daemon when a default chose it.
+                        access: self.access_from.is_none().then_some(self.access),
                         browser: (self.chat_id.is_none()
                             && self.browser
                             && !self.browser_unsupported())
@@ -2292,6 +2428,7 @@ impl ComposerScreen {
                     self.draft.clear();
                     self.caret = None;
                     self.new_drafts.remove(&self.plan_id);
+                    self.new_access.remove(&self.plan_id);
                     self.drafts.remove(&chat.id);
                     self.attachments.clear();
                     self.new_attachments.remove(&self.plan_id);
@@ -2618,6 +2755,9 @@ impl ComposerScreen {
         }
         if let Some(reason) = self.driver_warning() {
             return Some(Blocker::Reason(reason));
+        }
+        if self.access_unmet.is_some() {
+            return self.access_note().map(Blocker::Reason);
         }
         if self.draft.trim().is_empty() && !self.attachments.iter().any(|a| a.page.is_some()) {
             return Some(Blocker::Empty);
@@ -2966,12 +3106,12 @@ impl ComposerScreen {
             c.access_modes
                 .iter()
                 .map(|access| {
-                    let (label, description) = access_text(*access);
+                    let (label, description) = access_text_for(*access, &c.id);
                     AccessChoiceView {
                         access: *access,
                         label: label.to_owned(),
                         description: description.to_owned(),
-                        selected: *access == self.access,
+                        selected: *access == self.access && self.access_unmet.is_none(),
                         elevated: is_elevated(*access),
                     }
                 })
@@ -3007,7 +3147,15 @@ impl ComposerScreen {
             max_targets: u32::try_from(max).unwrap_or(u32::MAX),
             target_required: caps.is_some_and(|c| c.target_required),
             remember_access: self.remember,
-            can_remember_access: is_elevated(self.access),
+            can_remember_access: is_elevated(self.access)
+                && self.access_from.is_none()
+                && self.access_unmet.is_none()
+                && (!new_chat
+                    || self
+                        .access_defaults
+                        .resolve(&self.thread_repositories())
+                        .is_none()),
+            access_note: self.access_note(),
             warning: warning.clone(),
             ready: self.setup_loaded,
             setup_error: self.setup_error.clone(),
@@ -3033,7 +3181,12 @@ impl ComposerScreen {
                 &efforts,
                 self.driver_warning().is_some(),
             ),
-            access_shield: access_shield(&access_modes, warning.as_deref(), self.access_place()),
+            access_shield: access_shield(
+                &access_modes,
+                warning.as_deref(),
+                self.access_note().as_deref(),
+                self.access_place(),
+            ),
             model_picker: model_picker::view(&model_picker::Inputs {
                 state: &self.model_picker,
                 capabilities: &self.capabilities,
@@ -3472,7 +3625,9 @@ pub(crate) struct DiscardedDraft {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{LoginStatus, ModelOption, RepositoryId, UnixMillis};
+    use ot_client::domain::{
+        LoginStatus, ModelOption, RepositoryAccessDefault, RepositoryId, UnixMillis,
+    };
 
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -3820,7 +3975,7 @@ mod tests {
                 chat: None,
                 plan_id: None,
             }),
-            []
+            [Effect::LoadAccessDefaults]
         );
     }
 
@@ -4064,9 +4219,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["medium"]
         );
-        assert_eq!(v.access_modes.len(), 3);
+        assert_eq!(v.access_modes.len(), 4);
         assert!(v.access_modes[0].selected && !v.access_modes[0].elevated);
-        assert!(v.access_modes[2].elevated);
+        assert!(v.access_modes[3].elevated);
+        assert_eq!(v.access_modes[2].access, ChatAccess::Auto);
         // Primary first, then worktrees by name.
         assert_eq!(labels(&v), ["main", "wt-a", "wt-b"]);
         let choices = &v.target_groups[0].choices;
@@ -4226,7 +4382,7 @@ mod tests {
             panic!("expected a save");
         };
         let (kept, _) = ready_with(prefs.for_new_session(), &checkouts);
-        assert!(kept.view(false).access_modes[2].selected);
+        assert!(kept.view(false).access_modes[3].selected);
     }
 
     fn ready_with(prefs: ChatPrefs, checkouts: &[Checkout]) -> (ComposerScreen, ()) {
@@ -4680,7 +4836,7 @@ mod tests {
             mode(ChatAccess::Supervised, "Ask first", false),
             mode(ChatAccess::FullAccess, "Full access", true),
         ];
-        let calm = access_shield(&modes, None, AccessPlace::default());
+        let calm = access_shield(&modes, None, None, AccessPlace::default());
         assert_eq!(calm.label, "Full access");
         assert_eq!(calm.title, "Full access: what it does");
         assert!(!calm.risky);
@@ -4690,7 +4846,7 @@ mod tests {
             on_primary: true,
             ..AccessPlace::default()
         };
-        let risky = access_shield(&modes, Some(FULL_ACCESS_WARNING), primary);
+        let risky = access_shield(&modes, Some(FULL_ACCESS_WARNING), None, primary);
         assert!(risky.risky);
         assert!(risky.title.ends_with(FULL_ACCESS_WARNING));
         assert_eq!(
@@ -4699,9 +4855,81 @@ mod tests {
         );
         assert!(risky.can_offer_move);
         assert_eq!(
-            access_shield(&[], None, AccessPlace::default()).label,
+            access_shield(&[], None, None, AccessPlace::default()).label,
             "Access"
         );
+    }
+
+    #[test]
+    fn a_default_mode_seeds_a_new_thread_until_the_user_picks_one() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let main = id_of(&checkouts, "main");
+        screen.update(Event::AccessDefaultsLoaded(AccessDefaults {
+            global: Some(ChatAccess::Supervised),
+            repositories: vec![RepositoryAccessDefault {
+                repository_id: checkouts[1].repository_id,
+                access: Some(ChatAccess::Auto),
+            }],
+        }));
+        screen.update(Event::TargetToggled(main));
+        let view = screen.view(false);
+        assert_eq!(view.access_shield.label, "Auto");
+        assert_eq!(
+            view.access_note.as_deref(),
+            Some("Default for this repository")
+        );
+        // The daemon applies it, and it is not remembered as the agent's own.
+        screen.update(Event::DraftChanged("go".to_owned()));
+        assert_eq!(
+            screen.prefs.driver("claude").map(|p| p.access),
+            Some(ChatAccess::Supervised)
+        );
+        let sent = |effects: Vec<Effect>| {
+            effects.into_iter().find_map(|e| match e {
+                Effect::SendChat { settings, .. } => Some(settings.access),
+                _ => None,
+            })
+        };
+        assert_eq!(sent(screen.update(Event::SendTapped)), Some(None));
+
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::AccessDefaultsLoaded(AccessDefaults {
+            global: Some(ChatAccess::FullAccess),
+            repositories: Vec::new(),
+        }));
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.update(Event::AccessSelected(ChatAccess::Supervised));
+        let view = screen.view(false);
+        assert_eq!(view.access_shield.label, "Supervised");
+        assert_eq!(view.access_note, None);
+        screen.update(Event::DraftChanged("go".to_owned()));
+        assert_eq!(
+            sent(screen.update(Event::SendTapped)),
+            Some(Some(ChatAccess::Supervised))
+        );
+    }
+
+    #[test]
+    fn a_default_below_everything_the_agent_offers_asks_the_user_to_pick() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let mut only_full = caps();
+        only_full.access_modes = vec![ChatAccess::FullAccess];
+        screen.capabilities = vec![only_full];
+        screen.update(Event::AccessDefaultsLoaded(AccessDefaults {
+            global: Some(ChatAccess::Supervised),
+            repositories: Vec::new(),
+        }));
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.update(Event::DraftChanged("go".to_owned()));
+        let view = screen.view(false);
+        assert!(!view.can_send);
+        assert!(view.access_modes.iter().all(|m| !m.selected));
+        assert!(
+            view.send_disabled_reason
+                .is_some_and(|r| r.ends_with("pick an access level"))
+        );
+        screen.update(Event::AccessSelected(ChatAccess::FullAccess));
+        assert!(screen.view(false).can_send);
     }
 
     #[test]

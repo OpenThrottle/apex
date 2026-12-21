@@ -395,6 +395,7 @@ impl RunConfig {
         match self.permission {
             PermissionMode::Default => ChatAccess::Supervised,
             PermissionMode::AcceptEdits => ChatAccess::AutoAcceptEdits,
+            PermissionMode::Auto => ChatAccess::Auto,
             PermissionMode::Bypass => ChatAccess::FullAccess,
         }
     }

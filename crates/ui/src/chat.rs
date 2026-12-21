@@ -52,6 +52,9 @@ const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str
         PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
         PermissionOutcome::AllowedByRule => ("Allowed by rule", ICON_CHECK),
         PermissionOutcome::AllowedBySchedule => ("Allowed by the schedule", ICON_CHECK),
+        PermissionOutcome::AllowedByRepositoryRule => {
+            ("Allowed by a rule for this repository", ICON_CHECK)
+        }
         PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
         PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
         PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),

@@ -33,13 +33,14 @@ use ot_client::domain::{
     ChatActivity, ChatAgentEvent, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurnId,
     PermissionChoice, Question, QuestionAnswers, TurnStatus,
 };
-use ot_client::{ChatTurnsPage, ScheduleGrantOffer};
+use ot_client::{ChatTurnsPage, PushConfirmation, RepositoryGrantOffer, ScheduleGrantOffer};
 use serde_json::Value;
 
 use crate::common::OFFLINE_REASON;
 use crate::conversation::{
-    PermissionCardView, QuestionCardView, SCHEDULE_KEY, option_key, permission_card,
-    permission_summary, question_card, schedule_choice, schedule_default_scope,
+    PermissionCardView, QuestionCardView, REPOSITORY_KEY, SCHEDULE_KEY, asks_to_push, option_key,
+    permission_card, permission_summary, push_hooks_line, question_card, schedule_choice,
+    schedule_default_scope,
 };
 use crate::effect::Effect;
 use crate::stepper::StepDirection;
@@ -84,6 +85,21 @@ pub enum Event {
         request_id: String,
         offer: Option<ScheduleGrantOffer>,
     },
+    /// The answer to [`Effect::LoadPushHooks`] (plan 01a29438).
+    PushHooksLoaded {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        hooks: Vec<PushConfirmation>,
+    },
+    /// What "Always allow in this repository" offers on `request_id`, read with
+    /// [`Effect::LoadRepositoryOffer`] (plan 01a29438).
+    RepositoryOfferLoaded {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        offer: Option<RepositoryGrantOffer>,
+    },
 }
 
 /// What a thread that needs the user asks, as read from its newest turn.
@@ -118,6 +134,10 @@ struct Pending {
     in_flight: bool,
     /// What "Allow on every run of <schedule>" offers on it, once read (plan 01a2804e).
     offer: Option<Box<ScheduleGrantOffer>>,
+    /// What "Always allow in this repository" offers on it, once read (plan 01a29438).
+    repository: Option<Box<RepositoryGrantOffer>>,
+    /// The hooks its `git push` would run, once read (plan 01a29438).
+    push_hooks: Vec<PushConfirmation>,
 }
 
 /// What the row said when the request was read: when it no longer says it, the read is old.
@@ -141,7 +161,7 @@ impl Signature {
 #[derive(Debug)]
 enum Load {
     Loading(u64),
-    Ready(Pending),
+    Ready(Box<Pending>),
     Failed,
 }
 
@@ -225,16 +245,12 @@ impl NeedsYou {
     /// A chat was published again: a request sent from here is no longer in flight to the thread's
     /// knowledge, so it is read again (the next request may look the same as the last).
     pub(crate) fn touched(&mut self, chat_id: ChatId) {
-        if matches!(
-            self.entries.get(&chat_id),
-            Some(Entry {
-                load: Load::Ready(Pending {
-                    in_flight: true,
-                    ..
-                }),
-                ..
-            })
-        ) {
+        if let Some(Entry {
+            load: Load::Ready(pending),
+            ..
+        }) = self.entries.get(&chat_id)
+            && pending.in_flight
+        {
             self.entries.remove(&chat_id);
         }
     }
@@ -280,7 +296,34 @@ impl NeedsYou {
                             request_id: request_id.clone(),
                         });
                     }
-                    entry.load = Load::Ready(pending);
+                    if let (
+                        true,
+                        Some(turn_id),
+                        Request::Permission {
+                            request_id,
+                            tool,
+                            input,
+                            ..
+                        },
+                    ) = (online, pending.turn_id, &pending.request)
+                        && asks_to_push(tool, input)
+                    {
+                        effects.push(Effect::LoadPushHooks {
+                            chat_id,
+                            turn_id,
+                            request_id: request_id.clone(),
+                        });
+                    }
+                    if let (true, Some(turn_id), Request::Permission { request_id, .. }) =
+                        (online, pending.turn_id, &pending.request)
+                    {
+                        effects.push(Effect::LoadRepositoryOffer {
+                            chat_id,
+                            turn_id,
+                            request_id: request_id.clone(),
+                        });
+                    }
+                    entry.load = Load::Ready(Box::new(pending));
                 }
                 effects
             }
@@ -298,6 +341,40 @@ impl NeedsYou {
                     && request_id_of(&pending.request) == Some(request_id.as_str())
                 {
                     pending.offer = offer.map(Box::new);
+                }
+                Vec::new()
+            }
+            Event::PushHooksLoaded {
+                chat_id,
+                turn_id,
+                request_id,
+                hooks,
+            } => {
+                if let Some(Entry {
+                    load: Load::Ready(pending),
+                    ..
+                }) = self.entries.get_mut(&chat_id)
+                    && pending.turn_id == Some(turn_id)
+                    && request_id_of(&pending.request) == Some(request_id.as_str())
+                {
+                    pending.push_hooks = hooks;
+                }
+                Vec::new()
+            }
+            Event::RepositoryOfferLoaded {
+                chat_id,
+                turn_id,
+                request_id,
+                offer,
+            } => {
+                if let Some(Entry {
+                    load: Load::Ready(pending),
+                    ..
+                }) = self.entries.get_mut(&chat_id)
+                    && pending.turn_id == Some(turn_id)
+                    && request_id_of(&pending.request) == Some(request_id.as_str())
+                {
+                    pending.repository = offer.map(Box::new);
                 }
                 Vec::new()
             }
@@ -341,6 +418,9 @@ impl NeedsYou {
                                 .rule
                                 .clone(),
                         )
+                    } else if choice == PermissionChoice::AlwaysAllowInRepository {
+                        let offer = pending.repository.as_deref()?;
+                        Some(offer.scopes.get(offer.default_scope as usize)?.clone())
                     } else {
                         None
                     };
@@ -602,6 +682,7 @@ fn request_view(
                 title: card.title,
                 command: permission_summary(tool, input, description.as_deref(), None),
                 why: card.why,
+                push_hooks: push_hooks_line(&pending.push_hooks),
                 waiting_label: card.waiting_label,
                 allow_label: card.allow_label,
                 allow_key: card.allow_key,
@@ -610,6 +691,12 @@ fn request_view(
                 deny_label: card.deny_label,
                 deny_key: card.deny_key,
                 schedule: pending.offer.as_deref().map(schedule_button),
+                repository_label: repository_label(pending.repository.as_deref()),
+                repository_key: pending
+                    .repository
+                    .as_ref()
+                    .map(|_| REPOSITORY_KEY.to_owned())
+                    .unwrap_or_default(),
                 in_flight: pending.in_flight,
                 can_answer: disabled.is_none(),
                 disabled_reason: disabled.clone(),
@@ -702,6 +789,8 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             before: None,
             in_flight: false,
             offer: None,
+            repository: None,
+            push_hooks: Vec::new(),
         };
     };
     let open = match newest.turn.status {
@@ -775,6 +864,8 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             before,
             in_flight: false,
             offer: None,
+            repository: None,
+            push_hooks: Vec::new(),
         },
         None => Pending {
             turn_id: Some(newest.turn.id),
@@ -783,6 +874,8 @@ fn pending_of(page: &ChatTurnsPage) -> Pending {
             before: tally.line(),
             in_flight: false,
             offer: None,
+            repository: None,
+            push_hooks: Vec::new(),
         },
     }
 }
@@ -947,6 +1040,8 @@ pub struct NeedsYouPermissionView {
     pub command: String,
     /// One line on why it waits.
     pub why: String,
+    /// The hooks a `git push` request would run (`PermissionCardView::push_hooks`).
+    pub push_hooks: String,
     pub waiting_label: String,
     pub allow_label: String,
     pub allow_key: String,
@@ -959,9 +1054,22 @@ pub struct NeedsYouPermissionView {
     /// "Allow on every run of <schedule>" (plan 01a2804e): only on a turn a schedule started,
     /// once read. Sends `NeedsYouAllowOnSchedule`, which adds the scope it names, with no picker.
     pub schedule: Option<NeedsYouScheduleView>,
+    /// "Always allow cargo test in this repository", once otd's offer is read; empty, with
+    /// `repository_key`, when there is none. Sends `NeedsYouAlwaysAllowInRepository`.
+    pub repository_label: String,
+    pub repository_key: String,
     pub in_flight: bool,
     pub can_answer: bool,
     pub disabled_reason: Option<String>,
+}
+
+/// The panel's "Always allow in this repository" button, naming the rule it saves; empty without
+/// an offer.
+fn repository_label(offer: Option<&RepositoryGrantOffer>) -> String {
+    offer
+        .and_then(|offer| offer.scopes.get(offer.default_scope as usize))
+        .map(|rule| format!("Always allow {} in this repository", rule.subject()))
+        .unwrap_or_default()
 }
 
 /// The Needs-you button that allows a request on every run of its schedule.

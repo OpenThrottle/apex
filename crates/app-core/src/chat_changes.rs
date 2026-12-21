@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
 use ot_client::{
     ChangesBase, ChatChanges, DiffHunk, DiffLineKind, FileChangeKind, FileDiff, GitActionStep,
-    RepoActionResult, RepoChanges,
+    PushConfirmation, RepoActionResult, RepoChanges,
 };
 
 use crate::chat_ref::pr_label;
@@ -220,6 +220,10 @@ pub enum ChangesInput {
     },
     /// Commit, push and open a pull request in every repository that has changes.
     ShipAll,
+    /// Run the hooks and do the push that asked ([`ChangesView::push_confirmation`]).
+    ConfirmPush,
+    /// Leave the push that asked unmade.
+    CancelPush,
     /// Clear a repository's last result.
     DismissResult {
         key: String,
@@ -464,6 +468,8 @@ pub struct ChangesView {
     pub shipping: bool,
     /// "Ship all", or "Shipping…" while it runs.
     pub ship_all_label: String,
+    /// A push asked for a yes before running the repository's hooks: draw it over the commit bar.
+    pub push_confirmation: Option<PushConfirmView>,
     /// The changes show (`pane` is Changes, or a split with Changes beside the chat). It is the app's state, so the toolbar and a
     /// changed file can open them.
     pub open: bool,
@@ -772,6 +778,50 @@ pub fn append_to_draft(draft: &str, block: &str) -> String {
     }
 }
 
+/// The push that waits for the user's yes (plan 01a29438).
+#[derive(Debug)]
+struct Held {
+    push: HeldPush,
+    repositories: Vec<PushConfirmation>,
+}
+
+/// Which action to repeat with the confirmation.
+#[derive(Debug)]
+enum HeldPush {
+    Group { key: String, action: GroupAction },
+    Ship,
+}
+
+/// "This push runs local Git hooks": what the daemon would not do without a yes. Nothing is
+/// remembered: the next push asks again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushConfirmView {
+    /// "This push runs local Git hooks".
+    pub title: String,
+    /// One per repository: "apex: pre-push".
+    pub lines: Vec<String>,
+    /// Why it is asked.
+    pub note: String,
+    /// "Run hooks and push", sent as `ChangesInput::ConfirmPush`.
+    pub confirm_label: String,
+    /// "Cancel", sent as `ChangesInput::CancelPush`.
+    pub cancel_label: String,
+}
+
+fn confirm_view(held: &Held) -> PushConfirmView {
+    PushConfirmView {
+        title: "This push runs local Git hooks".to_owned(),
+        lines: held
+            .repositories
+            .iter()
+            .map(|found| format!("{}: {}", found.repository_name, found.hooks.join(", ")))
+            .collect(),
+        note: "A hook is a script on the daemon's machine. It runs with your account.".to_owned(),
+        confirm_label: "Run hooks and push".to_owned(),
+        cancel_label: "Cancel".to_owned(),
+    }
+}
+
 /// The changes panel's model.
 #[derive(Debug, Default)]
 pub struct ChatChangesModel {
@@ -789,6 +839,8 @@ pub struct ChatChangesModel {
     busy: BTreeMap<CheckoutId, GroupAction>,
     shipping: bool,
     results: BTreeMap<String, GroupResultView>,
+    /// The push waiting for a yes.
+    held: Option<Held>,
     pane: ThreadPane,
     /// The file the review shows, as (group key, path); the first file while unset or gone.
     selected: Option<(String, String)>,
@@ -1163,6 +1215,13 @@ impl ChatChangesModel {
                 return Toast::action_failed(title, &failure);
             }
         };
+        if let Some(asked) = result.needs_confirmation {
+            self.held = Some(Held {
+                push: HeldPush::Group { key, action },
+                repositories: vec![*asked],
+            });
+            return Vec::new();
+        }
         let view = result_view(&result);
         self.results.insert(key.clone(), view);
         if action == GroupAction::Commit && result.error.is_none() {
@@ -1212,6 +1271,22 @@ impl ChatChangesModel {
             Ok(results) => results,
             Err(failure) => return Toast::action_failed("Could not ship the changes", &failure),
         };
+        let (held, results): (Vec<_>, Vec<_>) = results
+            .into_iter()
+            .partition(|result| result.needs_confirmation.is_some());
+        if !held.is_empty() {
+            self.held = Some(Held {
+                push: HeldPush::Ship,
+                repositories: held
+                    .into_iter()
+                    .filter_map(|result| result.needs_confirmation.map(|asked| *asked))
+                    .collect(),
+            });
+            // Nothing else was done, unless a hook appeared while shipping.
+            if results.is_empty() {
+                return Vec::new();
+            }
+        }
         for result in &results {
             self.results
                 .insert(result.checkout_id.to_string(), result_view(result));
@@ -1498,14 +1573,34 @@ impl ChatChangesModel {
             }
             // The app adds the comment to the message: see `take_comment`.
             ChangesInput::SubmitComment => Vec::new(),
-            ChangesInput::Commit { key } => self.run(&key, GroupAction::Commit),
-            ChangesInput::Push { key } => self.run(&key, GroupAction::Push),
-            ChangesInput::OpenPullRequest { key } => self.run(&key, GroupAction::PullRequest),
-            ChangesInput::ShipAll => self.ship(),
+            ChangesInput::Commit { key } => self.run(&key, GroupAction::Commit, false),
+            ChangesInput::Push { key } => self.run(&key, GroupAction::Push, false),
+            ChangesInput::OpenPullRequest { key } => {
+                self.run(&key, GroupAction::PullRequest, false)
+            }
+            ChangesInput::ShipAll => self.ship(false),
+            ChangesInput::ConfirmPush => match self.held.take() {
+                None => Vec::new(),
+                Some(held) => {
+                    let effects = match &held.push {
+                        HeldPush::Group { key, action } => self.run(key, *action, true),
+                        HeldPush::Ship => self.ship(true),
+                    };
+                    // Refused now (offline, say): the question stays.
+                    if effects.is_empty() {
+                        self.held = Some(held);
+                    }
+                    effects
+                }
+            },
+            ChangesInput::CancelPush => {
+                self.held = None;
+                Vec::new()
+            }
         }
     }
 
-    fn run(&mut self, key: &str, action: GroupAction) -> Vec<Effect> {
+    fn run(&mut self, key: &str, action: GroupAction, confirm_hooks: bool) -> Vec<Effect> {
         let (Some(chat_id), Some(group)) = (self.chat_id, self.group(key)) else {
             return Vec::new();
         };
@@ -1524,6 +1619,7 @@ impl ChatChangesModel {
             .filter(|m| !m.is_empty());
         self.busy.insert(checkout_id, action);
         self.results.remove(key);
+        self.held = None;
         vec![match action {
             GroupAction::Commit => Effect::CommitChat {
                 chat_id,
@@ -1533,11 +1629,13 @@ impl ChatChangesModel {
             GroupAction::Push => Effect::PushChat {
                 chat_id,
                 checkout_id,
+                confirm_hooks,
             },
             GroupAction::PullRequest => Effect::OpenChatPullRequest {
                 chat_id,
                 checkout_id,
                 draft: self.draft,
+                confirm_hooks,
             },
         }]
     }
@@ -1579,7 +1677,7 @@ impl ChatChangesModel {
         .to_owned()
     }
 
-    fn ship(&mut self) -> Vec<Effect> {
+    fn ship(&mut self, confirm_hooks: bool) -> Vec<Effect> {
         let (Some(chat_id), None) = (self.chat_id, self.ship_block()) else {
             return Vec::new();
         };
@@ -1594,10 +1692,12 @@ impl ChatChangesModel {
             .collect();
         self.shipping = true;
         self.results.clear();
+        self.held = None;
         vec![Effect::ShipChat {
             chat_id,
             messages,
             draft: Some(self.draft()),
+            confirm_hooks,
         }]
     }
 
@@ -1664,6 +1764,7 @@ impl ChatChangesModel {
             ship_all_disabled_reason: ship_block,
             shipping: self.shipping,
             ship_all_label: self.ship_label(with_changes),
+            push_confirmation: self.held.as_ref().map(confirm_view),
             open: self.open(),
             pane: self.pane,
             can_split: true,
@@ -2150,9 +2251,87 @@ mod tests {
             model.update(Event::Input(ChangesInput::Push { key: ka })),
             [Effect::PushChat {
                 chat_id: chat,
-                checkout_id: ida
+                checkout_id: ida,
+                confirm_hooks: false,
             }]
         );
+    }
+
+    #[test]
+    fn a_push_that_runs_hooks_asks_and_repeats_with_the_confirmation() {
+        let chat = ChatId::new_v7();
+        let (a, b) = (group("apex", &["a"]), group("lib", &["b"]));
+        let (ka, ida, idb) = (
+            key(&a),
+            a.checkout_id.expect("id"),
+            b.checkout_id.expect("id"),
+        );
+        let mut model = open(chat, vec![a, b]);
+        let repositories = model.repositories();
+        let held = |checkout, repository, name: &str| {
+            let mut result = RepoActionResult::new(checkout, repository);
+            result.needs_confirmation = Some(Box::new(PushConfirmation {
+                repository_name: name.to_owned(),
+                hooks: vec!["pre-push".to_owned()],
+            }));
+            result
+        };
+
+        model.update(Event::Input(ChangesInput::Push { key: ka }));
+        let effects = model.update(Event::ActionDone {
+            checkout_id: ida,
+            action: GroupAction::Push,
+            outcome: Ok(held(ida, repositories[0], "apex")),
+        });
+        assert_eq!(effects, [], "no toast: nothing happened");
+        let asked = model.view().push_confirmation.expect("asked");
+        assert_eq!(asked.lines, ["apex: pre-push"]);
+        assert_eq!(
+            model.update(Event::Input(ChangesInput::ConfirmPush)),
+            [Effect::PushChat {
+                chat_id: chat,
+                checkout_id: ida,
+                confirm_hooks: true,
+            }]
+        );
+        assert_eq!(model.view().push_confirmation, None);
+        model.update(Event::ActionDone {
+            checkout_id: ida,
+            action: GroupAction::Push,
+            outcome: Err(ClientFailure::new(FailureKind::Other, "locked")),
+        });
+
+        // Ship all asks once, listing every repository.
+        model.update(Event::Input(ChangesInput::ShipAll));
+        model.update(Event::ShipDone {
+            outcome: Ok(vec![
+                held(ida, repositories[0], "apex"),
+                held(idb, repositories[1], "lib"),
+            ]),
+        });
+        let asked = model.view().push_confirmation.expect("asked");
+        assert_eq!(asked.lines, ["apex: pre-push", "lib: pre-push"]);
+        assert!(matches!(
+            model.update(Event::Input(ChangesInput::ConfirmPush))[..],
+            [Effect::ShipChat {
+                confirm_hooks: true,
+                ..
+            }]
+        ));
+
+        // Cancel leaves it unmade, and nothing is remembered.
+        model.update(Event::ShipDone {
+            outcome: Ok(vec![held(ida, repositories[0], "apex")]),
+        });
+        assert_eq!(model.update(Event::Input(ChangesInput::CancelPush)), []);
+        assert_eq!(model.view().push_confirmation, None);
+        assert!(matches!(
+            model.update(Event::Input(ChangesInput::ShipAll))[..],
+            [Effect::ShipChat {
+                confirm_hooks: false,
+                ..
+            }]
+        ));
     }
 
     #[test]
@@ -2172,7 +2351,8 @@ mod tests {
             [Effect::OpenChatPullRequest {
                 chat_id: chat,
                 checkout_id: ida,
-                draft: Some(false)
+                draft: Some(false),
+                confirm_hooks: false,
             }]
         );
         let repository = model.repositories()[0];
@@ -2251,7 +2431,8 @@ mod tests {
             [Effect::ShipChat {
                 chat_id: chat,
                 messages: BTreeMap::from([(ida, "feat: x".to_owned())]),
-                draft: Some(true)
+                draft: Some(true),
+                confirm_hooks: false,
             }]
         );
         assert!(model.view().shipping);

@@ -112,6 +112,21 @@ pub struct ScheduleGrantOffer {
     pub max: u32,
 }
 
+/// What "Always allow in this repository" offers on a pending permission request
+/// (`chat.permission.repositoryOffer`, plan 01a29438): the repository the request is in and the
+/// rules otd would save for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryGrantOffer {
+    pub repository_id: RepositoryId,
+    pub repository_name: String,
+    /// The rules that can be saved, narrowest first, never empty. A file's or folder's path is
+    /// relative to its checkout.
+    pub scopes: Vec<RuleSpec>,
+    /// The index in `scopes` of the one saved when none is picked.
+    pub default_scope: u32,
+}
+
 /// One scope a [`ScheduleGrantOffer`] can add.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

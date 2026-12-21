@@ -234,10 +234,15 @@ impl CodexDriver {
         args.extend(["--json", "--skip-git-repo-check"].map(str::to_owned));
         let mode = match request.permission {
             PermissionMode::Default => Some("read-only"),
-            PermissionMode::AcceptEdits => Some("workspace-write"),
+            PermissionMode::AcceptEdits | PermissionMode::Auto => Some("workspace-write"),
             PermissionMode::Bypass => None,
         };
+        let auto = request.permission == PermissionMode::Auto;
         match (mode, resume) {
+            // Auto: `--approve-for-me` is the workspace-write sandbox, `on-request` approvals and
+            // the automatic reviewer in one flag; `exec resume` takes none of them, so the same
+            // settings go as config below (plan 01a29438's live tests).
+            (Some(_), false) if auto => args.push("--approve-for-me".to_owned()),
             (Some(mode), false) => args.extend(["--sandbox".to_owned(), mode.to_owned()]),
             (Some(mode), true) => {
                 args.extend(["-c".to_owned(), format!("sandbox_mode=\"{mode}\"")]);
@@ -246,7 +251,16 @@ impl CodexDriver {
         }
         // `exec` does not ask, but the user's config.toml may say `on-request`: pin it so a
         // command the sandbox refuses is refused, never waited on.
-        if mode.is_some() {
+        if auto {
+            if resume {
+                args.extend([
+                    "-c".to_owned(),
+                    "approval_policy=\"on-request\"".to_owned(),
+                    "-c".to_owned(),
+                    "approvals_reviewer=\"auto_review\"".to_owned(),
+                ]);
+            }
+        } else if mode.is_some() {
             args.extend(["-c".to_owned(), "approval_policy=\"never\"".to_owned()]);
         }
         if let Some(effort) = &request.effort {
