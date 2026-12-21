@@ -54,6 +54,7 @@ fn capabilities(id: &str, permission_prompts: bool) -> DriverCapabilities {
         target_required: false,
         fork: false,
         permission_prompts,
+        steer: false,
         native_compact: false,
         allowed_commands: false,
         hide_skills: false,

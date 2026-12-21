@@ -14,22 +14,26 @@ use ot_app_core::HighlightRange;
 use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
+use ot_app_core::domain::{PASTE_FILE_CHARS, PASTE_FILE_LINES, prompt_length_refusal};
 use ot_app_core::{
     AttachmentKind, AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
-    ComposerAttachmentView, ComposerStyle, ComposerView, DictationModelStatus, DictationPhase,
-    DictationView, EffortSliderView, FileIconKind, FileMentionView, Intent, MentionKey,
-    ModelPickerAgentView, ModelPickerView, ModelRowView, PageChipKind, PageChipView,
-    QueuedTurnView, SetupCellView, SlashCommandView,
+    ComposerAttachmentView, ComposerStyle, ComposerView, ContextChipKind, ContextChipView,
+    DictationModelStatus, DictationPhase, DictationView, EffortSliderView, FileIconKind,
+    FileMentionView, Intent, MentionKey, MentionSection, ModelPickerAgentView, ModelPickerView,
+    ModelRowView, PasteAllows, PopoverItem, QueuedTurnView, SetupCellView, SkillInsertView,
+    SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images};
 use crate::common::{Icon, send};
 use crate::drop_zone::{read_files, use_drop_zone};
 use crate::file_icon::FileIcon;
+use crate::popover_list::SearchPopover;
 use crate::target_picker::Targets;
 use crate::worktree_picker::WorktreePicker;
 
 const ICON_SEND: &str = "M12 19V5M5 12l7-7 7 7";
+const ICON_STEER: &str = "M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12";
 const ICON_QUEUE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_MIC: &str =
@@ -37,7 +41,7 @@ const ICON_MIC: &str =
 /// The mic with a plus: dictation needs its speech model first.
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
-const ICON_TRASH: &str = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3";
+pub(crate) const ICON_TRASH: &str = "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
@@ -45,6 +49,8 @@ const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_ELEMENT: &str = "M5 3l14 7-6 2-2 6z";
 /// A frame's four corners: a page region chip with no crop.
 const ICON_REGION: &str = "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4";
+const ICON_COMMENT: &str = "M4 5h16v11H9l-5 4z";
+const ICON_PULL_REQUEST: &str = "M6 3a2 2 0 110 4 2 2 0 010-4zm0 4v10m0 0a2 2 0 110 4 2 2 0 010-4zm12 0a2 2 0 110 4 2 2 0 010-4zm0 0V9a3 3 0 00-3-3h-3m2-3l-3 3 3 3";
 const ICON_SEARCH: &str = "M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
@@ -65,9 +71,13 @@ pub(crate) const ICON_DOCUMENT: &str = "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"
 /// (Enter and Tab only while the field's own text has the caret inside an `@word` or a `/word`
 /// that starts a line), and
 /// the caret (the selection's end, in UTF-16 units) goes as `["caret", offset]` after every
-/// input or selection change, a tick later so the draft it belongs to has been sent first. A paste
+/// input or selection change, a tick later so the draft it belongs to has been sent first.
+/// Otherwise Up in an empty field, and Up or Down on a prompt recalled into it and not edited since
+/// (`el.otRecalled`, see [`put_recalled`]), go as `["recall", older]`. A paste
 /// that carries images and no text, while the driver takes images (`data-attach`), goes as
-/// `["images", [[name, type, base64], …]]`; one with text stays a text paste.
+/// `["images", [[name, type, base64], …]]`; one with text stays a text paste. While a suggested
+/// next message shows in the empty field (`data-suggest`), Tab and Esc go as
+/// `["suggestion", accept]`.
 const FIELD_SCRIPT: &str = r"
 const el = document.getElementById('composer-input');
 const mirror = document.getElementById('composer-mirror');
@@ -90,6 +100,14 @@ if (el) {
   fit();
   const sync = () => { const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop; };
   el.addEventListener('scroll', sync);
+  // While a suggested message shows (the field is empty), Tab takes it and Esc drops it.
+  el.addEventListener('keydown', (event) => {
+    if (el.dataset.suggest !== 'true' || el.value !== '' || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key !== 'Tab' && event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    dioxus.send(['suggestion', event.key === 'Tab']);
+  });
   el.addEventListener('keydown', (event) => {
     if (el.dataset.mentions !== 'true' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
     let name = null;
@@ -101,10 +119,20 @@ if (el) {
     // `data-mentions` is the last render's: when the caret has already left the `@` or `/` word (a
     // space typed a moment ago), the key keeps its normal action.
     const before = el.value.slice(0, el.selectionEnd);
-    if (name === 'accept' && !/(^|\s)@[^\s@]*$/.test(before) && !/(^|\n)\/\S*$/.test(before)) return;
+    if (name === 'accept' && !/(^|\s)@[^\s@]*$/.test(before) && !/(^|\n)\/\S*$/.test(before) && !/(^|\s):(?![:\/])[^\s\/]*$/.test(before)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     dioxus.send(['mention', name]);
+  });
+  el.addEventListener('input', () => { el.otRecalled = null; });
+  el.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    if (el.dataset.mentions === 'true' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const older = event.key === 'ArrowUp';
+    const recalled = el.value !== '' && el.value === el.otRecalled;
+    if (!recalled && !(older && el.value === '')) return;
+    event.preventDefault();
+    dioxus.send(['recall', older]);
   });
   let caretPending = false;
   const caret = () => {
@@ -128,9 +156,17 @@ if (el) {
     }))).then((images) => dioxus.send(['images', images.filter((i) => i !== null)]));
   });
   el.addEventListener('paste', (event) => {
-    if (el.dataset.live !== 'true') return;
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
-    if (/^\s*openthrottle:\/\/chat\//i.test(text) || (el.dataset.issues === 'true' && /^\s*https?:\/\/\S+\s*$/i.test(text))) {
+    // A long paste goes to Rust in either editor, to become a file; a link only in the live one.
+    // UTF-16 units are never fewer than characters, so this sends every paste Rust could take.
+    const long = el.dataset.attach === 'true'
+      && (text.length > Number(el.dataset.pasteChars) || text.split('\n').length > Number(el.dataset.pasteLines));
+    const link = el.dataset.live === 'true'
+      && (/^\s*openthrottle:\/\/chat\//i.test(text) || (el.dataset.issues === 'true' && /^\s*https?:\/\/\S+\s*$/i.test(text)));
+    // A pull request's URL becomes a chip in either editor.
+    const pull = el.dataset.pulls === 'true'
+      && /^\s*https?:\/\/\S+\/(pull|pulls|pullrequest|merge_requests)\/\d+\/?([?#]\S*)?\s*$/i.test(text);
+    if (long || link || pull) {
       event.preventDefault();
       dioxus.send(['paste', el.selectionStart, el.selectionEnd, text]);
     }
@@ -158,6 +194,18 @@ if (el) {
 await new Promise(() => {});
 ";
 
+/// The field's classes: `suggesting` while a suggested message is drawn under the textarea.
+fn field_class(live: bool, suggesting: bool) -> String {
+    let mut class = "composer-field".to_owned();
+    if live {
+        class.push_str(" live");
+    }
+    if suggesting {
+        class.push_str(" suggesting");
+    }
+    class
+}
+
 /// Puts an edit into the textarea (its value, then the selection and the mirror's scroll), which
 /// the page does itself so the caret is right before the next key arrives.
 fn put_in_field(edit: &EditorEdit) {
@@ -167,6 +215,38 @@ fn put_in_field(edit: &EditorEdit) {
          el.setSelectionRange({}, {}); const m = document.getElementById('composer-mirror'); \
          if (m) m.scrollTop = el.scrollTop; }}",
         edit.selection_start, edit.selection_end
+    ));
+}
+
+/// Types a skill's text over its `:word`, as an edit of the field's own so that its undo takes it
+/// out again. Nothing happens when the word has changed.
+fn type_skill_insert(insert: &SkillInsertView) {
+    let text = serde_json::to_string(&insert.text).unwrap_or_else(|_| "\"\"".to_owned());
+    let word = serde_json::to_string(&insert.replaces).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); \
+         if (el && el.value.slice({start}, {end}) === {word}) {{ el.focus(); \
+         el.setSelectionRange({start}, {end}); document.execCommand('insertText', false, {text}); }}",
+        start = insert.start,
+        end = insert.end,
+    ));
+}
+
+/// Puts a recalled prompt in the textarea with the caret at its end, and marks it as recalled so
+/// that the next Up or Down goes on through the prompts; `None` drops the mark.
+fn put_recalled(text: Option<&str>) {
+    let Some(text) = text else {
+        document::eval(
+            "const el = document.getElementById('composer-input'); if (el) el.otRecalled = null;",
+        );
+        return;
+    };
+    let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); if (el) {{ el.value = {json}; \
+         el.otRecalled = el.value; el.setSelectionRange(el.value.length, el.value.length); \
+         el.scrollTop = el.scrollHeight; \
+         const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop; }}"
     ));
 }
 
@@ -253,19 +333,31 @@ struct PopoverRow {
     mono: bool,
     /// The heading drawn above it: the first row of a section ("Skills", "Actions · apex").
     heading: Option<String>,
+    /// It cannot run now; `detail` says why.
+    disabled: bool,
 }
 
 impl PopoverRow {
     fn mention(mention: &FileMentionView) -> Self {
         Self {
-            key: format!("{}\u{0}{}", mention.detail, mention.label),
+            key: format!(
+                "{:?}\u{0}{}\u{0}{}",
+                mention.section, mention.detail, mention.label
+            ),
             label: mention.label.clone(),
             highlights: mention.highlights.clone(),
             detail: mention.detail.clone(),
-            icon: Some(mention.icon),
+            icon: (mention.section == MentionSection::Files
+                || mention.section == MentionSection::Folder)
+                .then_some(if mention.section == MentionSection::Folder {
+                    FileIconKind::Folder
+                } else {
+                    mention.icon
+                }),
             selected: mention.selected,
             mono: false,
-            heading: None,
+            heading: mention.heading.clone(),
+            disabled: false,
         }
     }
 
@@ -274,11 +366,15 @@ impl PopoverRow {
             key: command.name.clone(),
             label: command.name.clone(),
             highlights: command.highlights.clone(),
-            detail: command.description.clone(),
+            detail: command
+                .disabled_reason
+                .clone()
+                .unwrap_or_else(|| command.description.clone()),
             icon: None,
             selected: command.selected,
             mono: true,
             heading: command.heading.clone(),
+            disabled: command.disabled_reason.is_some(),
         }
     }
 }
@@ -299,6 +395,9 @@ fn CaretPopover(
     label: &'static str,
     rows: Vec<PopoverRow>,
     indexing: bool,
+    /// Said under the rows.
+    #[props(default)]
+    hint: Option<String>,
     onpick: EventHandler<u32>,
 ) -> Element {
     rsx! {
@@ -323,6 +422,8 @@ fn CaretPopover(
                     div {
                         id: option_id(index),
                         class: if row.selected { "composer-option selected" } else { "composer-option" },
+                        "data-disabled": row.disabled.then_some("true"),
+                        aria_disabled: row.disabled.then_some("true"),
                         role: "option",
                         aria_selected: "{row.selected}",
                         onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
@@ -346,6 +447,9 @@ fn CaretPopover(
             }
             if indexing {
                 div { class: "option-hint", role: "status", "Indexing files…" }
+            }
+            if let Some(hint) = &hint {
+                div { class: "option-hint", role: "status", "{hint}" }
             }
         }
     }
@@ -487,6 +591,32 @@ pub fn Composer(
             text.set(draft);
         }
     }));
+    // app-core edited the draft itself (a chip's token put in or taken out): the field takes it.
+    let revision = composer.draft_revision;
+    let mut last_revision = use_signal(|| revision);
+    let (edited, edited_caret) = (composer.draft.clone(), composer.draft_caret);
+    use_effect(use_reactive!(|revision, edited, edited_caret| {
+        if *last_revision.peek() != revision {
+            last_revision.set(revision);
+            put_in_field(&EditorEdit {
+                text: edited.clone(),
+                selection_start: edited_caret,
+                selection_end: edited_caret,
+            });
+            text.set(edited);
+        }
+    }));
+    // A skill's text picked with `:`: typed into the field once, not again when it remounts.
+    let insert = composer.skill_insert.clone();
+    let mut typed_insert = use_signal(|| insert.as_ref().map(|i| i.revision));
+    use_effect(use_reactive!(|insert| {
+        if let Some(insert) = insert
+            && *typed_insert.peek() != Some(insert.revision)
+        {
+            typed_insert.set(Some(insert.revision));
+            type_skill_insert(&insert);
+        }
+    }));
     // A finished dictation appends to the model's draft: take it, even over typed text (the draft
     // already holds that typing).
     let phase = composer.dictation.phase;
@@ -510,6 +640,25 @@ pub fn Composer(
                 let _ = field.set_focus(true).await;
             });
         }
+    }));
+    // The `@` menu's folder entry: each new request opens the system picker once.
+    let folder_panel = try_use_context::<crate::FolderPanel>();
+    let folder_request = composer.folder_request;
+    let mut folder_answered = use_signal(|| folder_request);
+    use_effect(use_reactive!(|folder_request| {
+        if *folder_answered.peek() == folder_request {
+            return;
+        }
+        folder_answered.set(folder_request);
+        let panel = folder_panel.clone();
+        spawn(async move {
+            if let Some(panel) = panel
+                && let Some(path) = (panel.0)().await
+            {
+                send(Intent::MentionFolder { path });
+            }
+            focus_field();
+        });
     }));
     let live = composer.live_markdown;
     let chat_refs = composer.chat_refs.clone();
@@ -536,12 +685,40 @@ pub fn Composer(
             text.set(pick_draft);
         }
     }));
+    // Up and Down recalled a sent prompt: the field takes it.
+    let recalled = composer.recalled.clone();
+    use_effect(use_reactive!(|recalled| {
+        put_recalled(recalled.as_ref().map(|recalled| recalled.text.as_str()));
+        if let Some(recalled) = recalled {
+            text.set(recalled.text);
+        }
+    }));
     let can_link_issues = online && composer.can_link_pasted_issues;
     // The page script's loop outlives a render: it reads the current value from a signal.
     let mut link_issues = use_signal(|| can_link_issues);
     if *link_issues.peek() != can_link_issues {
         link_issues.set(can_link_issues);
     }
+    // And for whether a pasted pull request URL can become a chip.
+    let can_chip_pulls = online && composer.can_chip_pasted_pull_requests;
+    let mut chip_pulls = use_signal(|| can_chip_pulls);
+    if *chip_pulls.peek() != can_chip_pulls {
+        chip_pulls.set(can_chip_pulls);
+    }
+    // The same for whether a long paste can become a file.
+    let mut attachable =
+        use_signal(|| composer.attach_visible && composer.can_attach && online && !style.is_row());
+    let attachable_now =
+        composer.attach_visible && composer.can_attach && online && !style.is_row();
+    if *attachable.peek() != attachable_now {
+        attachable.set(attachable_now);
+    }
+    let editable_now = composer.can_edit && online;
+    // A suggested next message shows only in an empty field.
+    let suggestion = composer
+        .suggestion
+        .clone()
+        .filter(|_| editable_now && text.read().is_empty());
     let slash_open = online && !composer.slash_commands.is_empty();
     let mentions_open = slash_open || (online && !composer.file_mentions.is_empty());
     // One caret menu: `/` while the draft's `/word` is open, else `@` (or its indexing hint).
@@ -555,9 +732,13 @@ pub fn Composer(
                 .collect(),
             false,
         ))
-    } else if online && (!composer.file_mentions.is_empty() || composer.mention_indexing) {
+    } else if online
+        && (!composer.file_mentions.is_empty()
+            || composer.mention_indexing
+            || composer.mention_hint.is_some())
+    {
         Some((
-            "Files",
+            "Mentions",
             composer
                 .file_mentions
                 .iter()
@@ -592,14 +773,18 @@ pub fn Composer(
     let attach_visible = composer.attach_visible && !compact;
     let can_attach = attach_visible && composer.can_attach && online;
     let zone = use_drop_zone();
-    let editable = composer.can_edit && online;
+    let editable = editable_now;
     let can_send = composer.can_send && online;
     if *sendable.peek() != can_send {
         sendable.set(can_send);
     }
-    let mut submit = move || {
+    let mut submit = move |other: bool| {
         if can_send {
-            send(style.send_intent());
+            send(if other {
+                style.other_send_intent()
+            } else {
+                style.send_intent()
+            });
             text.set(String::new());
         }
     };
@@ -614,17 +799,30 @@ pub fn Composer(
         composer
             .send_disabled_reason
             .clone()
-            .unwrap_or_else(|| composer.send_hint.clone())
+            .unwrap_or_else(|| send_hint(&composer.send_hint))
     } else {
         "You are offline".to_owned()
     };
     let field = rsx! {
-        div { class: if live { "composer-field live" } else { "composer-field" },
+        div { class: field_class(live, suggestion.is_some()),
+            // Always here, so that a screen reader hears the suggestion when it arrives.
+            div { id: "composer-suggestion-note", class: "visually-hidden", role: "status",
+                if let Some(suggestion) = &suggestion {
+                    "Suggested next message: {suggestion} Press Tab to put it in the draft, or Escape to dismiss it."
+                }
+            }
+            if let Some(suggestion) = &suggestion {
+                div { class: "composer-suggestion", aria_hidden: "true",
+                    span { "{suggestion}" }
+                    kbd { "Tab" }
+                }
+            }
             if let Some((label, rows, indexing)) = popover.clone() {
                 CaretPopover {
                     label,
                     rows,
                     indexing,
+                    hint: composer.mention_hint.clone().filter(|_| !slash_open),
                     onpick: move |index| {
                         picked.set(true);
                         if slash_open {
@@ -645,6 +843,11 @@ pub fn Composer(
                 "data-issues": "{can_link_issues}",
                 "data-mentions": "{mentions_open}",
                 "data-attach": "{can_attach}",
+                "data-pulls": "{chip_pulls}",
+                "data-suggest": "{suggestion.is_some()}",
+                aria_describedby: suggestion.is_some().then_some("composer-suggestion-note"),
+                "data-paste-chars": "{PASTE_FILE_CHARS}",
+                "data-paste-lines": "{PASTE_FILE_LINES}",
                 aria_label: "Message",
                 aria_autocomplete: "list",
                 aria_controls: popover_open.then_some("composer-popover"),
@@ -687,7 +890,20 @@ pub fn Composer(
                                         KeyOutcome::Ignore => native_key(key),
                                     }
                                 }
+                                Some("suggestion") => {
+                                    let accept = message.get(1).and_then(serde_json::Value::as_bool);
+                                    send(if accept == Some(true) {
+                                        Intent::AcceptSuggestedPrompt
+                                    } else {
+                                        Intent::DismissSuggestedPrompt
+                                    });
+                                }
                                 Some("caret") => send(Intent::SetChatCaret { position: number(1) }),
+                                Some("recall") => {
+                                    if let Some(older) = message.get(1).and_then(serde_json::Value::as_bool) {
+                                        send(Intent::RecallChatPrompt { older });
+                                    }
+                                }
                                 Some("images") => {
                                     let images = pasted_images(message.get(1));
                                     if !images.is_empty() {
@@ -719,13 +935,31 @@ pub fn Composer(
                                         number(2),
                                         pasted,
                                         &refs.peek(),
-                                        *link_issues.peek(),
+                                        PasteAllows {
+                                            link_issues: *link_issues.peek(),
+                                            chip_pull_requests: *chip_pulls.peek(),
+                                            attach: *attachable.peek(),
+                                        },
                                     ) {
                                         PasteAction::Edit(edit) => apply(edit),
                                         PasteAction::LinkIssue { url } => {
                                             send(Intent::LinkPastedIssue { url });
                                         }
+                                        PasteAction::PullRequest { url } => {
+                                            send(Intent::AttachPastedPullRequest {
+                                                url,
+                                                selection_start: number(1),
+                                                selection_end: number(2),
+                                            });
+                                        }
                                         PasteAction::Insert => insert_in_field(pasted),
+                                        PasteAction::AttachText(text) => {
+                                            send(Intent::AttachPastedText {
+                                                text,
+                                                selection_start: number(1),
+                                                selection_end: number(2),
+                                            });
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -733,7 +967,7 @@ pub fn Composer(
                         }
                     });
                 },
-                placeholder: "{composer.placeholder}",
+                placeholder: if suggestion.is_some() { "" } else { composer.placeholder.as_str() },
                 value: "{text}",
                 disabled: !editable,
                 oninput: move |event| {
@@ -754,9 +988,24 @@ pub fn Composer(
                     }
                     let modifiers = event.modifiers();
                     let command = modifiers.meta() || modifiers.ctrl();
+                    // Cmd+S (Ctrl+S elsewhere) stashes the draft, or lists the stashes.
+                    let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
+                        modifiers.meta() && !modifiers.ctrl()
+                    } else {
+                        modifiers.ctrl() && !modifiers.meta()
+                    };
+                    if primary && !modifiers.alt() && !modifiers.shift()
+                        && matches!(event.key(), Key::Character(ref c) if c.eq_ignore_ascii_case("s"))
+                    {
+                        event.prevent_default();
+                        if !event.is_auto_repeating() {
+                            send(Intent::StashChatDraft);
+                        }
+                        return;
+                    }
                     if event.key() == Key::Enter && command && !modifiers.alt() {
                         event.prevent_default();
-                        submit();
+                        submit(true);
                         return;
                     }
                     // The live editor's other keys are the page script's. An Enter the menu took
@@ -764,7 +1013,7 @@ pub fn Composer(
                     // left the `@word`) sends.
                     if !live && event.key() == Key::Enter && !modifiers.shift() {
                         event.prevent_default();
-                        submit();
+                        submit(false);
                     }
                 },
             }
@@ -783,13 +1032,25 @@ pub fn Composer(
                 QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
             div {
-                class: zone.class("composer-box"),
-                ondragover: move |event| zone.over(&event, can_attach),
+                // The stash list is positioned against the box while it is open.
+                class: if composer.stashes.is_some() { zone.class("composer-box stashing") } else { zone.class("composer-box") },
+                ondragover: move |event| zone.over(&event, editable),
                 ondragleave: move |_| zone.leave(),
                 ondrop: move |event| {
-                    let Some(files) = zone.dropped(&event, can_attach) else {
+                    let Some(files) = zone.dropped(&event, editable) else {
                         return;
                     };
+                    // A folder is only mentioned by its path: nothing of it is read or uploaded.
+                    let (folders, files): (Vec<_>, Vec<_>) =
+                        files.into_iter().partition(|file| file.path().is_dir());
+                    for folder in folders {
+                        send(Intent::MentionFolder {
+                            path: folder.path().to_string_lossy().into_owned(),
+                        });
+                    }
+                    if !can_attach || files.is_empty() {
+                        return;
+                    }
                     spawn(async move {
                         let images = read_files(files).await;
                         if !images.is_empty() {
@@ -797,11 +1058,35 @@ pub fn Composer(
                         }
                     });
                 },
+            if let Some(stashes) = &composer.stashes {
+                SearchPopover {
+                    label: "Stashed drafts",
+                    heading: "Stashed drafts",
+                    placeholder: "Search stashes",
+                    items: stashes
+                        .iter()
+                        .map(|stash| PopoverItem::new(stash.id.clone(), stash.title.clone())
+                            .detail(Some(stash.detail.clone())))
+                        .collect::<Vec<_>>(),
+                    selected: None,
+                    on_select: move |stash_id| {
+                        // The swapped-in draft is taken over what the field holds.
+                        picked.set(true);
+                        send(Intent::PickChatStash { stash_id });
+                        focus_field();
+                    },
+                    on_close: move |()| {
+                        send(Intent::CloseChatStashes);
+                        focus_field();
+                    },
+                    on_delete: move |stash_id| send(Intent::DeleteChatStash { stash_id }),
+                }
+            }
             if !compact && !queued.is_empty() {
                 QueueRows { queued: queued.clone(), note: queue_note.clone() }
             }
             if (attach_visible && !composer.attachments.is_empty())
-                || (!compact && !composer.page_chips.is_empty())
+                || composer.context_chips.iter().any(|chip| shown_in(compact, chip))
             {
                 div { class: "attachment-chips", role: "list", aria_label: "Attached context",
                     if attach_visible {
@@ -809,8 +1094,8 @@ pub fn Composer(
                             AttachmentChip { key: "{attachment.id}", attachment }
                         }
                     }
-                    for chip in composer.page_chips.iter().cloned() {
-                        PageChip { key: "{chip.id}", chip }
+                    for chip in composer.context_chips.iter().filter(|chip| shown_in(compact, chip)).cloned() {
+                        ContextChip { key: "{chip.id}", chip }
                     }
                 }
             }
@@ -819,6 +1104,37 @@ pub fn Composer(
             }
             if attach_visible && let Some(error) = &composer.attachment_error {
                 div { class: "composer-error", role: "alert", "{error}" }
+            }
+            if let Some(note) = &composer.image_note {
+                div { class: "access-note", role: "status", "{note}" }
+            }
+            if attach_visible && let Some(file) = &composer.pasted_file {
+                div { class: "composer-pasted", role: "status",
+                    span {
+                        if composer.draft.trim().is_empty() {
+                            "Your paste is attached as {file}. Add a message to send it."
+                        } else {
+                            "Your paste is attached as {file}."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        onclick: move |_| {
+                            // The draft with the text in it is taken over what the field holds.
+                            picked.set(true);
+                            send(Intent::UndoPastedText);
+                            focus_field();
+                        },
+                        "Undo"
+                    }
+                }
+            }
+            if let Some(length) = &composer.prompt_length {
+                if let Some(refusal) = &length.refusal {
+                    div { class: "composer-error", role: "alert", "{refusal}" }
+                } else {
+                    div { class: "composer-length", "{length.label}" }
+                }
             }
             // One row, the same everywhere: every control is always drawn at a fixed size, so a
             // change of agent, model, effort, access or browser never moves the others.
@@ -854,13 +1170,27 @@ pub fn Composer(
                         "data-tip": "{composer.send_label}",
                         "data-tip-detail": "{send_title}",
                         aria_label: "{composer.send_label}",
-                        onclick: move |_| submit(),
-                        Icon { d: if composer.will_queue { ICON_QUEUE } else { ICON_SEND } }
+                        onclick: move |_| submit(false),
+                        Icon {
+                            d: if composer.will_steer {
+                                ICON_STEER
+                            } else if composer.will_queue {
+                                ICON_QUEUE
+                            } else {
+                                ICON_SEND
+                            },
+                        }
                     }
                 }
             }
                 if in_strip {
                     crate::new_thread::SetupStrip { composer: composer.clone(), cells: setup.clone(), disabled: !editable }
+                }
+            }
+            if let Some(note) = &composer.mention_note {
+                div { class: "composer-warning", role: "status",
+                    Icon { d: ICON_WARN }
+                    "{note}"
                 }
             }
             if let Some(warning) = &composer.driver_warning {
@@ -879,6 +1209,24 @@ pub fn Composer(
                 }
             }
         }
+    }
+}
+
+/// app-core words the keys as macOS shows them.
+fn send_hint(hint: &str) -> String {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        hint.to_owned()
+    } else {
+        hint.replace("⌘↵", "Ctrl+Enter")
+    }
+}
+
+/// A queued row's tooltip, with its key as this system writes it.
+fn queue_hint(hint: &str) -> String {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        hint.to_owned()
+    } else {
+        hint.replace("⇧⌘", "Ctrl+Shift+")
     }
 }
 
@@ -906,11 +1254,18 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
     let mut editing = use_signal(|| false);
     let mut draft = use_signal(String::new);
     let (id, prompt) = (turn.id.clone(), turn.prompt.clone());
+    // Too long an edit stays in the field, with the reason under it.
+    let refusal = editing()
+        .then(|| prompt_length_refusal(draft.read().trim().chars().count()))
+        .flatten();
     let mut save = {
         let (id, prompt) = (id.clone(), prompt.clone());
         move || {
-            editing.set(false);
             let new = draft.peek().trim().to_owned();
+            if prompt_length_refusal(new.chars().count()).is_some() {
+                return;
+            }
+            editing.set(false);
             if !new.is_empty() && new != prompt {
                 send(Intent::EditQueuedTurn {
                     turn_id: id.clone(),
@@ -921,8 +1276,9 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
     };
     let mut save_on_click = save.clone();
     let hint = |hint: &String| turn.disabled_reason.clone().unwrap_or_else(|| hint.clone());
+    let steer_title = queue_hint(&turn.steer_hint);
     let (edit_title, send_title, remove_title) = (
-        hint(&turn.edit_hint),
+        queue_hint(&hint(&turn.edit_hint)),
         hint(&turn.send_now_hint),
         hint(&turn.remove_hint),
     );
@@ -963,12 +1319,16 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                     onclick: move |_| editing.set(false),
                     Icon { d: ICON_REMOVE }
                 }
+                if let Some(refusal) = &refusal {
+                    div { class: "composer-error", role: "alert", "{refusal}" }
+                }
             } else {
                 span { class: "queued-text", title: "{turn.prompt}", "{turn.prompt}" }
                 span { class: "caption queued-when", "{turn.sends_label}" }
                 button {
                     class: "queued-btn edit",
                     "data-tip": "{edit_title}",
+                    "data-queue": "edit",
                     aria_label: "{turn.edit_label}",
                     disabled: !turn.can_edit,
                     onclick: move |_| {
@@ -976,6 +1336,18 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                         editing.set(true);
                     },
                     Icon { d: ICON_EDIT }
+                }
+                button {
+                    class: "queued-btn steer",
+                    "data-tip": "{steer_title}",
+                    "data-queue": "steer",
+                    aria_label: "{turn.steer_label}",
+                    disabled: !turn.can_steer,
+                    onclick: {
+                        let id = id.clone();
+                        move |_| send(Intent::SteerQueuedTurn { turn_id: id.clone() })
+                    },
+                    Icon { d: ICON_STEER }
                 }
                 button {
                     class: "queued-btn send-now",
@@ -1071,7 +1443,7 @@ fn PlusMenu(
                                      if (input) { input.value = ''; input.click(); }",
                                 );
                             },
-                            span { class: "plus-item", Icon { d: ICON_ATTACH } "Attach images" }
+                            span { class: "plus-item", Icon { d: ICON_ATTACH } "Attach files" }
                         }
                     }
                     button {
@@ -1136,6 +1508,11 @@ fn ModelChip(composer: ComposerView, disabled: bool) -> Element {
             }
         }
     }
+}
+
+/// Give the composer's field the keyboard back.
+fn focus_field() {
+    document::eval("document.getElementById('composer-input')?.focus();");
 }
 
 /// The effort as rising bars, the chosen step and those under it lit. Always the same box.
@@ -1364,9 +1741,18 @@ fn BrowserProfileChip(picker: BrowserProfilePickerView, disabled: bool) -> Eleme
 /// running bar; a failed upload is drawn in the danger tone with why. The remove button takes it
 /// out whatever its state.
 #[component]
-fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
+pub(crate) fn AttachmentChip(
+    attachment: ComposerAttachmentView,
+    /// What its cross does in place of taking the chip off the composer's draft.
+    on_remove: Option<EventHandler<String>>,
+) -> Element {
     let (class, status) = match attachment.state {
-        AttachmentState::Uploading => ("attachment-chip uploading", "Uploading…".to_owned()),
+        AttachmentState::Uploading => (
+            "attachment-chip uploading",
+            attachment
+                .progress
+                .map_or_else(|| "Uploading…".to_owned(), |p| format!("Uploading… {p}%")),
+        ),
         AttachmentState::Ready => ("attachment-chip", attachment.size_label.clone()),
         AttachmentState::Failed => (
             "attachment-chip failed",
@@ -1382,42 +1768,77 @@ fn AttachmentChip(attachment: ComposerAttachmentView) -> Element {
         attachment.file_name.clone()
     };
     let id = attachment.id.clone();
+    let preview_id = attachment.attachment_id.clone();
     rsx! {
         div {
             class: "{class}",
             role: "listitem",
             "data-tip": "{name} · {status}",
             aria_busy: attachment.state == AttachmentState::Uploading,
-            if attachment.kind == AttachmentKind::Text {
-                span { class: "attachment-thumb page-chip-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
-            } else {
-                AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
-            }
-            div { class: "attachment-text",
-                span { class: "attachment-name", "{name}" }
-                span { class: "attachment-status", "{status}" }
+            button {
+                r#type: "button",
+                class: "attachment-open",
+                aria_label: "Preview {name}",
+                disabled: preview_id.is_none(),
+                onclick: move |_| {
+                    if let Some(attachment_id) = preview_id.clone() {
+                        send(Intent::PreviewAttachment { attachment_id });
+                    }
+                },
+                if attachment.kind == AttachmentKind::Text {
+                    span { class: "attachment-thumb page-chip-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
+                } else {
+                    AttachmentThumb { image_key: attachment.image_key.clone(), name: name.clone() }
+                }
+                div { class: "attachment-text",
+                    span { class: "attachment-name", "{name}" }
+                    span { class: "attachment-status", "{status}" }
+                }
             }
             if attachment.state == AttachmentState::Uploading {
-                div { class: "attachment-progress", role: "progressbar", aria_label: "Uploading {name}" }
+                div {
+                    class: "attachment-progress",
+                    role: "progressbar",
+                    aria_label: "Uploading {name}",
+                    aria_valuenow: attachment.progress.map(i64::from),
+                }
             }
             button {
                 class: "attachment-remove",
                 aria_label: "Remove {name}",
                 "data-tip": "Remove",
-                onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
+                onclick: move |_| match on_remove {
+                    Some(on_remove) => on_remove.call(id.clone()),
+                    None => send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
+                },
                 Icon { d: ICON_REMOVE }
             }
         }
     }
 }
 
-/// A page element or page region the user pointed at: its crop (or the kind's icon when it has
-/// none), its label and the page's host. Drawn like an image chip, and removed the same way.
+/// Whether the composer draws `chip`: the compact one shows only the pull requests its own `#`
+/// menu and paste add.
+fn shown_in(compact: bool, chip: &ContextChipView) -> bool {
+    !compact || chip.kind == ContextChipKind::PullRequest
+}
+
+/// A context chip: a page element or region, a review comment or a terminal excerpt. Its crop (or
+/// the kind's icon when it has none), its label and its comment or detail. Drawn like an image
+/// chip, and removed the same way.
 #[component]
-fn PageChip(chip: PageChipView) -> Element {
+fn ContextChip(chip: ContextChipView) -> Element {
+    if chip.kind == ContextChipKind::Quote {
+        return rsx! { QuoteChip { chip } };
+    }
+    // A review comment's own words say more than the line they are about.
+    let line = match (&chip.kind, &chip.comment) {
+        (ContextChipKind::ReviewComment, Some(comment)) => comment.clone(),
+        _ => chip.detail.clone(),
+    };
     let (class, status) = match chip.state {
-        AttachmentState::Uploading => ("attachment-chip page-chip uploading", chip.detail.clone()),
-        AttachmentState::Ready => ("attachment-chip page-chip", chip.detail.clone()),
+        AttachmentState::Uploading => ("attachment-chip page-chip uploading", line),
+        AttachmentState::Ready => ("attachment-chip page-chip", line),
         AttachmentState::Failed => (
             "attachment-chip page-chip failed",
             chip.error
@@ -1426,8 +1847,12 @@ fn PageChip(chip: PageChipView) -> Element {
         ),
     };
     let (kind, icon) = match chip.kind {
-        PageChipKind::Element => ("Page element", ICON_ELEMENT),
-        PageChipKind::Region => ("Page region", ICON_REGION),
+        ContextChipKind::Element => ("Page element", ICON_ELEMENT),
+        ContextChipKind::Region => ("Page region", ICON_REGION),
+        ContextChipKind::ReviewComment => ("Review comment", ICON_COMMENT),
+        ContextChipKind::Terminal => ("Terminal excerpt", crate::terminal::ICON_TERMINAL),
+        ContextChipKind::Quote => ("Quote", ICON_COMMENT),
+        ContextChipKind::PullRequest => ("Pull request", ICON_PULL_REQUEST),
     };
     let title = chip.title.clone();
     let id = chip.id.clone();
@@ -1456,6 +1881,74 @@ fn PageChip(chip: PageChipView) -> Element {
                 aria_label: "Remove {kind} {title}",
                 "data-tip": "Remove",
                 onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: id.clone() }),
+                Icon { d: ICON_REMOVE }
+            }
+        }
+    }
+}
+
+/// A quote from a reply: the quoted text, which scrolls the thread to the reply when clicked, and
+/// a field for a comment on it. Return or Escape in the field goes back to the message.
+#[component]
+fn QuoteChip(chip: ContextChipView) -> Element {
+    // The field keeps its own text: the view's lags the typing by a round trip.
+    let mut comment = use_signal(|| chip.comment.clone().unwrap_or_default());
+    let field_id = format!("quote-comment-{}", chip.id);
+    let focus = chip.focus_comment;
+    let (focus_field_id, focus_chip) = (field_id.clone(), chip.id.clone());
+    use_effect(use_reactive!(|focus| {
+        if focus && let Ok(id) = serde_json::to_string(&focus_field_id) {
+            // After the message field has taken the chip's token, which can move the keyboard.
+            document::eval(&format!(
+                "setTimeout(() => document.getElementById({id})?.focus(), 50);"
+            ));
+            send(Intent::QuoteCommentFocused {
+                attachment_id: focus_chip.clone(),
+            });
+        }
+    }));
+    let title = chip.title.clone();
+    let turn_id = chip.turn_id.clone().unwrap_or_default();
+    let (typed_id, remove_id) = (chip.id.clone(), chip.id.clone());
+    rsx! {
+        div { class: "attachment-chip quote-chip", role: "listitem",
+            button {
+                r#type: "button",
+                class: "quote-chip-text",
+                aria_label: "Show the reply quoted: {title}",
+                "data-tip": "Show the reply",
+                "data-tip-detail": "{chip.tip}",
+                onclick: move |_| crate::cite::show_reply(&turn_id),
+                "{title}"
+            }
+            input {
+                id: "{field_id}",
+                r#type: "text",
+                class: "quote-comment",
+                placeholder: "Comment on this quote",
+                aria_label: "Comment on the quote: {title}",
+                value: "{comment}",
+                oninput: move |event| {
+                    comment.set(event.value());
+                    send(Intent::SetQuoteComment {
+                        attachment_id: typed_id.clone(),
+                        comment: event.value(),
+                    });
+                },
+                onkeydown: move |event| {
+                    let done = event.key() == Key::Enter && !event.is_composing();
+                    if done || event.key() == Key::Escape {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        focus_field();
+                    }
+                },
+            }
+            button {
+                class: "attachment-remove",
+                aria_label: "Remove the quote {title}",
+                "data-tip": "Remove",
+                onclick: move |_| send(Intent::RemoveChatAttachment { attachment_id: remove_id.clone() }),
                 Icon { d: ICON_REMOVE }
             }
         }
@@ -1853,6 +2346,9 @@ mod tests {
             edit_label: "Edit".to_owned(),
             remove_label: "Remove".to_owned(),
             send_now_label: "Send now".to_owned(),
+            can_steer: number == 1,
+            steer_label: "Steer".to_owned(),
+            steer_hint: "Steer into this turn".to_owned(),
             edit_hint: "Edit this message".to_owned(),
             remove_hint: "Remove it from the queue".to_owned(),
             send_now_hint: "Stop the running turn and send this next".to_owned(),

@@ -40,6 +40,7 @@ impl AgentDriver for ReplayDriver {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
@@ -267,5 +268,52 @@ async fn a_title_style_over_the_limit_is_refused() -> anyhow::Result<()> {
         .configure(json!({"mode": "agent", "driver": "claude", "titleStyle": long}))
         .await;
     assert!(result.is_err());
+    Ok(())
+}
+
+/// `composer.suggest` answers for the thread's latest completed turn only, and asks once.
+#[tokio::test]
+async fn a_next_message_is_suggested_once_for_the_latest_turn_of_a_thread_the_user_started()
+-> anyhow::Result<()> {
+    let rig = Rig::start(true).await?;
+    let store = rig.service.store();
+    let first = store.list_chat_turns(rig.chat).await?[0].id;
+    let suggest = |turn| rig.call::<Option<String>>("composer.suggest", json!({"turnId": turn}));
+
+    rig.configure(json!({"mode": "off"})).await?;
+    assert_eq!(suggest(first).await?, None, "no generator");
+    let second = store
+        .append_turn(NewChatTurn {
+            chat_id: rig.chat,
+            prompt: "And back it up?".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+            subject: None,
+            attachments: Vec::new(),
+        })
+        .await?
+        .id;
+    rig.configure(json!({"mode": "agent", "driver": "claude"}))
+        .await?;
+    assert_eq!(suggest(first).await?, None, "a newer turn waits");
+    store.start_chat_turn(second).await?;
+    store
+        .finish_chat_turn(second, TurnStatus::Failed, None, None)
+        .await?;
+    assert_eq!(suggest(second).await?, None, "it failed");
+    assert!(rig.driver.requests.lock().expect("requests").is_empty());
+
+    let rig = Rig::start(true).await?;
+    let turn = rig.service.store().list_chat_turns(rig.chat).await?[0].id;
+    for _ in 0..2 {
+        let answer: Option<String> = rig
+            .call("composer.suggest", json!({"turnId": turn}))
+            .await?;
+        assert_eq!(answer.as_deref(), Some("pong"));
+    }
+    assert_eq!(rig.driver.requests.lock().expect("requests").len(), 1);
     Ok(())
 }

@@ -7,7 +7,7 @@ use ot_client::domain::{Chat, ChatId, ChatListItem, ChatSubject, ChatTurnId, Pla
 use super::{App, Route, in_stack};
 use crate::chat_prefs::WidthClass;
 use crate::client::ClientFailure;
-use crate::composer;
+use crate::composer::goal::{self, GoalCommand};
 use crate::conversation::ConversationScreen;
 use crate::detail::{self, PlanDetailScreen};
 use crate::dock::{Dock, DockPlace, DockView, ParkedChat, PlanChat};
@@ -241,7 +241,7 @@ impl App {
 
     /// The composer's draft goes: with the dock's subject when the dock is on screen, none from
     /// the Chats tab. A draft that is exactly a session command runs it instead.
-    pub(super) fn send_draft(&mut self) -> Vec<Effect> {
+    pub(super) fn send_draft(&mut self, other: bool) -> Vec<Effect> {
         // An archived chat takes no sends: its composer is the archived bar.
         if self
             .conversation
@@ -254,19 +254,32 @@ impl App {
             .dock_on_screen()
             .and_then(|on_screen| self.dock.as_ref().and_then(|dock| dock.subject(on_screen)));
         self.composer.set_subject(subject);
+        let draft = self.composer.draft().to_owned();
+        match goal::parse(&draft) {
+            Some(command) if !matches!(command, GoalCommand::Set { .. }) => {
+                return self.goal_command(&command);
+            }
+            _ => {}
+        }
         match SessionCommand::parse(self.composer.draft()) {
             Some(command) if self.conversation_chat_id().is_some() => self.session_command(command),
-            _ => self.composer.update(composer::Event::SendTapped),
+            _ => {
+                let running = self
+                    .conversation
+                    .as_ref()
+                    .is_some_and(ConversationScreen::takes_follow_up);
+                self.composer.send(running, other)
+            }
         }
     }
 
     /// `Intent::SendDockChat`: send to the plan's chat. A collapsed dock stays collapsed, so a send
     /// from under a tab stays on that tab; the strip shows the reply's start as it comes.
-    pub(super) fn send_dock_draft(&mut self) -> Vec<Effect> {
+    pub(super) fn send_dock_draft(&mut self, other: bool) -> Vec<Effect> {
         if self.dock_on_screen().is_none() {
             return Vec::new();
         }
-        self.send_draft()
+        self.send_draft(other)
     }
 
     /// `Intent::ToggleChatDock`.
@@ -368,6 +381,7 @@ mod tests {
     use super::*;
     use crate::chat_list::{self, tests::chat};
     use crate::chat_prefs::ChatPrefs;
+    use crate::composer;
     use crate::conversation;
     use crate::conversation::tests::turn;
     use crate::task::StepDirection;
@@ -398,6 +412,7 @@ mod tests {
                     name: "Opus".to_owned(),
                     is_default: true,
                     context_window: None,
+                    removed: false,
                 }],
                 efforts: vec!["high".to_owned()],
                 default_effort: "high".to_owned(),
@@ -406,6 +421,7 @@ mod tests {
                 target_required,
                 fork: false,
                 permission_prompts: false,
+                steer: false,
                 native_compact: true,
                 allowed_commands: false,
                 hide_skills: false,

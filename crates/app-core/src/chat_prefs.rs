@@ -95,6 +95,14 @@ pub struct ChatPrefs {
     /// quote and code-block keys, chips) is off. Off by default, so the live editor is on.
     #[serde(default)]
     pub plain_composer: bool,
+    /// A message sent while the agent works steers the running turn instead of queuing behind
+    /// it (Settings › Composer). Off by default, so it queues.
+    #[serde(default)]
+    pub steer_follow_ups: bool,
+    /// Suggest the next message in the empty composer after a turn (Settings › Composer). Off by
+    /// default: each suggestion is a model call.
+    #[serde(default)]
+    pub suggest_prompts: bool,
     /// Whether the plan chat dock (the composer at the foot of the plan and task screens) was
     /// left expanded into its thread on a wide window; none until the user expands or collapses it.
     #[serde(default)]
@@ -333,6 +341,16 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &mine.plain_composer,
             &theirs.plain_composer,
         ),
+        steer_follow_ups: pick(
+            &base.steer_follow_ups,
+            &mine.steer_follow_ups,
+            &theirs.steer_follow_ups,
+        ),
+        suggest_prompts: pick(
+            &base.suggest_prompts,
+            &mine.suggest_prompts,
+            &theirs.suggest_prompts,
+        ),
         dock_wide: pick(&base.dock_wide, &mine.dock_wide, &theirs.dock_wide),
         dock_narrow: pick(&base.dock_narrow, &mine.dock_narrow, &theirs.dock_narrow),
         recent_models: merge_recent(
@@ -410,6 +428,7 @@ mod tests {
             ..DriverPrefs::new("other")
         });
         prefs.set_last_driver("codex");
+        prefs.steer_follow_ups = true;
         prefs.note_recent_model("claude", "opus");
         prefs.set_new_thread_default(Some(ModelChoice {
             driver: "codex".to_owned(),

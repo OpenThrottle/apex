@@ -36,6 +36,10 @@ pub const KIND_TURN_ADDED: &str = "turnAdded";
 pub const KIND_TURN_UPDATED: &str = "turnUpdated";
 /// A queued turn was removed: payload `{"turnId": ChatTurnId}`.
 pub const KIND_TURN_REMOVED: &str = "turnRemoved";
+/// Turns were hidden or brought back (Edit from here): a client reads the thread again.
+/// The thread's goal changed: `{"goal": ChatGoal | null}`.
+pub(crate) const KIND_GOAL_CHANGED: &str = "goalChanged";
+pub(crate) const KIND_HISTORY_CHANGED: &str = "historyChanged";
 /// The chat's agent session ended and a new one began (`/clear`, `/compact`, a restart): payload
 /// `{"ended": AgentSession, "started": AgentSession}`, chat-level (no turn).
 pub const KIND_AGENT_SESSION_STARTED: &str = "agentSessionStarted";

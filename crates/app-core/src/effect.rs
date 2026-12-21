@@ -1,6 +1,8 @@
 //! What a screen model asks the outside world to do. The driver performs an effect and reports
 //! back with events; a model never waits.
 
+use ot_client::domain::GoalAction;
+use ot_client::{ComposerDraftItem, ComposerDraftTarget, ComposerStashContent};
 use std::time::Duration;
 
 use ot_client::domain::{
@@ -9,9 +11,10 @@ use ot_client::domain::{
     IssueTrackerKind, JobId, LoopCommandsSetting, LoopListKind, McpField, McpInstanceId, McpScope,
     McpTransport, NewContextItem, NewIssue, NewPlan, NewProjectRemote, NewTaskReviewComment,
     PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, RepositoryId, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleId,
-    ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId,
-    TaskReviewCommentId, UsageRange, WorkStatus, WorktreeCommandKind, WorktreeSettingsPatch,
+    QuestionAnswers, QuestionAttachments, RepositoryId, RepositoryRuleId, RuleSpec, RunId,
+    RunStatus, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, SkillName,
+    SkillScope, TaskId, TaskReviewCommentId, UsageRange, WorkStatus, WorktreeCommandKind,
+    WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -453,6 +456,20 @@ pub enum Effect {
     },
     /// Read the local models endpoint (plan 22da6d99).
     LoadLocalModels,
+    /// `agentModels.list`.
+    LoadAgentModels,
+    /// `agentModels.save`.
+    SaveAgentModel {
+        driver: String,
+        id: String,
+        name: Option<String>,
+        context_window: Option<u64>,
+    },
+    /// `agentModels.remove`.
+    RemoveAgentModel {
+        driver: String,
+        id: String,
+    },
     /// Save the local models endpoint and/or its key.
     SaveLocalModels {
         update: ot_client::LocalEndpointUpdate,
@@ -1194,6 +1211,8 @@ pub enum Effect {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        /// The uploaded files that go with the answers; empty for none.
+        attachments: QuestionAttachments,
     },
     /// `chat.app.resolveMany` for tool calls' MCP Apps (plan 01a2344c), `(turn, call)` each:
     /// one ask however many calls. `generation` is echoed back.
@@ -1228,6 +1247,9 @@ pub enum Effect {
     RemoveQueuedTurn {
         turn_id: ChatTurnId,
     },
+    SteerQueuedTurn {
+        turn_id: ChatTurnId,
+    },
     SendQueuedTurnNow {
         turn_id: ChatTurnId,
     },
@@ -1248,19 +1270,41 @@ pub enum Effect {
         /// Uploaded images the turn sends (plan b8f7f54e), in the order they were attached.
         attachments: Vec<AttachmentId>,
     },
-    /// Upload a composer image (`attachment.upload`): keep its bytes in the image cache under the
-    /// chip's key first, for the preview, and under its id once stored; reports
-    /// `composer::Event::AttachmentUploaded`.
+    /// Upload a composer attachment: keep an image's bytes in the image cache under the chip's
+    /// key first, for the preview, and under its id once stored. A file over 1 MiB goes in
+    /// chunks, reporting `composer::Event::AttachmentProgress` after each. Reports
+    /// `composer::Event::AttachmentUploaded`, unless [`Self::CancelAttachmentUpload`] stopped it.
     UploadAttachment {
         local: u64,
         file_name: String,
         mime: AttachmentMime,
         bytes: Vec<u8>,
     },
+    /// Stop the upload of the chip `local`, which was removed.
+    CancelAttachmentUpload {
+        local: u64,
+    },
     /// Fetch a sent image into the image cache (`attachment.get`), unless it is there; reports
     /// `conversation::Event::AttachmentLoaded`.
     LoadAttachment {
         id: AttachmentId,
+    },
+    /// Read a whole attachment into the image cache for the Mark up editor (never the scaled copy
+    /// `attachment.get` gives).
+    LoadMarkupImage {
+        id: AttachmentId,
+    },
+    /// Read an attachment (`attachment.read`), work out its preview and keep it in the cache;
+    /// reports `attachment_preview::Event::Loaded`.
+    LoadPreview {
+        generation: u64,
+        id: AttachmentId,
+    },
+    /// Copy an attachment to a temporary file and open it, or show it in Finder (macOS); reports
+    /// `attachment_preview::Event::ExternalFailed` when it cannot.
+    OpenAttachment {
+        id: AttachmentId,
+        reveal: bool,
     },
     /// Fetch the HTML kept as visual `id` (`visual.get`, plan 01a2344c): a `show_visual` call's
     /// HTML with its local images inlined. Reports `conversation::Event::VisualLoaded`.
@@ -1325,9 +1369,61 @@ pub enum Effect {
 
     // ----- the composer's `@` file menu -----
     /// After `delay`, report the composer's `MentionDebounceElapsed { token }`.
+    /// The stashed drafts (`composer.stash.list`): reports `composer::Event::StashesListed`.
+    ListStashes,
+    /// The user's recent prompts across threads (`composer.prompts.recent`): reports
+    /// `composer::Event::RecentPromptsLoaded`.
+    LoadRecentPrompts,
+    /// Ask for the likely next message after a turn that just completed (`composer.suggest`).
+    SuggestNextPrompt {
+        turn_id: ChatTurnId,
+    },
+    /// Put a draft away (`composer.stash.add`): reports `composer::Event::StashAdded`.
+    AddStash {
+        content: ComposerStashContent,
+    },
+    /// Take a stash back (`composer.stash.take`), its images into the image cache: reports
+    /// `composer::Event::StashTaken`.
+    TakeStash {
+        id: ot_client::domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    },
+    /// `composer.stash.delete`; a failure reports `composer::Event::StashDeleteFailed`.
+    DeleteStash {
+        id: ot_client::domain::ComposerStashId,
+    },
+    /// Send `composer::Event::DraftDebounceElapsed` after `delay`.
+    DraftDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// Read a composer's saved draft (`composer.draft.get`), its images into the image cache:
+    /// reports `composer::Event::DraftLoaded`. Performed in order with [`Effect::SaveDraft`].
+    LoadDraft {
+        target: ComposerDraftTarget,
+    },
+    /// Keep a composer's draft, or delete it when empty (`composer.draft.save`).
+    SaveDraft {
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    },
+    /// The threads the `@` menu offers: `chat.list`'s active, snoozed and settled chats.
+    LoadMentionThreads,
+    /// Every linked machine's threads (`ot_client::machines`), for the `@` menu.
+    LoadLinkedThreads,
     FileMentionDebounce {
         token: u64,
         delay: Duration,
+    },
+    PullRequestDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `pullRequests.list`: a repository's pull requests for the `#` menu, or for a pasted URL.
+    LoadPullRequests {
+        repository_id: RepositoryId,
+        query: String,
     },
     /// `files.search` over the checkouts the chat works in. `seq` is echoed back so an answer to
     /// an older query is dropped.
@@ -1339,11 +1435,36 @@ pub enum Effect {
     },
 
     // ----- the composer's `/` menu -----
+    /// `skills.read` for a `:skill-name` pick; answered with the composer's `SkillTextLoaded`.
+    LoadSkillText {
+        request: u64,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    },
+    /// `/fork`: `chat.fork`, the composer's `typed` draft giving way to `draft` in the fork.
+    /// Answered with `Event::ForkedFromComposer`.
+    ForkFromComposer {
+        chat_id: ChatId,
+        typed: String,
+        draft: String,
+    },
     /// `skills.available` for the chat's checkouts and driver; answered with the composer's
     /// `SkillsLoaded`, which echoes both back.
     LoadSlashSkills {
         checkout_ids: Vec<CheckoutId>,
         driver: String,
+    },
+    /// `commands.available` for the same; answered with the composer's `AgentCommandsLoaded`.
+    LoadAgentCommands {
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    },
+
+    /// `chat.goal.control`; answered with `conversation::Event::GoalControlled`.
+    ControlGoal {
+        chat_id: ChatId,
+        action: GoalAction,
     },
 
     // ----- toasts (plan f0d67eeb) -----
@@ -1740,6 +1861,22 @@ pub enum Effect {
     PreviewRewind {
         chat_id: ChatId,
         turn_id: ChatTurnId,
+    },
+    /// `chat.editFrom`: the answer goes to the conversation and the composer.
+    EditFrom {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<RewindConfirm>,
+    },
+    /// `chat.undoEdit`.
+    UndoEdit {
+        chat_id: ChatId,
+    },
+    /// `composer.sent.save`.
+    SaveSentDraft {
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
     },
     /// `chat.rewind`.
     RewindChat {

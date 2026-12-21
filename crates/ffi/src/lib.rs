@@ -49,11 +49,12 @@ use ot_app_core::{
     ActivityLiveView, ActivityState, ActivityStepView, ActivityView, ActivityVisibility, AddAction,
     AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView,
     AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
+    AgentModelRowView, AgentModelsChoiceView, AgentModelsInput, AgentModelsSettingsView,
     AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AllowedCommandNoteView,
     AlreadyClonedView, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView, AppAskView,
     AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentKind,
-    AttachmentState, AvatarImage, AvatarRef, AvatarState, BannerAction, BreadcrumbView,
-    BrowserAccessView, BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView,
+    AttachmentPreviewView, AttachmentState, AvatarImage, AvatarRef, AvatarState, BannerAction,
+    BreadcrumbView, BrowserAccessView, BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView,
     BrowserCustomSearchView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
     BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView,
     BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
@@ -65,61 +66,62 @@ use ot_app_core::{
     ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
     CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
     ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
-    FileInput, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupActionsView, GroupBulkAction, GroupTargetKind,
-    GroupTargetView, HiddenView, HighlightRange, InFlightView, InitialiseView, Intent,
-    IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView, LiveThreadView,
-    LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
-    LoopActionOptionView, LoopActionView, LoopFileView, LoopListView, LoopNodeView,
-    LoopPlanChoiceView, LoopRowView, LoopSettingRowView, LoopSettingView, LoopStateView,
-    LoopStopConfirmView, LoopValidationInput, LoopValidationLabelsView, LoopValidationView,
-    LoopVerifyView, LoopsFilterView, LoopsInput, LoopsScopeGroupView, LoopsView, McpAddByUrlView,
-    MentionKey, MisfireChoiceView, ModelChipView, ModelDownloadState, ModelDownloadView,
-    ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView, NativeSubagentBarView,
-    NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView,
-    NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, NewGroupView, NewProjectView,
-    NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView,
-    PageChipInput, PageChipKind, PageChipView, PageContext, PageRect, PairView, PairingView,
-    PanelNoticeView, PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView,
-    PhoneAccessView, PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
-    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanSelectionView,
-    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
-    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
-    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
-    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
-    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
-    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
-    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView,
-    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
-    ProjectsView, PropertyRowView, PublishIncompleteView, PublishInput, PublishView,
-    PullRequestView, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView, RecentThreadView,
-    RecentThreadsView, RecoverView, ReferenceKind, ReferenceView, RemoteRepositoryRowView,
-    RepositoriesGroupBy, RepositoriesGroupChoiceView, RepositoriesInput, RepositoriesSort,
-    RepositoriesSortChoiceView, RepositoriesTab, RepositoriesTabView, RepositoriesView,
-    RepositoryAddToProjectView, RepositoryBrowserInput, RepositoryBrowserListView,
-    RepositoryBrowserSiteView, RepositoryBrowserView, RepositoryChoiceView, RepositoryColumnsView,
-    RepositoryCompactRowView, RepositoryDeleteConfirmView, RepositoryDetailInput,
-    RepositoryDetailLabelsView, RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView,
-    RepositoryMetaItemView, RepositoryOpenWorkView, RepositoryProjectChoiceView,
-    RepositoryPropertiesView, RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput,
-    RepositorySkillsView, RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction,
-    RowActionView, RowDetail, RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView,
-    ScheduleChoiceView, ScheduleDeleteConfirmView, ScheduleDestinationChoiceView,
-    ScheduleDetailInput, ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView,
-    ScheduleExample, ScheduleExampleView, ScheduleGrantedView, ScheduleGroupView,
-    ScheduleHistoryCellView, ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView,
-    ScheduleMentionedFileView, ScheduleNoteView, SchedulePromptView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleScopeView,
-    ScheduleWorkspaceChoiceView, ScheduleWorktreeConfirmView, ScheduleWorktreeRowView,
-    ScheduleWorktreesTabView, ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView,
-    ScheduledFilterKind, ScheduledFilterView, ScheduledGroup, ScheduledGroupBy,
-    ScheduledGroupChoiceView, ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab,
-    ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
+    ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView, Credentials,
+    CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
+    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
+    EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView, FileInput, FileMentionKind,
+    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
+    GroupActionsView, GroupBulkAction, GroupTargetKind, GroupTargetView, HiddenView,
+    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView,
+    LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
+    LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
+    LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
+    LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
+    LoopValidationLabelsView, LoopValidationView, LoopVerifyView, LoopsFilterView, LoopsInput,
+    LoopsScopeGroupView, LoopsView, McpAddByUrlView, MentionKey, MentionSection, MisfireChoiceView,
+    ModelChipView, ModelDownloadState, ModelDownloadView, ModelGroupView, ModelPickerAgentView,
+    ModelPickerView, ModelRowView, NativeSubagentBarView, NeedsYouOptionView,
+    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
+    NeedsYouScheduleView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
+    NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PageChipInput, PageContext,
+    PageRect, PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome,
+    PermissionRowView, PermissionsView, PhoneAccessView, PickMode, PlanDetailView, PlanFilter,
+    PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind,
+    PlanRowActionView, PlanRowView, PlanSelectionView, PlanState, PlanStateKind, PlanTab,
+    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
+    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
+    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
+    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
+    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
+    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
+    ProjectsTabView, ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView,
+    PublishInput, PublishView, PullRequestView, QuestionCardView, QuestionOptionView,
+    QuestionOutcome, QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView,
+    RecalledPromptView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind,
+    ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView,
+    RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab,
+    RepositoriesTabView, RepositoriesView, RepositoryAddToProjectView, RepositoryBrowserInput,
+    RepositoryBrowserListView, RepositoryBrowserSiteView, RepositoryBrowserView,
+    RepositoryChoiceView, RepositoryColumnsView, RepositoryCompactRowView,
+    RepositoryDeleteConfirmView, RepositoryDetailInput, RepositoryDetailLabelsView,
+    RepositoryDetailView, RepositoryGroupView, RepositoryKeyHintView, RepositoryMetaItemView,
+    RepositoryOpenWorkView, RepositoryProjectChoiceView, RepositoryPropertiesView,
+    RepositoryRowView, RepositorySkillDetailView, RepositorySkillsInput, RepositorySkillsView,
+    RepositoryTab, RepositoryTabView, RouteToolbarView, RowAction, RowActionView, RowDetail,
+    RowDetailOptionView, RowDetailsView, RuleScopeView, RunBannerView, RunConfigView, RunRowView,
+    RunView, ScheduleAccessChoiceView, ScheduleAdditionalRepositoryView, ScheduleChoiceView,
+    ScheduleDeleteConfirmView, ScheduleDestinationChoiceView, ScheduleDetailInput,
+    ScheduleDetailTab, ScheduleDetailView, ScheduleEditorView, ScheduleExample,
+    ScheduleExampleView, ScheduleGrantedView, ScheduleGroupView, ScheduleHistoryCellView,
+    ScheduleInspectorSectionView, ScheduleKind, ScheduleKindChoiceView, ScheduleMentionedFileView,
+    ScheduleNoteView, SchedulePromptView, ScheduleRowView, ScheduleRunRowView,
+    ScheduleRunsEmptyView, ScheduleRunsWarningView, ScheduleScopeView, ScheduleWorkspaceChoiceView,
+    ScheduleWorktreeConfirmView, ScheduleWorktreeRowView, ScheduleWorktreesTabView,
+    ScheduledEmptyKind, ScheduledEmptyView, ScheduledFilterChoiceView, ScheduledFilterKind,
+    ScheduledFilterView, ScheduledGroup, ScheduledGroupBy, ScheduledGroupChoiceView,
+    ScheduledInput, ScheduledSort, ScheduledSortChoiceView, ScheduledTab, ScheduledView,
+    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
     ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
     SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
     SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
@@ -129,7 +131,7 @@ use ot_app_core::{
     SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
     SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
     SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
-    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillLegendView,
+    SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
     SkillLibraryGroupBy, SkillLibraryGroupChoiceView, SkillLibraryGroupView, SkillLibraryInput,
     SkillLibraryInspectorView, SkillLibraryRowView, SkillLibrarySort, SkillLibrarySortChoiceView,
     SkillLibraryTab, SkillLibraryTabView, SkillLibraryView, SkillLocationView, SkillModeChoiceView,
@@ -140,14 +142,14 @@ use ot_app_core::{
     StackActionView, StackAddSlotView, StackCountsView, StackFilterState, StackGroup,
     StackGroupView, StackNodeKind, StackNodeState, StackNodeView, StackPanelView, StackRowView,
     StackStatView, StackTreeItemView, StackTreeRowView, StagedIssueView, StartProblemView,
-    StatusStripView, StepFileView, StepperView, StripState, SwatchView, Tab, TabEntry, TabTarget,
-    TargetChoiceView, TargetGroupView, TaskChangesInput, TaskChangesView, TaskCommitView,
-    TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView, TaskPanelView, TaskRefView,
-    TaskReviewBarView, TaskRowView, TaskScreenshotView, TaskTab, TerminalBytes,
-    TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit, TerminalSearchView,
-    TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput, TextGenRowView,
-    TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone, ToastView,
-    TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
+    StashRowView, StatusStripView, SteeredView, StepFileView, StepperView, StripState, SwatchView,
+    Tab, TabEntry, TabTarget, TargetChoiceView, TargetGroupView, TaskChangesInput, TaskChangesView,
+    TaskCommitView, TaskDetailRowView, TaskDetailView, TaskGroupView, TaskMessageView,
+    TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView, TaskScreenshotView, TaskTab,
+    TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
+    TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
+    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
+    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
     ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
     UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
@@ -194,15 +196,16 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
-    ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, FolderInput,
-    FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView, GroupResultView,
-    LineCommentView, ProjectFoldersView, PullRequestLinkView, PushConfirmView, ReviewCommentView,
-    ReviewDirView, ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView,
-    ReviewTabView, RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage,
-    RewindUndoRowView, RewindView, RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput,
-    ThreadRepositoriesView, ThreadRepositoryChipView, ThreadRepositoryChoiceView,
-    ThreadRepositoryPickerView, WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView,
-    WorktreePromptView, WorktreeRepositoryView,
+    ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, EditUndoView,
+    FolderInput, FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView,
+    GoalView, GroupResultView, LineCommentView, ProjectFoldersView, PullRequestLinkView,
+    PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
+    ReviewRepositoryView, ReviewSelectedView, ReviewTabView, RewindEditView, RewindInput,
+    RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView,
+    RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput, ThreadRepositoriesView,
+    ThreadRepositoryChipView, ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
+    WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView, WorktreePromptView,
+    WorktreeRepositoryView,
 };
 use ot_app_core::{
     ChatRangeInput, ChatRangeView, RowQuickActionView, SnoozeDialogView, SnoozeInput,
@@ -210,7 +213,7 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
-    LinkChatChoiceView, LinkedIssueChipView, PasteAction,
+    LinkChatChoiceView, LinkedIssueChipView,
 };
 use ot_app_core::{
     ContextAttachInput, ContextAttachProjectView, ContextAttachView, ContextBadgeView,
@@ -238,6 +241,7 @@ use ot_app_core::{
     IssueDockMode, IssueDockModeView, IssueDockView, IssuePlanView, IssuePullRequestView,
     IssueStatusMenuView, IssueStatusRowView, IssueThreadView, IssueWorkView, PropertyPickerView,
 };
+use ot_app_core::{MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView};
 use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
     McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
@@ -254,6 +258,8 @@ use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
+use ot_client::MarkColor;
+use ot_client::domain::GoalAction;
 use ot_client::{
     BrowserColorScheme, BrowserInput as BrowserPageInput, BrowserKeyKind, BrowserMouseButton,
     BrowserMouseKind, BrowserViewport,
@@ -458,7 +464,9 @@ pub fn composer_paste(
     ot_app_core::composer_editor::paste(&text, selection_start, selection_end, &pasted, &chats)
 }
 
-#[uniffi::remote(Enum)]
+/// The core's paste actions, less attaching a long paste as a file: the frozen SwiftUI app does
+/// not do that.
+#[derive(Debug, uniffi::Enum)]
 pub enum PasteAction {
     Edit(EditorEdit),
     LinkIssue { url: String },
@@ -477,14 +485,25 @@ pub fn composer_paste_action(
     chats: Vec<ChatRefView>,
     can_link_issues: bool,
 ) -> PasteAction {
-    ot_app_core::composer_editor::paste_action(
+    use ot_app_core::PasteAction as Core;
+    let action = ot_app_core::composer_editor::paste_action(
         &text,
         selection_start,
         selection_end,
         &pasted,
         &chats,
-        can_link_issues,
-    )
+        // Nothing is chipped or attached from here.
+        ot_app_core::composer_editor::PasteAllows {
+            link_issues: can_link_issues,
+            ..Default::default()
+        },
+    );
+    match action {
+        Core::Edit(edit) => PasteAction::Edit(edit),
+        Core::LinkIssue { url } => PasteAction::LinkIssue { url },
+        // Never offered: nothing can be attached from here.
+        Core::Insert | Core::AttachText(_) | Core::PullRequest { .. } => PasteAction::Insert,
+    }
 }
 
 /// The composer draft cut into styled runs (UTF-16 ranges), for drawing it while it is typed.
@@ -1112,6 +1131,8 @@ pub struct AttachPlanView {
 #[uniffi::remote(Enum)]
 pub enum RewindInput {
     Start { turn_id: String },
+    StartEdit { turn_id: String },
+    SetRestoreFiles { value: bool },
     SetDropPushed { value: bool },
     SetPrimaryCheckouts { value: bool },
     Confirm,
@@ -1124,6 +1145,19 @@ pub enum RewindStage {
     Confirm,
     Working,
     Done,
+}
+
+#[uniffi::remote(Record)]
+pub struct RewindEditView {
+    pub restore_files: bool,
+    pub restore_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct EditUndoView {
+    pub label: String,
+    pub action_label: String,
+    pub enabled: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1151,6 +1185,7 @@ pub struct RewindView {
     pub confirm_disabled_reason: Option<String>,
     pub error: Option<String>,
     pub result: Option<RewindResultView>,
+    pub edit: Option<RewindEditView>,
 }
 
 #[uniffi::remote(Record)]
@@ -1349,6 +1384,11 @@ pub enum Intent {
     Changes {
         input: ChangesInput,
     },
+    UndoEdit,
+    ControlGoal {
+        action: GoalAction,
+    },
+    ToggleGoalDetails,
     Rewind {
         input: RewindInput,
     },
@@ -1666,6 +1706,9 @@ pub enum Intent {
     TextGen {
         input: TextGenInput,
     },
+    AgentModels {
+        input: AgentModelsInput,
+    },
     LocalModels {
         input: LocalModelsInput,
     },
@@ -1811,6 +1854,36 @@ pub enum Intent {
         target_id: String,
     },
     DiscardDraft,
+    AttachPastedText {
+        text: String,
+        selection_start: u32,
+        selection_end: u32,
+    },
+    UndoPastedText,
+    StashChatDraft,
+    Markup {
+        input: MarkupInput,
+    },
+    PreviewAttachment {
+        attachment_id: String,
+    },
+    CloseAttachmentPreview,
+    ShowPreviewSource {
+        source: bool,
+    },
+    OpenPreviewedAttachment {
+        reveal: bool,
+    },
+    RecallChatPrompt {
+        older: bool,
+    },
+    CloseChatStashes,
+    PickChatStash {
+        stash_id: String,
+    },
+    DeleteChatStash {
+        stash_id: String,
+    },
     UnarchiveChat {
         chat_id: String,
     },
@@ -1949,6 +2022,17 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
     },
+    AttachAnswerFiles {
+        turn_id: String,
+        request_id: String,
+        question: String,
+        files: Vec<FileInput>,
+    },
+    RemoveAnswerFile {
+        turn_id: String,
+        request_id: String,
+        attachment_id: String,
+    },
     AnswerQuestion {
         turn_id: String,
         request_id: String,
@@ -1959,6 +2043,9 @@ pub enum Intent {
         prompt: String,
     },
     RemoveQueuedTurn {
+        turn_id: String,
+    },
+    SteerQueuedTurn {
         turn_id: String,
     },
     SendQueuedTurnNow {
@@ -1981,6 +2068,21 @@ pub enum Intent {
     AttachPageChip {
         chip: PageChipInput,
     },
+    AddTerminalExcerpt {
+        terminal_id: String,
+        text: String,
+    },
+    CiteReply {
+        turn_id: String,
+        text: String,
+    },
+    SetQuoteComment {
+        attachment_id: String,
+        comment: String,
+    },
+    QuoteCommentFocused {
+        attachment_id: String,
+    },
     RemoveChatAttachment {
         attachment_id: String,
     },
@@ -1992,6 +2094,14 @@ pub enum Intent {
     },
     PickMention {
         index: u32,
+    },
+    MentionFolder {
+        path: String,
+    },
+    AttachPastedPullRequest {
+        url: String,
+        selection_start: u32,
+        selection_end: u32,
     },
     PickSlashCommand {
         index: u32,
@@ -2050,6 +2160,14 @@ pub enum Intent {
     SetLiveMarkdown {
         enabled: bool,
     },
+    SetSteerFollowUps {
+        enabled: bool,
+    },
+    SetSuggestPrompts {
+        enabled: bool,
+    },
+    AcceptSuggestedPrompt,
+    DismissSuggestedPrompt,
     SendChat,
     RunSessionCommand {
         command: SessionCommand,
@@ -2083,6 +2201,8 @@ pub enum Intent {
         expanded: bool,
     },
     SendDockChat,
+    SendChatOther,
+    SendDockChatOther,
     ClearDockSubject,
     OpenDockChat,
     ToggleSidebar,
@@ -3817,6 +3937,10 @@ pub struct QueueHeaderView {
 #[uniffi::remote(Record)]
 pub struct QuestionView {
     pub question: String,
+    #[uniffi(default = [])]
+    pub files: Vec<ComposerAttachmentView>,
+    #[uniffi(default = None)]
+    pub file_error: Option<String>,
     pub header: Option<String>,
     pub options: Vec<QuestionOptionView>,
     pub multi_select: bool,
@@ -3826,6 +3950,8 @@ pub struct QuestionView {
 pub struct QuestionReply {
     pub question: String,
     pub answer: String,
+    #[uniffi(default = [])]
+    pub files: Vec<TurnAttachmentView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -3839,8 +3965,10 @@ pub enum QuestionOutcome {
 #[uniffi::remote(Record)]
 pub struct TurnView {
     pub is_rewind_marker: bool,
+    pub goal_label: Option<String>,
     pub time_label: String,
     pub rewind_label: String,
+    pub edit_label: String,
     pub rewind_hint: String,
     pub can_rewind: bool,
     pub rewind_disabled_reason: Option<String>,
@@ -3863,6 +3991,15 @@ pub struct TurnView {
     pub divider: Option<SessionDividerView>,
     pub attachments: Vec<TurnAttachmentView>,
     pub hidden: Option<HiddenView>,
+    pub steered: Vec<SteeredView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SteeredView {
+    pub before: u32,
+    pub prompt: String,
+    pub prompt_segments: Vec<PromptSegment>,
+    pub attachments: Vec<TurnAttachmentView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -3888,10 +4025,31 @@ pub struct HiddenView {
 }
 
 #[uniffi::remote(Enum)]
+pub enum GoalAction {
+    Pause,
+    Resume,
+    Clear,
+}
+
+#[uniffi::remote(Record)]
+pub struct GoalView {
+    pub title: String,
+    pub criteria: String,
+    pub reason: Option<String>,
+    pub open: bool,
+    pub tone: Tone,
+    pub toggle: Option<GoalAction>,
+    pub toggle_label: String,
+    pub clear_label: String,
+    pub enabled: bool,
+}
+
+#[uniffi::remote(Enum)]
 pub enum SessionCommand {
     Clear,
     Compact,
     Restart,
+    Fork,
 }
 
 #[uniffi::remote(Enum)]
@@ -3900,6 +4058,15 @@ pub enum MentionKey {
     Down,
     Accept,
     Dismiss,
+}
+
+#[uniffi::remote(Enum)]
+pub enum MentionSection {
+    Files,
+    Threads,
+    Models,
+    Folder,
+    PullRequests,
 }
 
 #[uniffi::remote(Enum)]
@@ -3950,6 +4117,8 @@ pub enum FileMentionKind {
 
 #[uniffi::remote(Record)]
 pub struct FileMentionView {
+    pub section: MentionSection,
+    pub heading: Option<String>,
     pub label: String,
     pub detail: String,
     pub kind: FileMentionKind,
@@ -3975,6 +4144,7 @@ pub struct SlashCommandView {
     pub description: String,
     pub highlights: Vec<HighlightRange>,
     pub selected: bool,
+    pub disabled_reason: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -3994,6 +4164,7 @@ pub enum SessionDividerKind {
     Forked,
     ForkedWithHistory,
     ContextFull,
+    Rewound,
 }
 
 #[uniffi::remote(Record)]
@@ -4012,6 +4183,9 @@ pub struct QueuedTurnView {
     pub can_edit: bool,
     pub can_remove: bool,
     pub can_send_now: bool,
+    pub can_steer: bool,
+    pub steer_label: String,
+    pub steer_hint: String,
     pub disabled_reason: Option<String>,
     pub edit_label: String,
     pub remove_label: String,
@@ -4241,6 +4415,15 @@ pub struct AccessShieldView {
 }
 
 #[uniffi::remote(Record)]
+pub struct SkillInsertView {
+    pub revision: u64,
+    pub start: u32,
+    pub end: u32,
+    pub replaces: String,
+    pub text: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct ComposerView {
     pub worktree: WorktreePickerView,
     pub driver_name: String,
@@ -4266,6 +4449,7 @@ pub struct ComposerView {
     pub remember_access: bool,
     pub can_remember_access: bool,
     pub access_note: Option<String>,
+    pub image_note: Option<String>,
     pub warning: Option<String>,
     pub ready: bool,
     pub setup_error: Option<String>,
@@ -4276,6 +4460,8 @@ pub struct ComposerView {
     pub send_label: String,
     pub send_hint: String,
     pub will_queue: bool,
+    pub will_steer: bool,
+    pub steer_refusal: Option<String>,
     pub placeholder: String,
     pub agent_summary: String,
     pub model_chip: ModelChipView,
@@ -4287,13 +4473,24 @@ pub struct ComposerView {
     pub slash_commands: Vec<SlashCommandView>,
     pub file_mentions: Vec<FileMentionView>,
     pub mention_indexing: bool,
+    pub mention_hint: Option<String>,
+    pub folder_request: u64,
+    pub mention_note: Option<String>,
     pub popover_anchor: Option<u32>,
+    pub draft_revision: u64,
+    pub skill_insert: Option<SkillInsertView>,
     pub draft_caret: u32,
     pub chat_refs: Vec<ChatRefView>,
     pub live_markdown: bool,
     pub can_link_pasted_issues: bool,
+    pub can_chip_pasted_pull_requests: bool,
     pub attachments: Vec<ComposerAttachmentView>,
-    pub page_chips: Vec<PageChipView>,
+    pub context_chips: Vec<ContextChipView>,
+    pub stashes: Option<Vec<StashRowView>>,
+    pub recalled: Option<RecalledPromptView>,
+    pub suggestion: Option<String>,
+    pub prompt_length: Option<PromptLengthView>,
+    pub pasted_file: Option<String>,
     pub attach_visible: bool,
     pub can_attach: bool,
     pub attach_disabled_reason: Option<String>,
@@ -4302,6 +4499,7 @@ pub struct ComposerView {
 
 #[uniffi::remote(Record)]
 pub struct ChatView {
+    pub edit_undo: Option<EditUndoView>,
     pub archived: Option<ArchivedBarView>,
     pub native_subagent: Option<NativeSubagentBarView>,
     pub snoozed: Option<SnoozedBarView>,
@@ -4336,6 +4534,7 @@ pub struct ChatView {
     pub drawer: Option<DrawerView>,
     pub drawer_open: bool,
     pub focus_composer: u64,
+    pub can_cite: bool,
     pub trailing_divider: Option<SessionDividerView>,
     pub action_runs: Vec<ActionRunNoteView>,
     pub session_actions: Vec<SessionActionView>,
@@ -4346,6 +4545,7 @@ pub struct ChatView {
     pub toolbar: RouteToolbarView,
     pub strip_visible: bool,
     pub new_thread: Option<NewThreadView>,
+    pub goal: Option<GoalView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -4810,6 +5010,7 @@ pub struct TerminalView {
 #[uniffi::remote(Record)]
 pub struct TerminalPanelView {
     pub open: bool,
+    pub can_add_to_chat: bool,
     pub tabs: Vec<TerminalTabView>,
     pub focused: Option<String>,
     pub terminal: Option<TerminalView>,
@@ -5090,7 +5291,9 @@ pub struct ComposerAttachmentView {
     pub size_label: String,
     pub state: AttachmentState,
     pub error: Option<String>,
+    pub progress: Option<u8>,
     pub image_key: String,
+    pub attachment_id: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -5123,21 +5326,47 @@ pub struct PageChipInput {
 }
 
 #[uniffi::remote(Enum)]
-pub enum PageChipKind {
+pub enum ContextChipKind {
     Element,
     Region,
+    ReviewComment,
+    Terminal,
+    Quote,
+    PullRequest,
 }
 
 #[uniffi::remote(Record)]
-pub struct PageChipView {
+pub struct PromptLengthView {
+    pub label: String,
+    pub refusal: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RecalledPromptView {
+    pub seq: u64,
+    pub text: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct StashRowView {
     pub id: String,
-    pub kind: PageChipKind,
     pub title: String,
     pub detail: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextChipView {
+    pub id: String,
+    pub kind: ContextChipKind,
+    pub title: String,
+    pub detail: String,
+    pub comment: Option<String>,
     pub tip: String,
     pub image_key: Option<String>,
     pub state: AttachmentState,
     pub error: Option<String>,
+    pub turn_id: Option<String>,
+    pub focus_comment: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -8911,6 +9140,7 @@ pub struct SettingsView {
     pub extra_path: Option<ExtraPathView>,
     pub textgen: TextGenSettingsView,
     pub local_models: LocalModelsSettingsView,
+    pub agent_models: AgentModelsSettingsView,
     pub browser: BrowserSettingsView,
     pub agent_clients: AgentClientsSettingsView,
     pub can_pair: bool,
@@ -8933,6 +9163,12 @@ pub struct SettingsView {
     pub announcements: AnnouncementLevel,
     pub live_markdown_label: String,
     pub live_markdown_description: String,
+    pub steer_follow_ups: bool,
+    pub follow_ups_label: String,
+    pub follow_ups_description: String,
+    pub suggest_prompts: bool,
+    pub suggest_prompts_label: String,
+    pub suggest_prompts_description: String,
 }
 
 #[uniffi::remote(Enum)]
@@ -11005,6 +11241,54 @@ pub struct BrowserSettingsView {
 }
 
 #[uniffi::remote(Enum)]
+pub enum AgentModelsInput {
+    PickAgent { driver: String },
+    SetId { text: String },
+    SetName { text: String },
+    SetContextWindow { text: String },
+    Add,
+    Rename { id: String },
+    SetRename { text: String },
+    SaveRename,
+    CancelRename,
+    Remove { id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentModelsChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentModelRowView {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub remove_label: Option<String>,
+    pub renaming: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentModelsSettingsView {
+    pub anchor: String,
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub agents: Vec<AgentModelsChoiceView>,
+    pub models: Vec<AgentModelRowView>,
+    pub new_id: String,
+    pub new_name: String,
+    pub new_context_window: String,
+    pub add_error: Option<String>,
+    pub can_add: bool,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
 pub enum LocalModelsInput {
     Refresh,
     SetKind { kind: String },
@@ -11533,6 +11817,107 @@ pub struct PageScrollView {
 }
 
 #[uniffi::remote(Record)]
+pub struct AttachmentPreviewView {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub note: Option<String>,
+    pub can_show_source: bool,
+    pub show_source: bool,
+    pub can_open: bool,
+    pub can_mark_up: bool,
+    pub can_revert: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum MarkColor {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Black,
+    White,
+}
+
+#[uniffi::remote(Enum)]
+pub enum MarkTool {
+    Pen,
+    Arrow,
+    Rect,
+    Text,
+}
+
+#[uniffi::remote(Record)]
+pub struct MarkPointer {
+    pub x: i32,
+    pub y: i32,
+    pub view_width: u32,
+    pub view_height: u32,
+}
+
+/// Mark up on an unsent image: see `ot_app_core::MarkupInput`.
+#[uniffi::remote(Enum)]
+pub enum MarkupInput {
+    Start { attachment_id: String },
+    Revert { attachment_id: String },
+    ImageSize { width: u32, height: u32 },
+    Tool(MarkTool),
+    Color(MarkColor),
+    Press(MarkPointer),
+    Move(MarkPointer),
+    Release(MarkPointer),
+    Text(String),
+    CommitText,
+    DiscardText,
+    Undo,
+    Redo,
+    Clear,
+    ActualSize(bool),
+    Done,
+    Dismiss,
+    Cancel,
+    Flattened { png: Vec<u8> },
+    FlattenFailed { message: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct MarkColorView {
+    pub color: MarkColor,
+    pub label: String,
+    pub hex: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct MarkTextView {
+    pub left: u32,
+    pub top: u32,
+    pub text: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct MarkupView {
+    pub image_key: String,
+    pub file_name: String,
+    pub loading: bool,
+    pub width: u32,
+    pub height: u32,
+    pub svg: String,
+    pub tool: MarkTool,
+    pub colors: Vec<MarkColorView>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub can_clear: bool,
+    pub can_finish: bool,
+    pub actual_size: bool,
+    pub flatten: bool,
+    pub text: Option<MarkTextView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct AppView {
     pub screen: ScreenView,
     pub title: String,
@@ -11556,6 +11941,8 @@ pub struct AppView {
     pub window_title: String,
     pub terminal_panel: TerminalPanelView,
     pub action_chords: Vec<String>,
+    pub attachment_preview: Option<AttachmentPreviewView>,
+    pub markup: Option<MarkupView>,
     pub toasts: Vec<ToastView>,
     pub toast_overflow: u32,
     pub toolbar: Option<RouteToolbarView>,

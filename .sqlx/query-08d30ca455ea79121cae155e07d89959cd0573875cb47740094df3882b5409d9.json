@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM chat_turns\n           WHERE chat_id = ?1 AND id <> ?2 AND goal_step IS NOT NULL AND status = 'QUEUED'\n             AND job_id IS NULL AND steer_into IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "08d30ca455ea79121cae155e07d89959cd0573875cb47740094df3882b5409d9"
+}

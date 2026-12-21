@@ -134,6 +134,11 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
+            "image" => RunRequest {
+                model: recording.header.model.clone(),
+                images: vec![PathBuf::from("<EXTRA1>/picture.png")],
+                ..request(&prompt)
+            },
             "error" => RunRequest {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
@@ -320,5 +325,21 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
         finished(&killed),
         Some((Outcome::Error { .. }, None))
     ));
+    Ok(())
+}
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
+    }
     Ok(())
 }

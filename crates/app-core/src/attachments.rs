@@ -1,7 +1,7 @@
-//! Chat attachments on the app side (plans b8f7f54e, 01a27582): the composer's client-side limits
-//! (an image, PNG, JPEG, GIF or WebP, at most [`MAX_ATTACHMENT_BYTES`]; any UTF-8 text file at
-//! most 256 KiB; together at most [`MAX_TURN_ATTACHMENTS`] a turn), the chip views, and the image cache the views draw previews and
-//! thumbnails from.
+//! Chat attachments on the app side (plans b8f7f54e, 01a27582, 01a29437): the composer's
+//! client-side limits (any file, at most [`MAX_ATTACHMENT_BYTES`] each and
+//! [`MAX_TURN_ATTACHMENTS`] a turn), the chip views, and the image cache the views draw previews
+//! and thumbnails from.
 //!
 //! The screen models never hold image bytes in their views. A chip and a sent turn's thumbnail
 //! carry an `image_key`; the UI asks the cache (`Controller::attachment_image`) for its bytes. The
@@ -10,17 +10,17 @@
 //! a turn loaded from the daemon fetches its images with `Effect::LoadAttachment`.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use ot_client::Mark;
 use ot_client::domain::{
     Attachment, AttachmentId, AttachmentMime, MAX_ATTACHMENT_BYTES, MAX_TURN_ATTACHMENTS,
 };
 
 use crate::client::ClientFailure;
-use crate::page_chips::{PageChipView, PageContext};
+use crate::context_chips::{ContextChip, ContextChipView};
 
-/// A file the user picked, pasted or dropped onto the composer, as the view read it: an image, or
-/// (plan 01a27582) a text file.
+/// A file the user picked, pasted or dropped onto the composer, as the view read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileInput {
     /// The file's name, for the chip; a pasted image has none of its own (send `""`).
@@ -42,6 +42,7 @@ pub enum AttachmentState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachmentKind {
     Image,
+    /// Text, or any other file: both draw as a document.
     Text,
 }
 
@@ -62,15 +63,19 @@ pub struct ComposerAttachmentView {
     pub id: String,
     pub file_name: String,
     pub mime: String,
-    /// Image (draw `image_key`) or text (a document icon, no preview).
+    /// Image (draw `image_key`), or text or any other file (a document icon, no preview).
     pub kind: AttachmentKind,
     /// "1.2 MB".
     pub size_label: String,
     pub state: AttachmentState,
     /// Why the upload failed, when it did.
     pub error: Option<String>,
+    /// How much of a large file has been sent, in percent, while it uploads in chunks.
+    pub progress: Option<u8>,
     /// The key of its preview in the image cache (`Controller::attachment_image`).
     pub image_key: String,
+    /// The uploaded attachment's id, to preview it; `None` until it is uploaded.
+    pub attachment_id: Option<String>,
 }
 
 /// One attachment a sent turn carried: an image's thumbnail, or a text file's chip.
@@ -87,21 +92,6 @@ pub struct TurnAttachmentView {
     pub loaded: bool,
     /// It could not be fetched (cleaned up, or its file is gone): draw the name only.
     pub failed: bool,
-}
-
-/// The type an image is: what its bytes say, else the MIME type given; `None` when it is not one
-/// of the four accepted.
-fn image_type(image: &FileInput) -> Option<AttachmentMime> {
-    ot_file_drop::sniff(&image.bytes)
-        .and_then(ot_file_drop::ImageFormat::attachment_mime)
-        .or_else(|| {
-            image
-                .mime
-                .trim()
-                .parse()
-                .ok()
-                .filter(|m: &AttachmentMime| m.is_image())
-        })
 }
 
 /// "1.2 MB", "340 KB", "12 bytes".
@@ -139,9 +129,23 @@ pub(crate) struct DraftAttachment {
     pub mime: AttachmentMime,
     pub byte_size: u64,
     pub upload: Upload,
-    /// Set on a page element or page region chip (plan 01a27bad): its crop, if any, is this
-    /// attachment's image.
-    pub page: Option<PageContext>,
+    /// Set on a context chip: a page element or region (its crop, if any, is this attachment's
+    /// image), a review comment or a terminal excerpt.
+    pub context: Option<ContextChip>,
+    /// Read back with a saved draft: its image is cached under the attachment's id.
+    pub restored: bool,
+    /// Set on a chip that was marked up: this is the flattened copy.
+    pub markup: Option<Box<Markup>>,
+}
+
+/// What a marked-up chip keeps until it is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Markup {
+    pub marks: Vec<Mark>,
+    /// The chip before any mark: what "Revert to original" puts back.
+    pub original: DraftAttachment,
+    /// The chip this one replaces while its upload is going: it comes back if the upload fails.
+    pub previous: Option<DraftAttachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,23 +177,34 @@ impl DraftAttachment {
             size_label: size_label(self.byte_size),
             state,
             error,
-            image_key: local_key(self.local),
+            progress: None,
+            attachment_id: self.uploaded().map(|id| id.to_string()),
+            image_key: match self.uploaded() {
+                Some(id) if self.restored => id.to_string(),
+                _ => local_key(self.local),
+            },
         }
     }
 
-    /// The page chip's view, when this is one.
-    pub(crate) fn page_view(&self) -> Option<PageChipView> {
-        let page = self.page.as_ref()?;
+    /// The context chip's view, when this is one.
+    pub(crate) fn context_view(&self) -> Option<ContextChipView> {
+        let context = self.context.as_ref()?;
         let view = self.view();
-        Some(PageChipView {
+        Some(ContextChipView {
             id: view.id,
-            kind: page.kind(),
-            title: page.title(),
-            detail: page.detail(),
-            tip: page.tip(),
+            kind: context.kind(),
+            title: context.title(),
+            detail: context.detail(),
+            comment: context.comment(),
+            tip: context.tip(),
             image_key: (self.upload != Upload::NoImage).then_some(view.image_key),
             state: view.state,
             error: view.error,
+            turn_id: match context {
+                ContextChip::Quote { quote, .. } => Some(quote.turn_id.clone()),
+                _ => None,
+            },
+            focus_comment: false,
         })
     }
 
@@ -214,7 +229,7 @@ impl DraftAttachment {
                 Some(conflict) => crate::common::conflict_message(conflict),
                 None => failure
                     .display()
-                    .unwrap_or_else(|| "The image could not be uploaded".to_owned()),
+                    .unwrap_or_else(|| "The file could not be uploaded".to_owned()),
             }),
         };
     }
@@ -227,10 +242,9 @@ pub(crate) struct Checked {
     pub error: Option<String>,
 }
 
-/// Check `files` against the limits, `already` being how many the draft holds. A file is an image
-/// (refused unless `images_ok`) or UTF-8 text, by the chat classifier. The first refusal's copy
-/// wins, naming the file; a batch over the count limit takes the ones that fit.
-pub(crate) fn check(files: Vec<FileInput>, already: usize, images_ok: bool) -> Checked {
+/// Check `files` against the limits, `already` being how many the draft holds. The first
+/// refusal's copy wins, naming the file; a batch over the count limit takes the ones that fit.
+pub(crate) fn check(files: Vec<FileInput>, already: usize) -> Checked {
     let mut accepted = Vec::new();
     let mut error = None;
     for file in files {
@@ -241,30 +255,20 @@ pub(crate) fn check(files: Vec<FileInput>, already: usize, images_ok: bool) -> C
             ))
         } else if file.bytes.is_empty() {
             Some(format!("{name} is empty."))
+        } else if file.bytes.len() > MAX_ATTACHMENT_BYTES {
+            Some(format!(
+                "{name} is too large: a file can be at most {}.",
+                size_label(MAX_ATTACHMENT_BYTES as u64)
+            ))
         } else {
-            match classify(&file) {
-                Err(reason) => Some(format!("{name}: {reason}")),
-                Ok(mime) if mime.is_image() && !images_ok => {
-                    Some(format!("{name}: this agent cannot take images."))
-                }
-                Ok(mime) if mime.is_image() && file.bytes.len() > MAX_ATTACHMENT_BYTES => {
-                    Some(format!(
-                        "{name} is {}; an image can be at most {}.",
-                        size_label(file.bytes.len() as u64),
-                        size_label(MAX_ATTACHMENT_BYTES as u64)
-                    ))
-                }
-                Ok(mime) => {
-                    accepted.push((
-                        mime,
-                        FileInput {
-                            file_name: name,
-                            ..file
-                        },
-                    ));
-                    None
-                }
-            }
+            accepted.push((
+                classify(&file),
+                FileInput {
+                    file_name: name,
+                    ..file
+                },
+            ));
+            None
         };
         if error.is_none() {
             error = refusal;
@@ -273,25 +277,20 @@ pub(crate) fn check(files: Vec<FileInput>, already: usize, images_ok: bool) -> C
     Checked { accepted, error }
 }
 
-/// The type a file is: an image by its bytes (else the MIME type given), else text by the chat
-/// classifier; the reason when it is neither.
-fn classify(file: &FileInput) -> Result<AttachmentMime, &'static str> {
-    if let Some(mime) = image_type(file) {
-        return Ok(mime);
-    }
+/// The type a file is, by its bytes: an image, text or any other file, as the daemon tells it.
+fn classify(file: &FileInput) -> AttachmentMime {
     match ot_file_drop::classify_for_chat(&file.file_name, &file.bytes) {
-        ot_file_drop::Kind::Text { .. } => Ok(AttachmentMime::Text),
-        ot_file_drop::Kind::Refused(reason) => Err(reason),
-        // A TIFF, BMP or HEIC the view could not convert to PNG.
-        ot_file_drop::Kind::Image(_) => {
-            Err("That picture can't be sent: attach a PNG, JPEG, GIF or WebP.")
+        ot_file_drop::Kind::Image(format) => {
+            format.attachment_mime().unwrap_or(AttachmentMime::File)
         }
+        ot_file_drop::Kind::Text { .. } => AttachmentMime::Text,
+        ot_file_drop::Kind::File | ot_file_drop::Kind::Refused(_) => AttachmentMime::File,
     }
 }
 
-/// How many images the cache keeps before it drops the oldest: a draft's eight and the thumbnails
+/// How many images the cache keeps before it drops the oldest: a full draft's and the thumbnails
 /// of the turns on screen, without growing for the whole session.
-const CACHE_CAPACITY: usize = 64;
+const CACHE_CAPACITY: usize = 160;
 
 /// An image held for drawing: its bytes and MIME type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,6 +305,8 @@ pub struct AttachmentImage {
 #[derive(Debug, Default)]
 pub struct AttachmentImages {
     inner: Mutex<Images>,
+    /// The content of the preview last loaded, by attachment id.
+    preview: Mutex<Option<(String, Arc<ot_preview::Preview>)>>,
 }
 
 #[derive(Debug, Default)]
@@ -327,6 +328,21 @@ impl AttachmentImages {
     #[must_use]
     pub fn contains(&self, key: &str) -> bool {
         self.inner().images.contains_key(key)
+    }
+
+    /// The preview content kept for the attachment `id`.
+    #[must_use]
+    pub fn preview(&self, id: &str) -> Option<Arc<ot_preview::Preview>> {
+        let kept = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref()
+            .filter(|(key, _)| key == id)
+            .map(|(_, preview)| Arc::clone(preview))
+    }
+
+    /// Keep `preview`, in place of the one before.
+    pub fn put_preview(&self, id: String, preview: ot_preview::Preview) {
+        *self.preview.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((id, Arc::new(preview)));
     }
 
     pub fn put(&self, key: String, image: AttachmentImage) {
@@ -357,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bytes_decide_the_type_and_the_mime_is_the_fallback() {
+    fn the_bytes_decide_the_type_whatever_the_picker_said() {
         let checked = check(
             vec![
                 FileInput {
@@ -369,47 +385,45 @@ mod tests {
                     mime: "image/webp".to_owned(),
                     bytes: b"not sniffable".to_vec(),
                 },
+                FileInput {
+                    file_name: "/Users/me/doc.pdf".to_owned(),
+                    mime: "application/pdf".to_owned(),
+                    bytes: b"%PDF-1.7\0\x01".to_vec(),
+                },
             ],
             0,
-            true,
         );
         let types: Vec<AttachmentMime> = checked.accepted.iter().map(|(m, _)| *m).collect();
-        assert_eq!(types, [AttachmentMime::Png, AttachmentMime::Webp]);
+        assert_eq!(
+            types,
+            [
+                AttachmentMime::Png,
+                AttachmentMime::Text,
+                AttachmentMime::File
+            ]
+        );
+        assert_eq!(checked.accepted[2].1.file_name, "doc.pdf");
         assert_eq!(checked.error, None);
     }
 
     #[test]
-    fn other_types_empty_and_oversized_images_are_refused_with_their_name() {
-        let pdf = FileInput {
-            file_name: "/Users/me/doc.pdf".to_owned(),
-            mime: "application/pdf".to_owned(),
-            bytes: b"%PDF-1.7\0\x01".to_vec(),
-        };
-        let checked = check(vec![pdf], 0, true);
-        assert!(checked.accepted.is_empty());
-        assert_eq!(
-            checked.error.as_deref(),
-            Some(
-                "doc.pdf: That file is binary and can't be attached. Drop an image or a text file."
-            )
-        );
-
+    fn empty_and_oversized_files_are_refused_with_their_name_and_the_limit() {
         let empty = FileInput {
             bytes: Vec::new(),
             ..png("", 0)
         };
         assert_eq!(
-            check(vec![empty], 0, true).error.as_deref(),
+            check(vec![empty], 0).error.as_deref(),
             Some("Pasted image is empty.")
         );
 
         let big = png("big.png", MAX_ATTACHMENT_BYTES + 1);
         assert_eq!(
-            check(vec![big], 0, true).error.as_deref(),
-            Some("big.png is 10.0 MB; an image can be at most 10.0 MB.")
+            check(vec![big], 0).error.as_deref(),
+            Some("big.png is too large: a file can be at most 50.0 MB.")
         );
         assert!(
-            check(vec![png("max.png", MAX_ATTACHMENT_BYTES)], 0, true)
+            check(vec![png("max.png", MAX_ATTACHMENT_BYTES)], 0)
                 .error
                 .is_none()
         );
@@ -418,7 +432,7 @@ mod tests {
     #[test]
     fn a_batch_over_the_count_takes_the_ones_that_fit() {
         let batch: Vec<FileInput> = (0..4).map(|i| png(&format!("{i}.png"), 16)).collect();
-        let checked = check(batch, MAX_TURN_ATTACHMENTS - 2, true);
+        let checked = check(batch, MAX_TURN_ATTACHMENTS - 2);
         let names: Vec<&str> = checked
             .accepted
             .iter()
@@ -427,7 +441,7 @@ mod tests {
         assert_eq!(names, ["0.png", "1.png"]);
         assert_eq!(
             checked.error.as_deref(),
-            Some("A message can carry at most 8 attachments.")
+            Some("A message can carry at most 100 attachments.")
         );
     }
 
@@ -438,25 +452,6 @@ mod tests {
             mime: "text/plain".to_owned(),
             bytes: body.as_bytes().to_vec(),
         };
-        let checked = check(
-            vec![
-                text("notes.md", "# hi"),
-                text("lib.rs", "fn main() {}"),
-                png("a.png", 16),
-            ],
-            0,
-            false,
-        );
-        let kinds: Vec<AttachmentKind> = checked
-            .accepted
-            .iter()
-            .map(|(m, _)| AttachmentKind::of(*m))
-            .collect();
-        assert_eq!(kinds, [AttachmentKind::Text, AttachmentKind::Text]);
-        assert_eq!(
-            checked.error.as_deref(),
-            Some("a.png: this agent cannot take images.")
-        );
         let all = check(
             vec![
                 text("notes.md", "# hi"),
@@ -464,7 +459,6 @@ mod tests {
                 png("a.png", 16),
             ],
             0,
-            true,
         );
         let kinds: Vec<AttachmentKind> = all
             .accepted
@@ -483,17 +477,15 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_file_is_refused_with_its_name_and_the_reason() {
-        let bin = FileInput {
-            file_name: "a.bin".to_owned(),
-            mime: String::new(),
-            bytes: vec![1, 0, 2],
-        };
-        let checked = check(vec![bin], 0, true);
-        assert!(checked.accepted.is_empty());
+    fn a_hundred_attach_and_the_next_is_refused() {
+        let batch: Vec<FileInput> = (0..=MAX_TURN_ATTACHMENTS)
+            .map(|i| png(&format!("{i}.png"), 16))
+            .collect();
+        let checked = check(batch, 0);
+        assert_eq!(checked.accepted.len(), 100);
         assert_eq!(
             checked.error.as_deref(),
-            Some("a.bin: That file is binary and can't be attached. Drop an image or a text file.")
+            Some("A message can carry at most 100 attachments.")
         );
     }
 

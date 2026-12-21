@@ -40,6 +40,15 @@ turn; re-recording `simple-turn` leaves it as it is.
 | `hermes/` | `hermes chat --format stream-json`, hermes 1.0.2, Ollama's `qwen3.5:latest` | by apex, 2026-12-11 | spec for the Hermes driver; full access only (below) |
 | `local/` | `opencode run --standalone --format json`, opencode 2.4.1, Ollama's `qwen3.5:latest` | by apex, 2026-12-04 | spec for the local models driver (plan 22da6d99); five recordings, below |
 
+**Steering (`steer`).** `claude/`, `antigravity/` and `pi/` each hold `steer.ndjson`, recorded by
+apex on 2026-12-21 (Claude Code 2.1.353, `agy acp` 1.6.1, `pi --mode rpc` 1.10.0): a message is
+written to the turn while its `sleep 12` command runs, as an `outbound` `stdin` frame, and the one
+turn ends having done both (`replays_steer`). The recorder reads and writes these through the
+driver's own decoder, since what is written depends on what the CLI has said. Claude reports each
+message that has a `uuid` in `command_lifecycle` events; agy takes a second `session/prompt`, ends
+the first at once and finishes under the second; Pi takes `{"type":"steer"}` in RPC mode. Seen and
+not recorded: OpenCode's ACP refuses a second prompt, and Copilot's cancels the running one.
+
 Every committed recording passes the recorder's leak check (`crates/agents/tests/it/fixtures_clean.rs`
 runs it over all of them). The check also refuses the recording host's login name (`$USER`,
 `$LOGNAME`) as a whole word; the sanitizer writes it as `<USER>` (an `ls -la` prints it).
@@ -261,6 +270,23 @@ Each file is NDJSON, one frame per line:
 
 Never edit a recording by hand; record a new one. The recorder (sanitizer, scenario table, writer)
 is `ot_agents::record`; it spends real usage, one run per turn, so record only what changed.
+
+**Images.** `image` (recorded 2026-12-21, in `antigravity/`, `cline/`, `copilot/`, `cursor/`, `goose/`, `grok/`,
+`hermes/`, `opencode/` and `pi/`; plan 01a29437) attaches a picture of four stripes (purple, orange, green, blue;
+`crates/agents/src/record/stripes.png`) that lies outside the working directory, staged as a chat turn's images are,
+and each reply names the colours, which the prompt does not. It is what turns a driver's `images` capability on.
+Copilot takes `--attachment=`, OpenCode `-f` and Pi `@path`; Antigravity (headless), Cursor, Cline, Goose, Grok and
+Hermes have no flag a headless run accepts (Hermes' `chat --image` is refused), so the prompt names the path and the
+agent opens it with its own file tool. Recorded on agy 1.6.1, cline 3.0.77 (Ollama's `qwen3.5:latest`, declared
+`images` in the data dir's `settings/models.json`, with `CLINE_TRUST_WORKSPACE=1`), copilot 1.0.129, cursor-agent
+2026.12.15, goose 1.64.0, grok 1.0.116, hermes 1.0.7, opencode 2.4.1 (`opencode/mimo-v2.6-flash-free`: `big-pickle`
+sees nothing, and the model sometimes answers NONE, so re-record until it does not) and pi 1.10.0 (with `"input":
+["text","image"]` on the model in `models.json`). The ACP form, an image content block (Antigravity, Copilot,
+OpenCode), has no recording: `live_acp.rs`'s `*_sees_an_image_block` tests run it.
+
+**Commands.** `copilot/acp/commands.ndjson` (recorded 2026-12-21, copilot 1.0.129) is the
+`available_commands_update` of an ACP `session/new` (no model call) in a repository with one custom command,
+`.claude/commands/probe.md`. Only that line is kept, so it sits in a folder of its own, outside the turn scenarios.
 
 **Allowed commands.** `claude/command-denied` (recorded 2026-12-02, Claude Code 2.1.332) is a headless
 run in the default posture asked to run `touch marker.txt`: the CLI refuses the Bash call

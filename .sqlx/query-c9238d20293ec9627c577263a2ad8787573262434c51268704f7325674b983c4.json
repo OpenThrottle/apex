@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_sessions WHERE chat_id = ?1 AND seq > ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c9238d20293ec9627c577263a2ad8787573262434c51268704f7325674b983c4"
+}

@@ -29,7 +29,7 @@ pub use credentials::{
 };
 pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall, all_capabilities, all_permissions};
 pub use feedback::file_feedback;
-pub use forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
+pub use forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker, PullRequestSource};
 pub use jira::JiraTracker;
 pub use linear::{LINEAR_API_URL, LinearTracker};
 pub use registry::TrackerRegistry;

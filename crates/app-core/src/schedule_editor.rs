@@ -953,12 +953,7 @@ impl ScheduleEditorScreen {
                 .as_ref()
                 .is_some_and(|m| caps.models.iter().any(|o| &o.id == m))
             {
-                self.model = caps
-                    .models
-                    .iter()
-                    .find(|o| o.is_default)
-                    .or_else(|| caps.models.first())
-                    .map(|o| o.id.clone());
+                self.model = caps.default_model().map(|o| o.id.clone());
             }
             if !self
                 .effort
@@ -1699,6 +1694,7 @@ impl ScheduleEditorScreen {
             models: caps
                 .iter()
                 .flat_map(|c| &c.models)
+                .filter(|m| m.offered(self.model.as_deref()))
                 .map(|m| choice(&m.id, &m.name, self.model.as_deref() == Some(m.id.as_str())))
                 .collect(),
             model_error: self.error_of(ScheduleField::Model),
@@ -1888,12 +1884,14 @@ mod tests {
                     name: "Sonnet".to_owned(),
                     is_default: false,
                     context_window: None,
+                    removed: false,
                 },
                 ModelOption {
                     id: "opus".to_owned(),
                     name: "Opus".to_owned(),
                     is_default: true,
                     context_window: None,
+                    removed: false,
                 },
             ],
             efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
@@ -1903,6 +1901,7 @@ mod tests {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: true,
             allowed_commands: true,
             hide_skills: false,

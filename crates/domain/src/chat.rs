@@ -241,6 +241,19 @@ pub struct ModelOption {
     /// reports the real one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// A model the user added and then removed: kept so that a chat, plan or schedule using it
+    /// stays valid and shows its id. No picker offers it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
+impl ModelOption {
+    /// Whether a picker lists it while `selected` is its choice: a removed model only when it is
+    /// the choice.
+    #[must_use]
+    pub fn offered(&self, selected: Option<&str>) -> bool {
+        !self.removed || selected == Some(self.id.as_str())
+    }
 }
 
 /// Token counts for one model call, or the sum over a turn.
@@ -349,6 +362,10 @@ pub struct DriverCapabilities {
     /// wait for the answer, instead of refusing it. A driver without it keeps refusing.
     #[serde(default)]
     pub permission_prompts: bool,
+    /// Whether a message can be handed to a running turn without stopping it (`chat.steer`).
+    /// Some drivers can only in some runs, and refuse the others there.
+    #[serde(default)]
+    pub steer: bool,
     /// Whether the CLI compacts a session itself (Claude Code's `/compact`), keeping its id. Without
     /// it `chat.compact` asks the agent for a summary and starts a new session seeded with it.
     #[serde(default)]
@@ -387,6 +404,15 @@ pub struct DriverCapabilities {
 }
 
 impl DriverCapabilities {
+    /// The model a new chat, turn or schedule starts with: the preselected one, else the first
+    /// that was not removed.
+    #[must_use]
+    pub fn default_model(&self) -> Option<&ModelOption> {
+        let mut models = self.models.iter().filter(|model| !model.removed);
+        let first = models.clone().next();
+        models.find(|model| model.is_default).or(first)
+    }
+
     /// The effort a new chat, turn or schedule starts with: [`Self::default_effort`], or none for a
     /// driver that lists no efforts.
     #[must_use]
@@ -668,10 +694,13 @@ pub enum AgentSessionEnd {
     /// The conversation outgrew the model's context window: the next session starts from the
     /// thread's handoff history, a shortened one.
     ContextFull,
+    /// Edit from here hid the later messages: the next session starts from the thread's handoff
+    /// history of the ones still shown.
+    Rewound,
 }
 
 impl AgentSessionEnd {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Cleared,
         Self::Restarted,
         Self::Compacted,
@@ -679,6 +708,7 @@ impl AgentSessionEnd {
         Self::Forked,
         Self::ForkedWithHistory,
         Self::ContextFull,
+        Self::Rewound,
     ];
 
     /// The stored form, `chat_sessions.end_reason`.
@@ -692,6 +722,7 @@ impl AgentSessionEnd {
             Self::Forked => "forked",
             Self::ForkedWithHistory => "forkedWithHistory",
             Self::ContextFull => "contextFull",
+            Self::Rewound => "rewound",
         }
     }
 }
@@ -1322,6 +1353,18 @@ pub struct ChatTurn {
     /// A user's turn, or the marker a rewind added.
     #[serde(default)]
     pub kind: ChatTurnKind,
+    /// The prompt is not one the user wrote: otd or an agent sent it (a compaction, a delegated or
+    /// scheduled run, an agent's `chat.send`). Recalling sent prompts skips it (plan 01a29437).
+    #[serde(default)]
+    pub app_sent: bool,
+    /// Which turn of the thread's goal this is (`/goal`, plan 01a29437): its prompt is the goal's,
+    /// not typed by the user. None for every other turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_step: Option<u32>,
+    /// The queued message is being handed to the running turn (`chat.steer`): it leaves the queue
+    /// once the agent has it, and goes back to waiting if the turn ends first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steering: bool,
     /// The images sent with the turn (plan b8f7f54e), in the order they were sent.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
@@ -1559,6 +1602,12 @@ pub struct Question {
 /// labels joined with `", "` or the user's own words.
 pub type QuestionAnswers = BTreeMap<String, String>;
 
+/// The uploaded files to attach to an answer: a question's text to their ids, in order.
+pub type QuestionAttachments = BTreeMap<String, Vec<AttachmentId>>;
+
+/// The files an answer carried: a question's text to them, in order.
+pub type QuestionFiles = BTreeMap<String, Vec<Attachment>>;
+
 /// A tool-permission request of a turn, as stored: pending until `answer` is set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1581,6 +1630,9 @@ pub struct PermissionRequest {
     /// cancelled or interrupted question is a `Deny` with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answers: Option<QuestionAnswers>,
+    /// The files attached to the answers, when any were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<QuestionFiles>,
 }
 
 impl PermissionRequest {
@@ -1606,7 +1658,7 @@ impl PermissionRequest {
 /// | `permissionRequested` | `requestId`, `tool`, `input` (JSON), `description?`, `blockedPath?` |
 /// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
 /// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
-/// | `questionAnswered` | `requestId`, `answers?` (question text to answer; absent when declined or unanswered), `by` |
+/// | `questionAnswered` | `requestId`, `answers?` (question text to answer; absent when declined or unanswered), `files?` (question text to the attached files), `by` |
 /// | `sessionStarted` | `sessionId`, `model?` |
 /// | `compacted` | `summary?`, `preTokens?`, `postTokens?` (the CLI compacted natively) |
 /// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
@@ -1639,6 +1691,14 @@ pub enum ChatAgentEvent {
     PermissionDenied {
         tool: String,
         message: String,
+    },
+    /// A message the user sent into the running turn (`chat.steer`), where the agent took it.
+    Steered {
+        /// The id the message had in the queue.
+        message_id: ChatTurnId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     /// Something the user should know that the agent did not say: an MCP server left out of the
     /// turn because it could not be set up (OT plan c95247a4). The turn went on.
@@ -1682,6 +1742,9 @@ pub enum ChatAgentEvent {
         request_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<QuestionAnswers>,
+        /// The files attached to the answers, when any were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<QuestionFiles>,
         by: PermissionResolvedBy,
     },
     SessionStarted {
@@ -1728,6 +1791,7 @@ impl ChatAgentEvent {
             Self::ToolCall { .. } => "toolCall",
             Self::ToolResult { .. } => "toolResult",
             Self::PermissionDenied { .. } => "permissionDenied",
+            Self::Steered { .. } => "steered",
             Self::Warning { .. } => "warning",
             Self::PermissionRequested { .. } => "permissionRequested",
             Self::PermissionResolved { .. } => "permissionResolved",

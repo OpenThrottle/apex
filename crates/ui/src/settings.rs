@@ -8,15 +8,16 @@
 use dioxus::prelude::*;
 use ot_app_core::OpenLinksIn;
 use ot_app_core::{
-    AgentRowView, AnnouncementLevel, AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView,
-    BrowserInput, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
-    BrowserSettingsView, BrowserSitesView, DictationModelStatus, DictationSettingsView,
-    ExtraPathView, FontChoice, FontRowView, Intent, LocalModelsInput, LocalModelsSettingsView,
-    LoopsInput, LoopsView, NotificationsView, PaletteSwatchView, PermissionsView, PreviewLanguage,
-    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont,
-    TerminalSettingsInput, TerminalSettingsView, TerminalShellRowView, TextGenChoiceView,
-    TextGenInput, TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentModelsInput, AgentModelsSettingsView, AgentRowView, AnnouncementLevel,
+    AppearancePreviewView, AppearanceScheme, BrowserChoiceRowView, BrowserInput, BrowserPagesView,
+    BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView, BrowserSitesView,
+    DictationModelStatus, DictationSettingsView, ExtraPathView, FontChoice, FontRowView, Intent,
+    LocalModelsInput, LocalModelsSettingsView, LoopsInput, LoopsView, NotificationsView,
+    PaletteSwatchView, PermissionsView, PreviewLanguage, ScheduledWorktreeInput,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TerminalFont, TerminalSettingsInput,
+    TerminalSettingsView, TerminalShellRowView, TextGenChoiceView, TextGenInput,
+    TextGenSettingsView, Tone, WakeView, WorktreeCommandsView, WorktreeField, WorktreeGroup,
+    WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::agent_clients::AgentClientsPage;
@@ -126,6 +127,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Dictation => rsx! { DictationSection { view: view.dictation } },
                 SettingsPage::AgentClis => rsx! { AgentsPage { view } },
                 SettingsPage::Models => rsx! {
+                    AgentModelsSection { view: view.agent_models }
                     TextGenSection { view: view.textgen }
                     LocalModelsSection { view: view.local_models }
                 },
@@ -239,6 +241,12 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
             on: view.live_markdown,
             label: view.live_markdown_label.clone(),
             description: view.live_markdown_description.clone(),
+            steer: view.steer_follow_ups,
+            follow_ups_label: view.follow_ups_label.clone(),
+            follow_ups_description: view.follow_ups_description.clone(),
+            suggest: view.suggest_prompts,
+            suggest_label: view.suggest_prompts_label.clone(),
+            suggest_description: view.suggest_prompts_description.clone(),
         }
     }
 }
@@ -476,6 +484,137 @@ fn ChoicePicker(
                     value: "{choice.id}",
                     selected: choice.selected,
                     "{choice.label}"
+                }
+            }
+        }
+    }
+}
+
+fn agent_models(input: AgentModelsInput) {
+    send(Intent::AgentModels { input });
+}
+
+/// Settings › Models › Agent models (plan 01a29437): each agent's list, with the models the user
+/// added and renamed. app-core's view decides every word and what is enabled.
+#[component]
+fn AgentModelsSection(view: AgentModelsSettingsView) -> Element {
+    let editable = view.can_edit;
+    rsx! {
+        div { id: "{view.anchor}",
+            SettingsSection { title: view.title.clone(), padded: true,
+                p { class: "para", "{view.explanation}" }
+                if !view.loaded {
+                    div { class: "caption", "Loading the agents…" }
+                }
+                label { class: "field-label", "Agent" }
+                select {
+                    class: "select",
+                    onchange: |event| agent_models(AgentModelsInput::PickAgent { driver: event.value() }),
+                    for agent in view.agents.iter() {
+                        option {
+                            key: "{agent.id}",
+                            value: "{agent.id}",
+                            selected: agent.selected,
+                            "{agent.label}"
+                        }
+                    }
+                }
+                for model in view.models.iter() {
+                    div { class: "ws-row", key: "{model.id}",
+                        div { class: "ws-row-text",
+                            if let Some(name) = &model.renaming {
+                                input {
+                                    class: "field",
+                                    aria_label: "Name for {model.id}",
+                                    value: "{name}",
+                                    oninput: |event| agent_models(AgentModelsInput::SetRename { text: event.value() }),
+                                }
+                            } else {
+                                div { class: "ws-row-title", "{model.name}" }
+                            }
+                            div { class: "ws-note",
+                                code { class: "mono", "{model.id}" }
+                                if !model.detail.is_empty() {
+                                    " · {model.detail}"
+                                }
+                            }
+                        }
+                        div { class: "ws-row-control",
+                            if model.renaming.is_some() {
+                                RowButton {
+                                    label: "Save".to_owned(),
+                                    enabled: editable,
+                                    reason: view.disabled_reason.clone(),
+                                    onclick: |()| agent_models(AgentModelsInput::SaveRename),
+                                }
+                                RowButton {
+                                    label: "Cancel".to_owned(),
+                                    onclick: |()| agent_models(AgentModelsInput::CancelRename),
+                                }
+                            } else {
+                                RowButton {
+                                    label: "Rename".to_owned(),
+                                    enabled: editable,
+                                    reason: view.disabled_reason.clone(),
+                                    onclick: {
+                                        let id = model.id.clone();
+                                        move |()| agent_models(AgentModelsInput::Rename { id: id.clone() })
+                                    },
+                                }
+                                if let Some(label) = &model.remove_label {
+                                    RowButton {
+                                        label: label.clone(),
+                                        enabled: editable,
+                                        reason: view.disabled_reason.clone(),
+                                        onclick: {
+                                            let id = model.id.clone();
+                                            move |()| agent_models(AgentModelsInput::Remove { id: id.clone() })
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                label { class: "field-label", "Add a model" }
+                div { class: "actions",
+                    input {
+                        class: "field",
+                        aria_label: "Model id",
+                        placeholder: "Model id",
+                        autocomplete: "off",
+                        spellcheck: "false",
+                        value: "{view.new_id}",
+                        oninput: |event| agent_models(AgentModelsInput::SetId { text: event.value() }),
+                    }
+                    input {
+                        class: "field",
+                        aria_label: "Name (optional)",
+                        placeholder: "Name (optional)",
+                        value: "{view.new_name}",
+                        oninput: |event| agent_models(AgentModelsInput::SetName { text: event.value() }),
+                    }
+                    input {
+                        class: "field",
+                        aria_label: "Context window in tokens (optional)",
+                        placeholder: "Context window (optional)",
+                        inputmode: "numeric",
+                        value: "{view.new_context_window}",
+                        oninput: |event| agent_models(AgentModelsInput::SetContextWindow { text: event.value() }),
+                    }
+                    ActionButton {
+                        label: "Add model".to_owned(),
+                        enabled: view.can_add,
+                        reason: view.disabled_reason.clone(),
+                        primary: true,
+                        onclick: |()| agent_models(AgentModelsInput::Add),
+                    }
+                }
+                if let Some(error) = &view.add_error {
+                    div { class: "caption", "{error}" }
+                }
+                if let Some(error) = &view.error {
+                    Banner { text: error.clone(), tone: Tone::Danger }
                 }
             }
         }
@@ -1796,9 +1935,19 @@ fn AgentRow(agent: AgentRowView) -> Element {
     }
 }
 
-/// Settings › Composer: the live Markdown editor's switch.
+/// Settings › Composer: the live Markdown editor's switch, and queue or steer.
 #[component]
-fn ComposerSection(on: bool, label: String, description: String) -> Element {
+fn ComposerSection(
+    on: bool,
+    label: String,
+    description: String,
+    steer: bool,
+    follow_ups_label: String,
+    follow_ups_description: String,
+    suggest: bool,
+    suggest_label: String,
+    suggest_description: String,
+) -> Element {
     rsx! {
         SettingsSection { title: "Composer".to_owned(),
             PlainRow {
@@ -1814,6 +1963,28 @@ fn ComposerSection(on: bool, label: String, description: String) -> Element {
                     aria_labelledby: "composer-live-markdown-title",
                     aria_describedby: "composer-live-markdown-desc",
                     onchange: move |event| send(Intent::SetLiveMarkdown { enabled: event.checked() }),
+                }
+            }
+            SegmentedRow {
+                id: "composer-follow-ups",
+                label: follow_ups_label,
+                description: follow_ups_description,
+                items: vec![("Queue".to_owned(), !steer), ("Steer".to_owned(), steer)],
+                onpick: move |index| send(Intent::SetSteerFollowUps { enabled: index == 1 }),
+            }
+            PlainRow {
+                id: "composer-suggest",
+                label: suggest_label,
+                description: suggest_description,
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: suggest,
+                    aria_checked: if suggest { "true" } else { "false" },
+                    aria_labelledby: "composer-suggest-title",
+                    aria_describedby: "composer-suggest-desc",
+                    onchange: move |event| send(Intent::SetSuggestPrompts { enabled: event.checked() }),
                 }
             }
         }

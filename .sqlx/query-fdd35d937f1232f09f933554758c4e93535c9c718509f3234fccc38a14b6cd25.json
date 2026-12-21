@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_edits (chat_id, edit_id, session_seq, fork_session_id)\n                 VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "fdd35d937f1232f09f933554758c4e93535c9c718509f3234fccc38a14b6cd25"
+}

@@ -148,6 +148,17 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 add_dirs: vec![PathBuf::from("<EXTRA1>")],
                 ..request(&prompt)
             },
+            // The staged picture's folder is the last `--add-dir`.
+            "image" => RunRequest {
+                add_dirs: recording
+                    .argv
+                    .iter()
+                    .zip(recording.argv.iter().skip(1))
+                    .filter(|(flag, dir)| *flag == "--add-dir" && *dir != "<CWD>")
+                    .map(|(_, dir)| PathBuf::from(dir))
+                    .collect(),
+                ..request(&prompt)
+            },
             "error" => RunRequest {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
@@ -342,5 +353,21 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
     assert!(
         matches!(finished(&killed), Some((Outcome::Error { message }, None)) if message.contains("143"))
     );
+    Ok(())
+}
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
+    }
     Ok(())
 }

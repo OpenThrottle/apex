@@ -390,10 +390,12 @@ impl App {
                 .and_then(|id| self.actions.checkout(id))
                 .map(|c| c.display_name.clone())
         };
-        self.terminals.view(&Labels {
+        let mut view = self.terminals.view(&Labels {
             title: &title,
             subtitle: &subtitle,
-        })
+        });
+        view.can_add_to_chat = self.can_add_to_chat();
+        view
     }
 
     /// A repository's actions editor as drawn on its screen.

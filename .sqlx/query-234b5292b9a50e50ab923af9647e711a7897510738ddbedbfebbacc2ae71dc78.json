@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chat_turns\n                          WHERE chat_id = ?1 AND status IN ('QUEUED', 'RUNNING'))\n               AS \"open!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "open!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "234b5292b9a50e50ab923af9647e711a7897510738ddbedbfebbacc2ae71dc78"
+}

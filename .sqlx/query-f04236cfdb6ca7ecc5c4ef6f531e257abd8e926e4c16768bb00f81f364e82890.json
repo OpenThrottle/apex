@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT driver FROM chats WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "driver",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "driver"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f04236cfdb6ca7ecc5c4ef6f531e257abd8e926e4c16768bb00f81f364e82890"
+}

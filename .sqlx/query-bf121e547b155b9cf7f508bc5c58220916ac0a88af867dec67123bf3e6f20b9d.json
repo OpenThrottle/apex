@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO composer_drafts (key, chat_id, plan_id, text, items, updated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n             ON CONFLICT (key) DO UPDATE SET text = ?4, items = ?5, updated_at = ?6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "bf121e547b155b9cf7f508bc5c58220916ac0a88af867dec67123bf3e6f20b9d"
+}

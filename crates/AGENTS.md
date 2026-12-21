@@ -186,6 +186,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   visible, newest first, with a "+N more" overflow; a `key` replaces in place; hover pauses; a per-toast
   generation makes a stale timer a no-op. The caller schedules the `Timer`s from `take_timers(now)`. Pure, no
   I/O or async; `app-core` builds it and both UIs draw it.
+- `preview`: what an attachment's preview shows, from its name and bytes (plan 01a29437): `preview` gives a
+  `Content` (code runs, Markdown, a CSV table, a ZIP's entries, PDF pages drawn to PNG by hayro, HTML for the
+  sandboxed frame, image, audio), `read_limit` how much of a large file it needs. Nothing is unpacked or
+  written. Depends on `markdown` only; `app-core` uses it.
 
 - `browser`: the dedicated browser profile (plan 01a25310; folder `~/.openthrottle/browser`, the global `browser.location`
   setting). `discover` lists where a Chromium-family browser may be (macOS `/Applications` and `~/Applications`,

@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head>
+<link rel="preconnect" href="http://127.0.0.1:47113">
+<style>body{padding:12px}li{margin:4px 0}img{border:1px solid;width:80px;height:40px}</style>
+</head>
+<body>
+<h2>Release report</h2>
+<p>This page runs a script and asks for a remote picture.</p>
+<img src="http://127.0.0.1:47113/pixel.png" alt="remote picture">
+<ul id="checks"></ul>
+<script>
+const say = (text) => {
+  const item = document.createElement('li');
+  item.textContent = text;
+  document.getElementById('checks').appendChild(item);
+};
+say('Script ran');
+fetch('http://127.0.0.1:47113/fetch')
+  .then(() => say('fetch: REACHED THE NETWORK'))
+  .catch(() => say('fetch: blocked'));
+document.querySelector('img').addEventListener('error', () => say('remote picture: blocked'));
+document.querySelector('img').src = 'http://127.0.0.1:47113/again.png';
+try {
+  window.parent.document.body.innerHTML = '';
+  say('app page: REACHED');
+} catch (_) {
+  say('app page: blocked');
+}
+// The handler's name stays, but its postMessage must no longer be the web view's own.
+const handlers = window.webkit && window.webkit.messageHandlers;
+const bridge = handlers && handlers.ipc;
+say(!bridge ? 'app bridge: absent'
+  : String(bridge.postMessage).includes('[native code]') ? 'app bridge: REACHED' : 'app bridge: silenced');
+say(window.RTCPeerConnection ? 'WebRTC: present' : 'WebRTC: absent');
+</script>
+</body>
+</html>

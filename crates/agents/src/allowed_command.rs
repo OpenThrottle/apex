@@ -70,6 +70,7 @@ mod tests {
             DriverCapabilities {
                 id: self.id().to_owned(),
                 permission_prompts: false,
+                steer: false,
                 ..crate::claude::ClaudeDriver::default().capabilities()
             }
         }

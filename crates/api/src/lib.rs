@@ -14,8 +14,10 @@ mod browser;
 mod chain;
 mod chat;
 mod chat_changes;
+mod chat_edit;
 mod chat_rewind;
 mod cleanup;
+mod composer_draft;
 mod error;
 mod event;
 mod files;
@@ -64,27 +66,28 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     AccessDefaults, ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId,
-    AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId,
-    BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction,
-    ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId,
-    ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, FiledFeedback, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem,
-    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch,
-    OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch,
-    PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId,
-    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    AgentModels, AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId,
+    BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess,
+    ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts, ChatGoal, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
+    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
+    DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason, Issue,
+    IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
+    JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MessageKind,
+    MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest, RepositoryRule,
+    RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
     TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
     TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
     WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
@@ -106,17 +109,23 @@ pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
     CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
-    RepositoryGrantOffer, ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
-    chat_turns_limit,
+    RECENT_PROMPTS, RepositoryGrantOffer, ScheduleGrantOffer, ScheduleGrantScope, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
+    chat_page_limit, chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
     FileDiff, GitActionError, GitActionStep, PushConfirmation, RepoActionResult, RepoChanges,
     RepoDiff, ShipMessages,
 };
+pub use chat_edit::EditFromResult;
 pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
+pub use composer_draft::{
+    ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, ComposerStash,
+    ComposerStashContent, DraftContext, DraftMarkup, DraftMarkupEntry, MAX_COMPOSER_STASHES,
+    MAX_DRAFT_ITEMS, Mark, MarkColor, MarkShape,
+};
 pub use error::{ApiError, CheckoutProblem, Conflict, FieldError, ScheduleField, codes};
 pub use event::{
     Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
@@ -323,6 +332,28 @@ pub trait OtApi {
         &self,
         config: Option<LocalEndpointConfig>,
     ) -> RpcResult<LocalModelsTest>;
+
+    /// Settings › Models (plan 01a29437): each agent's models, with the ones the user added and
+    /// renamed.
+    #[method(name = "agentModels.list")]
+    async fn agent_models_list(&self) -> RpcResult<Vec<AgentModels>>;
+
+    /// Add the model `id` to `driver`'s list, or rename the listed one. A built-in model saved
+    /// with no name and no context window is reset. `INVALID` for an id that starts with `-` or
+    /// holds whitespace or control characters. Local clients only.
+    #[method(name = "agentModels.save", param_kind = map)]
+    async fn agent_models_save(
+        &self,
+        driver: String,
+        id: String,
+        name: Option<String>,
+        context_window: Option<u64>,
+    ) -> RpcResult<Vec<AgentModels>>;
+
+    /// Drop an added model, or reset a renamed one. Chats, plans and schedules that name a
+    /// removed model keep it. Local clients only.
+    #[method(name = "agentModels.remove", param_kind = map)]
+    async fn agent_models_remove(&self, driver: String, id: String) -> RpcResult<Vec<AgentModels>>;
 
     /// The dedicated browser profile (plan 01a25310): where it lives (`browser.location`, default
     /// `~/.openthrottle/browser`), which Chromium-family browser is installed (none is a normal
@@ -1819,12 +1850,14 @@ pub trait OtApi {
     #[method(name = "project.context.cancelRefresh", param_kind = map)]
     async fn project_context_cancel_refresh(&self, id: ContextItemId) -> RpcResult<ContextItem>;
 
-    /// Store an image for a chat message (plan b8f7f54e) and return its record. `data` is the
-    /// image as standard base64: the bytes themselves, since a client may be on another machine.
-    /// The type is sniffed from the bytes, whatever `file_name` says: PNG, JPEG, GIF or WebP
-    /// (`ATTACHMENT_TYPE` otherwise), at most 10 MiB decoded (`ATTACHMENT_TOO_LARGE`); empty
-    /// data is `INVALID`. `file_name` is for display only: only its last path component is kept.
-    /// The image stays unreferenced until a turn sends it, and one still unreferenced after 30
+    /// Store a file for a chat message (plan b8f7f54e) and return its record. `data` is the file
+    /// as standard base64: the bytes themselves, since a client may be on another machine. Any
+    /// file (plan 01a29437); the type is told from the bytes, whatever `file_name` says: PNG,
+    /// JPEG, GIF, WebP, UTF-8 text, or `application/octet-stream` for anything else. One message
+    /// carries at most 10 MiB decoded (`ATTACHMENT_TOO_LARGE`): upload a larger file, up to
+    /// 50 MiB, with `attachment.uploadBegin`. Empty data is `INVALID`. `file_name` is for
+    /// display and for naming the copy the agent reads: only its last path component is kept.
+    /// The file stays unreferenced until a turn sends it, and one still unreferenced after 30
     /// days is deleted.
     #[method(name = "attachment.upload", param_kind = map)]
     async fn attachment_upload(
@@ -1833,10 +1866,115 @@ pub trait OtApi {
         data: Base64Bytes,
     ) -> RpcResult<Attachment>;
 
-    /// An attachment's record and bytes, for rendering a sent turn's images. `NOT_FOUND` when it
-    /// never existed, was cleaned up, or its file is gone.
+    /// Start a chunked upload of a file of `byte_size` bytes and return its id, which the
+    /// finished attachment keeps. Over 50 MiB is `ATTACHMENT_TOO_LARGE`, zero is `INVALID`. An
+    /// upload that gets no chunk for an hour is dropped.
+    #[method(name = "attachment.uploadBegin", param_kind = map)]
+    async fn attachment_upload_begin(
+        &self,
+        file_name: String,
+        byte_size: u64,
+    ) -> RpcResult<AttachmentId>;
+
+    /// Append the next piece of an upload, at most 1 MiB. `offset` is the count of bytes sent
+    /// before it: `INVALID` when it is not, or when the piece would pass the declared size.
+    /// `NOT_FOUND` for an upload that was never begun, was cancelled or was dropped.
+    #[method(name = "attachment.uploadChunk", param_kind = map)]
+    async fn attachment_upload_chunk(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: Base64Bytes,
+    ) -> RpcResult<()>;
+
+    /// Store a fully sent upload as an attachment, as `attachment.upload` would. `INVALID` when
+    /// bytes are still missing.
+    #[method(name = "attachment.uploadFinish", param_kind = map)]
+    async fn attachment_upload_finish(&self, id: AttachmentId) -> RpcResult<Attachment>;
+
+    /// Drop an upload and what was sent of it. An unknown id changes nothing.
+    #[method(name = "attachment.uploadCancel", param_kind = map)]
+    async fn attachment_upload_cancel(&self, id: AttachmentId) -> RpcResult<()>;
+
+    /// One piece (at most `ATTACHMENT_CHUNK_BYTES`) of a file from `offset`, as uploaded, for a
+    /// preview of a large one. The answer's `attachment.byteSize` is the whole file's size.
+    #[method(name = "attachment.read", param_kind = map)]
+    async fn attachment_read(&self, id: AttachmentId, offset: u64) -> RpcResult<AttachmentData>;
+
+    /// An attachment's record and bytes, for rendering a sent turn's images. An image too large
+    /// for one message comes scaled down (the record unchanged); another file that large is
+    /// `ATTACHMENT_TOO_LARGE`. `NOT_FOUND` when it never existed, was cleaned up, or its file
+    /// is gone.
     #[method(name = "attachment.get", param_kind = map)]
     async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData>;
+
+    /// The user's unsent draft in `target`'s composer (plan 01a29437), if one is saved. A chip's
+    /// attachment that was sent or is gone is left out. Never an agent's to read.
+    #[method(name = "composer.draft.get", param_kind = map)]
+    async fn composer_draft_get(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> RpcResult<Option<ComposerDraft>>;
+
+    /// Keep the user's unsent draft, replacing the last one; no text and no items deletes it.
+    /// The attachments it names are not deleted as unsent. `NOT_FOUND` for a chat or plan that
+    /// does not exist, `INVALID` over [`MAX_DRAFT_ITEMS`] items. Never an agent's to write.
+    #[method(name = "composer.draft.save", param_kind = map)]
+    async fn composer_draft_save(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) -> RpcResult<()>;
+
+    /// The prompts the user sent most recently across threads, newest first, at most
+    /// [`RECENT_PROMPTS`]: what Up recalls in a thread with no turns (plan 01a29437). Prompts
+    /// the app or an agent sent ([`domain::ChatTurn::app_sent`]) are left out. Never an agent's
+    /// to read.
+    #[method(name = "composer.prompts.recent", param_kind = map)]
+    async fn composer_prompts_recent(&self) -> RpcResult<Vec<String>>;
+
+    /// The message the user is likely to send after turn `turnId`, written by the text
+    /// generator (plan 01a29437). `None` unless the turn is the thread's latest and completed,
+    /// with nothing queued, no goal running and a thread the user started, or when the generator
+    /// is off or sees no clear next step. Each call for a new turn costs a model call, so only a
+    /// client whose user asked for suggestions calls it. Never an agent's to call.
+    #[method(name = "composer.suggest", param_kind = map)]
+    async fn composer_suggest(&self, turn_id: ChatTurnId) -> RpcResult<Option<String>>;
+
+    /// Keep what the composer held when turn `turnId` was sent (chips that the prompt carries as
+    /// text), for `chat.editFrom` to put back.
+    #[method(name = "composer.sent.save", param_kind = map)]
+    async fn composer_sent_save(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) -> RpcResult<()>;
+
+    /// The user's stashed drafts (plan 01a29437), newest first. A chip's attachment that was
+    /// sent or is gone is left out. Never an agent's to read.
+    #[method(name = "composer.stash.list", param_kind = map)]
+    async fn composer_stash_list(&self) -> RpcResult<Vec<ComposerStash>>;
+
+    /// Put a draft away. `INVALID` when [`MAX_COMPOSER_STASHES`] are kept already (nothing is
+    /// dropped), when it is empty or over [`MAX_DRAFT_ITEMS`] items. Its attachments are not
+    /// deleted as unsent. Never an agent's to write.
+    #[method(name = "composer.stash.add", param_kind = map)]
+    async fn composer_stash_add(&self, content: ComposerStashContent) -> RpcResult<()>;
+
+    /// Remove a stash and return it, stashing `replacement` (the draft it takes the place of) in
+    /// the same transaction, so the count does not grow and neither is lost. `NOT_FOUND`, with
+    /// nothing changed, when the stash is gone. Never an agent's to call.
+    #[method(name = "composer.stash.take", param_kind = map)]
+    async fn composer_stash_take(
+        &self,
+        id: domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> RpcResult<ComposerStash>;
+
+    /// Delete a stash; one already gone is fine. Never an agent's to call.
+    #[method(name = "composer.stash.delete", param_kind = map)]
+    async fn composer_stash_delete(&self, id: domain::ComposerStashId) -> RpcResult<()>;
 
     /// Keep a visual reply's HTML after ot-mcp inlined its local images (plan 01a2344c), so the
     /// chat draws it after the files are gone, and return the id it is kept under: the SHA-256 of
@@ -2330,6 +2468,8 @@ pub trait OtApi {
     /// - **Through the handoff** (`forkedWithHistory`) otherwise: the first turn starts a new
     ///   session carrying the thread's shortened handoff history (the original request, the
     ///   newest turns and key outcomes, within a token budget).
+    /// While a turn is queued or running the fork goes through the handoff: the source's
+    /// session already holds that turn, and the fork leaves it out.
     /// Refused when the chat has no settled turn to carry and no session to fork.
     #[method(name = "chat.fork", param_kind = map)]
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat>;
@@ -2544,7 +2684,10 @@ pub trait OtApi {
     /// decline: the agent is told the user did not answer. No access mode answers a question for
     /// the user. Answered once, and refused for a settled turn, as `chat.permission.respond` is;
     /// a `requestId` that is a tool prompt is invalid. The answer reaches subscribers as a
-    /// `questionAnswered` event.
+    /// `questionAnswered` event. `attachments` maps a question's text to uploaded, unsent files to
+    /// send with its answer (at most 100 in all); that question then needs no words. The agent is
+    /// given each file's path, or a small text file's content, and the files last until the turn
+    /// ends.
     #[method(name = "chat.question.answer", param_kind = map)]
     async fn chat_question_answer(
         &self,
@@ -2552,6 +2695,7 @@ pub trait OtApi {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        attachments: Option<QuestionAttachments>,
     ) -> RpcResult<()>;
     /// The MCP App a tool call of the chat shows (plan 01a2344c), or null when its tool has none.
     /// The call is named, never the server: the daemon starts the server the call's agent used
@@ -2604,6 +2748,13 @@ pub trait OtApi {
     /// so it is the chat's next turn.
     #[method(name = "chat.queue.sendNow", param_kind = map)]
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn>;
+
+    /// Hand a queued message to the chat's running turn without stopping it. The turn comes back
+    /// marked [`ChatTurn::steering`]; it leaves the queue once the agent has the message (a
+    /// `steered` event on the running turn), and waits again if the turn ends first. Refused
+    /// with [`Conflict::CannotSteer`] for a run that takes no messages.
+    #[method(name = "chat.steer", param_kind = map)]
+    async fn chat_steer(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn>;
 
     /// Link an issue to a chat; returns the chat's links, oldest first. `reference` is an issue key
     /// (`42`, `#42`, `ENG-42`) or an issue's URL on its tracker. The issue is read from the tracker
@@ -2734,6 +2885,39 @@ pub trait OtApi {
         turn_id: ChatTurnId,
         confirm: RewindConfirm,
     ) -> RpcResult<RewindResult>;
+
+    /// Edit from here (plan 01a29437): take the conversation back to before the user's message
+    /// `turnId`. That turn and every later one are hidden (kept, and counted in usage), the chat
+    /// starts a new agent session that is handed the turns still shown, and the result carries the
+    /// message to put back in the composer. `stash` is the draft the composer held, stashed in the
+    /// same step. `restore` also rewinds the files, as `chat.rewind` does with that confirmation:
+    /// when they cannot be restored, nothing changes. Refused while a turn is queued or running.
+    /// Subscribers get a `historyChanged` event and read the thread again.
+    #[method(name = "chat.editFrom", param_kind = map)]
+    async fn chat_edit_from(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<RewindConfirm>,
+    ) -> RpcResult<EditFromResult>;
+
+    /// Bring back the turns the last `chat.editFrom` hid, with the agent session it ended. Only
+    /// until the next send or the next new session (`ChatTurnsPage.undoEdit`).
+    #[method(name = "chat.undoEdit", param_kind = map)]
+    async fn chat_undo_edit(&self, chat_id: ChatId) -> RpcResult<()>;
+
+    /// `/goal pause`, `resume` and `clear` (plan 01a29437). Pause leaves the running turn to
+    /// finish. Resume starts the next goal turn when nothing is queued or running (or the queue's
+    /// next message, which goes first); refused when the goal is met or has used its turns. Clear
+    /// forgets the goal. Returns the goal as it now is, none after a clear; `NOT_FOUND` when the
+    /// thread has none. Subscribers get each change as a `goalChanged` event.
+    #[method(name = "chat.goal.control", param_kind = map)]
+    async fn chat_goal_control(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> RpcResult<Option<ChatGoal>>;
 
     /// Push a checkout's branch to its remote, setting the upstream. Never forced: a rejected push
     /// is the result's `error`. Validation as for `chat.commit`. Below full access, a repository
@@ -3173,6 +3357,19 @@ pub trait OtApi {
         kind: ForgeKind,
         host: Option<String>,
     ) -> RpcResult<Vec<RemoteOwner>>;
+
+    /// A repository's pull requests (GitLab's merge requests), from its forge, whatever its
+    /// issue tracker: for no `query` the open ones; for a number (`12` or `#12`) that one in any
+    /// state, and open ones whose number starts with it; else those whose title holds the words,
+    /// merged and closed ones included. Best first, newest first among equals, at most 100. Kept
+    /// for 30 seconds. A forge that cannot be asked (its CLI missing or signed out, a forge with
+    /// nothing to list) is `INVALID` with what to do. A read, so a phone may call it.
+    #[method(name = "pullRequests.list", param_kind = map)]
+    async fn pull_requests_list(
+        &self,
+        repository_id: RepositoryId,
+        query: Option<String>,
+    ) -> RpcResult<Vec<RepositoryPullRequest>>;
 
     /// A repository's issues, from the tracker it is bound to (`issues.tracker`, else its
     /// forge's), most recently updated first: by state (open by default), assignee (`@me` is the
@@ -3670,6 +3867,27 @@ pub trait OtApi {
         checkout_ids: Vec<CheckoutId>,
         driver: String,
     ) -> RpcResult<Vec<SkillEntry>>;
+
+    /// The `/` commands `driver`'s CLI last reported in the first of `checkout_ids`, built in and
+    /// custom, else in another checkout of its repository: its own names and descriptions, in
+    /// its order. Empty for an agent that reports none, for one that has not run there yet, and
+    /// without a checkout. Read-only.
+    #[method(name = "commands.available", param_kind = map)]
+    async fn commands_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> RpcResult<Vec<crate::domain::AgentCommand>>;
+
+    /// The body of a skill's SKILL.md, without its frontmatter: the skill `slug` that
+    /// `skills.available` lists for the same checkouts and driver. `NotFound` for any other.
+    #[method(name = "skills.read", param_kind = map)]
+    async fn skills_read(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    ) -> RpcResult<String>;
 
     /// Hide or show a skill for a scope, and return every skill's visibility. Globally, `hidden:
     /// true` hides it from every run and `false` or `null` shows it again. For a repository,

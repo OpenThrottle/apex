@@ -4,8 +4,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ot_api::domain::{
-    ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers, TURN_STAGING_PREFIX,
-    TokenUsage,
+    AgentCommand, ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers,
+    TURN_STAGING_PREFIX, TokenUsage, with_preamble,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -76,6 +76,9 @@ pub struct RunRequest {
     /// (Claude's control protocol), instead of refusing it. The prompt then goes in on stdin too,
     /// not in the argv. A driver that cannot ask ignores it.
     pub permission_prompts: bool,
+    /// The run may be handed messages while it runs ([`Decoder::steer`]). A driver whose CLI
+    /// takes them only in another mode starts it that way (Pi's RPC mode); the others ignore it.
+    pub steerable: bool,
     /// The MCP servers the run gets (OT plan c95247a4), driver-neutral: each driver renders the
     /// set its own way, with secrets as references to env vars the caller sets on the
     /// [`CommandSpec`]. `Some` means exactly this set: the CLI's own configured servers (the user's
@@ -98,8 +101,12 @@ pub struct RunRequest {
     pub no_tools: bool,
     /// Images sent with the turn (plan b8f7f54e), as absolute paths of the stored files. Only a
     /// driver whose [`DriverCapabilities::images`] is true is handed any; it hands them to the
-    /// agent its own way, never by inlining the bytes. Empty changes nothing.
+    /// agent its own way: a flag, an ACP image block, or the path for the agent to open
+    /// ([`Self::with_image_paths`]). Empty changes nothing.
     pub images: Vec<PathBuf>,
+    /// Ask the CLI for its `/` commands ([`AgentEvent::Commands`]) when it only says them if
+    /// asked (Claude, on a run that prompts). The others report them unasked.
+    pub list_commands: bool,
 }
 
 impl RunRequest {
@@ -123,6 +130,36 @@ impl RunRequest {
         request
     }
 
+    /// This request for a CLI with no flag for a picture: the prompt names each image's path, for
+    /// the agent to open with its own file tool. Unchanged without images.
+    #[must_use]
+    pub fn with_image_paths(mut self) -> Self {
+        if !self.images.is_empty() {
+            let mut preamble = "The user attached these images (absolute paths). Open each one \
+                                with your file or image viewing tool before answering:"
+                .to_owned();
+            for image in &self.images {
+                preamble.push_str("\n- ");
+                preamble.push_str(&image.to_string_lossy());
+            }
+            self.prompt = with_preamble(&preamble, &self.prompt);
+        }
+        self
+    }
+
+    /// This request with each image's folder among the extra directories, for a CLI that reads
+    /// only what it was given. Use it on staged images ([`StagedImages`]), whose folder holds
+    /// this turn's images and no other upload.
+    #[must_use]
+    pub fn with_image_dirs(mut self) -> Self {
+        for dir in self.images.iter().filter_map(|image| image.parent()) {
+            if !self.add_dirs.iter().any(|added| added == dir) {
+                self.add_dirs.push(dir.to_path_buf());
+            }
+        }
+        self
+    }
+
     /// A new-session run of `prompt` with every option at its default.
     pub fn new(prompt: impl Into<String>, session: Uuid) -> Self {
         Self {
@@ -136,11 +173,13 @@ impl RunRequest {
             add_dirs: Vec::new(),
             partial: true,
             permission_prompts: false,
+            steerable: false,
             mcp: None,
             allowed_commands: Vec::new(),
             hidden_skills: Vec::new(),
             no_tools: false,
             images: Vec::new(),
+            list_commands: false,
         }
     }
 }
@@ -148,7 +187,7 @@ impl RunRequest {
 /// `prompt` with `system` before it, for a CLI with no system-prompt flag.
 #[must_use]
 pub fn prefixed_prompt(system: &str, prompt: &str) -> String {
-    format!("{}\n\n{prompt}", system.trim_end())
+    with_preamble(system.trim_end(), prompt)
 }
 
 /// The executable a driver runs, found lazily: a missing CLI makes its driver unavailable, never
@@ -395,6 +434,16 @@ pub fn is_context_overflow(text: &str) -> bool {
 /// What happened in a run, in terms every CLI shares. The loop and the UI see only these.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentEvent {
+    /// The CLI's own `/` commands, built in and custom, as it reports them: the whole list, those
+    /// that only work in its terminal UI left out. A description may be empty.
+    Commands(Vec<AgentCommand>),
+    /// What became of a message handed to the run ([`Decoder::steer`]), by its [`Steer::id`]:
+    /// `taken` once the agent has it, false when the CLI refused it. A message the run ends
+    /// without reporting was not taken.
+    Steered {
+        id: String,
+        taken: bool,
+    },
     SessionStarted {
         session_id: String,
         model: Option<String>,
@@ -634,6 +683,12 @@ pub trait AgentDriver: Send + Sync {
         Ok(())
     }
 
+    /// Whether a run can be given folders outside its working directory to read
+    /// ([`RunRequest::add_dirs`]). A turn that attached a file for one that cannot fails, saying so.
+    fn takes_extra_dirs(&self) -> bool {
+        true
+    }
+
     /// Put [`RunRequest::images`] where the CLI may read them, before [`Self::command`], rewriting
     /// the paths to the staged files. The returned guard removes what was staged when it is
     /// dropped: keep it until the run ends. Nothing to do, and `None`, by default.
@@ -673,6 +728,13 @@ pub trait AgentDriver: Send + Sync {
         _decision: &PermissionDecision,
     ) -> Option<String> {
         None
+    }
+
+    /// Whether a run of this driver in `access` can be steered ([`Decoder::steer`]), when it was
+    /// started by a schedule (`unattended`) or by a person. Only a driver whose
+    /// [`DriverCapabilities::steer`] is true says so for any.
+    fn steers_run(&self, _access: PermissionMode, _unattended: bool) -> bool {
+        false
     }
 
     /// The stdin line (no newline) that answers the question request `request_id`, whose tool
@@ -727,6 +789,19 @@ pub struct StagedImages {
 }
 
 impl StagedImages {
+    /// [`Self::stage`] for `request`'s images, pointing it at the staged copies: what a driver
+    /// that hands the agent their paths does in [`AgentDriver::stage_images`]. `None`, and
+    /// nothing staged, for a request with no images.
+    pub fn stage_request(request: &mut RunRequest) -> Result<Option<Self>, String> {
+        if request.images.is_empty() {
+            return Ok(None);
+        }
+        let (staged, paths) = Self::stage(&request.images)
+            .map_err(|err| format!("could not stage the attached images: {err}"))?;
+        request.images = paths;
+        Ok(Some(staged))
+    }
+
     /// Stage `images` (duplicates once each); returns the guard and the staged paths, in order.
     /// A failure removes what was staged.
     pub fn stage(images: &[PathBuf]) -> std::io::Result<(Self, Vec<PathBuf>)> {
@@ -806,6 +881,28 @@ pub trait Decoder: Send {
     fn replies(&mut self) -> Vec<String> {
         Vec::new()
     }
+
+    /// The stdin line (no newline) that hands `steer` to the running agent without stopping it;
+    /// the decoder remembers it and reports it with [`AgentEvent::Steered`]. `None` when the run
+    /// cannot take it now (not ready yet, or over), and always by default. A decoder that
+    /// returned a line holds its [`AgentEvent::Finished`] back until the CLI is done with the
+    /// message too, where the CLI answers it after the turn it was sent into.
+    fn steer(&mut self, _steer: &Steer) -> Option<String> {
+        None
+    }
+
+    /// Events held back until the output ended: called once, after the last line.
+    fn at_end(&mut self) -> Vec<AgentEvent> {
+        Vec::new()
+    }
+}
+
+/// A message for a running agent ([`Decoder::steer`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Steer {
+    /// A UUID of the caller's, which [`AgentEvent::Steered`] names.
+    pub id: String,
+    pub text: String,
 }
 
 #[cfg(test)]

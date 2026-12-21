@@ -8,6 +8,7 @@ mod action_suggestions;
 mod actions;
 mod agent;
 mod agent_clients;
+mod agent_models;
 mod agent_tabs;
 mod attachments;
 mod auto_settle;
@@ -18,10 +19,13 @@ mod browser_record;
 mod browser_sites;
 mod browser_tabs;
 mod chain_runner;
+mod chat_edit;
 mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
 mod clone;
+mod composer_drafts;
+mod composer_suggest;
 mod context_summary;
 mod cookie_import;
 mod create;
@@ -51,6 +55,7 @@ mod pr_watch;
 mod preview_tunnel;
 mod project_context;
 mod publish;
+mod pull_requests;
 mod review_watch;
 mod rpc;
 mod scheduler;
@@ -442,6 +447,7 @@ pub struct Service {
     issues: Arc<ot_issues::TrackerRegistry>,
     /// The pickers' label, user, milestone and type lists, kept five minutes per repository.
     issue_candidates: Arc<issues::CandidateCache>,
+    pull_requests: Arc<pull_requests::PullRequestCache>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     reaper: Reaper,
     config: Config,
@@ -454,6 +460,8 @@ pub struct Service {
     pairing: Arc<Pairing>,
     /// The loopback OAuth server for ot-mcp's HTTP transport (OT plan 01a23a7f).
     sign_in: Arc<sign_in::SignIn>,
+    /// The chunked attachment uploads in flight.
+    uploads: Arc<attachments::Uploads>,
     phone: Arc<PhoneState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
@@ -461,6 +469,9 @@ pub struct Service {
     power_state: Arc<PowerState>,
     /// Background text generation: the saved choice and the service the runners share.
     textgen_settings: Arc<textgen::TextGenSettings>,
+    suggestions: Arc<composer_suggest::Suggestions>,
+    /// The user's added and renamed models.
+    agent_models: Arc<agent_models::AgentModelSettings>,
     /// Local models: the saved OpenAI-compatible endpoint the `local` driver uses.
     local_models: Arc<local_models::LocalModelSettings>,
     /// The models the local endpoint serves, as last asked.
@@ -532,6 +543,10 @@ impl Service {
         let usage_queue = UsageQueue::new(jobs.clone());
         let config_ttl = config.pairing_ttl;
         let textgen_default = config.textgen_default;
+        let agent_models =
+            agent_models::AgentModelSettings::new(path.with_file_name(agent_models::FILE));
+        let drivers = config.drivers.clone().unwrap_or_else(Drivers::standard);
+        drivers.set_model_overrides(agent_models.load());
         let config_path = config.path.clone();
         let secrets = config
             .secrets
@@ -612,11 +627,12 @@ impl Service {
             jobs,
             search,
             search_queue,
-            drivers: config.drivers.clone().unwrap_or_else(Drivers::standard),
+            drivers,
             forges,
             forge_probe,
             issues,
             issue_candidates: Arc::default(),
+            pull_requests: Arc::default(),
             reaper,
             usage,
             usage_queue,
@@ -628,6 +644,7 @@ impl Service {
             caller: Caller::Local,
             pairing: Arc::new(Pairing::new(config_ttl)),
             sign_in: Arc::default(),
+            uploads: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             path: Arc::new(path_env::PathState::load(
                 path.parent()
@@ -636,6 +653,7 @@ impl Service {
                 config_path,
             )),
             power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
+            suggestions: Arc::default(),
             textgen_settings: Arc::new(textgen::TextGenSettings::load(
                 path.with_file_name(textgen::FILE),
                 textgen_default,
@@ -644,6 +662,7 @@ impl Service {
                 path.with_file_name(local_models::FILE),
             )),
             local_discovery: Arc::default(),
+            agent_models: Arc::new(agent_models),
             revoked: broadcast::channel(64).0,
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
@@ -674,6 +693,7 @@ impl Service {
     /// what chat workers run. For tests and embedders; call it before serving or spawning workers.
     #[must_use]
     pub fn with_drivers(mut self, drivers: Drivers) -> Self {
+        drivers.set_model_overrides(self.agent_models.load());
         self.drivers = drivers;
         self
     }

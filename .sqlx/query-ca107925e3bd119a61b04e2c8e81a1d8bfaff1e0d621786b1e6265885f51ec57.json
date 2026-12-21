@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\" FROM chat_turns\n                           WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL\n                             AND rewound_by IS NULL\n                           ORDER BY seq LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ca107925e3bd119a61b04e2c8e81a1d8bfaff1e0d621786b1e6265885f51ec57"
+}

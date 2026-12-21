@@ -231,6 +231,39 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
             text_of(&refused.content)
         );
     }
+    // get_chat reads the thread there through its link, and names a machine it cannot reach.
+    let read = |link: String| {
+        let peer = mcp.peer().clone();
+        async move {
+            let Value::Object(arguments) = json!({ "id": link }) else {
+                bail!("arguments are an object");
+            };
+            Ok(peer
+                .call_tool(CallToolRequestParams::new("get_chat").with_arguments(arguments))
+                .await?)
+        }
+    };
+    let linked = read(format!("openthrottle://chat/{child_id}?machine=studio")).await?;
+    let text = text_of(&linked.content);
+    ensure!(linked.is_error != Some(true), "{text}");
+    ensure!(
+        text.contains("on studio") && text.contains("Run the benchmarks"),
+        "{text}"
+    );
+
+    use std::os::unix::fs::PermissionsExt as _;
+    let gone = machines.join("gone.json");
+    std::fs::write(
+        &gone,
+        r#"{"token":"t","fingerprint":"ab","addresses":["127.0.0.1:1"]}"#,
+    )?;
+    std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o600))?;
+    let unreachable = read(format!("openthrottle://chat/{child_id}?machine=gone")).await?;
+    let text = text_of(&unreachable.content);
+    ensure!(
+        unreachable.is_error == Some(true) && text.contains("could not reach gone"),
+        "{text}"
+    );
     mcp.cancel().await?;
     Ok(())
 }

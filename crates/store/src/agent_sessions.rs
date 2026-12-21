@@ -7,12 +7,15 @@
 //!
 //! [`Chat::resume_session_id`]: ot_api::domain::Chat::resume_session_id
 
-use ot_api::domain::{AgentSession, AgentSessionEnd, ChatId, ChatTurn, NewChatTurn, UnixMillis};
+use ot_api::domain::{
+    AgentSession, AgentSessionEnd, ChatEvent, ChatId, ChatTurn, NewChatTurn, UnixMillis,
+};
 use sqlx::SqliteConnection;
 
 use crate::chat_hub::{KIND_AGENT_SESSION_STARTED, KIND_TURN_ADDED};
 use crate::chats::{
-    append_turn_in, chat_running_in, get_chat_in, insert_chat_event_in, turn_event_in,
+    append_turn_in, chat_running_in, get_chat_in, insert_chat_event_in, mark_app_sent_in,
+    turn_event_in,
 };
 use crate::{Store, StoreError};
 
@@ -252,7 +255,8 @@ impl Store {
             ));
         }
         let latest = latest_in(&mut tx, &chat_id).await?;
-        let turn = append_turn_in(&mut tx, &new, true, None).await?;
+        let mut turn = append_turn_in(&mut tx, &new, true, None).await?;
+        mark_app_sent_in(&mut tx, &mut turn).await?;
         sqlx::query!(
             "UPDATE chat_sessions SET compact_turn_seq = ?3 WHERE chat_id = ?1 AND seq = ?2",
             chat_id,
@@ -302,65 +306,90 @@ impl Store {
                 "a turn is in flight; wait for it or cancel it first".to_owned(),
             ));
         }
-        // The open session is read first, so a chat that never ran has its first one written under
-        // the driver it had until now.
-        let latest = latest_in(&mut tx, &id).await?;
-        if let Some(driver) = new_driver {
-            sqlx::query!("UPDATE chats SET driver = ?2 WHERE id = ?1", id, driver)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let now = UnixMillis::now().0;
-        let end_reason = reason.as_str();
-        sqlx::query!(
-            "UPDATE chat_sessions SET ended_at = ?3, end_reason = ?4
-             WHERE chat_id = ?1 AND seq = ?2",
-            id,
-            latest.seq,
-            now,
-            end_reason,
-        )
-        .execute(&mut *tx)
-        .await?;
-        let latest_turn_seq = sqlx::query_scalar!(
-            r#"SELECT COALESCE(MAX(seq), 0) AS "seq!: i64" FROM chat_turns
-               WHERE chat_id = ?1 AND status != 'QUEUED'"#,
-            id,
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        // A session that begins inside a turn (an overflow retry) starts right before it.
-        let after_turn_seq = before_turn.map_or(latest_turn_seq, |seq| (seq - 1).max(0));
-        let next = latest.seq + 1;
-        let carried = latest.session_id.as_deref().filter(|_| carry_session);
-        sqlx::query!(
-            "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at,
-                                        summary, driver)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, driver FROM chats WHERE id = ?1",
-            id,
-            next,
-            carried,
-            after_turn_seq,
-            now,
+        // A session begun since an edit is one an undo could not put back.
+        crate::chat_edit::end_edit_undo_in(&mut tx, &id).await?;
+        let (ended, started, event) = next_agent_session_in(
+            &mut tx,
+            &id,
+            reason,
+            carry_session,
             summary,
+            new_driver,
+            before_turn,
         )
-        .execute(&mut *tx)
         .await?;
-        // A fork that has not run yet would otherwise fork its source's context back in.
-        if !carry_session {
-            sqlx::query!("UPDATE chats SET fork_session_id = NULL WHERE id = ?1", id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        let mut sessions = agent_sessions_in(&mut tx, &id).await?;
-        let started = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
-        let ended = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
-        let payload = serde_json::json!({ "ended": ended, "started": started });
-        let event =
-            insert_chat_event_in(&mut tx, &id, None, KIND_AGENT_SESSION_STARTED, &payload).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(chat_id).await;
         Ok((ended, started))
     }
+}
+
+/// [`Store::begin_agent_session`]'s writes on the caller's transaction, with the
+/// `agentSessionStarted` event to publish once it commits.
+pub(crate) async fn next_agent_session_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+    reason: AgentSessionEnd,
+    carry_session: bool,
+    summary: Option<&str>,
+    new_driver: Option<&str>,
+    before_turn: Option<i64>,
+) -> Result<(AgentSession, AgentSession, ChatEvent), StoreError> {
+    // The open session is read first, so a chat that never ran has its first one written under
+    // the driver it had until now.
+    let latest = latest_in(conn, id).await?;
+    if let Some(driver) = new_driver {
+        sqlx::query!("UPDATE chats SET driver = ?2 WHERE id = ?1", id, driver)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let now = UnixMillis::now().0;
+    let end_reason = reason.as_str();
+    sqlx::query!(
+        "UPDATE chat_sessions SET ended_at = ?3, end_reason = ?4
+             WHERE chat_id = ?1 AND seq = ?2",
+        id,
+        latest.seq,
+        now,
+        end_reason,
+    )
+    .execute(&mut *conn)
+    .await?;
+    let latest_turn_seq = sqlx::query_scalar!(
+        r#"SELECT COALESCE(MAX(seq), 0) AS "seq!: i64" FROM chat_turns
+               WHERE chat_id = ?1 AND status != 'QUEUED' AND rewound_by IS NULL"#,
+        id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    // A session that begins inside a turn (an overflow retry) starts right before it.
+    let after_turn_seq = before_turn.map_or(latest_turn_seq, |seq| (seq - 1).max(0));
+    let next = latest.seq + 1;
+    let carried = latest.session_id.as_deref().filter(|_| carry_session);
+    sqlx::query!(
+        "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at,
+                                        summary, driver)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, driver FROM chats WHERE id = ?1",
+        id,
+        next,
+        carried,
+        after_turn_seq,
+        now,
+        summary,
+    )
+    .execute(&mut *conn)
+    .await?;
+    // A fork that has not run yet would otherwise fork its source's context back in.
+    if !carry_session {
+        sqlx::query!("UPDATE chats SET fork_session_id = NULL WHERE id = ?1", id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    let mut sessions = agent_sessions_in(conn, id).await?;
+    let started = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
+    let ended = sessions.pop().ok_or(StoreError::NotFound("chat session"))?;
+    let payload = serde_json::json!({ "ended": ended, "started": started });
+    let event = insert_chat_event_in(conn, id, None, KIND_AGENT_SESSION_STARTED, &payload).await?;
+    Ok((ended, started, event))
 }

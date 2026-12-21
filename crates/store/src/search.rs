@@ -444,7 +444,8 @@ impl Store {
             return Ok(None);
         };
         let turns = sqlx::query!(
-            "SELECT id, prompt FROM chat_turns WHERE chat_id = ?1 ORDER BY seq",
+            "SELECT id, prompt FROM chat_turns
+             WHERE chat_id = ?1 AND rewound_by IS NULL ORDER BY seq",
             id,
         )
         .fetch_all(&self.pool)
@@ -452,7 +453,7 @@ impl Store {
         let replies = sqlx::query!(
             r#"SELECT turn_id AS "turn_id!", json_extract(payload, '$.text') AS "text: String"
                FROM chat_events
-               WHERE chat_id = ?1 AND kind = 'text' AND turn_id IS NOT NULL
+               WHERE chat_id = ?1 AND kind IN ('text', 'steered') AND turn_id IS NOT NULL
                ORDER BY id"#,
             id,
         )

@@ -56,6 +56,10 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// A stashed composer draft's id.
+    ComposerStashId
+);
+id_type!(
     /// A plan's id.
     PlanId
 );

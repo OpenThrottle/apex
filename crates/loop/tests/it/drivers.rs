@@ -124,6 +124,7 @@ impl AgentDriver for Fake {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: self.allowed_commands,
             hide_skills: false,

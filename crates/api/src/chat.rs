@@ -1,9 +1,9 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatId, ChatRule, ChatSubject,
-    ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, PlanId, RepositoryId, RuleSpec, ScheduleId,
-    TokenUsage, UnixMillis,
+    AgentSession, BrowserProfileId, Chat, ChatAccess, ChatEvent, ChatGoal, ChatId, ChatRule,
+    ChatSubject, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind, GoalRequest, PlanId, RepositoryId,
+    RuleSpec, ScheduleId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +15,9 @@ pub const CHAT_PAGE_MAX: u32 = 200;
 pub const CHAT_TURNS_DEFAULT: u32 = 20;
 /// The most turns one `chat.turns` call returns.
 pub const CHAT_TURNS_MAX: u32 = 100;
+
+/// The most prompts `composer.prompts.recent` returns.
+pub const RECENT_PROMPTS: u32 = 100;
 
 /// The page size `chat.list` uses for a requested `limit`.
 #[must_use]
@@ -69,6 +72,11 @@ pub struct TurnSettings {
     /// and only the user sets it. `NOT_FOUND` for a profile that does not exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_profile_id: Option<BrowserProfileId>,
+    /// `/goal`: the prompt becomes the thread's goal, replacing any it has, and this turn is its
+    /// first. Only `chat.send` reads it, and only the user sets it: an agent's send naming it is
+    /// refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalRequest>,
 }
 
 /// A new git worktree to start a chat in.
@@ -166,6 +174,12 @@ pub struct ChatTurnsPage {
     /// begun later arrive as `agentSessionStarted` events.
     #[serde(default)]
     pub agent_sessions: Vec<AgentSession>,
+    /// How many turns an edit hid that `chat.undoEdit` can still bring back.
+    #[serde(default)]
+    pub undo_edit: Option<u32>,
+    /// The thread's goal. Later changes arrive as `goalChanged` events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ChatGoal>,
 }
 
 /// What `chat.clear`, `chat.compact` and `chat.restart` return: the session that ended and the one

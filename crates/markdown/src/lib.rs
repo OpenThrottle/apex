@@ -17,7 +17,10 @@ mod plain;
 mod table;
 
 pub use ast::{Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow};
-pub use highlight::{SourceRun, SourceStyle, highlight, is_fence, list_marker_len};
+pub use highlight::{
+    CodeClass, CodeRun, SourceRun, SourceStyle, highlight, highlight_code, is_fence,
+    list_marker_len,
+};
 pub use linkify::{UrlRun, split_url_runs};
 pub use parse::{MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, parse};
 pub use plain::{to_plain_text, to_spoken_text};

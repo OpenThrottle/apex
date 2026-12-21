@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Decoding and re-encoding pictures. Only `ot-ui` turns it on, so app-core and the UniFFI build
-# do not pull `image` in.
+# Decoding and re-encoding pictures. `ot-ui`, `ot-chat` and `ot-service` turn it on; app-core and
+# the UniFFI build do not pull `image` in.
 decode = [
     "dep:image",
     "dep:base64",

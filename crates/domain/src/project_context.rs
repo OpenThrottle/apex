@@ -739,7 +739,9 @@ pub fn check_context_image(bytes: &[u8]) -> Result<AvatarMime, ContextError> {
         Some(AttachmentMime::Png) => Ok(AvatarMime::Png),
         Some(AttachmentMime::Jpeg) => Ok(AvatarMime::Jpeg),
         Some(AttachmentMime::Webp) => Ok(AvatarMime::Webp),
-        Some(AttachmentMime::Gif | AttachmentMime::Text) | None => Err(ContextError::ImageType),
+        Some(AttachmentMime::Gif | AttachmentMime::Text | AttachmentMime::File) | None => {
+            Err(ContextError::ImageType)
+        }
     }
 }
 

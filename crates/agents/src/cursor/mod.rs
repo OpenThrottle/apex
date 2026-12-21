@@ -348,6 +348,7 @@ impl AgentDriver for CursorDriver {
                     name: (*name).to_owned(),
                     is_default: *id == "auto",
                     context_window: None,
+                    removed: false,
                 })
                 .collect(),
             // The model id carries the effort.
@@ -358,12 +359,13 @@ impl AgentDriver for CursorDriver {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
             no_tools: false,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -383,8 +385,18 @@ impl AgentDriver for CursorDriver {
         }
     }
 
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
-        let request = &request.adapted(&self.traits());
+        let request = &request
+            .adapted(&self.traits())
+            .with_image_paths()
+            .with_image_dirs();
         if let Some(effort) = request.effort.as_deref().filter(|e| !e.is_empty()) {
             return Err(format!(
                 "cursor-agent has no effort setting ({effort:?}): pick a model id that names one, such as claude-opus-5-5-high"

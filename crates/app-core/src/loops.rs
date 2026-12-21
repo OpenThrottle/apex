@@ -2046,7 +2046,9 @@ impl LoopsModel {
             drivers,
             models: run_config::choices(
                 caps.into_iter()
-                    .flat_map(|c| c.models.iter().map(|m| (m.id.clone(), m.name.clone()))),
+                    .flat_map(|c| &c.models)
+                    .filter(|m| m.offered(settings.model.as_deref()))
+                    .map(|m| (m.id.clone(), m.name.clone())),
                 settings.model.as_deref(),
                 "Automatic",
             ),

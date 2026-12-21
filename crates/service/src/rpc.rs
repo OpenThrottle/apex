@@ -5,27 +5,28 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd,
-    AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId,
-    BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent,
-    ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
-    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
-    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId,
-    ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport,
-    DriverCapabilities, FiledFeedback, ForgeKind, HideReason, IdQuery, Issue, IssueComment,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
-    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
-    LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
-    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
-    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft,
-    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
-    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId, RepositoryScopes,
+    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentModels,
+    AgentSessionEnd, AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId,
+    BrowserProfileId, BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess,
+    ChatAgentEvent, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts,
+    ChatGoal, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule,
+    ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem,
+    ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS,
+    Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction,
+    HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
+    McpField, McpScope, McpToolsets, McpTransport, MessageKind, MessageStatus, NewArtifact,
+    NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
+    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
     ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
     ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
@@ -33,7 +34,7 @@ use ot_api::domain::{
     SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus,
     UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
     WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone,
+    derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -65,6 +66,9 @@ use ot_api::{
     WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
     id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+};
+use ot_api::{
+    ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -462,11 +466,7 @@ impl PendingWorktree {
 }
 
 fn default_model(caps: &DriverCapabilities) -> Option<String> {
-    caps.models
-        .iter()
-        .find(|model| model.is_default)
-        .or_else(|| caps.models.first())
-        .map(|model| model.id.clone())
+    caps.default_model().map(|model| model.id.clone())
 }
 
 impl Service {
@@ -1013,6 +1013,56 @@ impl Service {
         Ok(turn)
     }
 
+    /// `chat.steer`: mark a waiting message for the running turn, for its runner to hand over.
+    /// Every refusal leaves the message queued.
+    async fn chat_steer(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
+        let turn = self.editable_turn(turn_id, "steered").await?;
+        if turn.kind != ot_api::domain::ChatTurnKind::Prompt || turn.app_sent {
+            return invalid("only a message you wrote can be steered");
+        }
+        let running = self
+            .store
+            .active_chat_turn(turn.chat_id)
+            .await
+            .map_err(store_error)?
+            .filter(|running| running.status == TurnStatus::Running);
+        let Some(running) = running else {
+            return invalid("no turn is running to steer");
+        };
+        let chat = self.require_chat(turn.chat_id).await?;
+        let Some(driver) = self.drivers.get(&chat.driver) else {
+            return invalid(&format!("no agent driver named {:?}", chat.driver));
+        };
+        let name = driver.capabilities().name;
+        let refused = |why: String| {
+            Err(ApiError::Conflict(Conflict::CannotSteer {
+                driver: chat.driver.clone(),
+                why,
+            })
+            .into())
+        };
+        if !driver.capabilities().steer {
+            return refused(format!("{name} cannot take a message while it works"));
+        }
+        let unattended = self
+            .store
+            .schedule_run_for_turn(running.id)
+            .await
+            .map_err(store_error)?
+            .is_some();
+        if !driver.steers_run(ot_agents::PermissionMode::from(running.access), unattended) {
+            return refused(format!(
+                "{name} cannot take a message during a {}{} turn",
+                if unattended { "scheduled " } else { "" },
+                running.access.as_str()
+            ));
+        }
+        self.store
+            .request_steer(turn_id, running.id)
+            .await
+            .map_err(store_error)
+    }
+
     /// The repository rules `request_id` of `turn` can be allowed by (plan 01a29438), formed
     /// from the stored request and the checkouts the turn works in.
     async fn repository_scopes(
@@ -1352,6 +1402,31 @@ impl OtApiServer for Service {
     ) -> RpcResult<LocalModelsTest> {
         self.local_only("test the local models endpoint")?;
         Ok(self.local_models_try(config).await)
+    }
+
+    async fn agent_models_list(&self) -> RpcResult<Vec<AgentModels>> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.agent_models_list().await)
+    }
+
+    async fn agent_models_save(
+        &self,
+        driver: String,
+        id: String,
+        name: Option<String>,
+        context_window: Option<u64>,
+    ) -> RpcResult<Vec<AgentModels>> {
+        self.local_only("change an agent's models")?;
+        self.agent_model_save(&driver, &id, name, context_window)?;
+        Ok(self.agent_models_list().await)
+    }
+
+    async fn agent_models_remove(&self, driver: String, id: String) -> RpcResult<Vec<AgentModels>> {
+        self.local_only("change an agent's models")?;
+        self.agent_model_remove(&driver, &id)?;
+        Ok(self.agent_models_list().await)
     }
 
     async fn browser_status(
@@ -3142,8 +3217,89 @@ impl OtApiServer for Service {
         self.attachment_upload_now(&file_name, data).await
     }
 
+    async fn attachment_upload_begin(
+        &self,
+        file_name: String,
+        byte_size: u64,
+    ) -> RpcResult<AttachmentId> {
+        self.attachment_upload_begin_now(file_name, byte_size).await
+    }
+
+    async fn attachment_upload_chunk(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: Base64Bytes,
+    ) -> RpcResult<()> {
+        self.attachment_upload_chunk_now(id, offset, data).await
+    }
+
+    async fn attachment_upload_finish(&self, id: AttachmentId) -> RpcResult<Attachment> {
+        self.attachment_upload_finish_now(id).await
+    }
+
+    async fn attachment_upload_cancel(&self, id: AttachmentId) -> RpcResult<()> {
+        self.attachment_upload_cancel_now(id).await
+    }
+
+    async fn attachment_read(&self, id: AttachmentId, offset: u64) -> RpcResult<AttachmentData> {
+        self.attachment_read_now(id, offset).await
+    }
+
     async fn attachment_get(&self, id: AttachmentId) -> RpcResult<AttachmentData> {
         self.attachment_get_now(id).await
+    }
+
+    async fn composer_suggest(&self, turn_id: ChatTurnId) -> RpcResult<Option<String>> {
+        self.composer_suggest_now(turn_id).await
+    }
+
+    async fn composer_draft_get(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> RpcResult<Option<ComposerDraft>> {
+        self.composer_draft_get_now(target).await
+    }
+
+    async fn composer_draft_save(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) -> RpcResult<()> {
+        self.composer_draft_save_now(target, &text, &items).await
+    }
+
+    async fn composer_prompts_recent(&self) -> RpcResult<Vec<String>> {
+        self.composer_prompts_recent_now().await
+    }
+
+    async fn composer_sent_save(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) -> RpcResult<()> {
+        self.composer_sent_save_now(turn_id, &content).await
+    }
+
+    async fn composer_stash_list(&self) -> RpcResult<Vec<ComposerStash>> {
+        self.composer_stash_list_now().await
+    }
+
+    async fn composer_stash_add(&self, content: ComposerStashContent) -> RpcResult<()> {
+        self.composer_stash_add_now(&content).await
+    }
+
+    async fn composer_stash_take(
+        &self,
+        id: ot_api::domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> RpcResult<ComposerStash> {
+        self.composer_stash_take_now(id, replacement.as_ref()).await
+    }
+
+    async fn composer_stash_delete(&self, id: ot_api::domain::ComposerStashId) -> RpcResult<()> {
+        self.composer_stash_delete_now(id).await
     }
 
     async fn visual_record(&self, html: String) -> RpcResult<RecordedVisual> {
@@ -3587,6 +3743,7 @@ impl OtApiServer for Service {
             plan_id: None,
             browser: None,
             browser_profile_id: None,
+            goal: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
         let title = title.map(|title| title.trim().to_owned());
@@ -3869,8 +4026,14 @@ impl OtApiServer for Service {
         // The agent's own fork keeps the whole context. It needs a driver that forks (on a CLI
         // that can) and a session to fork; any other thread with turns forks through the handoff
         // history, which the fork's first divider says.
+        // A session with a turn in flight holds that turn, which the fork leaves out.
         let native = caps.fork
             && source.resume_session_id.is_some()
+            && !self
+                .store
+                .chat_has_open_turn(chat_id)
+                .await
+                .map_err(store_error)?
             && self.drivers.fork_refusal(&source.driver).await.is_none();
         let fork = if native {
             self.store.fork_chat(chat_id).await
@@ -3958,7 +4121,15 @@ impl OtApiServer for Service {
             .agent_sessions(chat_id)
             .await
             .map_err(store_error)?;
+        let undo_edit = self
+            .store
+            .undoable_edit(chat_id)
+            .await
+            .map_err(store_error)?;
+        let goal = self.store.chat_goal(chat_id).await.map_err(store_error)?;
         Ok(ChatTurnsPage {
+            goal,
+            undo_edit,
             turns: rows
                 .turns
                 .into_iter()
@@ -3982,12 +4153,21 @@ impl OtApiServer for Service {
         if title.is_empty() {
             return invalid("a prompt needs words");
         }
+        if let Some(reason) = prompt_length_refusal(prompt.chars().count()) {
+            return invalid(&reason);
+        }
         let attachments = attachments.unwrap_or_default();
         check_turn_attachments(&attachments)?;
         if self.caller.is_agent() {
             agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
         }
         let given = settings.unwrap_or_default();
+        let goal = given
+            .goal
+            .map(|goal| goal.turn_limit.unwrap_or(DEFAULT_GOAL_TURNS));
+        if goal.is_some_and(|limit| !(1..=MAX_GOAL_TURNS).contains(&limit)) {
+            return invalid(&format!("a goal takes 1 to {MAX_GOAL_TURNS} turns"));
+        }
         let subject = given.subject;
         let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
         if let Some(plan_id) = new_chat_plan {
@@ -4046,18 +4226,6 @@ impl OtApiServer for Service {
             Some(chat) if !switching => self.chat_driver_caps(chat).await?,
             _ => self.driver_caps(&driver).await?,
         };
-        // Only images need a driver that takes them: a text file goes into the prompt.
-        let has_images = !attachments.is_empty()
-            && self
-                .store
-                .get_attachments(&attachments)
-                .await
-                .map_err(store_error)?
-                .iter()
-                .any(|stored| stored.attachment.mime.is_image());
-        if has_images && !caps.images {
-            return invalid(&format!("{} cannot take images", caps.name));
-        }
         let explicit_access = given.access.is_some();
         let given_browser = given.browser;
         // A new chat's browser profile: checked here, before anything is written.
@@ -4188,12 +4356,26 @@ impl OtApiServer for Service {
             attachments,
         };
         let sent = match worktree {
-            Some(request) => {
-                let request = request.for_chat(chat.id);
+            worktree if goal.is_some() => {
+                let request = worktree.map(|request| request.for_chat(chat.id));
+                let limit = goal.unwrap_or(DEFAULT_GOAL_TURNS);
                 self.store
-                    .send_chat_turn_in_worktree(new_turn, &request)
+                    .send_goal_turn(new_turn, request.as_ref(), limit)
                     .await
             }
+            Some(request) => {
+                let request = request.for_chat(chat.id);
+                if self.caller.is_agent() {
+                    self.store
+                        .send_app_chat_turn_in_worktree(new_turn, &request)
+                        .await
+                } else {
+                    self.store
+                        .send_chat_turn_in_worktree(new_turn, &request)
+                        .await
+                }
+            }
+            None if self.caller.is_agent() => self.store.send_app_chat_turn(new_turn).await,
             None => self.store.send_chat_turn(new_turn).await,
         };
         let turn = match sent {
@@ -4266,6 +4448,7 @@ impl OtApiServer for Service {
             // A delegated chat starts without the browser, whatever the caller named.
             browser: _,
             browser_profile_id: _,
+            goal: _,
         } = settings.unwrap_or_default();
         // A child bound to an OT task is about that task, and named after it (plan 01a25266,
         // decision 7).
@@ -4421,6 +4604,7 @@ impl OtApiServer for Service {
             plan_id: None,
             browser: None,
             browser_profile_id: None,
+            goal: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
 
@@ -4486,10 +4670,10 @@ impl OtApiServer for Service {
             Some(pending) => {
                 let request = pending.for_chat(child.id);
                 self.store
-                    .send_chat_turn_in_worktree(new_turn, &request)
+                    .send_app_chat_turn_in_worktree(new_turn, &request)
                     .await
             }
-            None => self.store.send_chat_turn(new_turn).await,
+            None => self.store.send_app_chat_turn(new_turn).await,
         };
         let turn = match sent {
             Ok(turn) => turn,
@@ -4805,6 +4989,7 @@ impl OtApiServer for Service {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        attachments: Option<QuestionAttachments>,
     ) -> RpcResult<()> {
         self.require_chat(chat_id).await?;
         let turn = self
@@ -4817,7 +5002,12 @@ impl OtApiServer for Service {
         // As with a permission answer, the store records it and publishes `questionAnswered`; the
         // runner picks the answers up from the table and hands them to the agent.
         self.store
-            .answer_question(turn.id, &request_id, answers)
+            .answer_question_with_files(
+                turn.id,
+                &request_id,
+                answers,
+                attachments.unwrap_or_default(),
+            )
             .await
             .map_err(store_error)?;
         Ok(())
@@ -4902,6 +5092,13 @@ impl OtApiServer for Service {
         let turn = self.editable_turn(turn_id, "edited").await?;
         if edit.prompt.as_deref().is_some_and(blank) {
             return invalid("a prompt needs words");
+        }
+        if let Some(reason) = edit
+            .prompt
+            .as_deref()
+            .and_then(|prompt| prompt_length_refusal(prompt.chars().count()))
+        {
+            return invalid(&reason);
         }
         let chat = self.require_chat(turn.chat_id).await?;
         let caps = self.chat_driver_caps(&chat).await?;
@@ -5011,6 +5208,21 @@ impl OtApiServer for Service {
         Self::chat_rewind(self, chat_id, turn_id, confirm).await
     }
 
+    async fn chat_edit_from(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<ot_api::RewindConfirm>,
+    ) -> RpcResult<ot_api::EditFromResult> {
+        self.chat_edit_from_now(chat_id, turn_id, stash, restore)
+            .await
+    }
+
+    async fn chat_undo_edit(&self, chat_id: ChatId) -> RpcResult<()> {
+        self.chat_undo_edit_now(chat_id).await
+    }
+
     async fn chat_add_repositories(
         &self,
         chat_id: ChatId,
@@ -5085,6 +5297,23 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         Ok(queued)
+    }
+
+    async fn chat_goal_control(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> RpcResult<Option<ChatGoal>> {
+        let chat = self.require_chat(chat_id).await?;
+        refuse_native(&chat)?;
+        self.store
+            .control_goal(chat_id, action)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_steer(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
+        Self::chat_steer(self, turn_id).await
     }
 
     async fn chat_subscribe(
@@ -5351,6 +5580,14 @@ impl OtApiServer for Service {
         update: ForgeCredentialUpdate,
     ) -> RpcResult<ForgeCredentialStatus> {
         Self::forge_set_credential(self, update).await
+    }
+
+    async fn pull_requests_list(
+        &self,
+        repository_id: RepositoryId,
+        query: Option<String>,
+    ) -> RpcResult<Vec<RepositoryPullRequest>> {
+        Self::pull_requests_list(self, repository_id, query).await
     }
 
     async fn issues_list(
@@ -5920,6 +6157,30 @@ impl OtApiServer for Service {
         driver: String,
     ) -> RpcResult<Vec<ot_api::SkillEntry>> {
         Self::available_skills(self, checkout_ids, driver).await
+    }
+
+    async fn commands_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> RpcResult<Vec<ot_api::domain::AgentCommand>> {
+        let Some(checkout_id) = checkout_ids.first() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .store
+            .agent_commands(&driver, *checkout_id)
+            .await
+            .map_err(store_error)?)
+    }
+
+    async fn skills_read(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    ) -> RpcResult<String> {
+        Self::available_skill_body(self, checkout_ids, driver, slug).await
     }
 
     async fn skills_catalog(&self) -> RpcResult<SkillCatalog> {
@@ -6534,17 +6795,17 @@ async fn require_schedule(
         .ok_or_else(|| ApiError::NotFound("schedule".to_owned()).into())
 }
 
-/// The images one `chat.send` may carry: at most [`MAX_TURN_ATTACHMENTS`], each once. Whether
+/// The attachments one `chat.send` may carry: at most [`MAX_TURN_ATTACHMENTS`], each once. Whether
 /// each exists and is unsent is checked as the turn is written.
 fn check_turn_attachments(ids: &[AttachmentId]) -> RpcResult<()> {
     if ids.len() > MAX_TURN_ATTACHMENTS {
         return invalid(&format!(
-            "a turn can send at most {MAX_TURN_ATTACHMENTS} images"
+            "a turn can send at most {MAX_TURN_ATTACHMENTS} attachments"
         ));
     }
     let mut seen = std::collections::HashSet::with_capacity(ids.len());
     if !ids.iter().all(|id| seen.insert(*id)) {
-        return invalid("an image is attached twice");
+        return invalid("a file is attached twice");
     }
     Ok(())
 }
@@ -6641,7 +6902,8 @@ fn agent_send_allowed(
             || given.plan_id.is_some()
             || given.subject.is_some()
             || given.browser.is_some()
-            || given.browser_profile_id.is_some())
+            || given.browser_profile_id.is_some()
+            || given.goal.is_some())
     {
         return invalid(
             "an agent may set only the model and effort of a message; access, targets, \
@@ -6666,6 +6928,11 @@ mod tests {
         assert!(agent_send_allowed(chat, None, None).is_ok());
         assert!(agent_send_allowed(chat, None, Some(&model_only)).is_ok());
         assert!(agent_send_allowed(None, None, None).is_err());
+        let goal = TurnSettings {
+            goal: Some(ot_api::domain::GoalRequest::default()),
+            ..TurnSettings::default()
+        };
+        assert!(agent_send_allowed(chat, None, Some(&goal)).is_err());
         assert!(agent_send_allowed(chat, Some("codex"), None).is_err());
         let browser = TurnSettings {
             browser: Some(true),
@@ -6700,6 +6967,7 @@ mod tests {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,

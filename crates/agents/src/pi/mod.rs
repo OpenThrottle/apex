@@ -58,11 +58,12 @@
 
 pub mod events;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use base64::Engine as _;
 use ot_api::domain::{
     ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
     ModelOption, OutputTail, TokenUsage,
@@ -73,8 +74,8 @@ use self::events::{Event, Line, Message, ToolEnd, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
     AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, DriverTraits,
-    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
-    UsageLimit,
+    HostEnv, Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, Steer,
+    SystemPrompt, UsageLimit,
 };
 
 /// The driver's id.
@@ -224,6 +225,7 @@ pub fn parse_models(stdout: &str) -> Option<Vec<ModelOption>> {
                     name: format!("{model} ({provider})"),
                     is_default: false,
                     context_window: columns.next().and_then(token_count),
+                    removed: false,
                 })
             })
             .collect(),
@@ -245,9 +247,8 @@ impl PiDriver {
     /// where [`EXTENSION`] is, when the run loads it. The prompt is last, after `--`.
     #[must_use]
     pub fn args(request: &RunRequest, extension: Option<&Path>) -> Vec<String> {
-        let mut args: Vec<String> = ["--mode", "json", "--no-approve"]
-            .map(str::to_owned)
-            .to_vec();
+        let mode = if request.steerable { "rpc" } else { "json" };
+        let mut args: Vec<String> = ["--mode", mode, "--no-approve"].map(str::to_owned).to_vec();
         match &request.session {
             Session::New(id) => args.extend(["--session-id".to_owned(), id.to_string()]),
             // Not `--session-id`, which starts an empty session when there is none of that id.
@@ -284,13 +285,25 @@ impl PiDriver {
         if let Some(system) = Self::system_prompt(request) {
             args.extend(["--append-system-prompt".to_owned(), system]);
         }
+        // RPC mode takes the prompt and its images on stdin.
+        if request.steerable {
+            return args;
+        }
         // `--` does not stop Pi reading a prompt that starts with `@` as a file to attach.
         let at = if request.prompt.starts_with('@') {
             " "
         } else {
             ""
         };
-        args.extend(["--".to_owned(), format!("{at}{}", request.prompt)]);
+        args.push("--".to_owned());
+        // `@path` attaches the file: a picture goes to a model that takes one.
+        args.extend(
+            request
+                .images
+                .iter()
+                .map(|image| format!("@{}", image.display())),
+        );
+        args.push(format!("{at}{}", request.prompt));
         args
     }
 
@@ -442,6 +455,7 @@ impl AgentDriver for PiDriver {
             name: "Pi's default".to_owned(),
             is_default: true,
             context_window: None,
+            removed: false,
         }];
         models.extend(self.models.lock().clone().unwrap_or_default());
         DriverCapabilities {
@@ -455,12 +469,13 @@ impl AgentDriver for PiDriver {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            steer: true,
             native_compact: false,
             allowed_commands: true,
             hide_skills: false,
             no_tools: true,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -595,9 +610,63 @@ impl AgentDriver for PiDriver {
         }
     }
 
+    fn steers_run(&self, _access: PermissionMode, _unattended: bool) -> bool {
+        true
+    }
+
+    fn duplex_for(&self, request: &RunRequest) -> bool {
+        request.steerable
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if !request.steerable {
+            return Vec::new();
+        }
+        let images: Vec<Value> = request
+            .images
+            .iter()
+            .filter_map(|path| rpc_image(path))
+            .collect();
+        let mut prompt = json!({"id": "ot-prompt", "type": "prompt", "message": request.prompt});
+        if !images.is_empty() {
+            prompt["images"] = Value::Array(images);
+        }
+        vec![
+            json!({"id": "ot-state", "type": "get_state"}).to_string(),
+            prompt.to_string(),
+        ]
+    }
+
+    fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
+        if !request.steerable {
+            return self.decoder_for(spec);
+        }
+        Box::new(PiDecoder {
+            rpc: true,
+            ..PiDecoder::default()
+        })
+    }
+
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(PiDecoder::default())
     }
+}
+
+/// An image as RPC mode takes it, its type told from its bytes; `None` for one that cannot be
+/// read.
+fn rpc_image(path: &Path) -> Option<Value> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!(%err, image = %path.display(), "could not read an attached image");
+            return None;
+        }
+    };
+    Some(json!({
+        "type": "image",
+        "mimeType": crate::acp::image_mime(&bytes),
+        "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+    }))
 }
 
 /// Decodes one Pi run.
@@ -613,6 +682,15 @@ pub struct PiDecoder {
     last_call_usage: Option<TokenUsage>,
     cost: Option<f64>,
     turns: u32,
+    /// The run is in RPC mode ([`RunRequest::steerable`]): responses and dialogs come too.
+    rpc: bool,
+    /// Lines to write back: answers to dialogs.
+    replies: Vec<String>,
+    /// Pi has shown the prompt as a user message, so the next one is a steered one.
+    prompted: bool,
+    /// The steered messages written and not yet shown to the model, oldest first, which is the
+    /// order Pi takes them in.
+    steering: VecDeque<String>,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -831,8 +909,106 @@ impl PiDecoder {
     }
 }
 
+impl PiDecoder {
+    /// The records RPC mode adds to the event stream, and the user messages that show a steered
+    /// message reaching the model; `None` for any other line.
+    fn rpc_record(&mut self, line: &str) -> Option<Vec<AgentEvent>> {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        match value["type"].as_str()? {
+            "response" => Some(self.response(&value)),
+            "message_start" if value["message"]["role"] == "user" => {
+                if !std::mem::replace(&mut self.prompted, true) {
+                    return Some(Vec::new());
+                }
+                Some(
+                    self.steering
+                        .pop_front()
+                        .map(|id| AgentEvent::Steered { id, taken: true })
+                        .into_iter()
+                        .collect(),
+                )
+            }
+            "extension_ui_request" => {
+                // A dialog of an extension of the user's would wait for ever: there is no one
+                // to show it to. The other requests (a notice, a status line) need no answer.
+                if matches!(
+                    value["method"].as_str(),
+                    Some("select" | "confirm" | "input" | "editor")
+                ) {
+                    self.replies.push(
+                        json!({
+                            "type": "extension_ui_response",
+                            "id": value["id"],
+                            "cancelled": true,
+                        })
+                        .to_string(),
+                    );
+                }
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+
+    fn response(&mut self, value: &Value) -> Vec<AgentEvent> {
+        let ok = value["success"].as_bool().unwrap_or(false);
+        let error = || value["error"].as_str().unwrap_or("no reason given");
+        match value["command"].as_str() {
+            Some("get_state") => value["data"]["sessionId"]
+                .as_str()
+                .map(|id| AgentEvent::SessionStarted {
+                    session_id: id.to_owned(),
+                    model: None,
+                })
+                .into_iter()
+                .collect(),
+            Some("prompt") if !ok => {
+                self.failure = Some(Outcome::Error {
+                    message: format!("pi refused the prompt: {}", error()),
+                });
+                vec![self.settled(false)]
+            }
+            // An extension command took it: no run started, so nothing will settle.
+            Some("prompt") if value["data"]["disposition"] == "handled" => {
+                vec![self.settled(false)]
+            }
+            Some("steer") if !ok => {
+                let id = value["id"].as_str().unwrap_or_default();
+                match self.steering.iter().position(|sent| sent == id) {
+                    Some(at) => {
+                        self.steering.remove(at);
+                        vec![AgentEvent::Steered {
+                            id: id.to_owned(),
+                            taken: false,
+                        }]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Decoder for PiDecoder {
+    fn replies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.replies)
+    }
+
+    fn steer(&mut self, steer: &Steer) -> Option<String> {
+        if !self.rpc || !self.prompted || self.finished {
+            return None;
+        }
+        self.steering.push_back(steer.id.clone());
+        Some(json!({"id": steer.id, "type": "steer", "message": steer.text}).to_string())
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        if self.rpc
+            && let Some(events) = self.rpc_record(line)
+        {
+            return events;
+        }
         match parse_line(line) {
             None => Vec::new(),
             Some(Line::Noise(text)) => vec![other("noise", text)],

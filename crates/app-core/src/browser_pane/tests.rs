@@ -2078,7 +2078,7 @@ fn a_click_picks_the_element_and_attaches_it_with_its_crop() {
         vec![
             pick_command(a.id, BrowserPickAction::Clear, 0.0, 0.0),
             BrowserPaneCommand::AttachPageChip(PageChipInput {
-                context: crate::page_chips::PageContext::Element {
+                context: crate::context_chips::PageContext::Element {
                     url: "https://a.example/".to_owned(),
                     selector: "#go".to_owned(),
                     text: "Go".to_owned(),
@@ -2196,7 +2196,7 @@ fn a_native_page_runs_the_picker_itself_and_its_pick_becomes_a_chip() {
     assert_eq!(
         commands,
         vec![BrowserPaneCommand::AttachPageChip(PageChipInput {
-            context: crate::page_chips::PageContext::Element {
+            context: crate::context_chips::PageContext::Element {
                 url: "http://localhost:3000/".to_owned(),
                 selector: "[data-testid=\"top\"] > a:nth-of-type(2)".to_owned(),
                 text: "Docs".to_owned(),
@@ -2280,10 +2280,10 @@ fn escape() -> BrowserPaneInput {
     }
 }
 
-fn region_chip(command: &BrowserPaneCommand) -> (&str, crate::page_chips::PageRect, &str, bool) {
+fn region_chip(command: &BrowserPaneCommand) -> (&str, crate::context_chips::PageRect, &str, bool) {
     match command {
         BrowserPaneCommand::AttachPageChip(PageChipInput {
-            context: crate::page_chips::PageContext::Region { url, rect, note },
+            context: crate::context_chips::PageContext::Region { url, rect, note },
             crop,
         }) => (url.as_str(), *rect, note.as_str(), crop.is_some()),
         other => panic!("not a region chip: {other:?}"),
@@ -2415,7 +2415,7 @@ fn annotating_a_streamed_page_drags_out_regions_and_attaches_each_with_its_crop(
     assert_eq!(url, "https://a.example/");
     assert_eq!(
         rect,
-        crate::page_chips::PageRect {
+        crate::context_chips::PageRect {
             x: 100,
             y: 1_120,
             width: 200,
@@ -2596,7 +2596,7 @@ fn a_native_page_draws_its_regions_and_the_webview_snapshots_each() {
     assert_eq!((url, note, crop), ("http://localhost:3000/", "Align", true));
     assert_eq!(
         rect,
-        crate::page_chips::PageRect {
+        crate::context_chips::PageRect {
             x: 20,
             y: 530,
             width: 200,

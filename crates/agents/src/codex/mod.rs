@@ -362,6 +362,7 @@ impl AgentDriver for CodexDriver {
             name: name.to_owned(),
             is_default: id == DEFAULT_MODEL,
             context_window: Some(CONTEXT_WINDOW),
+            removed: false,
         };
         DriverCapabilities {
             id: self.id().to_owned(),
@@ -381,6 +382,7 @@ impl AgentDriver for CodexDriver {
             // `codex exec fork <id>` (0.177.3), on a CLI new enough: see `fork_unsupported`.
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,

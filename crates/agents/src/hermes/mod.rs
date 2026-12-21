@@ -551,6 +551,7 @@ impl AgentDriver for HermesDriver {
                 name: "Hermes' default".to_owned(),
                 is_default: true,
                 context_window: None,
+                removed: false,
             }],
             efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
             // The model's own.
@@ -560,12 +561,13 @@ impl AgentDriver for HermesDriver {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: true,
             hide_skills: false,
             no_tools: false,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -623,7 +625,15 @@ impl AgentDriver for HermesDriver {
         }
     }
 
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let request = &request.clone().with_image_paths();
         let Some(sandbox) = &self.sandbox else {
             return Err(self.unavailable().unwrap_or_default());
         };

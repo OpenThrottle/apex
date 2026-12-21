@@ -1,5 +1,6 @@
-//! Chat image attachments (plan b8f7f54e, ported from v1's attachment store): what one is, which
-//! image types are accepted and how a type is told from the bytes themselves.
+//! Chat attachments (plan b8f7f54e, ported from v1's attachment store): what one is, the limits,
+//! and how a type is told from the bytes themselves. Any file may be attached (plan 01a29437);
+//! the type decides how a turn hands it to the agent.
 
 use std::fmt;
 use std::str::FromStr;
@@ -13,13 +14,29 @@ use crate::{AttachmentId, ChatTurnId, UnixMillis};
 /// [`crate::expand_home`].
 pub const DEFAULT_ATTACHMENTS_ROOT: &str = "~/.openthrottle/attachments";
 
-/// The largest image `attachment.upload` accepts: 10 MiB, v1's limit.
-pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
+/// The largest file that may be attached.
+pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
-/// The most images one turn may send, v1's limit.
-pub const MAX_TURN_ATTACHMENTS: usize = 8;
+/// The largest file `attachment.upload` and `attachment.get` carry in one message; a larger one
+/// is uploaded in chunks (`attachment.uploadBegin`).
+pub const MAX_INLINE_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
-/// The name prefix of a per-turn folder a driver stages a turn's images into, inside the
+/// The largest piece one `attachment.uploadChunk` carries, and what `ot-client`'s callers send.
+pub const ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// The largest screenshot artifact kept (v1's image limit).
+pub const MAX_SCREENSHOT_BYTES: usize = 10 * 1024 * 1024;
+
+/// The most attachments one turn may send.
+pub const MAX_TURN_ATTACHMENTS: usize = 100;
+
+/// The longest side of an image handed to a driver; a larger one is scaled down.
+pub const DRIVER_IMAGE_MAX_SIDE: u32 = 2000;
+
+/// The most bytes of an image handed to a driver; a larger one is scaled down.
+pub const DRIVER_IMAGE_MAX_BYTES: usize = 5 * 1024 * 1024;
+
+/// The name prefix of a per-turn folder a turn's files are staged into, inside the
 /// attachments folder (so a hard link never crosses a file system). The cleanup pass deletes one
 /// a crash left behind.
 pub const TURN_STAGING_PREFIX: &str = ".turn-";
@@ -30,8 +47,8 @@ pub const ATTACHMENT_MAX_AGE_DAYS: u32 = 30;
 /// The longest display name kept, in characters; a longer one is cut.
 pub const MAX_ATTACHMENT_NAME_CHARS: usize = 255;
 
-/// The image types an attachment may have, always sniffed from the bytes (never the client's
-/// claim). Stored and sent as the MIME text.
+/// What an attachment is, always told from the bytes (never the client's claim). Stored and sent
+/// as the MIME text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AttachmentMime {
     #[serde(rename = "image/png")]
@@ -45,10 +62,20 @@ pub enum AttachmentMime {
     /// A UTF-8 text file with no NUL byte (plan 01a27582), inlined into the prompt at send time.
     #[serde(rename = "text/plain")]
     Text,
+    /// Any other file (plan 01a29437): handed to the agent as the path of a staged copy.
+    #[serde(rename = "application/octet-stream")]
+    File,
 }
 
 impl AttachmentMime {
-    pub const ALL: [Self; 5] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp, Self::Text];
+    pub const ALL: [Self; 6] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::Gif,
+        Self::Webp,
+        Self::Text,
+        Self::File,
+    ];
 
     /// The stored and wire form.
     #[must_use]
@@ -59,6 +86,7 @@ impl AttachmentMime {
             Self::Gif => "image/gif",
             Self::Webp => "image/webp",
             Self::Text => "text/plain",
+            Self::File => "application/octet-stream",
         }
     }
 
@@ -71,24 +99,30 @@ impl AttachmentMime {
             Self::Gif => "gif",
             Self::Webp => "webp",
             Self::Text => "txt",
+            Self::File => "bin",
         }
     }
 
-    /// Whether this is an image (a driver takes it as one), as opposed to a text file.
+    /// Whether this is an image (a driver takes it as one), as opposed to any other file.
     #[must_use]
     pub const fn is_image(self) -> bool {
-        !matches!(self, Self::Text)
+        !matches!(self, Self::Text | Self::File)
     }
 
     /// What `bytes` are: an image by its magic bytes, else text (valid UTF-8, no NUL byte), else
-    /// `None`.
+    /// some other file. A PDF or ZIP is never text, however much of it reads as such.
     #[must_use]
-    pub fn classify(bytes: &[u8]) -> Option<Self> {
+    pub fn classify(bytes: &[u8]) -> Self {
         if let Some(image) = Self::sniff(bytes) {
-            return Some(image);
+            return image;
         }
         let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-        (!body.contains(&0) && std::str::from_utf8(body).is_ok()).then_some(Self::Text)
+        let binary = body.starts_with(b"%PDF-") || body.starts_with(b"PK\x03\x04");
+        if !binary && !body.contains(&0) && std::str::from_utf8(body).is_ok() {
+            Self::Text
+        } else {
+            Self::File
+        }
     }
 
     /// The type `bytes` are, from their magic bytes; `None` for anything else.
@@ -113,7 +147,7 @@ impl AttachmentMime {
 /// A MIME text that is not one of [`AttachmentMime`]'s.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "unsupported attachment type {0:?}: use image/png, image/jpeg, image/gif, image/webp or text/plain"
+    "unsupported attachment type {0:?}: use image/png, image/jpeg, image/gif, image/webp, text/plain or application/octet-stream"
 )]
 pub struct AttachmentMimeError(String);
 
@@ -134,7 +168,7 @@ impl fmt::Display for AttachmentMime {
     }
 }
 
-/// An uploaded image. The bytes live in a file of the attachments folder, never in the database.
+/// An uploaded file. The bytes live in a file of the attachments folder, never in the database.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -167,7 +201,8 @@ pub fn attachment_file_name(name: &str, fallback: &str) -> String {
         .take(MAX_ATTACHMENT_NAME_CHARS)
         .collect();
     let clean = clean.trim();
-    if clean.is_empty() {
+    // `.` and `..` name folders, not files.
+    if clean.is_empty() || clean == "." || clean == ".." {
         fallback.to_owned()
     } else {
         clean.to_owned()
@@ -216,21 +251,22 @@ mod tests {
     }
 
     #[test]
-    fn classifies_text_and_refuses_binary() {
-        assert_eq!(
-            AttachmentMime::classify(b"hello\n"),
-            Some(AttachmentMime::Text)
-        );
+    fn classifies_images_text_and_other_files() {
+        assert_eq!(AttachmentMime::classify(b"hello\n"), AttachmentMime::Text);
         assert_eq!(
             AttachmentMime::classify(b"\xEF\xBB\xBFhi"),
-            Some(AttachmentMime::Text)
+            AttachmentMime::Text
         );
-        assert_eq!(AttachmentMime::classify(b"a\0b"), None);
-        assert_eq!(AttachmentMime::classify(&[0xff, 0xfe, 0x41]), None);
-        assert_eq!(
-            AttachmentMime::classify(b"GIF89a.."),
-            Some(AttachmentMime::Gif)
-        );
+        for other in [
+            b"a\0b".as_slice(),
+            &[0xff, 0xfe, 0x41],
+            b"%PDF-1.7 plain",
+            b"PK\x03\x04",
+        ] {
+            assert_eq!(AttachmentMime::classify(other), AttachmentMime::File);
+        }
+        assert_eq!(AttachmentMime::classify(b"GIF89a.."), AttachmentMime::Gif);
+        assert!(!AttachmentMime::File.is_image());
         assert!(!AttachmentMime::Text.is_image());
         assert!(AttachmentMime::Png.is_image());
     }
@@ -241,6 +277,8 @@ mod tests {
         assert_eq!(attachment_name("C:\\pics\\a b.jpg"), "a b.jpg");
         assert_eq!(attachment_name("  x\u{0}y.gif "), "xy.gif");
         assert_eq!(attachment_name("dir/"), "image");
+        assert_eq!(attachment_name("../../x"), "x");
+        assert_eq!(attachment_name("a/.."), "image");
         assert_eq!(attachment_name(""), "image");
         assert_eq!(attachment_file_name("", "file"), "file");
         assert_eq!(

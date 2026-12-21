@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use ot_api::domain::{
-    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
-    McpServerSpec, ModelOption, QUESTION_TOOL, Question, QuestionAnswers, TokenUsage,
+    AgentCommand, ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport,
+    McpResolvedValue, McpServerSpec, ModelOption, QUESTION_TOOL, Question, QuestionAnswers,
+    TokenUsage, with_preamble,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use self::events::{
     ApiStreamEvent, Content, ContentBlock, ControlRequest, ControlRequestBody, Delta, LimitStatus,
@@ -18,7 +20,7 @@ use self::events::{
 };
 use crate::{
     AgentDriver, AgentEvent, AllowedCommandForm, Binary, CommandSpec, Decoder, HostEnv, Install,
-    Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session, StagedImages,
+    Open, Outcome, PermissionDecision, PermissionMode, RunRequest, Session, StagedImages, Steer,
     SubagentOutcome, UsageLimit,
 };
 
@@ -201,7 +203,7 @@ impl ClaudeDriver {
             preamble.push_str("\n- ");
             preamble.push_str(&image.to_string_lossy());
         }
-        format!("{preamble}\n\n{}", request.prompt)
+        with_preamble(&preamble, &request.prompt)
     }
 
     /// The `--mcp-config` JSON for `mcp`: `{"mcpServers": {name: server}}`, a stdio server as
@@ -254,6 +256,19 @@ impl ClaudeDriver {
         json!({"type": "user", "message": {"role": "user", "content": prompt}}).to_string()
     }
 
+    /// The stdin line that asks the CLI what it can do, for its commands with their
+    /// descriptions (the init event names them only). Written after the prompt, which the CLI
+    /// takes all the same. No trailing newline.
+    #[must_use]
+    pub fn commands_request() -> String {
+        json!({
+            "type": "control_request",
+            "request_id": COMMANDS_REQUEST_ID,
+            "request": {"subtype": "initialize"},
+        })
+        .to_string()
+    }
+
     /// The stdin line that lets the `can_use_tool` request `request_id` run, with `input` (the
     /// request's own `input`, unchanged) as the tool's input. No trailing newline.
     #[must_use]
@@ -292,6 +307,61 @@ impl ClaudeDriver {
     }
 }
 
+const COMMANDS_REQUEST_ID: &str = "ot-commands";
+
+/// Built-in commands that change the terminal UI or a session the app owns (its own `/clear`,
+/// `/compact`, model, effort and MCP servers).
+const HIDDEN_BUILTINS: &[&str] = &[
+    "__remote-workflow",
+    "agents",
+    "auto-mode-setup",
+    "autocompact",
+    "clear",
+    "color",
+    "compact",
+    "config",
+    "effort",
+    "extra-usage",
+    "fast",
+    "focus",
+    "heapdump",
+    "import",
+    "mcp",
+    "model",
+    "output-style",
+    "reload-plugins",
+    "reload-skills",
+    "rename",
+    "usage-credits",
+    "workflow-launch-exec",
+];
+
+/// The commands of an `initialize` answer. A custom command named like a built-in that is left
+/// out is kept: only the CLI's own carry `builtin`.
+fn listed_commands(raw: &Value) -> Option<Vec<AgentCommand>> {
+    if raw.get("type")?.as_str()? != "control_response"
+        || raw.pointer("/response/request_id")?.as_str()? != COMMANDS_REQUEST_ID
+    {
+        return None;
+    }
+    let commands = raw.pointer("/response/response/commands")?.as_array()?;
+    Some(
+        commands
+            .iter()
+            .filter_map(|command| {
+                let name = command.get("name")?.as_str()?;
+                if command.get("builtin").and_then(Value::as_bool) == Some(true)
+                    && HIDDEN_BUILTINS.contains(&name)
+                {
+                    return None;
+                }
+                let description = command.get("description").and_then(Value::as_str);
+                AgentCommand::reported(name, description.unwrap_or_default())
+            })
+            .collect(),
+    )
+}
+
 /// What a refused tool call says when the user gave no reason.
 pub const DEFAULT_DENY_MESSAGE: &str = "The user denied this tool call.";
 
@@ -328,6 +398,7 @@ impl AgentDriver for ClaudeDriver {
             name: name.to_owned(),
             is_default: id == DEFAULT_MODEL,
             context_window: Some(CONTEXT_WINDOW),
+            removed: false,
         };
         DriverCapabilities {
             id: self.id().to_owned(),
@@ -344,6 +415,7 @@ impl AgentDriver for ClaudeDriver {
             target_required: true,
             fork: true,
             permission_prompts: true,
+            steer: true,
             native_compact: true,
             allowed_commands: true,
             hide_skills: true,
@@ -381,13 +453,7 @@ impl AgentDriver for ClaudeDriver {
     /// Stage the turn's images into a folder of their own, which [`Self::args`] grants with
     /// `--add-dir`, so the agent can read this turn's images and no other upload.
     fn stage_images(&self, request: &mut RunRequest) -> Result<Option<StagedImages>, String> {
-        if request.images.is_empty() {
-            return Ok(None);
-        }
-        let (staged, paths) = StagedImages::stage(&request.images)
-            .map_err(|err| format!("could not stage the attached images: {err}"))?;
-        request.images = paths;
-        Ok(Some(staged))
+        StagedImages::stage_request(request)
     }
 
     fn account_source(&self) -> crate::AccountSource {
@@ -405,9 +471,17 @@ impl AgentDriver for ClaudeDriver {
 
     fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
         if request.permission_prompts {
-            vec![Self::user_message(&Self::prompt(
-                &request.adapted(&self.traits()),
-            ))]
+            let prompt = Self::prompt(&request.adapted(&self.traits()));
+            vec![if request.steerable {
+                // The CLI reports what it does with a message only when the message has an id
+                // ([`ClaudeDecoder::steer`] waits for that report).
+                identified_message(&Uuid::now_v7().to_string(), &prompt)
+            } else {
+                Self::user_message(&prompt)
+            }]
+            .into_iter()
+            .chain(request.list_commands.then(Self::commands_request))
+            .collect()
         } else {
             Vec::new()
         }
@@ -424,6 +498,12 @@ impl AgentDriver for ClaudeDriver {
                 Self::deny_response(request_id, message.as_deref())
             }
         })
+    }
+
+    /// A run that prompts has stdin open for messages; the one that does not is a full-access
+    /// run nobody started.
+    fn steers_run(&self, access: PermissionMode, unattended: bool) -> bool {
+        !(access == PermissionMode::Bypass && unattended)
     }
 
     fn question_response(
@@ -457,6 +537,67 @@ pub struct ClaudeDecoder {
     /// The subagent each of its tool calls belongs to, so a subagent started by another goes
     /// under it.
     call_owner: BTreeMap<String, String>,
+    /// The CLI reports what it does with each message (`command_lifecycle`): only then can it be
+    /// steered, since that is what says a message was taken.
+    reports_commands: bool,
+    /// The steered messages (their `uuid`s) written and not yet started.
+    steering: Vec<String>,
+    /// The result of a run that ended with a steered message still to start: the CLI takes it as
+    /// a turn of its own in the same process, so the run goes on until that one's result.
+    held: Option<AgentEvent>,
+    /// The CLI answered with its commands: the init event's bare names add nothing.
+    listed: bool,
+}
+
+/// A user message with an id, which the CLI's `command_lifecycle` reports name it by.
+fn identified_message(id: &str, content: &str) -> String {
+    json!({"type": "user", "uuid": id, "message": {"role": "user", "content": content}}).to_string()
+}
+
+/// The result of two turns of one process, as one: the later outcome, answer and cost (the CLI
+/// reports the process's total), and both turns' tokens and steps.
+fn joined_results(earlier: AgentEvent, later: AgentEvent) -> AgentEvent {
+    let AgentEvent::Finished {
+        usage: first_usage,
+        turns: first_turns,
+        cost_usd: first_cost,
+        ..
+    } = earlier
+    else {
+        return later;
+    };
+    let AgentEvent::Finished {
+        outcome,
+        result,
+        cost_usd,
+        turns,
+        usage,
+        last_call_usage,
+        context_window,
+    } = later
+    else {
+        return later;
+    };
+    AgentEvent::Finished {
+        outcome,
+        result,
+        cost_usd: cost_usd.or(first_cost),
+        turns: match (first_turns, turns) {
+            (Some(a), Some(b)) => Some(a.saturating_add(b)),
+            (a, b) => a.or(b),
+        },
+        usage: match (first_usage, usage) {
+            (Some(a), Some(b)) => Some(TokenUsage {
+                input: a.input.saturating_add(b.input),
+                output: a.output.saturating_add(b.output),
+                cache_read: a.cache_read.saturating_add(b.cache_read),
+                cache_creation: a.cache_creation.saturating_add(b.cache_creation),
+            }),
+            (a, b) => a.or(b),
+        },
+        last_call_usage,
+        context_window,
+    }
 }
 
 /// The summary Claude Code writes after `/compact`: the text after its `Summary:` line, or the
@@ -616,12 +757,28 @@ impl ClaudeDecoder {
 
     fn event(&mut self, event: StreamJson) -> Vec<AgentEvent> {
         match event {
+            // Read by `decode` ([`Self::lifecycle`]), which alone holds results back.
+            StreamJson::CommandLifecycle(_) => Vec::new(),
             StreamJson::System(Open::Known(System::Init(init))) => {
                 self.model = Some(init.model.clone());
-                vec![AgentEvent::SessionStarted {
+                let mut events = vec![AgentEvent::SessionStarted {
                     session_id: init.session_id,
                     model: Some(init.model),
-                }]
+                }];
+                // A run that did not ask: names alone, no way to tell a built-in apart.
+                if !self.listed
+                    && let Some(names) = init.slash_commands.as_array()
+                {
+                    events.push(AgentEvent::Commands(
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|name| !HIDDEN_BUILTINS.contains(name))
+                            .filter_map(|name| AgentCommand::reported(name, ""))
+                            .collect(),
+                    ));
+                }
+                events
             }
             StreamJson::System(Open::Known(System::PermissionDenied(denied))) => {
                 vec![AgentEvent::PermissionDenied {
@@ -856,16 +1013,85 @@ impl ClaudeDecoder {
     }
 }
 
+impl ClaudeDecoder {
+    /// What the CLI says it did with the message `id`: `queued`, `started`, `completed`, or that
+    /// it dropped it.
+    fn lifecycle(&mut self, id: &str, state: &str) -> Vec<AgentEvent> {
+        self.reports_commands = true;
+        let Some(at) = self.steering.iter().position(|sent| sent == id) else {
+            return Vec::new();
+        };
+        let taken = match state {
+            "queued" => return Vec::new(),
+            "started" | "completed" => true,
+            _ => false,
+        };
+        let mut events = vec![AgentEvent::Steered {
+            id: self.steering.remove(at),
+            taken,
+        }];
+        // Nothing more is coming for a result held for a message the CLI dropped.
+        if !taken && self.steering.is_empty() {
+            events.extend(self.held.take());
+        }
+        events
+    }
+
+    /// Hold the result of `events` back while a steered message is still to start, and join it to
+    /// the one held before.
+    fn hold_result(&mut self, events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            if !matches!(event, AgentEvent::Finished { .. }) {
+                out.push(event);
+                continue;
+            }
+            let event = match self.held.take() {
+                Some(held) => joined_results(held, event),
+                None => event,
+            };
+            if self.steering.is_empty() {
+                out.push(event);
+            } else {
+                self.held = Some(event);
+            }
+        }
+        out
+    }
+}
+
 impl Decoder for ClaudeDecoder {
+    fn steer(&mut self, steer: &Steer) -> Option<String> {
+        if !self.reports_commands {
+            return None;
+        }
+        self.steering.push(steer.id.clone());
+        Some(identified_message(&steer.id, &steer.text))
+    }
+
+    fn at_end(&mut self) -> Vec<AgentEvent> {
+        self.held.take().into_iter().collect()
+    }
+
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),
             Some(Line::Noise(text)) => vec![other("noise", text)],
             Some(Line::Event(event)) => match *event {
                 Open::Unknown(raw) => {
+                    if let Some(commands) = listed_commands(&raw) {
+                        self.listed = true;
+                        return vec![AgentEvent::Commands(commands)];
+                    }
                     vec![unknown_or_malformed::<StreamJson>("unknown/event", &raw)]
                 }
-                Open::Known(event) => self.event(event),
+                Open::Known(StreamJson::CommandLifecycle(command)) => {
+                    self.lifecycle(&command.command_uuid, &command.state)
+                }
+                Open::Known(event) => {
+                    let events = self.event(event);
+                    self.hold_result(events)
+                }
             },
         }
     }
@@ -1409,5 +1635,43 @@ mod tests {
     #[test]
     fn claude_takes_images() {
         assert!(ClaudeDriver::default().capabilities().images);
+    }
+
+    #[test]
+    fn lists_commands_with_descriptions_and_keeps_the_app_s_own_out() {
+        let request = RunRequest {
+            permission_prompts: true,
+            list_commands: true,
+            ..RunRequest::new("/probe", Uuid::nil())
+        };
+        let prelude = ClaudeDriver::default().stdin_prelude(&request);
+        // The prompt stays the first line.
+        assert_eq!(prelude[0], ClaudeDriver::user_message("/probe"));
+        assert_eq!(prelude[1], ClaudeDriver::commands_request());
+
+        let mut decoder = ClaudeDecoder::default();
+        let answer = json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "ot-commands", "response": {"commands": [
+            {"name": "probe", "description": "Say the probe word (project)"},
+            {"name": "compact", "description": "Free up context", "builtin": true},
+            {"name": "model", "description": "My own", "argumentHint": ""},
+            {"name": "review", "description": "Review", "builtin": true},
+        ]}}});
+        let events = decoder.decode(&answer.to_string());
+        let [AgentEvent::Commands(commands)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["probe", "model", "review"]);
+        assert_eq!(commands[0].description, "Say the probe word (project)");
+    }
+
+    #[test]
+    fn a_command_stays_ahead_of_the_image_preamble() {
+        let mut request = RunRequest::new("/probe now", Uuid::nil());
+        request.images = vec![PathBuf::from("/tmp/a.png")];
+        let prompt = ClaudeDriver::prompt(&request);
+        assert!(prompt.starts_with("/probe now\n\n"), "{prompt}");
+        assert!(prompt.contains("/tmp/a.png"));
     }
 }

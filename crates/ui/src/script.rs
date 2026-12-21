@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 use ot_app_core::driver::Controller;
-use ot_app_core::script::{Edge, Gesture, Next, PageStep, Script};
+use ot_app_core::script::{Edge, Field, Gesture, Next, PageStep, Script};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::app_windows::AppWindow;
@@ -287,7 +287,7 @@ fn page_code(step: &PageStep) -> String {
         // As a keystroke would: the field takes focus, its value and caret change, and an input
         // event goes to the page's handlers (Dioxus's own and the composer's caret listener).
         PageStep::Type { field, text } => format!(
-            "const el = document.querySelector({selector});
+            "const el = {find};
              if (!el) dioxus.send('no ' + {selector} + ' on the page');
              else if (el.disabled) dioxus.send({selector} + ' is disabled');
              else {{
@@ -300,6 +300,16 @@ fn page_code(step: &PageStep) -> String {
              }}",
             selector = quote(field.selector()),
             text = quote(text),
+            // The comment field that has the keyboard, so typing shows Cite moved it there.
+            // Not `:focus`, which nothing matches in a window that is not the front one.
+            find = if *field == Field::QuoteComment {
+                format!(
+                    "[document.activeElement].find((el) => el?.matches({}))",
+                    quote(field.selector())
+                )
+            } else {
+                format!("document.querySelector({})", quote(field.selector()))
+            },
         ),
         // The transcript's first or last child into view: the same jump whatever the column's
         // direction.
@@ -384,6 +394,70 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::Escape => {
                     "(document.activeElement || el).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', code: 'Escape' }));"
                 }
+                Gesture::QueueKey { edit } => &format!(
+                    "const code = {edit} ? 'KeyE' : 'KeyS'; \
+                     el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: code.slice(3), code, shiftKey: true, metaKey: mac, ctrlKey: !mac }}));"
+                ),
+                Gesture::Undo => "el.focus(); document.execCommand('undo');",
+                Gesture::Save => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 's', code: 'KeyS', metaKey: mac, ctrlKey: !mac }));"
+                }
+                Gesture::Tab => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab', code: 'Tab' }));"
+                }
+                Gesture::Arrow { up: true } => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp', code: 'ArrowUp' }));"
+                }
+                Gesture::Arrow { up: false } => {
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown', code: 'ArrowDown' }));"
+                }
+                Gesture::Select { across } => &format!(
+                    "const point = (root) => {{ \
+                       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); \
+                       const nodes = []; while (walk.nextNode()) nodes.push(walk.currentNode); \
+                       let left = nodes.reduce((sum, n) => sum + n.length, 0) / 2 | 0; \
+                       for (const n of nodes) {{ if (left <= n.length) return [n, left]; left -= n.length; }} \
+                       return [root, 0]; }}; \
+                     const range = document.createRange(); \
+                     if ({across}) {{ \
+                       const next = [...document.querySelectorAll(el.matches('[data-reply]') ? '.thread [data-reply]' : '*')]; \
+                       const other = next[next.indexOf(el) + 1]; \
+                       if (!other) {{ dioxus.send('no reply after that one'); return; }} \
+                       range.setStart(...point(el)); range.setEnd(...point(other)); \
+                     }} else {{ range.setStart(el, 0); range.setEnd(...point(el)); }} \
+                     el.scrollIntoView({{ block: 'nearest' }}); \
+                     getSelection().removeAllRanges(); getSelection().addRange(range);"
+                ),
+                Gesture::Paste { lines } => &format!(
+                    "el.focus(); const data = new DataTransfer(); \
+                     data.setData('text/plain', Array.from({{ length: {lines} }}, (_, n) => 'log line ' + (n + 1)).join('\\n')); \
+                     el.dispatchEvent(new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: data }}));"
+                ),
+                Gesture::PastePull { number } => &format!(
+                    "el.focus(); const data = new DataTransfer(); \
+                     data.setData('text/plain', 'https://github.com/acme/fixture/pull/{number}'); \
+                     el.dispatchEvent(new ClipboardEvent('paste', {{ bubbles: true, cancelable: true, clipboardData: data }}));"
+                ),
+                Gesture::Drag { from, to } => &format!(
+                    "const box = el.getBoundingClientRect(); \
+                     const send = (type, x, y) => el.dispatchEvent(new PointerEvent(type, {{ bubbles: true, cancelable: true, pointerId: 1, button: 0, clientX: box.left + box.width * x / 100, clientY: box.top + box.height * y / 100 }})); \
+                     send('pointerdown', {}, {}); \
+                     for (let n = 1; n <= 12; n++) send('pointermove', {} + ({} - {}) * n / 12, {} + ({} - {}) * n / 12 + (n % 12 ? 2 : 0)); \
+                     send('pointerup', {}, {});",
+                    from.0, from.1, from.0, to.0, from.0, from.1, to.1, from.1, to.0, to.1
+                ),
+                Gesture::MouseDrag { from, to } => &format!(
+                    "const box = el.getBoundingClientRect(); \
+                     const send = (on, type, x, y) => on.dispatchEvent(new MouseEvent(type, {{ bubbles: true, cancelable: true, button: 0, buttons: type === 'mouseup' ? 0 : 1, detail: 1, clientX: box.left + box.width * x / 100, clientY: box.top + box.height * y / 100 }})); \
+                     send(el, 'mousedown', {}, {}); \
+                     send(document, 'mousemove', {}, {}); \
+                     send(document, 'mouseup', {}, {});",
+                    from.0, from.1, to.0, to.1, to.0, to.1
+                ),
+                Gesture::Fill { chars } => &format!(
+                    "el.focus(); el.value = 'word '.repeat({chars}).slice(0, {chars}); \
+                     el.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+                ),
                 Gesture::Enter { new_tab: false } => {
                     "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter' }));"
                 }

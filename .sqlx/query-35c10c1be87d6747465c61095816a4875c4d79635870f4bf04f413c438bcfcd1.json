@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET prompt = ?2, model = ?3, effort = ?4, access = ?5, targets = ?6,\n                                   composed = CASE WHEN prompt = ?2 THEN composed END\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "35c10c1be87d6747465c61095816a4875c4d79635870f4bf04f413c438bcfcd1"
+}

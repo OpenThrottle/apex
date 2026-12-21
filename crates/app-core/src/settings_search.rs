@@ -114,6 +114,12 @@ const INDEX: &[Indexed] = &[
         "Live Markdown",
         "Style Markdown as you type, continue lists and quotes.",
     ),
+    row(
+        P::General,
+        "Composer",
+        "Messages sent while the agent works",
+        "Queue or steer a follow-up, and the keyboard shortcuts for queued messages.",
+    ),
     // Appearance
     card(P::Appearance, "Color", "Colour scheme, palette and accent."),
     row(
@@ -260,6 +266,11 @@ const INDEX: &[Indexed] = &[
         "Background text",
         "Title style",
         "How generated thread titles read, such as: start with the ticket number. A project can set its own.",
+    ),
+    card(
+        P::Models,
+        "Agent models",
+        "Add a model an agent lacks, rename one, and set its context window.",
     ),
     card(
         P::Models,

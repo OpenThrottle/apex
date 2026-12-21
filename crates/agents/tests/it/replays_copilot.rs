@@ -137,6 +137,10 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
+            "image" => RunRequest {
+                images: vec![PathBuf::from("<EXTRA1>/picture.png")],
+                ..request(&prompt)
+            },
             "error" => RunRequest {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
@@ -320,5 +324,59 @@ fn two_subagents_keep_separate_timelines() -> anyhow::Result<()> {
         own_calls.iter().all(|name| *name == "task"),
         "{own_calls:?}"
     );
+    Ok(())
+}
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_acp_session_reports_its_commands() -> anyhow::Result<()> {
+    let recording = Recording::load(&fixtures().join("acp/commands.ndjson"))?;
+    let request = RunRequest {
+        permission_prompts: true,
+        cwd: Some(PathBuf::from("/tmp")),
+        ..RunRequest::new("hi", Uuid::nil())
+    };
+    let driver = CopilotDriver::default();
+    let spec = ot_agents::AgentDriver::command(&driver, &request).map_err(anyhow::Error::msg)?;
+    let mut decoder = ot_agents::AgentDriver::run_decoder(&driver, &request, &spec);
+    let commands = recording
+        .stdout
+        .iter()
+        .flat_map(|line| decoder.decode(line))
+        .find_map(|event| match event {
+            AgentEvent::Commands(commands) => Some(commands),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow::anyhow!("no commands"))?;
+    let names: Vec<_> = commands
+        .iter()
+        .map(|command| command.name.as_str())
+        .collect();
+    assert!(names.contains(&"review"), "{names:?}");
+    // The repository's own command, with its description.
+    assert!(
+        commands
+            .iter()
+            .any(|c| c.name == "probe" && c.description == "Say the probe word")
+    );
+    // The app's own, and those that change its session, are left out.
+    for hidden in ["compact", "model", "allow-all"] {
+        assert!(!names.contains(&hidden), "{hidden}");
+    }
     Ok(())
 }

@@ -243,6 +243,12 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission_prompts: true,
                 ..request(&prompt)
             },
+            "steer" => RunRequest {
+                permission: PermissionMode::Bypass,
+                permission_prompts: true,
+                steerable: true,
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
         // Recordings made before the flag that forwards a subagent's text lack it.

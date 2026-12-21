@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use ot_client::domain::GoalAction;
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, PlanSort,
@@ -18,9 +19,11 @@ use ot_client::{
 };
 use ot_commander::{Command, EntityKind, RowTarget};
 
+use crate::Toast;
 use crate::actions::{self, Actions, ActionsInput, ActionsSettings};
 use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
+use crate::attachment_preview::{self, AttachmentPreview, AttachmentPreviewView};
 use crate::attachments::FileInput;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
@@ -32,12 +35,14 @@ use crate::client::{ClientFailure, FailureKind};
 use crate::commander::{self, Activated, CommanderScreen, CommanderView};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::Clock;
+use crate::composer::goal::GoalCommand;
 use crate::composer::{self, ComposerScreen};
 use crate::connection::{Connection, DaemonLifecycle};
 pub use crate::connection::{ConnectionEvent, ConnectionStatus, ConnectionView};
+use crate::context_chips::{PageChipInput, ReplyQuote, TerminalExcerpt};
 use crate::conversation::{
     self, APP_MESSAGE_TOKEN, ActivityFilter, ChatView, ConversationScreen, QuestionReply,
-    RETRY_TOKEN,
+    RETRY_TOKEN, TurnItemView,
 };
 use crate::default_browser::DefaultBrowserStatus;
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
@@ -58,7 +63,6 @@ use crate::model_fetch::{self, ModelFetch};
 use crate::needs_you;
 use crate::notifications::NotifyPrefs;
 use crate::offline_queue::{QueuedAction, RestOutcome};
-use crate::page_chips::PageChipInput;
 use crate::permission_settings::PermissionSettingsInput;
 use crate::plan_context::{self, PlanContextInput};
 use crate::plan_layout::PlanTab;
@@ -88,7 +92,7 @@ use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, Sch
 use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
 use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
-use crate::session_commands::SessionCommand;
+use crate::session_commands::{SessionActionView, SessionCommand};
 use crate::settings::{self, SettingsPage, SettingsScreen, SettingsView};
 use crate::sidebar::{self, LivePlanView, LivePlans, LiveThreadView, LiveThreads};
 use crate::skill_library::{
@@ -642,6 +646,9 @@ pub enum Intent {
         input: crate::textgen_settings::TextGenInput,
     },
     /// On settings → Agents: something in the local models section (plan 22da6d99).
+    AgentModels {
+        input: crate::agent_models_settings::AgentModelsInput,
+    },
     LocalModels {
         input: crate::local_models_settings::LocalModelsInput,
     },
@@ -851,6 +858,39 @@ pub enum Intent {
     /// Throw away the open draft, text and attachments both; a toast offers to put it back for
     /// five seconds.
     DiscardDraft,
+    /// Cmd+S in the composer: stash the draft, or open the list of stashes when it is empty.
+    StashChatDraft,
+    /// Mark up an unsent image (see [`crate::composer::markup`]).
+    Markup {
+        input: composer::MarkupInput,
+    },
+    /// Preview the attachment with this id (a composer chip's `attachment_id`, a sent turn's
+    /// attachment).
+    PreviewAttachment {
+        attachment_id: String,
+    },
+    CloseAttachmentPreview,
+    /// Show the previewed Markdown as its source, or rendered.
+    ShowPreviewSource {
+        source: bool,
+    },
+    /// Open a copy of the previewed file, or show it in Finder.
+    OpenPreviewedAttachment {
+        reveal: bool,
+    },
+    /// Up (`older`) or Down in the composer: recall a sent prompt (plan 01a29437).
+    RecallChatPrompt {
+        older: bool,
+    },
+    /// Close the list of stashes.
+    CloseChatStashes,
+    /// Put this stash (`StashRowView::id`) into the composer, stashing the draft there first.
+    PickChatStash {
+        stash_id: String,
+    },
+    DeleteChatStash {
+        stash_id: String,
+    },
     /// The archived chat bar's Unarchive.
     UnarchiveChat {
         chat_id: String,
@@ -1019,6 +1059,20 @@ pub enum Intent {
     },
     /// Answer a clarifying question on a running turn: one reply per question, or `None` to
     /// decline. A blank answer keeps the card open.
+    /// Files picked, pasted or dropped onto a question of an open question card: they upload as
+    /// the composer's do and go with `AnswerQuestion`.
+    AttachAnswerFiles {
+        turn_id: String,
+        request_id: String,
+        question: String,
+        files: Vec<FileInput>,
+    },
+    /// Take a chip (`QuestionView::files`' id) off a question card.
+    RemoveAnswerFile {
+        turn_id: String,
+        request_id: String,
+        attachment_id: String,
+    },
     AnswerQuestion {
         turn_id: String,
         request_id: String,
@@ -1057,6 +1111,10 @@ pub enum Intent {
     RemoveQueuedTurn {
         turn_id: String,
     },
+    /// Hand a queued message to the running turn without stopping it (`chat.steer`).
+    SteerQueuedTurn {
+        turn_id: String,
+    },
     SendQueuedTurnNow {
         turn_id: String,
     },
@@ -1067,6 +1125,14 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
+    /// A paste `composer_editor::paste_action` says is too long for the draft.
+    AttachPastedText {
+        text: String,
+        selection_start: u32,
+        selection_end: u32,
+    },
+    /// Undo on the last long paste: its text goes in the draft instead of the file.
+    UndoPastedText,
     /// Files picked, pasted or dropped onto the composer (plans b8f7f54e, 01a27582): images, and
     /// any UTF-8 text file. Each becomes a chip that uploads; a refused one is named in the
     /// composer's attachment error. Set `paste_has_text` when they came with a paste that also
@@ -1088,7 +1154,29 @@ pub enum Intent {
     AttachPageChip {
         chip: PageChipInput,
     },
-    /// Take an image or page chip (`ComposerAttachmentView::id`, `PageChipView::id`) out of the
+    /// Add to chat on a terminal's selection: a chip on the thread's message, its token at the
+    /// caret. `text` is the selection as the terminal widget gives it.
+    AddTerminalExcerpt {
+        terminal_id: String,
+        text: String,
+    },
+    /// Cite: `text`, selected in the reply of the open thread's turn `turn_id`, becomes a quote
+    /// chip on the message, with its token at the caret and its comment field focused. Offered
+    /// while `ChatView::can_cite`.
+    CiteReply {
+        turn_id: String,
+        text: String,
+    },
+    /// The comment typed on a quote chip (`ContextChipView::id`).
+    SetQuoteComment {
+        attachment_id: String,
+        comment: String,
+    },
+    /// A quote chip's comment field took the keyboard (`ContextChipView::focus_comment`).
+    QuoteCommentFocused {
+        attachment_id: String,
+    },
+    /// Take an image or page chip (`ComposerAttachmentView::id`, `ContextChipView::id`) out of the
     /// composer's draft.
     RemoveChatAttachment {
         attachment_id: String,
@@ -1111,6 +1199,17 @@ pub enum Intent {
     /// An entry of the composer's `@` menu was picked by click or tap.
     PickMention {
         index: u32,
+    },
+    /// A folder picked in the system panel or dropped on the composer: the draft mentions its
+    /// path. Nothing is uploaded.
+    MentionFolder {
+        path: String,
+    },
+    /// A pull request's URL pasted alone over this selection (UTF-16 offsets): it becomes a chip.
+    AttachPastedPullRequest {
+        url: String,
+        selection_start: u32,
+        selection_end: u32,
     },
     /// The composer's driver picker, on a new chat only (a chat keeps its driver). Remembered
     /// for the next new chat.
@@ -1180,6 +1279,18 @@ pub enum Intent {
     SetChatRemember {
         remember: bool,
     },
+    /// Settings › Composer: a message sent while the agent works steers (else it queues).
+    SetSteerFollowUps {
+        enabled: bool,
+    },
+    /// Settings › Composer: suggest the next message after each turn.
+    SetSuggestPrompts {
+        enabled: bool,
+    },
+    /// Tab on the composer's suggestion: put it in the draft.
+    AcceptSuggestedPrompt,
+    /// Esc on the composer's suggestion: drop it.
+    DismissSuggestedPrompt,
     /// Settings › Composer: style Markdown while typing (on) or use a plain text field (off).
     SetLiveMarkdown {
         enabled: bool,
@@ -1194,6 +1305,12 @@ pub enum Intent {
     RunSessionCommand {
         command: SessionCommand,
     },
+    /// Pause, resume or clear the goal of the thread on screen (its strip).
+    ControlGoal {
+        action: GoalAction,
+    },
+    /// Show all of the goal's criteria, or one line of it.
+    ToggleGoalDetails,
     /// Start dictating into the composer's draft (the microphone button).
     StartDictation,
     /// Stop dictating: the final transcript is added to the draft.
@@ -1251,6 +1368,8 @@ pub enum Intent {
         input: ChangesInput,
     },
     /// On a conversation: the rewind picker.
+    /// Bring back what Edit from here hid.
+    UndoEdit,
     Rewind {
         input: RewindInput,
     },
@@ -1354,6 +1473,10 @@ pub enum Intent {
     /// while a turn runs, and a draft that is exactly a session command runs it. Ignored unless a
     /// plan or task screen is on top.
     SendDockChat,
+    /// ⌘↵: as `SendChat`, but while a turn runs do what the queue or steer setting does not.
+    SendChatOther,
+    /// The same for `SendDockChat`.
+    SendDockChatOther,
     /// Clear the dock's chip: turns go without a subject until the screen shows another one (a
     /// step to another task, or between the plan and a task, brings the chip back).
     ClearDockSubject,
@@ -1689,6 +1812,15 @@ pub enum Intent {
 /// Everything that can happen to the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// `/fork` made `chat` (see `Effect::ForkFromComposer`): it opens with `draft`, and the
+    /// `typed` command leaves the thread it was written in.
+    ForkedFromComposer {
+        chat: Box<ot_client::domain::Chat>,
+        typed: String,
+        draft: String,
+    },
+    /// The attachment preview's answers.
+    Preview(attachment_preview::Event),
     Intent(Intent),
     /// A `feedback.file` ended.
     Feedback(crate::feedback::FeedbackEvent),
@@ -2292,6 +2424,10 @@ pub struct AppView {
     pub action_chords: Vec<String>,
     /// The toasts to draw, newest first, at most three (plan f0d67eeb).
     pub toasts: Vec<ToastView>,
+    /// The attachment preview, drawn over the screen while it is open.
+    pub attachment_preview: Option<AttachmentPreviewView>,
+    /// The Mark up editor, drawn over the screen while it is open.
+    pub markup: Option<composer::MarkupView>,
     /// How many more are waiting behind them: "+N more".
     pub toast_overflow: u32,
     /// The screen's route toolbar, for the header: breadcrumb, actions and the primary action.
@@ -2371,6 +2507,7 @@ pub struct App {
     run: Option<RunScreen>,
     /// The task screen's tab, rail sheet, and what it loaded of the task on screen.
     task_panel: TaskPanel,
+    preview: AttachmentPreview,
     search: SearchScreen,
     usage: UsageScreen,
     settings: SettingsScreen,
@@ -2678,6 +2815,7 @@ impl App {
             resume: None,
             run: None,
             task_panel: TaskPanel::default(),
+            preview: AttachmentPreview::default(),
             settings,
             dictation_usage,
             dictation_model,
@@ -2879,6 +3017,10 @@ impl App {
             // Moved on from where the launch put it: no longer a restored place.
             self.tab.restored = false;
         }
+        effects.extend(
+            self.composer
+                .sync_drafts(switched || self.tab.stack != before),
+        );
         if switched || self.tab.stack != before {
             // Another page: where it was left when the history went back to it, else its top.
             if !switched {
@@ -2982,6 +3124,7 @@ impl App {
                 Vec::new()
             }
             Event::TaskPanel(event) => self.task_panel.update(event),
+            Event::Preview(event) => self.preview.update(event),
             Event::TaskChanges(event) => self.task_panel.changes_event(event),
             Event::Actions(event) => self.actions_event(event),
             Event::LoopValidation(event) => self.loop_validation_event(event),
@@ -3009,6 +3152,19 @@ impl App {
                 let mut effects = self.usage.update(event);
                 if scanned {
                     effects.extend(self.skill_library_event(skill_library::Event::Scanned));
+                }
+                effects
+            }
+            // The lists every picker draws from changed: read them again.
+            Event::Settings(
+                event @ settings::Event::AgentModels(crate::agent_models_settings::Event::Saved(_)),
+            ) => {
+                let mut effects = self.settings.update(event);
+                effects.extend(self.composer.update(composer::Event::ReloadSetup));
+                effects.extend([Effect::LoadAgents, Effect::LoadScheduleSetup]);
+                // The open thread's drawer names its model too.
+                if let Some(conversation) = &mut self.conversation {
+                    effects.extend(conversation.update(conversation::Event::Refresh));
                 }
                 effects
             }
@@ -3258,6 +3414,12 @@ impl App {
                     effects.extend(self.open_chat(Some(chat_id.to_string()), push));
                 }
                 effects
+            }
+            Event::ForkedFromComposer { chat, typed, draft } => {
+                if let Some(source) = chat.forked_from_chat_id {
+                    self.composer.forked(source, &typed, chat.id, draft);
+                }
+                self.apply(Event::ChatList(chat_list::Event::Forked { chat: *chat }))
             }
             Event::Conversation(event) => self.conversation_event(event),
             Event::Composer(event) => {
@@ -3792,12 +3954,24 @@ impl App {
                 ..
             }
         );
+        let loaded = matches!(event, conversation::Event::Loaded { .. });
+        let load_failed = matches!(event, conversation::Event::LoadFailed { .. });
         let mut effects = self
             .conversation
             .as_mut()
             .map_or_else(Vec::new, |c| c.update(event));
         if changes_read {
             self.remember_thread_pane();
+        }
+        if loaded && self.composer.recall_wants_earlier() {
+            let source = self.recall_source();
+            effects.extend(
+                self.composer
+                    .update(composer::Event::RecallResumed { source }),
+            );
+            effects.extend(self.load_earlier_for_recall());
+        } else if load_failed {
+            effects.extend(self.composer.update(composer::Event::RecallFailed));
         }
         if let Some(chat) = loaded_chat
             && self
@@ -3809,7 +3983,38 @@ impl App {
             effects.extend(self.composer.update(composer::Event::ChatLoaded(chat)));
         }
         effects.extend(self.refresh_after_dock_turn(&open_before));
+        effects.extend(self.suggest_next_prompt());
         effects
+    }
+
+    /// A turn that completed in the thread on screen gets a suggested next message; any other
+    /// change of its latest turn drops the one there was.
+    fn suggest_next_prompt(&mut self) -> Vec<Effect> {
+        let Some(conversation) = self.conversation.as_mut() else {
+            return Vec::new();
+        };
+        let finished = conversation.take_finished();
+        self.composer
+            .suggestion_follows(conversation.latest_turn_id());
+        match finished {
+            Some(turn_id) if self.shows_thread() => self.composer.suggest_after(turn_id),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether this window shows the thread's messages: a plan's collapsed dock does not.
+    fn shows_thread(&self) -> bool {
+        let collapsed = match self.tab.stack.last() {
+            Some(Route::Detail(plan_id) | Route::Task { plan_id, .. }) => {
+                !self.composer.dock_expanded(self.width)
+                    && !self
+                        .detail
+                        .as_ref()
+                        .is_some_and(|d| d.plan_id() == *plan_id && d.tab() == crate::PlanTab::Chat)
+            }
+            _ => false,
+        };
+        !collapsed && self.thread_on_screen()
     }
 
     fn chat_send_finished(
@@ -3818,10 +4023,19 @@ impl App {
         result: Result<ChatSent, ClientFailure>,
     ) -> Vec<Effect> {
         let mine = self.composer.owns(token);
+        // Asked whatever the outcome, so a failed send is not steered later.
+        let steer = self.composer.take_steer(token);
         let mut effects = Vec::new();
         match result {
             Ok(sent) => {
                 let running = !sent.queued;
+                // It queued behind the running turn: now hand it over. A turn that ended in
+                // the meantime has already started it.
+                if steer && sent.queued {
+                    effects.push(Effect::SteerQueuedTurn {
+                        turn_id: sent.turn.id,
+                    });
+                }
                 self.chat_list.upsert_chat(sent.chat.clone(), running);
                 self.dock_chat_sent(&sent.chat);
                 let applies = self.conversation.as_ref().is_some_and(|c| {
@@ -3837,6 +4051,12 @@ impl App {
                     effects.push(Effect::LinkChatIssue {
                         chat_id: sent.chat.id,
                         reference: staged.reference,
+                    });
+                }
+                if mine && let Some(content) = self.composer.take_composed(token) {
+                    effects.push(Effect::SaveSentDraft {
+                        turn_id: sent.turn.id,
+                        content,
                     });
                 }
                 if mine {
@@ -5404,6 +5624,9 @@ impl App {
             Intent::Browser { input } => self.settings.update(settings::Event::Browser(
                 crate::browser_settings::Event::Input(input),
             )),
+            Intent::AgentModels { input } => self.settings.update(settings::Event::AgentModels(
+                crate::agent_models_settings::Event::Input(input),
+            )),
             Intent::LocalModels { input } => self.settings.update(settings::Event::LocalModels(
                 crate::local_models_settings::Event::Input(input),
             )),
@@ -5506,6 +5729,45 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::DiscardDraft => self.discard_draft(),
+            Intent::PreviewAttachment { attachment_id } => match attachment_id.parse() {
+                Ok(id) => self.preview.update(attachment_preview::Event::Open(id)),
+                Err(_) => Vec::new(),
+            },
+            Intent::CloseAttachmentPreview => self.preview.update(attachment_preview::Event::Close),
+            Intent::ShowPreviewSource { source } => self
+                .preview
+                .update(attachment_preview::Event::Source(source)),
+            Intent::OpenPreviewedAttachment { reveal } => self
+                .preview
+                .update(attachment_preview::Event::External { reveal }),
+            Intent::StashChatDraft => self.composer.update(composer::Event::StashKey),
+            Intent::Markup { input } => {
+                // The editor, or the original, takes the preview's place.
+                if matches!(
+                    input,
+                    composer::MarkupInput::Start { .. } | composer::MarkupInput::Revert { .. }
+                ) {
+                    self.preview.update(attachment_preview::Event::Close);
+                }
+                self.composer.update(composer::Event::Markup(input))
+            }
+            Intent::RecallChatPrompt { older } => {
+                let source = self.recall_source();
+                let mut effects = self
+                    .composer
+                    .update(composer::Event::Recall { older, source });
+                effects.extend(self.load_earlier_for_recall());
+                effects
+            }
+            Intent::CloseChatStashes => self.composer.update(composer::Event::StashesClosed),
+            Intent::PickChatStash { stash_id } => match stash_id.parse() {
+                Ok(id) => self.composer.update(composer::Event::StashPicked(id)),
+                Err(_) => Vec::new(),
+            },
+            Intent::DeleteChatStash { stash_id } => match stash_id.parse() {
+                Ok(id) => self.composer.update(composer::Event::StashDeleted(id)),
+                Err(_) => Vec::new(),
+            },
             Intent::PlaceChat { chat_id, target_id } => {
                 match (chat_id.parse(), target_id.parse()) {
                     (Ok(chat_id), Ok(target_id)) => self
@@ -5793,18 +6055,65 @@ impl App {
                 answers,
             } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => {
-                    self.conversation_intent(conversation::Event::QuestionAnswerTapped {
-                        turn_id,
-                        request_id,
-                        answers: answers.map(|replies| {
-                            replies
-                                .into_iter()
-                                .map(|reply| (reply.question, reply.answer))
-                                .collect()
-                        }),
-                    })
+                    let declined = answers.is_none();
+                    let attachments = if declined {
+                        Some(Default::default())
+                    } else {
+                        self.composer.answer_attachments(turn_id, &request_id)
+                    };
+                    // A file still uploading, or that failed, would be left out: wait.
+                    let Some(attachments) = attachments else {
+                        return Vec::new();
+                    };
+                    let mut effects = if declined {
+                        self.composer.discard_answer_files(turn_id, &request_id)
+                    } else {
+                        Vec::new()
+                    };
+                    effects.extend(self.conversation_intent(
+                        conversation::Event::QuestionAnswerTapped {
+                            turn_id,
+                            request_id,
+                            answers: answers.map(|replies| {
+                                replies
+                                    .into_iter()
+                                    .map(|reply| (reply.question, reply.answer))
+                                    .collect()
+                            }),
+                            attachments,
+                        },
+                    ));
+                    effects
                 }
                 Err(_) => Vec::new(),
+            },
+            Intent::AttachAnswerFiles {
+                turn_id,
+                request_id,
+                question,
+                files,
+            } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => self.composer.update(composer::Event::AnswerFilesAttached {
+                    turn_id,
+                    request_id,
+                    question,
+                    files,
+                }),
+                Err(_) => Vec::new(),
+            },
+            Intent::RemoveAnswerFile {
+                turn_id,
+                request_id,
+                attachment_id,
+            } => match (turn_id.parse::<ChatTurnId>(), attachment_id.parse::<u64>()) {
+                (Ok(turn_id), Ok(local)) => {
+                    self.composer.update(composer::Event::AnswerFileRemoved {
+                        turn_id,
+                        request_id,
+                        local,
+                    })
+                }
+                _ => Vec::new(),
             },
             Intent::EditQueuedTurn { turn_id, prompt } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => self
@@ -5814,6 +6123,12 @@ impl App {
             Intent::RemoveQueuedTurn { turn_id } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => {
                     self.conversation_intent(conversation::Event::QueueRemoveTapped { turn_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::SteerQueuedTurn { turn_id } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::QueueSteerTapped { turn_id })
                 }
                 Err(_) => Vec::new(),
             },
@@ -5832,6 +6147,16 @@ impl App {
             Intent::SetChatDraft { text } => {
                 self.composer.update(composer::Event::DraftChanged(text))
             }
+            Intent::AttachPastedText {
+                text,
+                selection_start,
+                selection_end,
+            } => self.composer.update(composer::Event::TextPasted {
+                text,
+                selection_start,
+                selection_end,
+            }),
+            Intent::UndoPastedText => self.composer.update(composer::Event::PasteUndone),
             Intent::AttachChatFiles {
                 files,
                 paste_has_text,
@@ -5857,6 +6182,25 @@ impl App {
                 }
                 effects
             }
+            Intent::AddTerminalExcerpt { terminal_id, text } => {
+                self.add_terminal_excerpt(&terminal_id, &text)
+            }
+            Intent::CiteReply { turn_id, text } => self.cite_reply(&turn_id, &text),
+            Intent::SetQuoteComment {
+                attachment_id,
+                comment,
+            } => match attachment_id.parse::<u64>() {
+                Ok(local) => self
+                    .composer
+                    .update(composer::Event::QuoteCommentChanged { local, comment }),
+                Err(_) => Vec::new(),
+            },
+            Intent::QuoteCommentFocused { attachment_id } => match attachment_id.parse::<u64>() {
+                Ok(local) => self
+                    .composer
+                    .update(composer::Event::QuoteCommentFocused(local)),
+                Err(_) => Vec::new(),
+            },
             Intent::AttachPageChip { chip } => {
                 self.composer.update(composer::Event::PageChipAdded(chip))
             }
@@ -5874,6 +6218,18 @@ impl App {
             Intent::PickMention { index } => self
                 .composer
                 .update(composer::Event::MentionPicked(index as usize)),
+            Intent::AttachPastedPullRequest {
+                url,
+                selection_start,
+                selection_end,
+            } => self.composer.update(composer::Event::PullRequestPasted {
+                url,
+                selection_start,
+                selection_end,
+            }),
+            Intent::MentionFolder { path } => {
+                self.composer.update(composer::Event::FolderMentioned(path))
+            }
             Intent::SetChatDriver { driver } => self
                 .composer
                 .update(composer::Event::DriverSelected(driver)),
@@ -5955,11 +6311,25 @@ impl App {
             Intent::SetChatRemember { remember } => self
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
+            Intent::SetSuggestPrompts { enabled } => self
+                .composer
+                .update(composer::Event::SuggestPromptsChanged(enabled)),
+            Intent::AcceptSuggestedPrompt => {
+                self.composer.update(composer::Event::SuggestionAccepted)
+            }
+            Intent::DismissSuggestedPrompt => {
+                self.composer.update(composer::Event::SuggestionDismissed)
+            }
             Intent::SetLiveMarkdown { enabled } => self
                 .composer
                 .update(composer::Event::LiveMarkdownChanged(enabled)),
-            Intent::SendChat => self.send_draft(),
-            Intent::SendDockChat => self.send_dock_draft(),
+            Intent::SendChat => self.send_draft(false),
+            Intent::SendDockChat => self.send_dock_draft(false),
+            Intent::SendChatOther => self.send_draft(true),
+            Intent::SendDockChatOther => self.send_dock_draft(true),
+            Intent::SetSteerFollowUps { enabled } => self
+                .composer
+                .update(composer::Event::FollowUpsChanged(enabled)),
             Intent::ToggleChatDock => self.toggle_dock(),
             Intent::SetChatDockExpanded { expanded } => self.set_dock_expanded(expanded),
             Intent::ClearDockSubject => self.clear_dock_subject(),
@@ -6029,10 +6399,32 @@ impl App {
                     event: crate::attach_visual::Event::Input(input),
                 })
             }
-            Intent::Rewind { input } => self.conversation_intent(conversation::Event::Rewind {
-                chat_id: None,
-                event: crate::rewind::Event::Input(input),
-            }),
+            Intent::UndoEdit => self.conversation_intent(conversation::Event::UndoEditTapped),
+            Intent::ControlGoal { action } => {
+                self.conversation_intent(conversation::Event::GoalControlTapped(action))
+            }
+            Intent::ToggleGoalDetails => {
+                self.conversation_intent(conversation::Event::GoalDetailsToggled)
+            }
+            Intent::Rewind { input } => {
+                // Confirming an edit takes the composer's draft along, to stash it.
+                let event = if input == RewindInput::Confirm
+                    && self
+                        .conversation
+                        .as_ref()
+                        .is_some_and(ConversationScreen::confirms_edit)
+                {
+                    crate::rewind::Event::ConfirmEdit {
+                        stash: self.composer.begin_edit(),
+                    }
+                } else {
+                    crate::rewind::Event::Input(input)
+                };
+                self.conversation_intent(conversation::Event::Rewind {
+                    chat_id: None,
+                    event,
+                })
+            }
             Intent::ThreadRepositories { input } => {
                 self.conversation_intent(conversation::Event::ThreadRepositories {
                     chat_id: None,
@@ -6543,6 +6935,12 @@ impl App {
     /// the conversation, and on a project action runs that; anything else is the composer's.
     fn popover_key(&mut self, key: composer::MentionKey) -> Vec<Effect> {
         if key == composer::MentionKey::Accept {
+            // Return on `/goal` typed whole shows the goal, rather than writing it again.
+            if self.composer.slash_highlights_goal()
+                && self.composer.draft().trim().eq_ignore_ascii_case("/goal")
+            {
+                return self.send_draft(false);
+            }
             if let Some(command) = self.composer.slash_session_command(None) {
                 return self.session_command(command);
             }
@@ -6565,16 +6963,34 @@ impl App {
         self.composer.update(composer::Event::SlashPicked(index))
     }
 
+    /// The session commands of the conversation on screen. `/fork` is also off for an agent that
+    /// cannot fork.
+    fn session_actions(&self) -> Vec<SessionActionView> {
+        let mut actions = self
+            .conversation
+            .as_ref()
+            .map_or_else(Vec::new, ConversationScreen::session_actions);
+        if let Some(refusal) = self.composer.fork_refusal()
+            && let Some(fork) = actions
+                .iter_mut()
+                .find(|a| a.command == SessionCommand::Fork)
+        {
+            fork.enabled = false;
+            fork.disabled_reason = Some(refusal);
+        }
+        actions
+    }
+
     /// Run a session command on the conversation on screen. From the `/` menu, or sent as its
     /// `/name`, the draft empties; a command that cannot run now says why in the banner.
     fn session_command(&mut self, command: SessionCommand) -> Vec<Effect> {
-        let Some(conversation) = self.conversation.as_mut() else {
-            return Vec::new();
-        };
-        let action = conversation
+        let action = self
             .session_actions()
             .into_iter()
             .find(|a| a.command == command);
+        let Some(conversation) = self.conversation.as_mut() else {
+            return Vec::new();
+        };
         let Some(action) = action else {
             return Vec::new();
         };
@@ -6585,7 +7001,28 @@ impl App {
         }
         let mut effects = conversation.update(conversation::Event::SessionCommandTapped(command));
         let draft = self.composer.draft();
-        if self.composer.slash_offers(command) || SessionCommand::parse(draft) == Some(command) {
+        let typed =
+            self.composer.slash_offers(command) || SessionCommand::parse(draft) == Some(command);
+        if command == SessionCommand::Fork {
+            // The draft stays until the fork is made, so a failure loses nothing.
+            let (typed, rest) = if typed {
+                (
+                    draft.to_owned(),
+                    SessionCommand::fork_draft(draft).to_owned(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            for effect in &mut effects {
+                if let Effect::RunSessionCommand { chat_id, .. } = *effect {
+                    *effect = Effect::ForkFromComposer {
+                        chat_id,
+                        typed: typed.clone(),
+                        draft: rest.clone(),
+                    };
+                }
+            }
+        } else if typed {
             effects.extend(
                 self.composer
                     .update(composer::Event::DraftChanged(String::new())),
@@ -6594,21 +7031,108 @@ impl App {
         effects
     }
 
-    /// The review's line comment goes to the end of the message being written, with the file and
-    /// line it is about quoted above it, so the agent reads where it points.
+    /// A `/goal` command that sends nothing: the thread's goal shown, paused, resumed or cleared.
+    /// The draft stays when it cannot be done.
+    fn goal_command(&mut self, command: &GoalCommand<'_>) -> Vec<Effect> {
+        let has_goal = self
+            .conversation
+            .as_ref()
+            .is_some_and(ConversationScreen::has_goal);
+        let event = match command {
+            GoalCommand::Refused(why) => {
+                return vec![Effect::Toast(Toast::error("Could not set the goal", why))];
+            }
+            GoalCommand::Show if has_goal => conversation::Event::GoalShown,
+            GoalCommand::Control(action) if has_goal => {
+                conversation::Event::GoalControlTapped(*action)
+            }
+            _ => {
+                return vec![Effect::Toast(
+                    Toast::info("No goal").with_body(conversation::goal::NO_GOAL),
+                )];
+            }
+        };
+        let mut effects = self.conversation_intent(event);
+        effects.extend(
+            self.composer
+                .update(composer::Event::DraftChanged(String::new())),
+        );
+        effects
+    }
+
+    /// The review's line comment becomes a chip on the message being written, with its token at
+    /// the caret.
     fn submit_review_comment(&mut self) -> Vec<Effect> {
-        let Some(block) = self
+        // While the composer cannot take it, it stays in its box.
+        if !self.composer.can_add_context() {
+            return Vec::new();
+        }
+        let Some(note) = self
             .conversation
             .as_mut()
             .and_then(ConversationScreen::take_review_comment)
         else {
             return Vec::new();
         };
-        let draft = crate::chat_changes::append_to_draft(self.composer.draft(), &block);
-        // The chat comes back with the reference in the draft and the caret in the composer.
+        self.add_to_message(composer::Event::ReviewCommentAdded(note))
+    }
+
+    /// Put a chip on the message: the chat comes back with the caret in the composer.
+    fn add_to_message(&mut self, event: composer::Event) -> Vec<Effect> {
         self.composer_focus += 1;
         self.composer_focus_epoch = self.conversation_epoch;
-        self.composer.update(composer::Event::DraftChanged(draft))
+        self.composer.update(event)
+    }
+
+    /// Whether a thread is on screen whose composer can take a terminal excerpt. A plan's dock
+    /// cannot: its compact composer draws no context chips.
+    pub(super) fn can_add_to_chat(&self) -> bool {
+        let shown = match self.tab.stack.last() {
+            Some(Route::Chat) => true,
+            Some(Route::Chats) => self.width == WidthClass::Wide,
+            _ => false,
+        };
+        shown && self.conversation.is_some() && self.composer.can_add_context()
+    }
+
+    /// `Intent::AddTerminalExcerpt`: a chip with the terminal's name and the selected text.
+    fn add_terminal_excerpt(&mut self, terminal_id: &str, text: &str) -> Vec<Effect> {
+        if !self.can_add_to_chat() {
+            return Vec::new();
+        }
+        let Some(name) = self
+            .terminal_panel_view()
+            .tabs
+            .into_iter()
+            .find(|tab| tab.terminal_id == terminal_id)
+            .map(|tab| tab.title)
+        else {
+            return Vec::new();
+        };
+        let Some(excerpt) = TerminalExcerpt::new(&name, text) else {
+            return Vec::new();
+        };
+        if let Some(conversation) = self.conversation.as_mut() {
+            conversation.show_chat();
+        }
+        self.add_to_message(composer::Event::TerminalExcerptAdded(excerpt))
+    }
+
+    /// `Intent::CiteReply`. Not `add_to_message`: the keyboard goes to the quote's comment, not
+    /// the message.
+    fn cite_reply(&mut self, turn_id: &str, text: &str) -> Vec<Effect> {
+        if !self.can_add_to_chat() {
+            return Vec::new();
+        }
+        let Some(quote) = self
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.turn_prompt(turn_id))
+            .and_then(|message| ReplyQuote::new(turn_id, message, text))
+        else {
+            return Vec::new();
+        };
+        self.composer.update(composer::Event::ReplyQuoted(quote))
     }
 
     /// Keep what the thread on show shows (Chat, Changes or the split), for when it opens again.
@@ -6619,6 +7143,23 @@ impl App {
         if let Some(chat_id) = conversation.chat_id() {
             self.thread_panes
                 .insert(chat_id, conversation.changes_pane());
+        }
+    }
+
+    /// The prompts Up and Down go through in the composer on screen.
+    fn recall_source(&self) -> composer::RecallSource {
+        match &self.conversation {
+            Some(conversation) if conversation.chat_id().is_some() => conversation.recall_source(),
+            _ => composer::RecallSource::Recent,
+        }
+    }
+
+    /// A recall went past the loaded turns: load the ones before them.
+    fn load_earlier_for_recall(&mut self) -> Vec<Effect> {
+        if self.composer.recall_wants_earlier() {
+            self.conversation_intent(conversation::Event::LoadEarlier)
+        } else {
+            Vec::new()
         }
     }
 
@@ -6979,6 +7520,17 @@ impl App {
     fn composer_view(&self, busy: bool) -> crate::composer::ComposerView {
         let mut view = self.composer.view(busy);
         view.chat_refs = self.chat_list.chat_refs();
+        let fork = view
+            .slash_commands
+            .iter_mut()
+            .find(|c| c.command == Some(SessionCommand::Fork));
+        if let Some(entry) = fork {
+            entry.disabled_reason = self
+                .session_actions()
+                .into_iter()
+                .find(|a| a.command == SessionCommand::Fork)
+                .and_then(|a| a.disabled_reason);
+        }
         view.worktree = self.composer.worktree_picker(Some(&self.catalog));
         view
     }
@@ -6990,6 +7542,8 @@ impl App {
             view.drawer = self.composer.drawer(home);
         }
         view.drawer_open = self.composer.drawer_open(self.width);
+        view.can_cite = self.can_add_to_chat();
+        view.session_actions = self.session_actions();
         view.browser = self.browser_pane_view(view.chat_id.as_deref());
         view.agent_tabs = self.agent_tabs_thread_view(view.chat_id.as_deref());
         let actions = self.drawer_actions();
@@ -7017,6 +7571,7 @@ impl App {
             );
         }
         self.thread_chrome(&mut view);
+        self.question_files(&mut view);
         if view.is_new && self.conversation_plan.is_none() {
             view.new_thread = Some(self.new_thread.view(
                 &view.composer,
@@ -7026,6 +7581,31 @@ impl App {
             ));
         }
         view
+    }
+
+    /// Draw the files picked for each open question card's answers on its questions.
+    fn question_files(&self, view: &mut ChatView) {
+        for turn in &mut view.turns {
+            let Ok(turn_id) = turn.id.parse::<ChatTurnId>() else {
+                continue;
+            };
+            for item in &mut turn.items {
+                if let TurnItemView::QuestionPrompt {
+                    request_id,
+                    questions,
+                    ..
+                } = item
+                {
+                    for question in questions {
+                        (question.files, question.file_error) = self.composer.answer_file_views(
+                            turn_id,
+                            request_id,
+                            &question.question,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The thread screen's toolbar, properties column and strip, from what the app knows.
@@ -7423,6 +8003,11 @@ impl App {
                 .feedback
                 .sheet()
                 .map(crate::feedback::FeedbackSheet::view),
+            attachment_preview: self.preview.view().map(|mut preview| {
+                (preview.can_mark_up, preview.can_revert) = self.composer.markup_offer(&preview.id);
+                preview
+            }),
+            markup: self.composer.markup_view(),
             beside: None,
         }
     }
@@ -7737,6 +8322,8 @@ impl App {
                 ));
                 view.live_markdown = self.composer.live_markdown();
                 view.announcements = self.composer.announcements();
+                view.suggest_prompts = self.composer.suggest_prompts();
+                view.steer_follow_ups = self.composer.steer_follow_ups();
                 view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }
@@ -8158,10 +8745,15 @@ mod tests {
                 input: crate::chat_changes::ChangesInput::SubmitComment,
             },
         );
-        // The sent text carries the file and line, then the comment.
+        // The comment is a chip, its token where the caret was.
+        assert_eq!(app.composer.draft(), "Fix this please [Comment 1] ");
+        let chips = app.composer.view(false).context_chips;
         assert_eq!(
-            app.composer.draft(),
-            "Fix this please\n\n> src/lib.rs:41\n>     start();\nWhy start here?\n"
+            chips
+                .iter()
+                .map(|c| (c.title.as_str(), c.comment.as_deref()))
+                .collect::<Vec<_>>(),
+            [("lib.rs:41", Some("Why start here?"))]
         );
         // The question is asked in the chat: the thread is back on it, the composer focused.
         let ScreenView::Chat { view, .. } = app.view().screen else {
@@ -10593,10 +11185,12 @@ mod tests {
             },
         );
         let page = ot_client::ChatTurnsPage {
+            undo_edit: None,
             turns: Vec::new(),
             earlier: None,
             last_event_id: 3,
             agent_sessions: Vec::new(),
+            goal: None,
         };
         let effects = app.update(Event::Conversation(conversation::Event::Loaded {
             generation: stale,
@@ -10846,6 +11440,7 @@ mod tests {
                 attention: ot_client::domain::ChatAttention::Idle,
             })),
             page: ot_client::ChatTurnsPage {
+                undo_edit: None,
                 turns: vec![ot_client::ChatTurnEvents {
                     turn,
                     events: Vec::new(),
@@ -10853,6 +11448,7 @@ mod tests {
                 earlier: None,
                 last_event_id: 1,
                 agent_sessions: Vec::new(),
+                goal: None,
             },
         }));
         intent(
@@ -10894,6 +11490,193 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_word_with_no_goal_or_a_bad_limit_sends_nothing() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let chat = crate::chat_list::tests::chat("c", 1, false);
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let typed = |app: &mut App, text: &str| {
+            intent(
+                app,
+                Intent::SetChatDraft {
+                    text: text.to_owned(),
+                },
+            );
+            intent(app, Intent::SendChat)
+        };
+        // With no goal there is nothing to show or pause, and nothing is sent.
+        for draft in ["/goal", "/goal pause", "/goal --turns 0 x"] {
+            let effects = typed(&mut app, draft);
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::SendChat { .. })),
+                "{draft}: {effects:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slash_fork_opens_the_fork_with_the_rest_as_its_draft_while_a_turn_runs() {
+        use ot_client::ComposerDraftTarget;
+        use ot_client::domain::TurnStatus;
+
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let mut chat = crate::chat_list::tests::chat("c", 1, false);
+        chat.resume_session_id = Some("s-1".to_owned());
+        let effects = intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let Some(Effect::LoadConversation { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadConversation { .. }))
+            .cloned()
+        else {
+            panic!("expected a load, got {effects:?}");
+        };
+        let turns = [(1, TurnStatus::Completed), (2, TurnStatus::Running)]
+            .into_iter()
+            .map(|(seq, status)| ot_client::ChatTurnEvents {
+                turn: crate::conversation::tests::turn(chat.id, seq, status, "hi"),
+                events: Vec::new(),
+            })
+            .collect();
+        app.update(Event::Conversation(conversation::Event::Loaded {
+            generation,
+            before: None,
+            chat: Some(Box::new(ot_client::domain::ChatListItem {
+                detail: Default::default(),
+                chat: chat.clone(),
+                running: true,
+                attention: ot_client::domain::ChatAttention::Working,
+            })),
+            page: ot_client::ChatTurnsPage {
+                undo_edit: None,
+                turns,
+                earlier: None,
+                last_event_id: 1,
+                agent_sessions: Vec::new(),
+                goal: None,
+            },
+        }));
+        intent(
+            &mut app,
+            Intent::SetChatDraft {
+                text: "/fork try it with X".to_owned(),
+            },
+        );
+
+        let effects = intent(&mut app, Intent::SendChat);
+
+        let typed = "/fork try it with X".to_owned();
+        assert!(
+            effects.contains(&Effect::ForkFromComposer {
+                chat_id: chat.id,
+                typed: typed.clone(),
+                draft: "try it with X".to_owned(),
+            }),
+            "{effects:?}"
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::SendChat { .. } | Effect::CancelChat { .. }))
+        );
+        assert_eq!(app.composer.draft(), typed, "kept until the fork is made");
+
+        let mut fork = chat.clone();
+        fork.id = ot_client::domain::ChatId::new_v7();
+        fork.forked_from_chat_id = Some(chat.id);
+        let effects = app.update(Event::ForkedFromComposer {
+            chat: Box::new(fork.clone()),
+            typed,
+            draft: "try it with X".to_owned(),
+        });
+
+        assert_eq!(app.conversation_chat_id(), Some(fork.id));
+        assert_eq!(app.composer.draft(), "try it with X");
+        let target = ComposerDraftTarget::Chat { chat_id: fork.id };
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::SaveDraft { target: saved, text, .. }
+                    if *saved == target && text == "try it with X"
+            )),
+            "{effects:?}"
+        );
+        assert!(!effects.contains(&Effect::LoadDraft { target }));
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        assert_eq!(app.composer.draft(), "", "the command left its thread");
+    }
+
+    #[test]
+    fn a_turn_completing_on_screen_asks_for_a_next_message_only_when_the_setting_is_on() {
+        use ot_client::domain::TurnStatus;
+
+        for (on, away) in [(false, false), (true, false), (true, true)] {
+            let mut app = app();
+            intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+            intent(&mut app, Intent::SetSuggestPrompts { enabled: on });
+            let chat = crate::chat_list::tests::chat("c", 1, false);
+            let effects = intent(
+                &mut app,
+                Intent::SelectChat {
+                    chat_id: Some(chat.id.to_string()),
+                },
+            );
+            let Some(Effect::LoadConversation { generation, .. }) = effects
+                .iter()
+                .find(|e| matches!(e, Effect::LoadConversation { .. }))
+                .cloned()
+            else {
+                panic!("expected a load, got {effects:?}");
+            };
+            let mut turn = crate::conversation::tests::turn(chat.id, 1, TurnStatus::Running, "hi");
+            app.update(Event::Conversation(conversation::Event::Loaded {
+                generation,
+                before: None,
+                chat: None,
+                page: ot_client::ChatTurnsPage {
+                    undo_edit: None,
+                    turns: vec![ot_client::ChatTurnEvents {
+                        turn: turn.clone(),
+                        events: Vec::new(),
+                    }],
+                    earlier: None,
+                    last_event_id: 1,
+                    agent_sessions: Vec::new(),
+                    goal: None,
+                },
+            }));
+            if away {
+                intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
+            }
+            turn.status = TurnStatus::Completed;
+            let turn_id = turn.id;
+            let effects = app.update(Event::Conversation(conversation::Event::TurnChanged {
+                turn,
+            }));
+            assert_eq!(
+                effects.contains(&Effect::SuggestNextPrompt { turn_id }),
+                on && !away,
+                "on {on}, away {away}: {effects:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_archived_chat_shows_the_archived_bar_and_a_raced_send_is_not_an_error() {
         let mut app = app();
         intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
@@ -10920,7 +11703,9 @@ mod tests {
             result: Err(failure),
         });
         assert!(
-            !effects.iter().any(|e| matches!(e, Effect::Toast(_))),
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::ToastTimer { .. })),
             "{effects:?}"
         );
         let view = open(&app);
@@ -11008,6 +11793,7 @@ mod tests {
             before: None,
             chat: None,
             page: ot_client::ChatTurnsPage {
+                undo_edit: None,
                 turns: vec![ot_client::ChatTurnEvents {
                     turn,
                     events: Vec::new(),
@@ -11015,6 +11801,7 @@ mod tests {
                 earlier: None,
                 last_event_id: 2,
                 agent_sessions: Vec::new(),
+                goal: None,
             },
         }));
         // A new chat beside the list: the cached one is remembered as it is replaced.
@@ -11554,6 +12341,7 @@ mod tests {
                     name: "Opus".to_owned(),
                     is_default: true,
                     context_window: None,
+                    removed: false,
                 }],
                 efforts: vec!["high".to_owned()],
                 default_effort: "high".to_owned(),
@@ -11562,6 +12350,7 @@ mod tests {
                 target_required: true,
                 fork: false,
                 permission_prompts: false,
+                steer: false,
                 native_compact: true,
                 allowed_commands: false,
                 hide_skills: false,
@@ -11671,6 +12460,7 @@ mod tests {
                 target_required: true,
                 fork: false,
                 permission_prompts: false,
+                steer: false,
                 native_compact: true,
                 allowed_commands: false,
                 hide_skills: false,

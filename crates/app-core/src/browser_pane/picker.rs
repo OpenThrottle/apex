@@ -22,7 +22,7 @@ use ot_client::{
 
 use super::{BrowserEngine, BrowserNativeAction, BrowserPaneCommand, BrowserPaneModel, on_page};
 use crate::FileInput;
-use crate::page_chips::{PageChipInput, PageContext};
+use crate::context_chips::{PageChipInput, PageContext};
 
 /// The open picker.
 #[derive(Clone, Debug, PartialEq)]

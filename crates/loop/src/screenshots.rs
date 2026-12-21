@@ -2,7 +2,7 @@
 //!
 //! A `screenshot` artifact is a copy of the image in `<data dir>/runs/<run-id>/`, named
 //! `<task-id>-<file name>`, since the run's worktree is deleted when its pull request opens. Only
-//! an image is copied (PNG, JPEG, GIF or WebP by its bytes, at most [`MAX_ATTACHMENT_BYTES`]): the
+//! an image is copied (PNG, JPEG, GIF or WebP by its bytes, at most [`MAX_SCREENSHOT_BYTES`]): the
 //! path comes from an agent, so otd must not copy any file it is pointed at into its own folder.
 //! [`copy_image`] is that one check and copy, for `ledger.recordArtifact` and for the runner.
 //!
@@ -14,7 +14,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use ot_store::domain::{AttachmentMime, MAX_ATTACHMENT_BYTES, RunId, TaskId, attachment_name};
+use ot_store::domain::{AttachmentMime, MAX_SCREENSHOT_BYTES, RunId, TaskId, attachment_name};
 
 /// The variable that names a task's screenshot folder to its agent.
 pub const SCREENSHOT_DIR_ENV: &str = "OT_SCREENSHOT_DIR";
@@ -70,14 +70,14 @@ pub fn copy_image(source: &Path, folder: &Path, target: &Path) -> Result<(), Cop
         _ => CopyError::Rejected(format!("could not open {shown}: {err}")),
     })?;
     let mut bytes = Vec::new();
-    let limit = u64::try_from(MAX_ATTACHMENT_BYTES).unwrap_or(u64::MAX) + 1;
+    let limit = u64::try_from(MAX_SCREENSHOT_BYTES).unwrap_or(u64::MAX) + 1;
     file.take(limit)
         .read_to_end(&mut bytes)
         .map_err(|err| CopyError::Rejected(format!("could not read {shown}: {err}")))?;
-    if bytes.len() > MAX_ATTACHMENT_BYTES {
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
         return Err(CopyError::Rejected(format!(
             "{shown} is larger than {} MiB",
-            MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            MAX_SCREENSHOT_BYTES / (1024 * 1024)
         )));
     }
     if AttachmentMime::sniff(&bytes).is_none() {
@@ -225,7 +225,7 @@ mod tests {
         std::fs::write(&text, "not an image")?;
         let big = dir.path().join("big.png");
         let mut bytes = PNG.to_vec();
-        bytes.resize(MAX_ATTACHMENT_BYTES + 1, 0);
+        bytes.resize(MAX_SCREENSHOT_BYTES + 1, 0);
         std::fs::write(&big, bytes)?;
         for (source, why) in [
             (text, "is not a PNG"),

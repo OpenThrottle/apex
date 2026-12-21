@@ -10,6 +10,7 @@ use ot_app_core::{PopoverItem, PopoverList, PopoverRowView, UnderlineTabView, st
 
 use crate::commander::Highlighted;
 use crate::common::{Icon, tone};
+use crate::composer::ICON_TRASH;
 use crate::picker::PickerShell;
 
 /// Scrolls the highlighted row into view once the new highlight is painted.
@@ -35,6 +36,8 @@ pub(crate) fn SearchPopover(
     on_close: EventHandler<()>,
     /// Drawn under the rows (a "New project" link, a count).
     footer: Option<Element>,
+    /// Given, each row has a delete button that calls it with the row's id.
+    on_delete: Option<EventHandler<String>>,
 ) -> Element {
     let mut list = use_signal(PopoverList::new);
     let view = list.read().view(&items, selected.as_deref());
@@ -75,7 +78,29 @@ pub(crate) fn SearchPopover(
                             div { class: "popover-group-label", "{label}" }
                         }
                         for row in group.rows.iter() {
-                            PopoverRow { row: row.clone(), on_select }
+                            if let Some(on_delete) = on_delete {
+                                div { key: "{row.id}", class: "popover-row-line",
+                                    PopoverRow { row: row.clone(), on_select }
+                                    button {
+                                        class: "icon-btn popover-delete",
+                                        aria_label: "Delete {row.title}",
+                                        "data-tip": "Delete",
+                                        // Its Return and Space press it, not the highlighted row.
+                                        onkeydown: move |event| {
+                                            if event.key() != Key::Escape {
+                                                event.stop_propagation();
+                                            }
+                                        },
+                                        onclick: {
+                                            let id = row.id.clone();
+                                            move |_| on_delete.call(id.clone())
+                                        },
+                                        Icon { d: ICON_TRASH }
+                                    }
+                                }
+                            } else {
+                                PopoverRow { row: row.clone(), on_select }
+                            }
                         }
                     }
                 }

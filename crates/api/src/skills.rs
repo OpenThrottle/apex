@@ -125,6 +125,10 @@ pub struct SkillEntry {
     pub description: Option<String>,
     /// Where it was found: [`SkillSource::Repository`] for one of the chat's checkouts.
     pub source: SkillSource,
+    /// Hidden in Settings for the first checkout's repository: the composer offers no insert of
+    /// its text.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// What `skills.catalog` returns.

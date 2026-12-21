@@ -22,16 +22,41 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    Intent, PermissionCardView, QuestionCardView, QuestionReply, QuestionView, RuleScopeView,
-    ScheduleChoiceView, TurnItemView,
+    AttachmentState, FileInput, Intent, PermissionCardView, QuestionCardView, QuestionReply,
+    QuestionView, RuleScopeView, ScheduleChoiceView, TurnItemView,
 };
 
+use crate::attachment::pasted_images;
 use crate::common::{Icon, send};
+use crate::composer::AttachmentChip;
+use crate::drop_zone::{read_files, use_drop_zone};
 
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
 const ICON_TICK: &str = "M5 12l5 5 9-10";
+
+/// Sends the images of a paste on the card `__CARD__`, with the question it landed on, as
+/// `[question, [[name, type, base64], …]]`. A paste that carries text stays a text paste, as the
+/// composer's does.
+const PASTE_FILES: &str = "const card = document.getElementById('__CARD__');
+     if (card) card.addEventListener('paste', (event) => {
+       if (!event.clipboardData || card.dataset.attach !== 'true') return;
+       const files = Array.from(event.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+       if (files.length === 0 || event.clipboardData.getData('text/plain') !== '') return;
+       event.preventDefault();
+       const question = event.target.closest ? event.target.closest('[data-question]') : null;
+       const at = question ? Number(question.dataset.question) : 0;
+       Promise.all(files.map((file) => new Promise((resolve) => {
+         const reader = new FileReader();
+         reader.onload = () => resolve([file.name || '', file.type, String(reader.result).replace(/^[^,]*,/, '')]);
+         reader.onerror = () => resolve(null);
+         reader.readAsDataURL(file);
+       }))).then((images) => dioxus.send([at, images.filter((i) => i !== null)]));
+     });
+     await new Promise(() => {});";
+
+const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 
 /// Moves focus to the newest card, unless the user is typing in a field.
 const FOCUS_NEWEST: &str = "const el = document.activeElement;
@@ -676,16 +701,29 @@ impl Picked {
     }
 }
 
-/// The replies for `questions`, or `None` while one has no answer yet.
+/// Every file picked for `questions` has uploaded.
+fn files_ready(questions: &[QuestionView]) -> bool {
+    questions
+        .iter()
+        .flat_map(|question| &question.files)
+        .all(|file| file.state == AttachmentState::Ready)
+}
+
+/// The replies for `questions`, or `None` while one has no answer yet, in words or files, or a
+/// file has not uploaded.
 fn replies(questions: &[QuestionView], picked: &[Picked]) -> Option<Vec<QuestionReply>> {
+    if !files_ready(questions) {
+        return None;
+    }
     questions
         .iter()
         .zip(picked)
         .map(|(question, picked)| {
             let answer = picked.answer();
-            (!answer.is_empty()).then(|| QuestionReply {
+            (!answer.is_empty() || !question.files.is_empty()).then(|| QuestionReply {
                 question: question.question.clone(),
                 answer,
+                files: Vec::new(),
             })
         })
         .collect()
@@ -743,10 +781,11 @@ fn QuestionCard(
             let Some(option) = question.options.get(oi) else {
                 return;
             };
-            if at_once {
+            if at_once && files_ready(&questions) {
                 submit(Some(vec![QuestionReply {
                     question: question.question.clone(),
                     answer: option.label.clone(),
+                    files: Vec::new(),
                 }]));
                 return;
             }
@@ -775,6 +814,35 @@ fn QuestionCard(
             }
         }
     };
+    let zone = use_drop_zone();
+    let texts: Vec<String> = questions.iter().map(|q| q.question.clone()).collect();
+    // The question's text by its place, as the card now stands.
+    let mut asked = use_signal(|| texts.clone());
+    if *asked.peek() != texts {
+        asked.set(texts);
+    }
+    let target = use_signal(|| (turn_id.clone(), request_id.clone()));
+    let attach = use_callback(move |(qi, files): (usize, Vec<FileInput>)| {
+        let (turn_id, request_id) = target.peek().clone();
+        if let Some(question) = asked.peek().get(qi).cloned()
+            && !files.is_empty()
+        {
+            send(Intent::AttachAnswerFiles {
+                turn_id,
+                request_id,
+                question,
+                files,
+            });
+        }
+    });
+    let drop_on = move |qi: usize, event: dioxus::prelude::Event<DragData>| {
+        event.stop_propagation();
+        if let Some(files) = zone.dropped(&event, can_respond) {
+            spawn(async move {
+                attach.call((qi, read_files(files).await));
+            });
+        }
+    };
     let (answer_key, answer_btn) = (answer_now.clone(), answer_now);
     let (skip_key, skip_btn) = (submit.clone(), submit);
     let mut choose_key = choose.clone();
@@ -787,12 +855,29 @@ fn QuestionCard(
     };
     rsx! {
         div {
-            class: "perm-card question-card",
+            class: zone.class("perm-card question-card"),
+            id: "{id}",
+            "data-attach": "{can_respond}",
+            ondragover: move |event| zone.over(&event, can_respond),
+            ondragleave: move |_| zone.leave(),
+            // A drop outside every question goes to the first.
+            ondrop: move |event| drop_on(0, event),
             role: "group",
             aria_label: "Question from the agent",
             tabindex: "0",
-            onmounted: move |_| {
-                document::eval(FOCUS_NEWEST);
+            onmounted: {
+                let script = PASTE_FILES.replace("__CARD__", &id);
+                move |_| {
+                    document::eval(FOCUS_NEWEST);
+                    let mut paste = document::eval(&script);
+                    spawn(async move {
+                        while let Ok(message) = paste.recv::<serde_json::Value>().await {
+                            let at = message.get(0).and_then(serde_json::Value::as_u64);
+                            let at = at.and_then(|at| usize::try_from(at).ok()).unwrap_or_default();
+                            attach.call((at, pasted_images(message.get(1))));
+                        }
+                    });
+                }
             },
             onkeydown: move |event| {
                 if !can_respond {
@@ -841,7 +926,11 @@ fn QuestionCard(
                 }
             }
             for (qi , question) in questions.iter().enumerate() {
-                div { key: "{qi}", class: "question",
+                div {
+                    key: "{qi}",
+                    class: "question",
+                    "data-question": "{qi}",
+                    ondrop: move |event| drop_on(qi, event),
                     if let Some(header) = &question.header {
                         span { class: "caption question-header", "{header}" }
                     }
@@ -926,6 +1015,60 @@ fn QuestionCard(
                                 },
                             }
                         }
+                    }
+                    div { class: "question-files",
+                        for file in question.files.iter().cloned() {
+                            AttachmentChip {
+                                key: "{file.id}",
+                                attachment: file,
+                                on_remove: {
+                                    let (turn_id, request_id) = target.peek().clone();
+                                    move |attachment_id| send(Intent::RemoveAnswerFile {
+                                        turn_id: turn_id.clone(),
+                                        request_id: request_id.clone(),
+                                        attachment_id,
+                                    })
+                                },
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            disabled: !can_respond,
+                            "data-tip": "Attach files to this answer, or drop or paste them here",
+                            aria_label: "Attach files to the answer to: {question.question}",
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter || event.code() == Code::Space {
+                                    event.stop_propagation();
+                                }
+                            },
+                            onclick: {
+                                let input = format!("document.getElementById('{id}-file-{qi}').click()");
+                                move |_| {
+                                    document::eval(&input);
+                                }
+                            },
+                            Icon { d: ICON_ATTACH }
+                            "Attach files"
+                        }
+                        input {
+                            id: "{id}-file-{qi}",
+                            hidden: true,
+                            r#type: "file",
+                            multiple: true,
+                            tabindex: "-1",
+                            aria_hidden: "true",
+                            disabled: !can_respond,
+                            onchange: move |event| {
+                                let files = event.files();
+                                spawn(async move {
+                                    attach.call((qi, read_files(files).await));
+                                });
+                            },
+                        }
+                    }
+                    if let Some(error) = &question.file_error {
+                        div { class: "composer-error", role: "alert", "{error}" }
                     }
                 }
             }

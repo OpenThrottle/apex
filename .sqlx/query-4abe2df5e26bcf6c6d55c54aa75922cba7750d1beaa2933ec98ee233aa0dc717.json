@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chat_turns\n                                  WHERE chat_id = ?1 AND id <> ?2 AND status = 'QUEUED'\n                                    AND job_id IS NOT NULL) AS \"next!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "next!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4abe2df5e26bcf6c6d55c54aa75922cba7750d1beaa2933ec98ee233aa0dc717"
+}

@@ -3,7 +3,7 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageEncoder, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder as _, ImageEncoder, ImageReader, Limits};
 
 use crate::{ImageFormat, sniff};
 
@@ -30,6 +30,52 @@ impl Prepared {
     }
 }
 
+/// `input` scaled to fit a square of `max_side` in at most `max_bytes`, turned upright as its
+/// EXIF says; `None` when it already fits both, and is to be used as it is. An animated GIF or
+/// WebP that does not fit gives its first frame.
+///
+/// # Errors
+/// The bytes are not a picture, or it cannot be made small enough.
+pub fn shrink_to(
+    input: &[u8],
+    max_side: u32,
+    max_bytes: usize,
+) -> Result<Option<Prepared>, String> {
+    let reader = || {
+        ImageReader::new(Cursor::new(input))
+            .with_guessed_format()
+            .map_err(|_| UNREADABLE.to_owned())
+    };
+    let (width, height) = reader()?
+        .into_dimensions()
+        .map_err(|_| UNREADABLE.to_owned())?;
+    if input.len() <= max_bytes && width.max(height) <= max_side {
+        return Ok(None);
+    }
+    let mut limited = reader()?;
+    limited.limits(limits());
+    let mut decoder = limited.into_decoder().map_err(|_| UNREADABLE.to_owned())?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| UNREADABLE.to_owned())?;
+    image.apply_orientation(orientation);
+    [4, 3, 2, 1]
+        .iter()
+        .find_map(|quarters| encode(&scale(&image, (max_side / 4 * quarters).max(1)), max_bytes))
+        .map(Some)
+        .ok_or_else(|| "That image could not be made small enough.".to_owned())
+}
+
+/// What a decoder may allocate: a photo straight off a camera, not a decompression bomb.
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    limits
+}
+
 /// Decodes any picture [`sniff`] knows. An animated GIF gives its first frame. The error is a
 /// sentence for the user.
 ///
@@ -45,11 +91,7 @@ pub fn decode(input: &[u8]) -> Result<DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(input))
         .with_guessed_format()
         .map_err(|_| UNREADABLE.to_owned())?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
+    reader.limits(limits());
     reader.decode().map_err(|_| UNREADABLE.to_owned())
 }
 

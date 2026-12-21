@@ -6,8 +6,8 @@ use dioxus::prelude::*;
 use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ActionRunNoteView, AttachVisualInput, AttachmentKind, PromptSegment, TurnAttachmentView,
-    composer_editor::mention_text,
+    ActionRunNoteView, AttachVisualInput, AttachmentKind, PromptSegment, SteeredView,
+    TurnAttachmentView, composer_editor::mention_text,
 };
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
@@ -22,15 +22,17 @@ use crate::attach_visual::AttachVisualDialog;
 use crate::browser_pane::BrowserPane;
 use crate::changes::ChangesScreen;
 use crate::chat_list::open_chat;
+use crate::cite::CiteLayer;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send, tone as tone_class};
 use crate::composer::ICON_DOCUMENT;
 use crate::composer::{AttachmentThumb, Composer};
 use crate::file_icon::FileIcon;
 use crate::front::InFront;
+use crate::goal::GoalStrip;
 use crate::markdown::Markdown;
 use crate::open_in_tab::tab_attr;
 use crate::request_card::{DockedAsks, PermissionCard};
-use crate::rewind::{MessageFooter, RewindDialog, RewindMarker};
+use crate::rewind::{EditUndo, MessageFooter, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
 use crate::terminal::ICON_TERMINAL;
 use crate::worktree_picker::{RepositoryChips, RepositoryPickerDialog, WorktreePrompts};
@@ -166,9 +168,13 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
 fn ThreadArea(view: ChatView) -> Element {
     let floating = view.agent_tabs.floating.clone();
     let chat_id = view.chat_id.clone();
+    let can_cite = view.can_cite;
     rsx! {
         div { class: "thread-area",
             Thread { view }
+            if can_cite {
+                CiteLayer {}
+            }
             if let (Some(preview), Some(chat_id)) = (floating, chat_id) {
                 FloatingPreview { key: "{chat_id}", view: preview, chat_id: chat_id.clone() }
             }
@@ -198,6 +204,9 @@ pub(crate) fn ThreadFoot(
         WorktreePrompts { prompts: view.worktree_prompts.clone() }
         if let Some(bar) = &view.snoozed {
             SnoozedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
+        }
+        if let Some(goal) = &view.goal && view.native_subagent.is_none() && view.archived.is_none() {
+            GoalStrip { goal: goal.clone() }
         }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.native_subagent {
@@ -432,6 +441,9 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                 if let Some(divider) = &view.trailing_divider {
                     SessionDivider { divider: divider.clone() }
                 }
+                if let Some(undo) = &view.edit_undo {
+                    EditUndo { undo: undo.clone() }
+                }
             }
         }
     }
@@ -545,18 +557,55 @@ fn TurnImages(images: Vec<TurnAttachmentView>) -> Element {
         div { class: "turn-images", role: "list", aria_label: "Attachments",
             for image in images {
                 div { key: "{image.id}", class: "turn-image", role: "listitem", title: "{image.file_name}",
-                    if image.kind == AttachmentKind::Text {
-                        span { class: "turn-text-file",
-                            span { class: "turn-text-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
-                            span { class: "turn-text-name", "{image.file_name}" }
-                            span { class: "turn-text-size", "{image.size_label}" }
-                        }
-                    } else if image.failed {
-                        span { class: "turn-image-missing", "{image.file_name}" }
-                    } else {
-                        AttachmentThumb { image_key: image.id.clone(), name: image.file_name.clone() }
-                    }
+                    {turn_attachment(image.clone())}
                 }
+            }
+        }
+    }
+}
+
+/// The steered messages drawn before the item at `index`.
+fn steered_at(steered: &[SteeredView], index: usize) -> impl Iterator<Item = SteeredView> + '_ {
+    steered
+        .iter()
+        .filter(move |message| message.before as usize == index)
+        .cloned()
+}
+
+/// A message sent into the running turn, drawn as the user's own where the agent took it.
+#[component]
+fn Steered(message: SteeredView) -> Element {
+    rsx! {
+        div { class: "msg",
+            div { class: "bubble-row",
+                PromptBubble { segments: message.prompt_segments.clone() }
+            }
+            if !message.attachments.is_empty() {
+                TurnImages { images: message.attachments.clone() }
+            }
+        }
+    }
+}
+
+/// One of a sent turn's attachments, a button that previews it.
+fn turn_attachment(image: TurnAttachmentView) -> Element {
+    let attachment_id = image.id.clone();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "attachment-open",
+            aria_label: "Preview {image.file_name}",
+            onclick: move |_| send(Intent::PreviewAttachment { attachment_id: attachment_id.clone() }),
+            if image.kind == AttachmentKind::Text {
+                span { class: "turn-text-file",
+                    span { class: "turn-text-icon", aria_hidden: "true", Icon { d: ICON_DOCUMENT } }
+                    span { class: "turn-text-name", "{image.file_name}" }
+                    span { class: "turn-text-size", "{image.size_label}" }
+                }
+            } else if image.failed {
+                span { class: "turn-image-missing", "{image.file_name}" }
+            } else {
+                AttachmentThumb { image_key: image.id.clone(), name: image.file_name.clone() }
             }
         }
     }
@@ -591,6 +640,9 @@ fn Turn(turn: TurnView) -> Element {
     rsx! {
         article { class: "turn",
             div { class: "msg",
+                if let Some(label) = &turn.goal_label {
+                    div { class: "goal-mark", "{label}" }
+                }
                 div { class: "bubble-row",
                     PromptBubble { segments: turn.prompt_segments.clone() }
                 }
@@ -600,9 +652,13 @@ fn Turn(turn: TurnView) -> Element {
                 MessageFooter { turn: turn.clone() }
             }
             for (n, item) in turn.items.iter().enumerate() {
-                Fragment { key: "{n}",
+                Fragment {
+                    key: "{n}",
                     if let Some(hidden) = turn.hidden.clone().filter(|h| h.at as usize == n) {
                         HiddenLine { turn_id: id.clone(), hidden }
+                    }
+                    for (s, message) in steered_at(&turn.steered, n).enumerate() {
+                        Steered { key: "{s}", message }
                     }
                     Item {
                         turn_id: id.clone(),
@@ -614,8 +670,13 @@ fn Turn(turn: TurnView) -> Element {
             if let Some(hidden) = turn.hidden.clone().filter(|h| h.at as usize >= turn.items.len()) {
                 HiddenLine { turn_id: id.clone(), hidden }
             }
+            for (s, message) in steered_at(&turn.steered, turn.items.len()).enumerate() {
+                Steered { key: "{s}", message }
+            }
             if let Some(doc) = &turn.streaming {
-                Markdown { doc: doc.clone() }
+                div { "data-reply": "{id}",
+                    Markdown { doc: doc.clone() }
+                }
             }
             if let Some(failure) = &turn.failure {
                 div { class: "failure",
@@ -774,7 +835,12 @@ fn HiddenLine(turn_id: String, hidden: HiddenView) -> Element {
 #[component]
 fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) -> Element {
     match item {
-        TurnItemView::Text { doc } => rsx! { Markdown { doc } },
+        // Marked as the turn's reply: what Cite quotes from.
+        TurnItemView::Text { doc } => rsx! {
+            div { "data-reply": "{turn_id}",
+                Markdown { doc }
+            }
+        },
         TurnItemView::Activity { group } => rsx! {
             ActivityGroup { key: "{group.id}", group }
         },
@@ -903,6 +969,9 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                             div { class: "question-text", "{reply.question}" }
                             if !reply.answer.is_empty() {
                                 div { "{reply.answer}" }
+                            }
+                            if !reply.files.is_empty() {
+                                TurnImages { images: reply.files.clone() }
                             }
                         }
                     }

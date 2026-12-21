@@ -4,27 +4,33 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ot_agents::Steer;
 use ot_agents::mcp::{BROWSER_SYSTEM_PROMPT, McpContext, PreparedMcp};
 use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
     RunRequest, Session, SubagentOutcome,
 };
+use ot_api::domain::with_preamble;
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BUILTIN_MCP_NAME, BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome,
-    ChatTurn, ChatTurnId, ChildState, DriverCapabilities, McpToolset, McpToolsets,
-    PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, SUBAGENT_ENDED_EVENT,
-    SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TaskId, TurnPrUrl, TurnStatus,
-    WorktreeSettings, unhideable_skills_warning,
+    AttachmentMime, BUILTIN_MCP_NAME, BranchNaming, CONTEXT_TEXT_MAX_BYTES, Chat, ChatAccess,
+    ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, ChildState, DriverCapabilities,
+    McpToolset, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId, QuestionAnswers,
+    QuestionFiles, RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded,
+    SubagentStarted, TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, goal_instruction,
+    unhideable_skills_warning,
 };
-use ot_store::{CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError};
+use ot_store::{
+    CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError, StoredAttachment, TurnReport,
+};
 use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::added_repositories::apply_pending_repositories;
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
 use crate::text_attachments::{text_attachment_block, with_text_attachments};
+use crate::turn_files;
 use crate::worktrees::{WorktreeError, create_turn_worktrees, set_up_reused_worktrees};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -165,6 +171,10 @@ struct Seen {
     subagents: std::collections::HashMap<String, NativeThread>,
     /// The subagent each of its tool calls belongs to, so a permission request is labelled.
     call_owner: std::collections::HashMap<String, String>,
+    /// The queued messages handed to this run, so none is sent twice.
+    sent_steers: std::collections::HashSet<ChatTurnId>,
+    /// A steered message was taken.
+    steered: bool,
 }
 
 /// One native subagent's thread while its turn runs.
@@ -244,6 +254,7 @@ impl ChatRunner {
                     Some("the daemon stopped while this turn was running"),
                     None,
                     None,
+                    false,
                 )
                 .await;
                 return Ok(());
@@ -436,7 +447,7 @@ impl ChatRunner {
             .and_then(|session| session.summary.clone());
         let seed_wanted = seed.is_none() && wants_handoff(&sessions);
         let compacting = latest.and_then(|session| session.compact_turn_seq) == Some(started.seq);
-        let request = match self.request(&chat, fork_from, &started, seed).await {
+        let (request, files) = match self.request(&chat, fork_from, &started, seed).await {
             Ok(request) => request,
             Err(message) => {
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -490,8 +501,13 @@ impl ChatRunner {
                 return Ok(());
             }
         }
+        let unattended = self.unattended(started.id).await;
         request.permission_prompts = driver.capabilities().permission_prompts
-            && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
+            && !(started.access == ChatAccess::FullAccess && unattended);
+        // A compaction's run is the compaction: a message waits for the next turn.
+        request.steerable = !compacting
+            && driver.capabilities().steer
+            && driver.steers_run(request.permission, unattended);
         // The commands a schedule allows travel with its turn (D2). A driver that cannot take
         // them refuses the run: running it without them would block the work and report success.
         match self.store.chat_turn_allowed_commands(started.id).await {
@@ -514,17 +530,6 @@ impl ChatRunner {
                     .await;
                 return Ok(());
             }
-        }
-        // Images go only to a driver that can hand them on; `chat.send` refuses them for the
-        // rest, so a turn here that has some was sent before its driver changed.
-        if !request.images.is_empty() && !driver.capabilities().images {
-            let message = format!(
-                "{} cannot take images, but this turn attached some",
-                driver.capabilities().name
-            );
-            self.settle(&started, TurnStatus::Failed, Some(&message), None)
-                .await;
-            return Ok(());
         }
         let repository_id = self.turn_repository(&started).await;
         // Only a driver that takes MCP servers is handed them; the rest would ignore them, so none
@@ -600,18 +605,53 @@ impl ChatRunner {
         // stored prompt (the transcript's) stays as typed. A compaction's prompt is the
         // compaction itself, so it carries no note.
         if !compacting && let Some(note) = added.note() {
-            request.prompt = format!("{note}\n\n{}", request.prompt);
+            request.prompt = with_preamble(&note, &request.prompt);
         }
         // A rewind leaves a one-time note: the working trees are not as the agent left them.
         if !compacting {
             match self.store.take_chat_prompt_note(started.chat_id).await {
-                Ok(Some(note)) => request.prompt = format!("{note}\n\n{}", request.prompt),
+                Ok(Some(note)) => request.prompt = with_preamble(&note, &request.prompt),
                 Ok(None) => {}
                 Err(err) => {
                     tracing::warn!(%err, turn = %started.id, "could not read the chat's prompt note");
                 }
             }
         }
+        // A goal turn's reply decides whether the goal goes on (plan 01a29437): the agent is asked
+        // to end it with the marker. The stored prompt (the transcript's) stays without it.
+        if let Some(step) = started.goal_step {
+            request.prompt = format!("{}\n\n{}", request.prompt, goal_instruction(step));
+        }
+        if !files.is_empty() && !driver.takes_extra_dirs() {
+            let names: Vec<_> = files
+                .iter()
+                .map(|file| file.attachment.file_name.as_str())
+                .collect();
+            let message = format!(
+                "{} cannot read files outside its working directory, so it cannot open {}: send again without them",
+                driver.capabilities().name,
+                names.join(", ")
+            );
+            self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                .await;
+            return Ok(());
+        }
+        // The other files, and images scaled down, kept until the run ends.
+        let staging = tokio::task::spawn_blocking(move || {
+            let staging = turn_files::stage(&files, &mut request)?;
+            Ok::<_, String>((staging, request))
+        })
+        .await
+        .map_err(|err| format!("could not stage the attached files: {err}"))
+        .and_then(|staged| staged);
+        let (turn_staging, mut request) = match staging {
+            Ok(staged) => staged,
+            Err(message) => {
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        };
         // Kept until the run ends: dropping it removes the staged images.
         let staged = match driver.stage_images(&mut request) {
             Ok(staged) => staged,
@@ -621,6 +661,25 @@ impl ChatRunner {
                 return Ok(());
             }
         };
+        // A question of this run may be answered with files, and the agent cannot be given a
+        // folder once it has started: grant it an empty one now, kept until the run ends.
+        let mut answer_files = None;
+        if request.permission_prompts
+            && driver.takes_extra_dirs()
+            && driver
+                .question_response("", &serde_json::Value::Null, &Default::default())
+                .is_some()
+        {
+            match turn_files::TurnFiles::for_answers() {
+                Ok(folder) => {
+                    request.add_dirs.push(folder.dir().to_path_buf());
+                    answer_files = Some(folder);
+                }
+                Err(err) => {
+                    tracing::warn!(%err, turn = %started.id, "could not make a folder for answer files");
+                }
+            }
+        }
         // A run that overflowed the context window may be run again, once, in a fresh session.
         let mut resumed = matches!(request.session, Session::Resume(_) | Session::Fork { .. });
         let mut retried = false;
@@ -629,8 +688,28 @@ impl ChatRunner {
         let mut total_cost: Option<f64> = None;
         let mut seen = Seen::default();
         let ended = loop {
-            let mut spec = match driver.command(&request) {
-                Ok(spec) => spec,
+            // The command with the run's environment, its prompt moved to a file when the
+            // arguments would be more than a process can be started with.
+            let fitted = crate::prompt_file::fit(&*driver, &request, |request| {
+                let mut spec = driver.command(request)?;
+                spec.env.extend(mcp.env_extras());
+                spec.env.push((
+                    crate::CHAT_ID_ENV.into(),
+                    started.chat_id.to_string().into(),
+                ));
+                spec.env.push((
+                    crate::CHAT_TURN_ID_ENV.into(),
+                    started.id.to_string().into(),
+                ));
+                Ok(spec)
+            });
+            // Its files are removed when the attempt's run is over.
+            let crate::prompt_file::Fitted {
+                spec,
+                request: fitted,
+                files: _prompt_files,
+            } = match fitted {
+                Ok(fitted) => fitted,
                 Err(message) => {
                     self.settle(&started, TurnStatus::Failed, Some(&message), total_cost)
                         .await;
@@ -646,15 +725,6 @@ impl ChatRunner {
             {
                 tracing::warn!(turn = %started.id, error = %err, "could not mark linked issues sent");
             }
-            spec.env.extend(mcp.env_extras());
-            spec.env.push((
-                crate::CHAT_ID_ENV.into(),
-                started.chat_id.to_string().into(),
-            ));
-            spec.env.push((
-                crate::CHAT_TURN_ID_ENV.into(),
-                started.id.to_string().into(),
-            ));
 
             let (tx, mut rx) = mpsc::unbounded_channel();
             // The sender stays here for the whole run: dropping it would close the agent's stdin.
@@ -662,12 +732,16 @@ impl ChatRunner {
             // A driver that asks the app over its stdin always starts with a prelude (Claude's
             // prompt, ACP's `initialize`). One that has none for this run (a full-access agy turn
             // in its headless mode) keeps the closed stdin its CLI needs.
-            let initial = driver.stdin_prelude(&request);
-            let input = (request.permission_prompts && !initial.is_empty())
-                .then(|| Input { initial, later });
+            let initial = driver.stdin_prelude(&fitted);
+            let speaks =
+                fitted.permission_prompts || (fitted.steerable && driver.duplex_for(&fitted));
+            let input = (speaks && !initial.is_empty()).then(|| Input { initial, later });
+            // Messages can be written only to a run with an open stdin.
+            let steerable = fitted.steerable && input.is_some();
+            let (steer_tx, steers) = mpsc::unbounded_channel();
             let ended = {
                 // Dropping this future at the end of the block kills the child.
-                let run = process::run_request(&*driver, &request, spec, tx, input);
+                let run = process::run_steerable(&*driver, &fitted, spec, tx, input, steers);
                 tokio::pin!(run);
                 let mut tick = tokio::time::interval(self.config.cancel_poll);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -682,7 +756,10 @@ impl ChatRunner {
                             if self.cancel_requested(started.id).await {
                                 break Ended::Cancelled;
                             }
-                            self.deliver_answers(&*driver, &started, &mut seen, &answers).await;
+                            self.deliver_answers(&*driver, &started, &mut seen, &answers, &mut answer_files)
+                                .await;
+                            self.deliver_steers(&started, &mut seen, steerable.then_some(&steer_tx), &mut answer_files)
+                                .await;
                         }
                         _ = flush.tick() => self.store.flush_tool_output(),
                         () = cancel.cancelled() => break Ended::LeaseLost,
@@ -718,7 +795,8 @@ impl ChatRunner {
                         &*driver,
                         &mut request,
                         Fresh {
-                            possible: resumed && !retried,
+                            // A fresh session would not be told what was steered in.
+                            possible: resumed && !retried && !seen.steered,
                             retried,
                             changed: seen.changed,
                             get_chat,
@@ -739,6 +817,8 @@ impl ChatRunner {
         };
         // Before the turn settles, so whoever sees it settled finds the images gone.
         drop(staged);
+        drop(turn_staging);
+        drop(answer_files);
         // The agent is gone, and so are its browser server's tabs.
         drop(browser_grant);
 
@@ -759,14 +839,39 @@ impl ChatRunner {
                 .await;
             }
             Ended::Exited(Err(err)) => {
-                self.settle(&started, TurnStatus::Failed, Some(&err.to_string()), cost)
+                let message = self.drivers.explain_added_model(
+                    &chat.driver,
+                    started.model.as_deref(),
+                    err.to_string(),
+                    true,
+                );
+                self.settle(&started, TurnStatus::Failed, Some(&message), cost)
                     .await;
             }
             Ended::Exited(Ok(_)) => {
                 let reply = seen.result.clone();
                 let (status, outcome) = match seen.finished.map(|(outcome, _)| outcome) {
                     Some(Outcome::Success) => (TurnStatus::Completed, None),
-                    Some(Outcome::Error { message }) => (TurnStatus::Failed, Some(message)),
+                    Some(Outcome::Error { message }) => {
+                        let message = self.drivers.explain_added_model(
+                            &chat.driver,
+                            started.model.as_deref(),
+                            message,
+                            false,
+                        );
+                        let message = if !request.images.is_empty() && refuses_images(&message) {
+                            format!(
+                                "{} cannot see images. Choose a model that can, or remove the images and send again. ({message})",
+                                started.model.as_deref().map_or_else(
+                                    || "This model".to_owned(),
+                                    |model| format!("The model {model}")
+                                )
+                            )
+                        } else {
+                            message
+                        };
+                        (TurnStatus::Failed, Some(message))
+                    }
                     Some(Outcome::ContextOverflow { message }) => {
                         (TurnStatus::Failed, Some(overflow.take().unwrap_or(message)))
                     }
@@ -782,7 +887,12 @@ impl ChatRunner {
                     ),
                     None => (
                         TurnStatus::Failed,
-                        Some("the agent ended without a result".to_owned()),
+                        Some(self.drivers.explain_added_model(
+                            &chat.driver,
+                            started.model.as_deref(),
+                            "the agent ended without a result".to_owned(),
+                            true,
+                        )),
                     ),
                 };
                 let (status, outcome) = if compacting && status == TurnStatus::Completed {
@@ -807,6 +917,7 @@ impl ChatRunner {
                     outcome.as_deref(),
                     cost,
                     reply.as_deref(),
+                    seen.changed,
                 )
                 .await;
                 if status == TurnStatus::Completed && started.seq == 1 && !compacting {
@@ -985,7 +1096,7 @@ impl ChatRunner {
         fork_from: Option<String>,
         turn: &ChatTurn,
         seed: Option<String>,
-    ) -> Result<RunRequest, String> {
+    ) -> Result<(RunRequest, Vec<StoredAttachment>), String> {
         let mut paths = Vec::with_capacity(turn.targets.len());
         for id in &turn.targets {
             let checkout = self
@@ -1005,11 +1116,24 @@ impl ChatRunner {
             .get_attachments(&ids)
             .await
             .map_err(|err| format!("could not look up the attached files: {err}"))?;
+        // A driver that takes no picture is given each image as any other file, by path.
+        let takes_images = self
+            .drivers
+            .get(&chat.driver)
+            .is_some_and(|driver| driver.capabilities().images);
         let mut images = Vec::new();
         let mut blocks = Vec::new();
+        let mut files = Vec::new();
         for item in stored {
-            if item.attachment.mime.is_image() {
+            if item.attachment.mime.is_image() && takes_images {
                 images.push(PathBuf::from(item.path));
+                continue;
+            }
+            // Any other file, and text too long to inline, is staged for the agent to open.
+            if item.attachment.mime != AttachmentMime::Text
+                || item.attachment.byte_size > CONTEXT_TEXT_MAX_BYTES as u64
+            {
+                files.push(item);
                 continue;
             }
             let name = item.attachment.file_name;
@@ -1033,7 +1157,7 @@ impl ChatRunner {
             (None, None) if turn.seq == 1 => Session::New(chat.id.as_uuid()),
             (None, None) => Session::New(uuid::Uuid::now_v7()),
         };
-        Ok(RunRequest {
+        let request = RunRequest {
             prompt,
             session,
             model: turn.model.clone(),
@@ -1048,6 +1172,8 @@ impl ChatRunner {
             partial: true,
             // Set by the caller, once the driver is known.
             permission_prompts: false,
+            // Set by the caller, once the driver is known.
+            steerable: false,
             // Set by the caller, from the turn's repository.
             mcp: None,
             // Set by the caller, from the turn, once the driver is known.
@@ -1056,7 +1182,9 @@ impl ChatRunner {
             hidden_skills: Vec::new(),
             no_tools: false,
             images,
-        })
+            list_commands: true,
+        };
+        Ok((request, files))
     }
 
     /// The history block a fresh session is told (plan 95d8cd91): the thread's first turn and its
@@ -1094,6 +1222,17 @@ impl ChatRunner {
             }
         }
         turns.extend(newest.turns);
+        // What Edit from here hid is in no page, and is not "left out" of this record either.
+        let rewound = self
+            .store
+            .rewound_turn_seqs(chat.id)
+            .await
+            .unwrap_or_default();
+        // An edited thread must not bring back what a `/clear` before the edit dropped.
+        let sessions = self.store.agent_sessions(chat.id).await.unwrap_or_default();
+        if let Some(floor) = cleared_before_edit(&sessions) {
+            turns.retain(|(turn, _)| turn.seq > floor);
+        }
         let turns: Vec<ot_api::ChatTurnEvents> = turns
             .into_iter()
             .map(|(turn, events)| ot_api::ChatTurnEvents { turn, events })
@@ -1110,6 +1249,7 @@ impl ChatRunner {
             prompt,
             context_window: window,
             get_chat,
+            rewound: &rewound,
             smaller,
         })
     }
@@ -1141,7 +1281,10 @@ impl ChatRunner {
             self.handoff_history(
                 chat,
                 turn,
-                &driver.capabilities(),
+                &self
+                    .drivers
+                    .capabilities_of(&chat.driver)
+                    .unwrap_or_else(|| driver.capabilities()),
                 &request.prompt,
                 fresh.get_chat,
                 true,
@@ -1434,6 +1577,24 @@ impl ChatRunner {
                 self.native_ended(seen, &id, &outcome).await;
                 return;
             }
+            // The store moves the message off the queue and into this turn's history.
+            AgentEvent::Steered { id, taken } => {
+                let Ok(queued) = id.parse::<ChatTurnId>() else {
+                    return;
+                };
+                if taken {
+                    match self.store.take_steer(queued, turn.id).await {
+                        Ok(true) => seen.steered = true,
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!(%err, turn = %turn.id, "could not record a steered message");
+                        }
+                    }
+                } else if let Err(err) = self.store.release_steer(queued).await {
+                    tracing::warn!(%err, turn = %turn.id, "could not requeue a refused message");
+                }
+                return;
+            }
             AgentEvent::TextDelta(text) => {
                 self.store.publish_delta(turn.chat_id, turn.id, &text);
                 return;
@@ -1488,7 +1649,14 @@ impl ChatRunner {
                     )
                     .await
                 {
-                    Ok(_) => seen.waiting.push(request_id),
+                    Ok(request) => {
+                        // A saved rule may have answered it already: then nothing waits.
+                        if request.answer.is_none() {
+                            self.goal_waits(turn, "the agent is waiting for a permission")
+                                .await;
+                        }
+                        seen.waiting.push(request_id);
+                    }
                     Err(err) => {
                         tracing::warn!(%err, turn = %turn.id, request_id, "could not record a permission request");
                         seen.unrecorded.push(request_id);
@@ -1508,11 +1676,26 @@ impl ChatRunner {
                     .record_question(turn.id, &request_id, &questions, &input)
                     .await
                 {
-                    Ok(_) => seen.waiting.push(request_id),
+                    Ok(_) => {
+                        self.goal_waits(turn, "the agent asked a question").await;
+                        seen.waiting.push(request_id);
+                    }
                     Err(err) => {
                         tracing::warn!(%err, turn = %turn.id, request_id, "could not record a question");
                         seen.unrecorded.push(request_id);
                     }
+                }
+                return;
+            }
+            // Kept for the composer's `/` menu, not part of the transcript.
+            AgentEvent::Commands(commands) => {
+                if let Some(checkout_id) = turn.targets.first()
+                    && let Err(err) = self
+                        .store
+                        .save_agent_commands(turn.chat_id, *checkout_id, &commands)
+                        .await
+                {
+                    tracing::warn!(%err, chat = %turn.chat_id, "could not save the agent's commands");
                 }
                 return;
             }
@@ -1866,6 +2049,7 @@ impl ChatRunner {
         turn: &ChatTurn,
         seen: &mut Seen,
         answers_tx: &mpsc::UnboundedSender<String>,
+        answer_files: &mut Option<turn_files::TurnFiles>,
     ) {
         let send = |request_id: &str, decision: &PermissionDecision| match driver
             .permission_response(request_id, decision)
@@ -1896,7 +2080,11 @@ impl ChatRunner {
                     // An answered question goes back with its answers; a driver that cannot carry
                     // them is told no answer came rather than left waiting.
                     Some(PermissionAnswer::Allow) if request.is_question() => {
-                        let answers = request.answers.unwrap_or_default();
+                        let mut answers = request.answers.unwrap_or_default();
+                        if let Some(files) = &request.files {
+                            self.add_answer_files(turn, &mut answers, files, answer_files)
+                                .await;
+                        }
                         match driver.question_response(&request_id, &request.input, &answers) {
                             Some(line) => {
                                 if answers_tx.send(line).is_err() {
@@ -1934,8 +2122,122 @@ impl ChatRunner {
         seen.waiting = still_waiting;
     }
 
+    /// Hand the run each message marked for this turn (`chat.steer`), once. A run that cannot
+    /// take them puts them back in the queue.
+    async fn deliver_steers(
+        &self,
+        turn: &ChatTurn,
+        seen: &mut Seen,
+        steers: Option<&mpsc::UnboundedSender<Steer>>,
+        folder: &mut Option<turn_files::TurnFiles>,
+    ) {
+        let pending = match self.store.pending_steers(turn.id).await {
+            Ok(pending) => pending,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not read the messages to steer");
+                return;
+            }
+        };
+        for queued in pending {
+            let Some(steers) = steers else {
+                self.warn(turn, "This run takes no messages: it stays queued")
+                    .await;
+                if let Err(err) = self.store.release_steer(queued.id).await {
+                    tracing::warn!(%err, turn = %queued.id, "could not requeue a message");
+                }
+                continue;
+            };
+            if !seen.sent_steers.insert(queued.id) {
+                continue;
+            }
+            let text = match self.steered_text(&queued, folder).await {
+                Ok(text) => text,
+                Err(message) => {
+                    self.warn(turn, &format!("{message}: the message stays queued"))
+                        .await;
+                    if let Err(err) = self.store.release_steer(queued.id).await {
+                        tracing::warn!(%err, turn = %queued.id, "could not requeue a message");
+                    }
+                    continue;
+                }
+            };
+            // The run ending is what drops the receiver; settling the turn requeues the message.
+            let _ = steers.send(Steer {
+                id: queued.id.to_string(),
+                text,
+            });
+        }
+    }
+
+    /// A steered message as the agent reads it: its words, then its files as an answer's are
+    /// (small text inlined, everything else a path to a copy kept until the run ends).
+    async fn steered_text(
+        &self,
+        queued: &ChatTurn,
+        folder: &mut Option<turn_files::TurnFiles>,
+    ) -> Result<String, String> {
+        if queued.attachments.is_empty() {
+            return Ok(queued.prompt.clone());
+        }
+        let ids: Vec<_> = queued.attachments.iter().map(|file| file.id).collect();
+        let stored = self
+            .store
+            .get_attachments(&ids)
+            .await
+            .map_err(|err| format!("could not look up the attached files: {err}"))?;
+        if folder.is_none() {
+            *folder = Some(
+                turn_files::TurnFiles::for_answers()
+                    .map_err(|err| format!("could not stage the attached files: {err}"))?,
+            );
+        }
+        let Some(folder) = folder.as_mut() else {
+            return Err("there is no folder to stage the attached files in".to_owned());
+        };
+        folder.answer_with(&queued.prompt, &stored)
+    }
+
+    /// Add to each answer what its files are for the agent. One that cannot be staged is said so
+    /// in its place, so the agent is never left thinking no file came.
+    async fn add_answer_files(
+        &self,
+        turn: &ChatTurn,
+        answers: &mut QuestionAnswers,
+        files: &QuestionFiles,
+        folder: &mut Option<turn_files::TurnFiles>,
+    ) {
+        for (question, files) in files {
+            let answer = answers.entry(question.clone()).or_default();
+            let ids: Vec<_> = files.iter().map(|file| file.id).collect();
+            let added = match (self.store.get_attachments(&ids).await, folder.as_mut()) {
+                (Ok(stored), Some(folder)) => folder.answer_with(answer, &stored),
+                (Ok(_), None) => Err("there is no folder to stage them in".to_owned()),
+                (Err(err), _) => Err(format!("could not look up the attached files: {err}")),
+            };
+            match added {
+                Ok(added) => *answer = added,
+                Err(message) => {
+                    tracing::warn!(turn = %turn.id, message, "could not send an answer's files");
+                    *answer = format!(
+                        "{answer}\n\n(The user attached files that could not be passed on: {message})"
+                    );
+                }
+            }
+        }
+    }
+
     /// Resolve every unanswered permission request of the turn as `by` (`Cancel` denies, with no
     /// message). One that was answered meanwhile is left as it is.
+    /// A goal turn waits on the user: the goal stops and says so.
+    async fn goal_waits(&self, turn: &ChatTurn, why: &str) {
+        if turn.goal_step.is_none() {
+            return;
+        }
+        if let Err(err) = self.store.stop_waiting_goal(turn.id, why).await {
+            tracing::warn!(%err, turn = %turn.id, "could not stop the chat's goal");
+        }
+    }
+
     async fn resolve_pending(&self, turn_id: ChatTurnId, by: PermissionResolvedBy) {
         loop {
             let request = match self.store.pending_permission_request(turn_id).await {
@@ -1970,7 +2272,7 @@ impl ChatRunner {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
     ) {
-        self.settle_with_reply(turn, status, outcome, cost_usd, None)
+        self.settle_with_reply(turn, status, outcome, cost_usd, None, false)
             .await;
     }
 
@@ -1982,6 +2284,7 @@ impl ChatRunner {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
         reply: Option<&str>,
+        changed: bool,
     ) {
         // Every repository is snapshotted again as the turn settles, before the queue's next turn
         // can start (OT plan a2a61f62); a failure there never fails the turn.
@@ -1992,7 +2295,7 @@ impl ChatRunner {
             &CancellationToken::new(),
         )
         .await;
-        self.settle_without_end_snapshot(turn, status, outcome, cost_usd, reply)
+        self.settle_without_end_snapshot(turn, status, outcome, cost_usd, reply, changed)
             .await;
     }
 
@@ -2005,11 +2308,21 @@ impl ChatRunner {
         outcome: Option<&str>,
         cost_usd: Option<f64>,
         reply: Option<&str>,
+        changed: bool,
     ) {
         self.end_native_subagents(turn, status).await;
         match self
             .store
-            .finish_chat_turn(turn.id, status, outcome, cost_usd)
+            .finish_chat_turn_reporting(
+                turn.id,
+                status,
+                outcome,
+                cost_usd,
+                Some(TurnReport {
+                    reply: reply.unwrap_or_default(),
+                    changed,
+                }),
+            )
             .await
         {
             Ok(_) => {
@@ -2163,6 +2476,22 @@ fn wants_handoff(sessions: &[ot_store::domain::AgentSession]) -> bool {
         )
 }
 
+/// For the session an edit began, the last turn a `/clear` before it dropped.
+fn cleared_before_edit(sessions: &[ot_store::domain::AgentSession]) -> Option<i64> {
+    use ot_store::domain::AgentSessionEnd;
+    let [.., before, _] = sessions else {
+        return None;
+    };
+    if before.end_reason != Some(AgentSessionEnd::Rewound) {
+        return None;
+    }
+    sessions
+        .windows(2)
+        .rev()
+        .find(|pair| pair[0].end_reason == Some(AgentSessionEnd::Cleared))
+        .map(|pair| pair[1].after_turn_seq)
+}
+
 /// What a session reseeded by a compaction is told before its first turn.
 fn seeded_system_prompt(summary: &str) -> String {
     format!(
@@ -2191,6 +2520,24 @@ pub fn working_directories(
     }
     let mut targets = targets.into_iter();
     (targets.next(), targets.collect())
+}
+
+/// Whether a failed run's message says its model takes no picture. Providers word it their own
+/// way, and none gives it a code, so this reads the words.
+fn refuses_images(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("image")
+        && [
+            "not support",
+            "n't support",
+            "unsupported",
+            "not supported",
+            "only supported by",
+            "not a multimodal",
+            "not multimodal",
+        ]
+        .iter()
+        .any(|words| message.contains(words))
 }
 
 #[cfg(test)]
@@ -2240,5 +2587,28 @@ mod handoff_tests {
         let mut seeded = session(2, 3, None);
         seeded.summary = Some("s".to_owned());
         assert!(!wants_handoff(&[session(1, 0, compacted), seeded]));
+    }
+}
+
+#[cfg(test)]
+mod image_refusal_tests {
+    use super::refuses_images;
+
+    #[test]
+    fn a_models_refusal_of_a_picture_is_recognised() {
+        for message in [
+            "this model does not support image input",
+            "Error: 'llama3' doesn't support images",
+            "Invalid content type. image_url is only supported by certain models.",
+            "400 Unsupported content: image",
+        ] {
+            assert!(refuses_images(message), "{message}");
+        }
+        for message in [
+            "docker image not found",
+            "this model does not support tools",
+        ] {
+            assert!(!refuses_images(message), "{message}");
+        }
     }
 }

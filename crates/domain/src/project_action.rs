@@ -155,6 +155,9 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     "cmd+left",
     "cmd+right",
     "cmd+shift+m",
+    // Steer the oldest queued message and edit the latest (plan 01a29437).
+    "cmd+shift+s",
+    "cmd+shift+e",
     // The window's tabs (plan 01a2785b) and Close Window.
     "cmd+t",
     "cmd+shift+t",

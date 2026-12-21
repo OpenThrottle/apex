@@ -123,7 +123,7 @@ impl Store {
         Ok(out)
     }
 
-    /// Up to `limit` images no turn references, created before `before`, oldest first.
+    /// Up to `limit` images no turn, saved composer draft or stash references, created before `before`, oldest first.
     pub async fn unreferenced_attachments(
         &self,
         before: UnixMillis,
@@ -133,6 +133,14 @@ impl Store {
             AttachmentRow,
             "SELECT id, mime, byte_size, file_name, path, created_at, turn_id
              FROM attachments WHERE turn_id IS NULL AND created_at < ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM composer_drafts d, json_each(d.items) j
+                   WHERE json_extract(j.value, '$.attachmentId') = attachments.id
+                      OR json_extract(j.value, '$.markup.originalAttachmentId') = attachments.id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM composer_stashes s, json_each(s.items) j
+                   WHERE json_extract(j.value, '$.attachmentId') = attachments.id
+                      OR json_extract(j.value, '$.markup.originalAttachmentId') = attachments.id)
              ORDER BY created_at, id LIMIT ?2",
             before.0,
             limit,
@@ -144,15 +152,23 @@ impl Store {
         .collect()
     }
 
-    /// Delete an image's row while no turn references it; `false` when it is gone or was sent
-    /// meanwhile.
+    /// Delete an image's row while nothing references it; `false` when it is gone, or was sent or
+    /// named by a draft or stash meanwhile.
     pub async fn delete_unreferenced_attachment(
         &self,
         id: AttachmentId,
     ) -> Result<bool, StoreError> {
         let id = id.to_string();
         let done = sqlx::query!(
-            "DELETE FROM attachments WHERE id = ?1 AND turn_id IS NULL",
+            "DELETE FROM attachments WHERE id = ?1 AND turn_id IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM composer_drafts d, json_each(d.items) j
+                   WHERE json_extract(j.value, '$.attachmentId') = ?1
+                      OR json_extract(j.value, '$.markup.originalAttachmentId') = ?1)
+               AND NOT EXISTS (
+                   SELECT 1 FROM composer_stashes s, json_each(s.items) j
+                   WHERE json_extract(j.value, '$.attachmentId') = ?1
+                      OR json_extract(j.value, '$.markup.originalAttachmentId') = ?1)",
             id
         )
         .execute(&self.pool)
@@ -195,6 +211,38 @@ pub(crate) async fn attach_to_turn_in(
     Ok(())
 }
 
+/// Keep the files `ids` with `turn_id` as part of its answer to `request_id`, not of its prompt,
+/// and return them in order. Refuses as [`attach_to_turn_in`] does.
+pub(crate) async fn attach_to_answer_in(
+    conn: &mut SqliteConnection,
+    ids: &[AttachmentId],
+    turn_id: &str,
+    request_id: &str,
+) -> Result<Vec<Attachment>, StoreError> {
+    attach_to_turn_in(conn, ids, turn_id).await?;
+    let mut files = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = id.to_string();
+        sqlx::query!(
+            "UPDATE attachments SET answer_request_id = ?2 WHERE id = ?1",
+            id,
+            request_id,
+        )
+        .execute(&mut *conn)
+        .await?;
+        let row = sqlx::query_as!(
+            AttachmentRow,
+            "SELECT id, mime, byte_size, file_name, path, created_at, turn_id
+             FROM attachments WHERE id = ?1",
+            id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        files.push(StoredAttachment::try_from(row)?.attachment);
+    }
+    Ok(files)
+}
+
 /// The images each of the turns `turn_ids` sent, oldest first.
 pub(crate) async fn turn_attachments_in(
     conn: &mut SqliteConnection,
@@ -209,6 +257,7 @@ pub(crate) async fn turn_attachments_in(
         AttachmentRow,
         "SELECT id, mime, byte_size, file_name, path, created_at, turn_id
          FROM attachments WHERE turn_id IN (SELECT value FROM json_each(?1))
+           AND answer_request_id IS NULL
          ORDER BY created_at, id",
         ids,
     )

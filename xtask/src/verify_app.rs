@@ -263,6 +263,26 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,chat:Fixture,send:hello,sleep:6000,tab:chats,sleep:1500,inwindow:1,sleep:800,rowmenu:1,sleep:500,shot:row-menu,menuitem:8,sleep:2500,shot:failed",
     },
     Scenario {
+        name: "agent-models",
+        about: "Settings › Models › Agent models: a built-in renamed, models added and a flag-like id refused; the added ones picked in the model picker, a thread (sent), a plan's run settings and a new schedule; then one removed with its thread still on its id, and the rename reset",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:2000,tab:settings,sleep:1500,settingspage:6,sleep:2500,modelagent:claude,modelrename:opus=Deep thinker,\
+                 sleep:1500,modeladd:claude-opus-9-preview=Opus preview,sleep:2000,modeladd:-danger,sleep:1000,\
+                 reveal:#settings-agent-models,sleep:800,shot:settings-added,reveal:#settings-agent-models .actions,sleep:800,shot:settings-refused,modelagent:scripted,\
+                 modeladd:my-model=My model,sleep:2000,shot:settings-scripted,tab:chats,sleep:1500,chat:{visualchat},sleep:6000,\
+                 choosemodel:my-model,sleep:800,send:scripted-reply hello,sleep:5000,modelpicker,sleep:1000,\
+                 shot:thread-picker,tab:plans,sleep:1500,opentab:1,sleep:800,selecttab:2,sleep:2000,planagent:claude,sleep:2000,planmodel:claude-opus-9-preview,\
+                 sleep:2000,shot:plan-run,tab:scheduled,sleep:1500,newschedule:new,sleep:2500,schedagent:claude,sleep:1000,\
+                 schedmodel:claude-opus-9-preview,sleep:1500,shot:schedule,tab:settings,sleep:1500,settingspage:6,sleep:1500,\
+                 modelagent:scripted,modelreset:my-model,sleep:2000,modelagent:claude,modelreset:opus,sleep:2000,\
+                 shot:settings-reset,tab:chats,sleep:1500,chat:{visualchat},sleep:4000,shot:removed-model,\
+                 send:scripted-reply again,sleep:5000,shot:still-works",
+    },
+    Scenario {
         name: "title-style",
         about: "Settings › Models: the Title style field of Background text, empty",
         open_task: false,
@@ -798,6 +818,304 @@ const SCENARIOS: &[Scenario] = &[
                  shot:composer-chips,send:Here are the files,sleep:3000,shot:sent-turn",
     },
     Scenario {
+        name: "attachment-preview",
+        about: "a file of each type previewed from the composer's chips and again from the sent turn: Markdown and its source, code, CSV, HTML, PDF, audio, ZIP, an image, a locked ZIP, a damaged PDF and a binary",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,attachpreviews,sleep:5000,\
+                 shot:chips,preview:notes.md,sleep:2500,shot:composer-notes-md,previewsource,\
+                 sleep:500,shot:composer-markdown-source,previewclose,sleep:500,preview:retry.rs,\
+                 sleep:2500,shot:composer-retry-rs,previewescape,sleep:800,shot:closed-by-escape,\
+                 preview:runs.csv,sleep:2500,shot:composer-runs-csv,previewclose,sleep:500,\
+                 preview:page.html,sleep:2500,shot:composer-page-html,previewclose,sleep:500,\
+                 preview:report.pdf,sleep:2500,shot:composer-report-pdf,previewclose,sleep:500,\
+                 preview:tone.wav,sleep:2500,shot:composer-tone-wav,previewclose,sleep:500,\
+                 preview:sources.zip,sleep:2500,shot:composer-sources-zip,previewclose,sleep:500,\
+                 preview:screenshot.png,sleep:2500,shot:composer-screenshot-png,previewclose,\
+                 sleep:500,preview:locked.zip,sleep:2500,shot:composer-locked-zip,previewclose,\
+                 sleep:500,preview:damaged.pdf,sleep:2500,shot:composer-damaged-pdf,previewclose,\
+                 sleep:500,preview:model.bin,sleep:2500,shot:composer-model-bin,previewclose,\
+                 sleep:500,send:Here are the files,sleep:5000,shot:sent,preview:notes.md,sleep:2500,\
+                 shot:sent-notes-md,previewclose,sleep:500,preview:retry.rs,sleep:2500,\
+                 shot:sent-retry-rs,previewclose,sleep:500,preview:runs.csv,sleep:2500,\
+                 shot:sent-runs-csv,previewclose,sleep:500,preview:page.html,sleep:2500,\
+                 shot:sent-page-html,previewclose,sleep:500,preview:report.pdf,sleep:2500,\
+                 shot:sent-report-pdf,previewclose,sleep:500,preview:tone.wav,sleep:2500,\
+                 shot:sent-tone-wav,previewclose,sleep:500,preview:sources.zip,sleep:2500,\
+                 shot:sent-sources-zip,previewclose,sleep:500,preview:screenshot.png,sleep:2500,\
+                 shot:sent-screenshot-png,previewclose,sleep:500,preview:locked.zip,sleep:2500,\
+                 shot:sent-locked-zip,previewclose,sleep:500,preview:damaged.pdf,sleep:2500,\
+                 shot:sent-damaged-pdf,previewclose,sleep:500,preview:model.bin,sleep:2500,\
+                 shot:sent-model-bin,previewclose,sleep:500",
+    },
+    Scenario {
+        name: "composer-image-as-file",
+        about: "a picture attached in a thread whose agent takes none (the scripted driver): the composer says it goes as a file, then the sent turn",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,attachfiles,sleep:2500,\
+                 shot:note,send:What is in the picture?,sleep:4000,shot:sent-turn",
+    },
+    Scenario {
+        name: "composer-files",
+        about: "a PDF, a ZIP and a 30 MiB file attached in a scripted thread's composer, uploading and then ready, then the sent turn with its chips",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,attachbinaries,sleep:200,\
+                 shot:uploading,sleep:8000,shot:ready,send:Look at these files,sleep:5000,shot:sent",
+    },
+    Scenario {
+        name: "question-files",
+        about: "a scripted thread's question card with a note and a picture attached to the answer, answered, then the answered card with its files, again after leaving the thread and reopening it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{questionchat},sleep:6000,shot:question,answerfiles,\
+                 sleep:3000,shot:files-attached,permissionkey:1,sleep:3000,openresolved,sleep:1500,\
+                 shot:answered,chat:{visualchat},sleep:5000,chat:{questionchat},sleep:5000,\
+                 openresolved,sleep:1500,shot:reopened",
+    },
+    Scenario {
+        name: "composer-markup",
+        about: "Mark up on a 2400 × 1500 image in a scripted thread's composer: rectangle, arrow, pen and text drawn while fitted to the window, undo, redo, clear, actual size, Done, reopened, reverted, redone and sent",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,attachlarge,sleep:3000,\
+                 preview:dashboard.png,sleep:2000,shot:preview,markup:start,sleep:2500,\
+                 markup:rectangle,markupdrag:5x8-45x37,markup:arrow,markup:blue,\
+                 markupdrag:30x60-60x25,markup:pen,markup:green,markupdrag:62x55-92x50,\
+                 markup:text,markup:black,markupdrag:8x52-8x52,sleep:800,markuptext:Check this total,\
+                 sleep:800,shot:drawn,markup:undo,sleep:500,shot:undone,markup:redo,sleep:500,\
+                 markup:clear,sleep:500,shot:cleared,markup:undo,sleep:500,markup:actual,sleep:800,\
+                 shot:actual-size,markup:done,sleep:3000,shot:chip,preview:dashboard.png,sleep:2500,\
+                 shot:marked-preview,markup:start,sleep:2500,shot:reopened,markup:cancel,sleep:500,\
+                 preview:dashboard.png,sleep:2000,markup:revert,sleep:1500,preview:dashboard.png,\
+                 sleep:2500,shot:reverted,markup:start,sleep:2500,markup:rectangle,\
+                 markupdrag:55x8-95x37,markup:text,markup:yellow,markupdrag:56x42-56x42,sleep:800,\
+                 markuptext:Sent marks,sleep:800,markup:done,sleep:3000,send:What is marked here?,\
+                 sleep:5000,shot:sent,preview:dashboard.png,sleep:2500,shot:sent-preview",
+    },
+    Scenario {
+        name: "composer-drafts",
+        about: "a draft typed in the fixture thread with attachments, read back from otd by a second window's composer",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:6000,attachfiles,sleep:3000,\
+                 type:Half written draft,sleep:2000,shot:typed,newwindow,inwindow:2,sleep:2500,\
+                 tab:chats,sleep:1500,chat:Fixture thread,sleep:3000,shot:restored-in-new-window",
+    },
+    Scenario {
+        name: "composer-cite",
+        about: "part of a scripted reply selected: its Cite button, a quote chip with a comment, a second from another reply, the button over a selection across replies, the context menu, a chip click scrolling to its reply, and the sent message",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-reply parser,sleep:5000,\
+                 send:scripted-reply formatter,sleep:5000,selectreply:1,sleep:1000,shot:selected,cite,\
+                 sleep:1500,citecomment:Why only one token?,sleep:1500,shot:first-quote,selectreply:2,sleep:1000,\
+                 cite,sleep:1500,citecomment:Can it keep the column?,sleep:1500,shot:two-quotes,selectacross:1,\
+                 sleep:1000,shot:across-replies,replymenu:1,sleep:1000,shot:menu,menuescape,sleep:500,\
+                 quotechip:1,sleep:800,shot:scrolled-to-reply,sendtap,sleep:5000,scroll:bottom,sleep:1000,shot:sent",
+    },
+    Scenario {
+        name: "composer-edit-from-here",
+        about: "Edit from here on the third of five messages, the one with attachments: its dialog with and without Also restore files, the two turns left with the message and its files back in the composer and the half-typed draft stashed, Undo bringing every turn back, then the edit again and a new message sent",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-reply one,sleep:4000,attachfiles,\
+                 sleep:2000,type:scripted-reply two,sleep:500,sendtap,sleep:4000,\
+                 send:scripted-reply three,sleep:4000,send:scripted-reply four,sleep:4000,\
+                 type:half typed thought,sleep:1000,scroll:bottom,\
+                 sleep:1000,shot:before,editfrom:3,sleep:2500,shot:dialog,restorefiles,sleep:1500,\
+                 shot:dialog-with-files,restorefiles,sleep:500,editconfirm,sleep:4000,scroll:bottom,\
+                 sleep:1000,shot:edited,editundo,sleep:4000,scroll:bottom,sleep:1000,shot:undone,\
+                 editfrom:3,sleep:2500,editconfirm,sleep:4000,sendtap,sleep:5000,scroll:bottom,\
+                 sleep:1000,shot:sent",
+    },
+    Scenario {
+        name: "composer-steer",
+        about: "a running scripted turn with a message queued behind it, the message sent into the turn with chat.steer, and the transcript with it in place, again after leaving the thread and coming back",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-steer,sleep:3000,\
+                 send:Also check the error messages,sleep:2000,shot:queued,steerqueued,sleep:4000,\
+                 scroll:bottom,sleep:1000,shot:steered,tab:plans,sleep:1500,tab:chats,sleep:1000,\
+                 chat:{visualchat},sleep:4000,scroll:bottom,sleep:1000,shot:reloaded",
+    },
+    Scenario {
+        name: "composer-goal",
+        about: "/goal on a scripted thread: the / menu's entry, a goal running turns on its own until met, one stopped at its turn limit, one paused and resumed, one stopped by Stop and one by a question",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,type:/goa,sleep:1500,shot:menu,\
+                 send:/goal scripted-goal 3,sleep:2500,shot:running,sleep:14000,scroll:bottom,\
+                 sleep:1000,shot:met,send:/goal --turns 2 scripted-goal 5,sleep:13000,scroll:bottom,\
+                 sleep:1000,shot:limit,send:/goal scripted-goal 9,sleep:1500,goaltoggle,sleep:6000,\
+                 scroll:bottom,sleep:1000,shot:paused,goaltoggle,sleep:1500,shot:resumed,stopturn,\
+                 sleep:3000,scroll:bottom,sleep:1000,shot:stopped,send:/goal scripted-ask-goal,\
+                 sleep:4000,scroll:bottom,sleep:1000,shot:question,stopturn,sleep:3000,\
+                 send:/goal clear,sleep:2000,shot:cleared",
+    },
+    Scenario {
+        name: "composer-follow-ups",
+        about: "queue or steer while a scripted turn runs: Settings, two messages queued with Return, the send button's tooltip, Shift+Cmd+E editing the latest and Shift+Cmd+S steering the oldest, then with Steer set Cmd+Return queuing and Return steering",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,reveal:.segmented[aria-label='Messages sent while the agent works'],\
+                 sleep:500,shot:setting-queue,tab:chats,sleep:1500,chat:{visualchat},\
+                 sleep:6000,send:scripted-steer,sleep:3000,type:First follow-up,sleep:500,enterkey,\
+                 sleep:2000,type:Second follow-up,sleep:500,enterkey,sleep:2000,type:Third,sleep:500,\
+                 hover:button.btn.send,sleep:1500,shot:queue-default,editkey,sleep:1000,shot:edit-latest,\
+                 steerkey,sleep:5000,scroll:bottom,sleep:1000,shot:steered-oldest,tab:settings,sleep:1500,\
+                 followups:steer,sleep:500,\
+                 reveal:.segmented[aria-label='Messages sent while the agent works'],sleep:500,shot:setting-steer,tab:chats,sleep:1500,chat:{visualchat},\
+                 sleep:4000,send:scripted-steer,sleep:3000,type:Queued with the other key,sleep:500,\
+                 cmdenter,sleep:2000,type:Steered with Return,sleep:500,hover:button.btn.send,sleep:1500,\
+                 shot:steer-default,enterkey,sleep:5000,scroll:bottom,sleep:1000,shot:steered-by-return",
+    },
+    Scenario {
+        name: "composer-suggest",
+        about: "Settings › Composer's Suggest the next message, off then on; after a scripted turn the grey suggestion in the empty composer, Tab putting it in the draft unsent, and Esc dropping the next one",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,reveal:#composer-suggest-title,sleep:500,shot:setting-off,\
+                 tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-reply parser,sleep:6000,\
+                 shot:off-nothing,tab:settings,sleep:1500,suggestions,sleep:500,\
+                 reveal:#composer-suggest-title,sleep:500,shot:setting-on,tab:chats,sleep:1500,\
+                 chat:{visualchat},sleep:4000,send:scripted-reply formatter,sleep:8000,shot:suggested,\
+                 tabkey,sleep:1500,shot:accepted,enterkey,sleep:8000,scroll:bottom,sleep:1000,\
+                 shot:suggested-again,esckey,sleep:1500,shot:dismissed",
+    },
+    Scenario {
+        name: "composer-mentions",
+        about: "the composer's `@` menu: every section for a bare `@` and an unreachable linked machine, a thread found by its title and written as a chip, a folder mentioned by its path, a model found and picked, and the sent message",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,type:@,sleep:2500,shot:menu,\
+                 type:@fixt,sleep:2000,shot:thread-search,mentionrow:1,sleep:1500,shot:thread-chip,\
+                 mentionfolder:/tmp/ot-verify/fixture,sleep:1500,shot:thread-and-folder,\
+                 type:@fold,sleep:2000,shot:folder-entry,type:Ask @opus,sleep:2000,shot:model-search,mentionrow:1,sleep:1500,shot:model-chip,\
+                 sendtap,sleep:5000,scroll:bottom,sleep:1000,shot:sent",
+    },
+    Scenario {
+        name: "composer-pull-requests",
+        about: "the composer's `#` menu on the fake forge: the open pull requests, one found by number and a merged one by its title, its chip, a pasted pull request URL making the same chip, a Markdown heading opening nothing, and the sent message (run with OT_FAKE_ISSUES_UNREACHABLE=1 for the signed-out row)",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,type:See #,sleep:2000,shot:menu,\
+                 type:See #12,sleep:2000,shot:by-number,type:See #file index,sleep:2500,shot:by-title,\
+                 mentionrow:1,sleep:1500,shot:chip,pastepull:15,sleep:2500,shot:pasted-url,\
+                 sendtap,sleep:5000,scroll:bottom,sleep:1000,shot:sent,type:# Heading,sleep:2000,shot:heading",
+    },
+    Scenario {
+        name: "composer-fork-skills",
+        about: "`/fork` with its draft on an agent that forks, the fork opened and the `/` entry disabled on one that cannot; `:` offering the fixture's skill, its body inserted and taken out by undo, and `10:30 https://` opening nothing",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,type:/fork,sleep:1500,shot:fork-disabled,\
+                 type:at 10:30 see https://,sleep:1500,shot:no-menu,type:Please :verify,sleep:2500,\
+                 shot:skill-menu,enterkey,sleep:2500,shot:skill-inserted,fieldundo,sleep:1500,shot:skill-undone,\
+                 newthread,sleep:4000,agent:scripted-b,sleep:1000,send:scripted-reply parser,sleep:6000,\
+                 type:/fork,sleep:1500,shot:fork-menu,type:/fork try it with X,sleep:800,enterkey,sleep:4000,\
+                 shot:forked",
+    },
+    Scenario {
+        name: "composer-agent-commands",
+        about: "The `/` menu after a scripted turn reported its own commands: a section under the agent's name in that thread, one picked, and the same list in a new thread",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-commands,sleep:5000,\
+                 type:/,sleep:2000,shot:menu,type:/pro,sleep:1000,enterkey,sleep:1500,shot:picked,\
+                 newthread,sleep:5000,agent:scripted,sleep:1500,type:/,sleep:2500,shot:new-thread",
+    },
+    Scenario {
+        name: "composer-recall",
+        about: "Up in a scripted thread's empty composer recalls the sent prompts and Down comes back to empty; a new thread recalls across threads",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:Explain the parser,sleep:5000,\
+                 send:Add a test for it,sleep:5000,arrowkey:up,sleep:1500,shot:up,arrowkey:up,sleep:1500,\
+                 shot:up-up,arrowkey:down,sleep:1500,shot:down,arrowkey:down,sleep:1500,shot:empty,\
+                 newthread,sleep:6000,arrowkey:up,sleep:2000,shot:new-thread",
+    },
+    Scenario {
+        name: "composer-stash",
+        about: "⌘S stashes the fixture thread's draft with its attachments; the list of stashes, one restored over a new draft, one deleted",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:6000,attachfiles,sleep:3000,\
+                 type:Refactor the parser,sleep:1500,shot:draft,stashkey,sleep:2000,shot:stashed,\
+                 type:A second idea,sleep:1000,stashkey,sleep:2000,stashkey,sleep:1500,shot:list,\
+                 type:Unrelated note,sleep:1000,stashpick:2,sleep:2000,shot:restored-over-a-draft,\
+                 stashkey,sleep:2000,stashkey,sleep:1500,shot:list-after,stashdelete:2,sleep:1500,\
+                 shot:deleted",
+    },
+    Scenario {
+        name: "composer-long-messages",
+        about: "a 300-line paste in the fixture thread's composer becomes a text attachment, Undo puts it in the draft, then the count near the limit and the refusal over it",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:8000,type:Why does this fail?,\
+                 sleep:1500,pastetext:300,sleep:3000,shot:pasted-as-file,undopaste,sleep:2000,\
+                 shot:undone,filldraft:119000,sleep:3000,shot:near-the-limit,filldraft:120001,\
+                 sleep:3000,shot:over-the-limit",
+    },
+    Scenario {
         name: "page-chips",
         about: "the fixture thread's composer with a page element chip and a page region chip, each with its crop",
         open_task: false,
@@ -807,6 +1125,20 @@ const SCENARIOS: &[Scenario] = &[
         bundled: false,
         script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,pagechip:element,\
                  pagechip:region,sleep:2500,shot:page-chips",
+    },
+    Scenario {
+        name: "context-chips",
+        about: "a scripted thread's composer with a terminal excerpt added from a selection (Add to chat), a review comment on a diff line and a page element chip; then stashed and brought back",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{pushchat},sleep:6000,newterm,sleep:6000,panel:260,\
+                 termsend:clear && printf '\\033[31merror\\033[0m: build failed\\n  at src/main.rs:3\\n'\\n,sleep:3000,termdrag:0x0-99x30,sleep:1000,\
+                 shot:selection,termadd,sleep:1500,shot:terminal-chip,pane:changes,sleep:4000,\
+                 askline:Why is this empty?,sleep:1500,pagechip:element,sleep:2500,shot:all-chips,\
+                 stashkey,sleep:1500,stashkey,sleep:1500,stashpick:1,sleep:2000,shot:from-stash",
     },
     Scenario {
         name: "browser-picker",
@@ -1203,6 +1535,22 @@ button{font:inherit;padding:8px 16px;border-radius:6px;border:0;background:#3b5b
 srcdoc='<body style=\"font:16px system-ui;margin:12px\"><p>This card is inside a same-origin frame.</p></body>'></iframe></div></main>\
 </body></html>";
 
+/// A linked machine nothing answers on, for the `@` menu to say so.
+fn unreachable_machine(dir: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(dir)?;
+    let path = dir.join("attic.json");
+    fs::write(
+        &path,
+        r#"{"token":"t","fingerprint":"ab","addresses":["127.0.0.1:1"]}"#,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 /// Serve [`PAGE`] on a loopback port, on a thread of its own; its address.
 fn serve_page() -> anyhow::Result<String> {
     use std::io::{Read, Write};
@@ -1371,6 +1719,10 @@ fn drive(
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
         script = script.replace("{askchat}", &chat);
     }
+    if script.contains("{questionchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-question")?;
+        script = script.replace("{questionchat}", &chat);
+    }
     if script.contains("{pushchat}") {
         let chat = push_chat(root, sandbox)?;
         script = script.replace("{pushchat}", &chat);
@@ -1416,6 +1768,29 @@ fn drive(
         }
         script = script.replace("{page}", &page);
     }
+    if scenario.name == "composer-fork-skills" {
+        let folder = sandbox
+            .dir
+            .join("fixture/repo/.agents/skills/verify-review");
+        fs::create_dir_all(&folder)?;
+        fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: verify-review\ndescription: Review a change before it is sent\n---\n\n\
+             Review the change in three passes:\n\n1. Correctness\n2. Tests\n3. Naming\n",
+        )?;
+    }
+    if scenario.name == "composer-suggest" {
+        // Background text from the scripted driver: the sandbox starts with it off.
+        fs::write(
+            sandbox.dir.join("data/textgen.json"),
+            r#"{"mode":"agent","driver":"scripted"}"#,
+        )?;
+        sandbox.stop_daemon();
+        sandbox.start_daemon()?;
+    }
+    if scenario.name == "composer-mentions" {
+        unreachable_machine(&sandbox.dir.join("machines"))?;
+    }
     let Seeded { plan, task, .. } = &sandbox.seeded;
 
     let mut launch = Command::new(app);
@@ -1424,6 +1799,8 @@ fn drive(
         .env("OTD_SOCKET", &sandbox.socket)
         .env("OT_APP_CACHE_DIR", sandbox.dir.join("app-cache"))
         .env("OT_APP_SHOT_DIR", &markers)
+        // Never the user's own linked machines: the sandbox's, empty unless a scenario adds one.
+        .env("OT_MACHINES_DIR", sandbox.dir.join("machines"))
         .env("OT_APP_SCRIPT", &script)
         .env_remove("OT_APP_WINDOW_SIZE")
         .stdin(Stdio::null())

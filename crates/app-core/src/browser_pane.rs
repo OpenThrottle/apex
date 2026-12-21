@@ -91,7 +91,7 @@ use ot_client::{
     BrowserRecordingStarted, BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs,
 };
 
-use crate::page_chips::PageChipInput;
+use crate::context_chips::PageChipInput;
 
 use crate::browser_engine::{BrowserEngine, EngineHost};
 use crate::browser_pages::{self, PageDefaults};

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT text, items FROM composer_drafts WHERE key = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "text",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_drafts",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "items",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "composer_drafts",
+            "name": "items"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8c898046aa0a54163e919d9aadda3742c9c6033470ae55ceeb9e774e2a4d109f"
+}

@@ -1,21 +1,26 @@
 //! The few daemon calls the screen models use, as a trait, so every model and the driver are
 //! tested against a fake (see [`crate::memory::MemoryDaemon`]) and run against the real client.
 
+use ot_client::domain::{ChatGoal, GoalAction};
+use ot_client::{
+    ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
+};
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::composer::LinkedThreads;
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AccessDefaults, ActionSuggestion, AddedFolder, CloneEvent, CloneStart, CloneStatus,
-    CreatedRepository, DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LinearTeam,
-    LinkedWork, McpField, McpScope, McpTransport, NewIssue, NewProjectAction, NewProjectRemote,
-    NewTaskReviewComment, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
-    SettingsScope, SkillName, SkillScope, SkillVisibility, TaskReviewComment, TaskReviewCommentId,
-    TaskReviewRound, UnixMillis, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    AccessDefaults, ActionSuggestion, AddedFolder, AgentCommand, CloneEvent, CloneStart,
+    CloneStatus, CreatedRepository, DiscoveryReport, ForgeKind, HideReason, Issue, IssueComment,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LinearTeam, LinkedWork, McpField, McpScope, McpTransport, NewIssue, NewProjectAction,
+    NewProjectRemote, NewTaskReviewComment, ProjectAction, ProjectActionId, ProjectActionPatch,
+    ProjectFolder, ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository,
+    RepositoryPullRequest, SearchSource, SettingKey, SettingsScope, SkillName, SkillScope,
+    SkillVisibility, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, UnixMillis,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, Attachment, AttachmentId, AvatarMime,
@@ -24,10 +29,10 @@ use ot_client::domain::{
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
     DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
     PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
-    RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit, UsageRange,
-    WorkStatus,
+    ProjectId, ProjectPatch, QuestionAnswers, QuestionAttachments, Repository, RepositoryId,
+    RepositoryPatch, RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit,
+    UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -38,8 +43,8 @@ use ot_client::{
     AgentSessionChange, AllowedCommandGrant, AttachmentData, Base64Bytes, ChainDetail,
     ChainSettingsPatch, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges, ChatSent,
     ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, ContextImage, ContextItemSummary,
-    Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams, FileSearchResult,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    Cursor, DirectoryListing, EditFromResult, EntityChanged, FieldError, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
     IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
     LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
@@ -370,6 +375,8 @@ pub enum BrowserTabAnswer {
     },
 }
 
+mod linked;
+
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
     fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
@@ -561,6 +568,9 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         params: FileSearchParams,
     ) -> impl Future<Output = Fallible<FileSearchResult>> + Send;
+    /// Every linked machine's threads, newest first, or why it could not be asked
+    /// (`ot_client::machines`). Empty with no linked machine.
+    fn linked_threads(&self) -> impl Future<Output = Vec<LinkedThreads>> + Send;
     /// Checkouts with whether each is busy: one repository's, or every registered one (the chat
     /// composer's targets) when `repository_id` is `None`.
     /// The skills a chat's agent can run as `/` commands (`skills.available`): those of `driver`
@@ -570,6 +580,19 @@ pub trait AppClient: Send + Sync + 'static {
         checkout_ids: Vec<CheckoutId>,
         driver: String,
     ) -> impl Future<Output = Fallible<Vec<SkillEntry>>> + Send;
+    /// The `/` commands `driver`'s CLI last reported in those checkouts (`commands.available`).
+    fn commands_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> impl Future<Output = Fallible<Vec<AgentCommand>>> + Send;
+    /// The body of one of those skills, without its frontmatter (`skills.read`).
+    fn skills_read(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    ) -> impl Future<Output = Fallible<String>> + Send;
     fn checkout_list(
         &self,
         repository_id: Option<RepositoryId>,
@@ -729,6 +752,21 @@ pub trait AppClient: Send + Sync + 'static {
         config: ot_client::TextGenConfig,
     ) -> impl Future<Output = Fallible<ot_client::TextGenTest>> + Send;
     /// `localModels.get`: the local models endpoint and its presets (plan 22da6d99).
+    fn agent_models(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::AgentModels>>> + Send;
+    fn save_agent_model(
+        &self,
+        driver: String,
+        id: String,
+        name: Option<String>,
+        context_window: Option<u64>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::AgentModels>>> + Send;
+    fn remove_agent_model(
+        &self,
+        driver: String,
+        id: String,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::domain::AgentModels>>> + Send;
     fn local_models(&self) -> impl Future<Output = Fallible<ot_client::LocalEndpointState>> + Send;
     /// `localModels.set`: save the endpoint and/or its key.
     fn set_local_models(
@@ -926,6 +964,13 @@ pub trait AppClient: Send + Sync + 'static {
         host: String,
         repository_id: Option<RepositoryId>,
     ) -> impl Future<Output = Fallible<ForgeCredentialStatus>> + Send;
+    /// A repository's pull requests from its forge (`pullRequests.list`). A forge that cannot be
+    /// asked is `Invalid` with what to do.
+    fn pull_requests(
+        &self,
+        repository_id: RepositoryId,
+        query: String,
+    ) -> impl Future<Output = Fallible<Vec<RepositoryPullRequest>>> + Send;
     /// A repository's issues from its tracker (`issues.list`). A tracker that cannot be asked
     /// (not signed in, no login saved, no team or project bound) is `Invalid` with what to do.
     fn issues_list(
@@ -1608,11 +1653,78 @@ pub trait AppClient: Send + Sync + 'static {
         file_name: String,
         data: Vec<u8>,
     ) -> impl Future<Output = Fallible<Attachment>> + Send;
+    /// Start a chunked upload (`attachment.uploadBegin`); the id the attachment will have.
+    fn attachment_upload_begin(
+        &self,
+        file_name: String,
+        byte_size: u64,
+    ) -> impl Future<Output = Fallible<AttachmentId>> + Send;
+    /// Send the upload's next piece (`attachment.uploadChunk`).
+    fn attachment_upload_chunk(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Store what was sent (`attachment.uploadFinish`).
+    fn attachment_upload_finish(
+        &self,
+        id: AttachmentId,
+    ) -> impl Future<Output = Fallible<Attachment>> + Send;
+    /// A piece of an attachment from `offset` (`attachment.read`).
+    fn attachment_read(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+    ) -> impl Future<Output = Fallible<AttachmentData>> + Send;
+
+    /// Drop an upload (`attachment.uploadCancel`).
+    fn attachment_upload_cancel(
+        &self,
+        id: AttachmentId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// A sent image's record and bytes, for a turn's thumbnail.
     fn attachment_get(
         &self,
         id: AttachmentId,
     ) -> impl Future<Output = Fallible<AttachmentData>> + Send;
+    /// The user's recent prompts across threads (`composer.prompts.recent`).
+    fn composer_prompts_recent(&self) -> impl Future<Output = Fallible<Vec<String>>> + Send;
+    /// The likely next message after `turn_id` (`composer.suggest`).
+    fn composer_suggest(
+        &self,
+        turn_id: ChatTurnId,
+    ) -> impl Future<Output = Fallible<Option<String>>> + Send;
+    /// The stashed drafts, newest first (`composer.stash.list`).
+    fn composer_stash_list(&self) -> impl Future<Output = Fallible<Vec<ComposerStash>>> + Send;
+    /// Put a draft away (`composer.stash.add`).
+    fn composer_stash_add(
+        &self,
+        content: ComposerStashContent,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Take a stash back, stashing `replacement` in its place (`composer.stash.take`).
+    fn composer_stash_take(
+        &self,
+        id: ot_client::domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> impl Future<Output = Fallible<ComposerStash>> + Send;
+    /// Delete a stash (`composer.stash.delete`).
+    fn composer_stash_delete(
+        &self,
+        id: ot_client::domain::ComposerStashId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// The saved draft of `target`'s composer (`composer.draft.get`).
+    fn composer_draft_get(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> impl Future<Output = Fallible<Option<ComposerDraft>>> + Send;
+    /// Keep the draft, or delete it when empty (`composer.draft.save`).
+    fn composer_draft_save(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// The HTML kept as visual `id` (`visual.get`): a `show_visual` call's HTML with its local
     /// images inlined.
     fn visual_get(&self, id: String) -> impl Future<Output = Fallible<String>> + Send;
@@ -1685,6 +1797,7 @@ pub trait AppClient: Send + Sync + 'static {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        attachments: QuestionAttachments,
     ) -> impl Future<Output = Fallible<()>> + Send;
     /// The MCP Apps tool calls show (`chat.app.resolveMany`, plan 01a2344c): one answer per call,
     /// in order, each an app, none, or why it could not be resolved.
@@ -1708,6 +1821,8 @@ pub trait AppClient: Send + Sync + 'static {
         edit: TurnEdit,
     ) -> impl Future<Output = Fallible<ChatTurn>> + Send;
     fn chat_queue_remove(&self, turn_id: ChatTurnId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Hand a queued message to the running turn (`chat.steer`).
+    fn chat_steer(&self, turn_id: ChatTurnId) -> impl Future<Output = Fallible<ChatTurn>> + Send;
     fn chat_queue_send_now(
         &self,
         turn_id: ChatTurnId,
@@ -2052,6 +2167,29 @@ pub trait AppClient: Send + Sync + 'static {
         turn_id: ChatTurnId,
         confirm: RewindConfirm,
     ) -> impl Future<Output = Fallible<RewindResult>> + Send;
+
+    /// Take the conversation back to before a message (`chat.editFrom`).
+    fn chat_edit_from(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<RewindConfirm>,
+    ) -> impl Future<Output = Fallible<EditFromResult>> + Send;
+    /// Bring back what the last edit hid (`chat.undoEdit`).
+    fn chat_undo_edit(&self, chat_id: ChatId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Pause, resume or clear the thread's goal (`chat.goal.control`).
+    fn chat_goal_control(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> impl Future<Output = Fallible<Option<ChatGoal>>> + Send;
+    /// Keep what the composer held for a sent turn (`composer.sent.save`).
+    fn composer_sent_save(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) -> impl Future<Output = Fallible<()>> + Send;
 
     // ----- a repository's own worktree commands -----
     /// The `create` and `remove` commands of `.openthrottle/worktree.json` (`worktree.commands`).
@@ -2508,12 +2646,37 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn linked_threads(&self) -> Vec<LinkedThreads> {
+        linked::threads().await
+    }
+
     async fn skills_available(
         &self,
         checkout_ids: Vec<CheckoutId>,
         driver: String,
     ) -> Fallible<Vec<SkillEntry>> {
         OtApiClient::skills_available(self, checkout_ids, driver)
+            .await
+            .map_err(failure)
+    }
+
+    async fn commands_available(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+    ) -> Fallible<Vec<AgentCommand>> {
+        OtApiClient::commands_available(self, checkout_ids, driver)
+            .await
+            .map_err(failure)
+    }
+
+    async fn skills_read(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    ) -> Fallible<String> {
+        OtApiClient::skills_read(self, checkout_ids, driver, slug)
             .await
             .map_err(failure)
     }
@@ -2773,6 +2936,32 @@ impl AppClient for ot_client::Client {
         config: ot_client::TextGenConfig,
     ) -> Fallible<ot_client::TextGenTest> {
         OtApiClient::textgen_test(self, Some(config))
+            .await
+            .map_err(failure)
+    }
+
+    async fn agent_models(&self) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        OtApiClient::agent_models_list(self).await.map_err(failure)
+    }
+
+    async fn save_agent_model(
+        &self,
+        driver: String,
+        id: String,
+        name: Option<String>,
+        context_window: Option<u64>,
+    ) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        OtApiClient::agent_models_save(self, driver, id, name, context_window)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_agent_model(
+        &self,
+        driver: String,
+        id: String,
+    ) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        OtApiClient::agent_models_remove(self, driver, id)
             .await
             .map_err(failure)
     }
@@ -3247,6 +3436,16 @@ impl AppClient for ot_client::Client {
         repository_id: Option<RepositoryId>,
     ) -> Fallible<ForgeCredentialStatus> {
         OtApiClient::forge_clear_credential(self, kind, host, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_requests(
+        &self,
+        repository_id: RepositoryId,
+        query: String,
+    ) -> Fallible<Vec<RepositoryPullRequest>> {
+        OtApiClient::pull_requests_list(self, repository_id, Some(query))
             .await
             .map_err(failure)
     }
@@ -4286,8 +4485,107 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn attachment_upload_begin(
+        &self,
+        file_name: String,
+        byte_size: u64,
+    ) -> Fallible<AttachmentId> {
+        OtApiClient::attachment_upload_begin(self, file_name, byte_size)
+            .await
+            .map_err(failure)
+    }
+
+    async fn attachment_upload_chunk(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Fallible<()> {
+        OtApiClient::attachment_upload_chunk(self, id, offset, Base64Bytes(data))
+            .await
+            .map_err(failure)
+    }
+
+    async fn attachment_upload_finish(&self, id: AttachmentId) -> Fallible<Attachment> {
+        OtApiClient::attachment_upload_finish(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn attachment_upload_cancel(&self, id: AttachmentId) -> Fallible<()> {
+        OtApiClient::attachment_upload_cancel(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn attachment_read(&self, id: AttachmentId, offset: u64) -> Fallible<AttachmentData> {
+        OtApiClient::attachment_read(self, id, offset)
+            .await
+            .map_err(failure)
+    }
+
     async fn attachment_get(&self, id: AttachmentId) -> Fallible<AttachmentData> {
         OtApiClient::attachment_get(self, id).await.map_err(failure)
+    }
+
+    async fn composer_prompts_recent(&self) -> Fallible<Vec<String>> {
+        OtApiClient::composer_prompts_recent(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_suggest(&self, turn_id: ChatTurnId) -> Fallible<Option<String>> {
+        OtApiClient::composer_suggest(self, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_stash_list(&self) -> Fallible<Vec<ComposerStash>> {
+        OtApiClient::composer_stash_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_stash_add(&self, content: ComposerStashContent) -> Fallible<()> {
+        OtApiClient::composer_stash_add(self, content)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_stash_take(
+        &self,
+        id: ot_client::domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> Fallible<ComposerStash> {
+        OtApiClient::composer_stash_take(self, id, replacement)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_stash_delete(&self, id: ot_client::domain::ComposerStashId) -> Fallible<()> {
+        OtApiClient::composer_stash_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_draft_get(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> Fallible<Option<ComposerDraft>> {
+        OtApiClient::composer_draft_get(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_draft_save(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) -> Fallible<()> {
+        OtApiClient::composer_draft_save(self, target, text, items)
+            .await
+            .map_err(failure)
     }
 
     async fn visual_get(&self, id: String) -> Fallible<String> {
@@ -4391,8 +4689,10 @@ impl AppClient for ot_client::Client {
         turn_id: ChatTurnId,
         request_id: String,
         answers: Option<QuestionAnswers>,
+        attachments: QuestionAttachments,
     ) -> Fallible<()> {
-        OtApiClient::chat_question_answer(self, chat_id, turn_id, request_id, answers)
+        let attachments = (!attachments.is_empty()).then_some(attachments);
+        OtApiClient::chat_question_answer(self, chat_id, turn_id, request_id, answers, attachments)
             .await
             .map_err(failure)
     }
@@ -4427,6 +4727,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> Fallible<()> {
         OtApiClient::chat_queue_remove(self, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_steer(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        OtApiClient::chat_steer(self, turn_id)
             .await
             .map_err(failure)
     }
@@ -5026,6 +5332,44 @@ impl AppClient for ot_client::Client {
         confirm: RewindConfirm,
     ) -> Fallible<RewindResult> {
         OtApiClient::chat_rewind(self, chat_id, turn_id, confirm)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_edit_from(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<RewindConfirm>,
+    ) -> Fallible<EditFromResult> {
+        OtApiClient::chat_edit_from(self, chat_id, turn_id, stash, restore)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_undo_edit(&self, chat_id: ChatId) -> Fallible<()> {
+        OtApiClient::chat_undo_edit(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_goal_control(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> Fallible<Option<ChatGoal>> {
+        OtApiClient::chat_goal_control(self, chat_id, action)
+            .await
+            .map_err(failure)
+    }
+
+    async fn composer_sent_save(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) -> Fallible<()> {
+        OtApiClient::composer_sent_save(self, turn_id, content)
             .await
             .map_err(failure)
     }

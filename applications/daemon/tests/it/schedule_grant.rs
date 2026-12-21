@@ -73,6 +73,7 @@ fn write_stand_in(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
             "#!/bin/sh\n{probe}printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
              case \"$*\" in *--permission-prompt-tool*) ;; *) exit 1;; esac\n\
              IFS= read -r prompt || exit 3\n\
+             IFS= read -r commands || exit 3\n\
              cat '{d}/before.out'\n\
              IFS= read -r answer || {{ echo 'stdin closed before the answer' >> '{d}/mismatch.log'; exit 3; }}\n\
              printf '%s\\n' \"$answer\" >> '{d}/answers.log'\n\
@@ -410,6 +411,7 @@ async fn the_choice_is_refused_withheld_or_disabled_when_it_cannot_apply() -> an
                 plan_id: None,
                 browser: None,
                 browser_profile_id: None,
+                goal: None,
             }),
             None,
         )

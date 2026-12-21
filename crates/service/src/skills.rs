@@ -56,15 +56,60 @@ impl Service {
             .map_err(Into::into)
     }
 
-    /// `skills.available`: the skills `driver` loads in `checkout_ids` and the user's home.
+    /// `skills.available`: the skills `driver` loads in `checkout_ids` and the user's home, those
+    /// hidden in Settings marked.
     pub(crate) async fn available_skills(
         &self,
         checkout_ids: Vec<CheckoutId>,
         driver: String,
     ) -> RpcResult<Vec<SkillEntry>> {
-        let folders = DriverSkillFolders::of(&driver)
+        let (folders, roots, repository_id) = self.skill_roots(checkout_ids, &driver).await?;
+        let hidden: HashSet<String> = self
+            .store
+            .resolve_hidden_skills(repository_id)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|skill| skill.name.to_string())
+            .collect();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut skills =
+            tokio::task::spawn_blocking(move || driver_skills(folders, &roots, home.as_deref()))
+                .await
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+        for skill in &mut skills {
+            skill.hidden = hidden.contains(&skill.slug);
+        }
+        Ok(skills)
+    }
+
+    /// `skills.read`: the body of one of those skills' SKILL.md, without its frontmatter.
+    pub(crate) async fn available_skill_body(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: String,
+        slug: String,
+    ) -> RpcResult<String> {
+        let (folders, roots, _) = self.skill_roots(checkout_ids, &driver).await?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        tokio::task::spawn_blocking(move || {
+            driver_skill_body(folders, &roots, home.as_deref(), &slug)
+        })
+        .await
+        .map_err(|err| ApiError::Internal(err.to_string()))?
+        .map_err(Into::into)
+    }
+
+    /// Where `driver`'s skills are looked for, and the first checkout's repository.
+    async fn skill_roots(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        driver: &str,
+    ) -> RpcResult<(DriverSkillFolders, Vec<PathBuf>, Option<RepositoryId>)> {
+        let folders = DriverSkillFolders::of(driver)
             .ok_or_else(|| ApiError::Invalid(format!("unknown driver `{driver}`")))?;
         let mut roots: Vec<PathBuf> = Vec::new();
+        let mut repository = None;
         for id in checkout_ids {
             let checkout = self
                 .store
@@ -72,15 +117,13 @@ impl Service {
                 .await
                 .map_err(store_error)?
                 .ok_or_else(|| ApiError::NotFound(format!("checkout {id}")))?;
+            repository.get_or_insert(checkout.repository_id);
             let root = PathBuf::from(checkout.path);
             if !roots.contains(&root) {
                 roots.push(root);
             }
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        tokio::task::spawn_blocking(move || driver_skills(folders, &roots, home.as_deref()))
-            .await
-            .map_err(|err| ApiError::Internal(err.to_string()).into())
+        Ok((folders, roots, repository))
     }
 
     /// `skills.catalog`: every skill of every unarchived repository, the home and the plugins.
@@ -389,6 +432,8 @@ impl DriverSkillFolders {
             bool,
         ) = match driver {
             "claude" => (&[".claude/skills"], &[".claude/skills"], true),
+            // `otd --scripted-driver`: the checkout's only, so a sandbox lists no one's own.
+            "scripted" | "scripted-b" => (&[".agents/skills"], &[], false),
             "codex" => (
                 &[".agents/skills"],
                 &[".agents/skills", ".codex/skills"],
@@ -462,6 +507,59 @@ pub(crate) fn driver_skills(
     checkouts: &[PathBuf],
     home: Option<&Path>,
 ) -> Vec<SkillEntry> {
+    driver_skills_by_slug(folders, checkouts, home)
+        .into_values()
+        .map(|skill| SkillEntry {
+            slug: skill.name,
+            description: skill.description,
+            source: skill.source,
+            hidden: false,
+        })
+        .collect()
+}
+
+/// The body of the skill `slug`'s SKILL.md, without its frontmatter.
+fn driver_skill_body(
+    folders: DriverSkillFolders,
+    checkouts: &[PathBuf],
+    home: Option<&Path>,
+    slug: &str,
+) -> Result<String, ApiError> {
+    let skill = driver_skills_by_slug(folders, checkouts, home)
+        .remove(slug)
+        .ok_or_else(|| ApiError::NotFound(format!("skill {slug}")))?;
+    let content = describe(Path::new(&skill.skill_file), SKILL_FILE.to_owned(), true)?;
+    match content.body {
+        SkillFileBody::Text { text } => Ok(without_frontmatter(&text).to_owned()),
+        _ => Err(ApiError::Invalid(format!(
+            "the SKILL.md of {slug} is not text, or too large to insert"
+        ))),
+    }
+}
+
+/// `text` without its leading `---` block and the blank lines around what is left.
+fn without_frontmatter(text: &str) -> &str {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
+        return text.trim();
+    };
+    let mut end = first.len();
+    for line in lines {
+        end += line.len();
+        if line.trim_end() == "---" {
+            return text[end..].trim_start_matches(['\n', '\r']).trim_end();
+        }
+    }
+    text.trim()
+}
+
+/// Each skill `driver` loads, by slug: the first found wins.
+fn driver_skills_by_slug(
+    folders: DriverSkillFolders,
+    checkouts: &[PathBuf],
+    home: Option<&Path>,
+) -> BTreeMap<String, DiscoveredSkill> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     for checkout in checkouts {
@@ -492,18 +590,14 @@ pub(crate) fn driver_skills(
             }
         }
     }
-    let mut by_slug: BTreeMap<String, SkillEntry> = BTreeMap::new();
+    let mut by_slug: BTreeMap<String, DiscoveredSkill> = BTreeMap::new();
     for skill in found {
         if skill.name.is_empty() || skill.name.chars().any(char::is_whitespace) {
             continue;
         }
-        by_slug.entry(skill.name.clone()).or_insert(SkillEntry {
-            slug: skill.name,
-            description: skill.description,
-            source: skill.source,
-        });
+        by_slug.entry(skill.name.clone()).or_insert(skill);
     }
-    by_slug.into_values().collect()
+    by_slug
 }
 
 /// The installed plugins that apply to `primary`: `(plugin name, install path)`.
@@ -905,6 +999,24 @@ mod tests {
                 ("legacy", SkillSource::Mac)
             ]
         );
+    }
+
+    #[test]
+    fn a_skill_body_is_read_without_its_frontmatter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        skill(
+            &repo.join(".claude/skills"),
+            "review",
+            "---\nname: review\ndescription: Mine\n---\n\n# Review\n\nRead the diff.\n",
+        );
+        let claude = DriverSkillFolders::of("claude").expect("claude");
+        let body = driver_skill_body(claude, std::slice::from_ref(&repo), None, "review");
+        assert_eq!(body.expect("body"), "# Review\n\nRead the diff.");
+        let claude = DriverSkillFolders::of("claude").expect("claude");
+        assert!(driver_skill_body(claude, &[repo], None, "../review").is_err());
+        assert_eq!(without_frontmatter("no block\n"), "no block");
+        assert_eq!(without_frontmatter("---\nunclosed"), "---\nunclosed");
     }
 
     fn skill(dir: &Path, folder: &str, body: &str) {

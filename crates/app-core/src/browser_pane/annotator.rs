@@ -32,7 +32,7 @@ use ot_client::{
 
 use super::{BrowserEngine, BrowserNativeAction, BrowserPaneCommand, BrowserPaneModel, on_page};
 use crate::FileInput;
-use crate::page_chips::{PageChipInput, PageContext, PageRect};
+use crate::context_chips::{PageChipInput, PageContext, PageRect};
 
 /// A region smaller than this, either way, in points, is a click: nothing is drawn.
 const MIN_SIDE: f64 = 4.0;
@@ -53,7 +53,7 @@ pub struct BrowserViewRect {
 }
 
 impl BrowserViewRect {
-    fn spanning(a: (f64, f64), b: (f64, f64)) -> Self {
+    pub(crate) fn spanning(a: (f64, f64), b: (f64, f64)) -> Self {
         Self {
             x: a.0.min(b.0),
             y: a.1.min(b.1),
@@ -62,8 +62,13 @@ impl BrowserViewRect {
         }
     }
 
-    fn big_enough(&self) -> bool {
+    pub(crate) fn big_enough(&self) -> bool {
         self.width >= MIN_SIDE && self.height >= MIN_SIDE
+    }
+
+    /// Big enough one way: a line, which may be level or upright.
+    pub(crate) fn long_enough(&self) -> bool {
+        self.width >= MIN_SIDE || self.height >= MIN_SIDE
     }
 }
 

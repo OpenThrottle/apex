@@ -111,7 +111,7 @@ impl GlabTracker {
         .await
     }
 
-    async fn get_json(
+    pub(super) async fn get_json(
         &self,
         endpoint: &str,
         cancel: &CancellationToken,
@@ -383,7 +383,7 @@ fn issue_path(number: u64) -> String {
 }
 
 /// Percent-encode `value` for a query string: everything but unreserved characters.
-fn encode(value: &str) -> String {
+pub(super) fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

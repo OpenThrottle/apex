@@ -298,6 +298,7 @@ impl AgentDriver for ClineDriver {
             name: "Cline's default".to_owned(),
             is_default: true,
             context_window: None,
+            removed: false,
         }];
         let listed = self.settings().map(|text| parse_models(&text));
         models.extend(listed.into_iter().flatten().filter_map(|id| {
@@ -307,6 +308,7 @@ impl AgentDriver for ClineDriver {
                 id,
                 is_default: false,
                 context_window: None,
+                removed: false,
             })
         }));
         DriverCapabilities {
@@ -321,12 +323,13 @@ impl AgentDriver for ClineDriver {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
             no_tools: false,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -370,7 +373,15 @@ impl AgentDriver for ClineDriver {
         }
     }
 
+    fn stage_images(
+        &self,
+        request: &mut RunRequest,
+    ) -> Result<Option<crate::driver::StagedImages>, String> {
+        crate::driver::StagedImages::stage_request(request)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let request = &request.clone().with_image_paths();
         if request.permission != PermissionMode::Bypass {
             return Err(
                 "Cline runs only with full access: it has no mode that limits a headless run"

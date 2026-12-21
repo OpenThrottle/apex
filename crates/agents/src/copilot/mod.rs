@@ -210,6 +210,12 @@ impl CopilotDriver {
         for dir in &request.add_dirs {
             args.push(format!("--add-dir={}", dir.to_string_lossy()));
         }
+        // Over ACP the images are blocks of the prompt instead.
+        if !over_acp {
+            for image in &request.images {
+                args.push(format!("--attachment={}", image.to_string_lossy()));
+            }
+        }
         match &request.session {
             Session::Fork { .. } => {
                 return Err("copilot cannot fork a session non-interactively".to_owned());
@@ -360,6 +366,7 @@ impl AgentDriver for CopilotDriver {
                 name: "Auto".to_owned(),
                 is_default: true,
                 context_window: None,
+                removed: false,
             }],
             efforts: Vec::new(),
             default_effort: String::new(),
@@ -369,6 +376,7 @@ impl AgentDriver for CopilotDriver {
             fork: false,
             // Over ACP (plan 01a2804e, PR3), live-tested on 1.0.129: see the module docs.
             permission_prompts: true,
+            steer: false,
             native_compact: false,
             // Enforced by the app, which answers a request its schedule allows (over ACP). The
             // native `shell(…)` rules stay unused: see the module docs.
@@ -376,7 +384,7 @@ impl AgentDriver for CopilotDriver {
             hide_skills: false,
             no_tools: true,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: true,
         }
     }
@@ -466,8 +474,9 @@ impl AgentDriver for CopilotDriver {
     /// ACP session sets neither.
     fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
         if acp::asks_the_app(request)
-            && let Ok(run) = AcpRun::from_request(request)
+            && let Ok(mut run) = AcpRun::from_request(request)
         {
+            run.hidden_commands = HIDDEN_COMMANDS;
             return Box::new(AcpDecoder::new(run));
         }
         self.decoder_for(spec)
@@ -833,6 +842,31 @@ pub fn events_path(home: &Path, session: &str) -> PathBuf {
         .join(session)
         .join("events.jsonl")
 }
+
+/// Copilot commands that change what the app owns (the session, its access, model, folders and
+/// MCP servers) or manage its terminal UI.
+const HIDDEN_COMMANDS: &[&str] = &[
+    "add-dir",
+    "allow-all",
+    "autopilot",
+    "clear",
+    "compact",
+    "cwd",
+    "mcp",
+    "memory",
+    "model",
+    "permissions",
+    "plugin",
+    "remote",
+    "remove-dir",
+    "rename",
+    "reset-allowed-tools",
+    "sandbox",
+    "session",
+    "share",
+    "skills",
+    "subconscious",
+];
 
 #[cfg(test)]
 mod tests {

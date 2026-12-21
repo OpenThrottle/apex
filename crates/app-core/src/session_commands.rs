@@ -14,11 +14,13 @@ pub enum SessionCommand {
     /// Resume the same session in a new CLI process, loading new skills, plugins and MCP servers
     /// (`chat.restart`).
     Restart,
+    /// Start a new thread from the last completed reply (`chat.fork`), and open it.
+    Fork,
 }
 
 impl SessionCommand {
     /// Every command, in menu order.
-    pub const ALL: [Self; 3] = [Self::Clear, Self::Compact, Self::Restart];
+    pub const ALL: [Self; 4] = [Self::Clear, Self::Compact, Self::Restart, Self::Fork];
 
     /// What the `/` menu matches and shows, without the slash.
     #[must_use]
@@ -27,6 +29,7 @@ impl SessionCommand {
             Self::Clear => "clear",
             Self::Compact => "compact",
             Self::Restart => "restart",
+            Self::Fork => "fork",
         }
     }
 
@@ -37,6 +40,7 @@ impl SessionCommand {
             Self::Clear => "Clear context",
             Self::Compact => "Compact context",
             Self::Restart => "Restart agent session",
+            Self::Fork => "Fork thread",
         }
     }
 
@@ -47,16 +51,32 @@ impl SessionCommand {
             Self::Clear => "Start fresh: earlier turns stay visible but are not sent",
             Self::Compact => "Shrink the context to a summary and carry on",
             Self::Restart => "Reload skills, plugins and MCP servers, keeping the context",
+            Self::Fork => "Start a new thread from the last reply; text after it is its draft",
         }
     }
 
-    /// The command a draft is, when it is exactly one (`/clear`, any case, spaces around).
+    /// The command a draft is, when it is exactly one (`/clear`, any case, spaces around), or
+    /// `/fork` with the fork's first draft after it.
     #[must_use]
     pub fn parse(draft: &str) -> Option<Self> {
         let name = draft.trim().strip_prefix('/')?;
+        let (name, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
         Self::ALL
             .into_iter()
             .find(|command| command.slash_name().eq_ignore_ascii_case(name))
+            .filter(|command| *command == Self::Fork || rest.is_empty())
+    }
+
+    /// What follows `/fork` in a draft that is one: the new thread's draft.
+    #[must_use]
+    pub fn fork_draft(draft: &str) -> &str {
+        match Self::parse(draft) {
+            Some(Self::Fork) => draft
+                .trim()
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest.trim()),
+            _ => "",
+        }
     }
 }
 
@@ -83,6 +103,8 @@ pub enum SessionDividerKind {
     ForkedWithHistory,
     /// The conversation outgrew the model's context window.
     ContextFull,
+    /// Edit from here took the conversation back.
+    Rewound,
 }
 
 /// A line across the thread where a new agent session begins.
@@ -150,6 +172,10 @@ impl SessionDividerView {
                 SessionDividerKind::ContextFull,
                 "Context was full, so this continues in a fresh session".to_owned(),
             ),
+            AgentSessionEnd::Rewound => (
+                SessionDividerKind::Rewound,
+                "Edited from here, so this continues in a new session".to_owned(),
+            ),
         };
         Self {
             kind,
@@ -172,10 +198,18 @@ pub fn place_dividers(
     sessions: &[AgentSession],
     seqs: &[i64],
 ) -> (Vec<Option<SessionDividerView>>, Option<SessionDividerView>) {
-    // The divider each later session brings: the reason the session before it ended.
+    // The divider each later session brings: the reason the session before it ended. Edit from
+    // here begins a session before turns it hid, so a boundary after a later session's is gone
+    // with them.
     let boundaries: Vec<(i64, SessionDividerView)> = sessions
         .windows(2)
-        .filter_map(|pair| {
+        .enumerate()
+        .filter(|(at, pair)| {
+            sessions[at + 2..]
+                .iter()
+                .all(|later| later.after_turn_seq >= pair[1].after_turn_seq)
+        })
+        .filter_map(|(_, pair)| {
             let reason = pair[0].end_reason?;
             Some((
                 pair[1].after_turn_seq,
@@ -242,6 +276,16 @@ mod tests {
         );
         assert_eq!(SessionCommand::parse("/clear now"), None);
         assert_eq!(SessionCommand::parse("clear"), None);
+        assert_eq!(SessionCommand::parse("/forked"), None);
+        for (draft, rest) in [
+            ("/fork", ""),
+            (" /Fork  try it with X ", "try it with X"),
+            ("/fork\nfirst\nsecond", "first\nsecond"),
+        ] {
+            assert_eq!(SessionCommand::parse(draft), Some(SessionCommand::Fork));
+            assert_eq!(SessionCommand::fork_draft(draft), rest);
+        }
+        assert_eq!(SessionCommand::fork_draft("/clear"), "");
     }
 
     #[test]

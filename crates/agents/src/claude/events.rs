@@ -134,6 +134,17 @@ pub enum StreamJson {
     RateLimitEvent(RateLimitEvent),
     /// The CLI asking the host something (the SDK control protocol, over the pipes).
     ControlRequest(ControlRequest),
+    /// What the CLI is doing with a message that came with a `uuid`.
+    CommandLifecycle(CommandLifecycle),
+}
+
+/// `type: command_lifecycle`: `state` is `queued`, `started`, `completed`, or how the message was
+/// dropped.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommandLifecycle {
+    pub command_uuid: String,
+    pub state: String,
+    pub session_id: String,
 }
 
 /// `type: control_request`: the CLI waits for a `control_response` carrying `request_id`.
@@ -302,6 +313,9 @@ pub struct Init {
     pub api_key_source: Option<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// The `/` commands' names. Kept as sent: a recording redacts the list to a string.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub slash_commands: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -540,7 +554,7 @@ impl StreamJson {
         let mut found = Vec::new();
         match self {
             Self::System(Open::Unknown(raw)) => found.push(raw),
-            Self::System(Open::Known(_)) | Self::Result(_) => {}
+            Self::System(Open::Known(_)) | Self::Result(_) | Self::CommandLifecycle(_) => {}
             Self::ControlRequest(request) => {
                 if let Open::Unknown(raw) = &request.request {
                     found.push(raw);

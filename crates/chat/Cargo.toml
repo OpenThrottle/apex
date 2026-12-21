@@ -22,6 +22,8 @@ doctest = false
 base64.workspace = true
 ot-api.workspace = true
 ot-agents.workspace = true
+# Scaling a large attached image (plan 01a29437).
+ot-file-drop = { workspace = true, features = ["decode"] }
 ot-git.workspace = true
 ot-jobs.workspace = true
 ot-schedule.workspace = true
@@ -30,6 +32,7 @@ ot-textgen.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -40,4 +43,3 @@ uuid.workspace = true
 anyhow.workspace = true
 rustls.workspace = true
 sqlx.workspace = true
-tempfile.workspace = true

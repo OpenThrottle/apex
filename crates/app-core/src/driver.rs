@@ -260,6 +260,12 @@ impl Controller {
         self.avatars.get(project_id.parse().ok()?, version)
     }
 
+    /// The content of the preview open on the attachment `id`.
+    #[must_use]
+    pub fn attachment_preview(&self, id: &str) -> Option<Arc<ot_preview::Preview>> {
+        self.images.preview(id)
+    }
+
     /// The image of a composer chip or a sent turn's attachment (their `image_key` or `id`), or
     /// `None` while it has not arrived: draw a placeholder until then. Cheap; call it as the
     /// thumbnail is drawn.
@@ -413,6 +419,8 @@ struct Shared<K: Connector> {
     out: Out,
     avatars: Arc<AvatarCache>,
     images: Arc<AttachmentImages>,
+    /// The attachment uploads running, by chip, each with the flag that cancels it.
+    uploads: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     client: Mutex<Option<Arc<K::Client>>>,
     subscription: Mutex<Option<AbortHandle>>,
     /// The sidebar's stream and the open conversation's.
@@ -454,6 +462,9 @@ struct Shared<K: Connector> {
     /// Taking control of an agent's tab, handing it back and the input to it, on their way to the
     /// daemon in order ([`send_agent_tab_calls`]).
     agent_tab_calls: mpsc::UnboundedSender<(AgentTabsSlot, AgentTabCall)>,
+    /// Reads and saves of composer drafts, in order ([`send_draft_calls`]): a save never lands
+    /// after the one that followed it.
+    draft_calls: mpsc::UnboundedSender<Effect>,
     /// The Browser pane's open preview tunnels, by tab and port (a paired client's only).
     preview_tunnels: Mutex<HashMap<(BrowserTabId, u16), ot_client::PreviewTunnel>>,
 }
@@ -759,6 +770,27 @@ impl<K: Connector> Shared<K> {
                         token,
                     }));
                 });
+            }
+            Effect::PullRequestDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Composer(
+                        composer::Event::PullRequestDebounceElapsed { token },
+                    ));
+                });
+            }
+            Effect::DraftDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Composer(composer::Event::DraftDebounceElapsed {
+                        token,
+                    }));
+                });
+            }
+            Effect::LoadDraft { .. } | Effect::SaveDraft { .. } => {
+                let _ = self.draft_calls.send(effect);
             }
             Effect::SaveCommanderPrefs { prefs } => {
                 if let Some(seat) = self.options.window.clone() {
@@ -1222,6 +1254,22 @@ impl<K: Connector> Shared<K> {
                 let _ = self.terminal_input.send((terminal_id, data));
             }
             Effect::BrowserPane(command) => self.browser_pane(command),
+            Effect::UploadAttachment {
+                local,
+                file_name,
+                mime,
+                bytes,
+            } => self.upload(effects::AttachmentUpload {
+                local,
+                file_name,
+                mime,
+                bytes,
+            }),
+            Effect::CancelAttachmentUpload { local } => {
+                if let Some(cancelled) = lock(&self.uploads).remove(&local) {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+            }
             Effect::AgentTabs { slot, command } => self.agent_tabs(slot, command),
             other => {
                 let Some(client) = self.client() else { return };
@@ -1238,6 +1286,20 @@ impl<K: Connector> Shared<K> {
 }
 
 impl<K: Connector> Shared<K> {
+    /// Upload a composer attachment, keeping the flag that cancels it while it runs.
+    fn upload(self: &Arc<Self>, upload: effects::AttachmentUpload) {
+        let Some(client) = self.client() else { return };
+        let local = upload.local;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        lock(&self.uploads).insert(local, Arc::clone(&cancelled));
+        let shared = Arc::clone(self);
+        tokio::spawn(async move {
+            effects::upload_attachment(&*client, upload, &shared.out, &shared.images, &cancelled)
+                .await;
+            lock(&shared.uploads).remove(&local);
+        });
+    }
+
     /// Keep `handle` as `slot`'s list (`stream` false) or stream, ending the one before.
     fn agent_tabs_task(&self, slot: AgentTabsSlot, stream: bool, handle: Option<AbortHandle>) {
         let mut tasks = lock(&self.agent_tabs_streams);
@@ -1666,6 +1728,39 @@ async fn send_agent_tab_calls<K: Connector>(
 /// per keystroke could let a later one overtake an earlier one, so one task makes the calls, one
 /// at a time; what was typed into the same terminal while a call was out goes in the next call.
 /// Bytes typed with no connection are dropped, as before. Ends when the driver does.
+async fn send_draft_calls<K: Connector>(
+    shared: Weak<Shared<K>>,
+    mut calls: mpsc::UnboundedReceiver<Effect>,
+) {
+    while let Some(effect) = calls.recv().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(client) = shared.client() else {
+            if let Effect::SaveDraft {
+                target,
+                text,
+                items,
+            } = effect
+            {
+                shared
+                    .out
+                    .send(Event::Composer(composer::Event::DraftSaveFailed {
+                        target,
+                        text,
+                        items,
+                    }));
+            }
+            continue;
+        };
+        let (out, avatars) = (shared.out.clone(), Arc::clone(&shared.avatars));
+        let images = Arc::clone(&shared.images);
+        // Not held across the call: the driver may end while the daemon answers.
+        drop(shared);
+        effects::perform(&*client, effect, &out, &avatars, &images).await;
+    }
+}
+
 async fn send_terminal_input<K: Connector>(
     shared: Weak<Shared<K>>,
     mut typed: mpsc::UnboundedReceiver<(TerminalId, Vec<u8>)>,
@@ -1865,6 +1960,7 @@ async fn run<K: Connector>(
     // The avatar images the cache directory already holds: badges show them at once, stale.
     app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
     let (terminal_input, typed) = mpsc::unbounded_channel();
+    let (draft_calls, draft_queue) = mpsc::unbounded_channel();
     let (browser_calls, browser_queue) = mpsc::unbounded_channel();
     let (agent_tab_calls, agent_tab_queue) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
@@ -1873,6 +1969,7 @@ async fn run<K: Connector>(
         out: Out(tx),
         avatars,
         images,
+        uploads: Mutex::default(),
         client: Mutex::new(None),
         subscription: Mutex::new(None),
         chat_list_stream: Mutex::new(None),
@@ -1891,6 +1988,7 @@ async fn run<K: Connector>(
         commander_prefs_write: Mutex::new(()),
         dictation_usage_write: Mutex::new(()),
         terminal_input,
+        draft_calls,
         browser_tabs_stream: Mutex::new(None),
         agent_tabs_streams: Mutex::new(HashMap::new()),
         agent_tab_calls,
@@ -1899,6 +1997,7 @@ async fn run<K: Connector>(
         preview_tunnels: Mutex::default(),
     });
     tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
+    tokio::spawn(send_draft_calls(Arc::downgrade(&shared), draft_queue));
     tokio::spawn(send_browser_calls(Arc::downgrade(&shared), browser_queue));
     tokio::spawn(send_agent_tab_calls(
         Arc::downgrade(&shared),
@@ -2122,7 +2221,7 @@ fn save_tabs(
 
 /// Hands `path` to macOS `open` (`-R` reveals it in Finder, `-t` opens it in the default text
 /// editor). Elsewhere there is no such tool, so it is logged and dropped.
-fn open_with_system(flags: &'static [&'static str], path: String) {
+pub(crate) fn open_with_system(flags: &'static [&'static str], path: String) {
     #[cfg(target_os = "macos")]
     {
         tokio::task::spawn_blocking(move || {

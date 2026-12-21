@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT composed FROM chat_turns WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "composed",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "composed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d9bfd71931c1086e33fd020ca009fac977e0947395e5153fc89018fbc99f4674"
+}

@@ -58,13 +58,15 @@ fn supervised(target: CheckoutId) -> Option<TurnSettings> {
         plan_id: None,
         browser: None,
         browser_profile_id: None,
+        goal: None,
     })
 }
 
 /// Start `otd` with a stand-in `claude` that plays the recording `scenario`: it logs its argv, reads
 /// the user message, prints the recorded stdout up to and including the `control_request`, waits
 /// for the answer, and prints the rest. A line that is not the recorded one is written to
-/// `mismatch.log` and the stand-in exits with an error.
+/// `mismatch.log` and the stand-in exits with an error. The prompt of a turn that can be steered
+/// carries a fresh `uuid`, which is left out of the comparison.
 async fn start_replaying(dir: &Path, scenario: &str) -> anyhow::Result<Daemon> {
     let recording = Recording::load(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -93,8 +95,8 @@ async fn start_replaying(dir: &Path, scenario: &str) -> anyhow::Result<Daemon> {
         format!(
             "#!/bin/sh\n{probe}printf '%s\\n' \"$*\" >> '{d}/argv.log'\n\
              expect() {{\n  IFS= read -r line || {{ echo \"stdin closed before $1\" >> '{d}/mismatch.log'; exit 3; }}\n  \
-             printf '%s\\n' \"$line\" | cmp -s - '{d}/'\"$1\" || {{ printf 'for %s got: %s\\n' \"$1\" \"$line\" >> '{d}/mismatch.log'; exit 3; }}\n}}\n\
-             expect stdin-1\ncat '{d}/before.out'\nexpect stdin-2\ncat '{d}/after.out'\n",
+             printf '%s\\n' \"$line\" | sed 's/,\"uuid\":\"[^\"]*\"}}$/}}/' | cmp -s - '{d}/'\"$1\" || {{ printf 'for %s got: %s\\n' \"$1\" \"$line\" >> '{d}/mismatch.log'; exit 3; }}\n}}\n\
+             expect stdin-1\nIFS= read -r commands\ncase \"$commands\" in *initialize*) ;; *) exit 3;; esac\ncat '{d}/before.out'\nexpect stdin-2\ncat '{d}/after.out'\n",
             probe = common::FAKE_CLI_PROBE,
         ),
     )?;

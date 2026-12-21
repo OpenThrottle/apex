@@ -3,10 +3,34 @@
 //! not model drift.
 
 use crate::{CommandSpec, PermissionMode};
+use std::time::Duration;
 
 /// The notes file a tool-use scenario has something to read.
 const NOTES: &str =
     "# Replay fixture notes\n\nThis file exists so a tool-use scenario has something to read.\n";
+
+/// The picture an image turn attaches: vertical stripes, purple, orange, green and blue from the
+/// left, which a model cannot name without seeing them.
+pub const STRIPES_PNG: &[u8] = include_bytes!("stripes.png");
+
+/// The prompt of the image scenarios.
+const PROMPT_IMAGE: &str = "The attached image has vertical color stripes. Name their colors from left to right, comma separated, and nothing else. If you cannot see the picture, reply NONE. Do not run commands or scripts.";
+
+/// An image turn for `drivers`, on `model` when the default one cannot see.
+fn image(drivers: &'static [&'static str], model: Option<&'static str>) -> Scenario {
+    Scenario {
+        drivers,
+        model,
+        ..Scenario::new(
+            "image",
+            "a picture the model sees",
+            vec![Turn {
+                image: true,
+                ..Turn::new(PROMPT_IMAGE)
+            }],
+        )
+    }
+}
 
 /// The most extra directories a scenario may add.
 pub const MAX_EXTRA_DIRS: usize = 3;
@@ -38,6 +62,9 @@ pub struct Turn {
     pub interrupt: bool,
     /// Pass the scenario's extra directories as `--add-dir`.
     pub add_dirs: bool,
+    /// Attach [`STRIPES_PNG`] to the turn, staged as a chat turn's images are: the recording
+    /// shows whether the model saw it.
+    pub image: bool,
     /// Fork the conversation so far into a new session instead of resuming it. Never the first turn.
     pub fork: bool,
     /// Run the turn over stdin with permission prompts (Claude's control protocol): the prompt is
@@ -58,6 +85,17 @@ pub struct Turn {
     /// Run on the built command before the CLI starts: for a setting no argument carries (Hermes'
     /// approval mode is in the thread's `config.yaml`).
     pub before_run: Option<fn(&CommandSpec) -> std::io::Result<()>>,
+    /// Steer the turn: this message is written to the running CLI a moment after its first tool
+    /// call. The run is read through the driver's own decoder, which encodes it.
+    pub steer: Option<Steering>,
+}
+
+/// A message steered into a recorded turn ([`Turn::steer`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Steering {
+    pub message: &'static str,
+    /// How long after the first tool call (and after any permission answer) it is written.
+    pub after: Duration,
 }
 
 /// Consecutive arguments to find in a turn's argv, and what replaces them ([`Turn::swap_args`]).
@@ -72,6 +110,7 @@ impl Turn {
             append_system_prompt: None,
             interrupt: false,
             add_dirs: false,
+            image: false,
             fork: false,
             prompts: None,
             no_prompt_expected: false,
@@ -79,6 +118,7 @@ impl Turn {
             allowed_commands: &[],
             swap_args: &[],
             before_run: None,
+            steer: None,
         }
     }
 }
@@ -623,8 +663,74 @@ pub fn scenarios() -> Vec<Scenario> {
                 ],
             )
         },
+        steer(
+            &["claude"],
+            None,
+            PermissionMode::Bypass,
+            Duration::from_secs(1),
+        ),
+        steer(
+            &["pi"],
+            None,
+            PermissionMode::Bypass,
+            Duration::from_secs(1),
+        ),
+        // agy refuses a prompt while a permission waits, so it is steered once one is answered.
+        steer(
+            &["antigravity"],
+            None,
+            PermissionMode::Default,
+            Duration::from_secs(3),
+        ),
+        // Claude's and Codex's picture handling is older and unchanged; local models get a path.
+        image(
+            &[
+                "antigravity",
+                "cursor",
+                "grok",
+                "copilot",
+                "pi",
+                "goose",
+                "cline",
+                "hermes",
+            ],
+            None,
+        ),
+        image(&["opencode"], Some("opencode/mimo-v2.6-flash-free")),
     ]
 }
+
+/// A message given to a turn while a command runs: the turn must end with it done too.
+fn steer(
+    drivers: &'static [&'static str],
+    model: Option<&'static str>,
+    permission: PermissionMode,
+    after: Duration,
+) -> Scenario {
+    Scenario {
+        drivers,
+        model,
+        ..Scenario::new(
+            "steer",
+            "A message is given to the running turn mid-command; the turn takes it without stopping.",
+            vec![Turn {
+                permission,
+                // Claude and agy ask over stdin; Pi only speaks there.
+                prompts: (drivers != ["pi"]).then_some(Answer::Allow),
+                no_prompt_expected: true,
+                steer: Some(Steering {
+                    message: STEER_MESSAGE,
+                    after,
+                }),
+                ..Turn::new(STEER_PROMPT)
+            }],
+        )
+    }
+}
+
+/// The first prompt and the steered message of the `steer` recordings.
+pub const STEER_PROMPT: &str = "Run the shell command `sleep 12 && echo slept` and wait for it. Then reply with the single word DONE.";
+pub const STEER_MESSAGE: &str = "Also end your reply with the word PINEAPPLE.";
 
 /// Turn the thread's approvals from a person (`manual`, what a run with allowed commands gets) to
 /// Hermes' smart-approval model, in the `config.yaml` of the run's Hermes home.
@@ -655,8 +761,9 @@ mod tests {
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
         // 28, then the Auto live tests: two turns for each of seven drivers, and Claude's
-        // prompting one; then subagents.
-        assert_eq!(stems.len(), 45, "{stems:?}");
+        // prompting one; then subagents, the slow command and the two image entries; then three
+        // steered turns.
+        assert_eq!(stems.len(), 50, "{stems:?}");
         assert!(stems.contains(&"auto-review.turn-2".to_owned()));
         assert!(stems.contains(&"auto-review-prompt".to_owned()));
         assert!(stems.contains(&"subagents".to_owned()));
@@ -676,5 +783,6 @@ mod tests {
         assert!(stems.contains(&"resume.turn-1".to_owned()));
         assert!(stems.contains(&"resume.turn-2".to_owned()));
         assert!(stems.contains(&"simple-turn".to_owned()));
+        assert!(stems.contains(&"image".to_owned()));
     }
 }

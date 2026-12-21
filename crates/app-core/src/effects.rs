@@ -1,15 +1,17 @@
 //! Performing the effects that need a daemon client, and reporting back as events.
 
 mod actions;
+mod attachment_preview;
 mod issues;
 mod multi_repo;
 mod project_context;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use ot_client::domain::{
-    ChatId, Patch, PlanId, PlanPatch, ProjectPatch, Repository, SearchResults, SettingKey,
-    SettingsScope,
+    ATTACHMENT_CHUNK_BYTES, Attachment, AttachmentMime, ChatId, Patch, PlanId, PlanPatch,
+    ProjectPatch, Repository, SearchResults, SettingKey, SettingsScope,
 };
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
@@ -21,6 +23,7 @@ use ot_client::domain::TurnEdit;
 
 use crate::add_repository;
 use crate::agent_clients_settings;
+use crate::agent_models_settings;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::attach_visual;
@@ -89,6 +92,104 @@ fn forge_event(flow: ForgeFlow, event: ForgeEvent) -> Event {
             Event::AddRepository(add_repository::Event::Forge { flow, event })
         }
     }
+}
+
+/// What [`Effect::UploadAttachment`] carries.
+pub(crate) struct AttachmentUpload {
+    pub local: u64,
+    pub file_name: String,
+    pub mime: AttachmentMime,
+    pub bytes: Vec<u8>,
+}
+
+/// Upload a composer attachment, in chunks when it is large, until `cancelled` is set.
+pub(crate) async fn upload_attachment<C: AppClient>(
+    client: &C,
+    upload: AttachmentUpload,
+    out: &Out,
+    images: &AttachmentImages,
+    cancelled: &AtomicBool,
+) {
+    let AttachmentUpload {
+        local,
+        file_name,
+        mime,
+        bytes,
+    } = upload;
+    let image = AttachmentImage {
+        mime: mime.as_str().to_owned(),
+        bytes,
+    };
+    // Only an image has a thumbnail.
+    let cached = mime.is_image();
+    if cached {
+        images.put(attachments::local_key(local), image.clone());
+    }
+    let result = if image.bytes.len() <= ATTACHMENT_CHUNK_BYTES {
+        client
+            .attachment_upload(file_name, image.bytes.clone())
+            .await
+    } else {
+        match upload_chunks(client, local, file_name, &image.bytes, out, cancelled).await {
+            Some(result) => result,
+            None => return,
+        }
+    };
+    // A chip removed meanwhile wants no answer.
+    if cancelled.load(Ordering::SeqCst) {
+        return;
+    }
+    match &result {
+        Ok(attachment) if cached => images.put(attachment.id.to_string(), image),
+        Ok(_) => {}
+        Err(failure) => out.failed(failure),
+    }
+    out.send(Event::Composer(composer::Event::AttachmentUploaded {
+        local,
+        result,
+    }));
+}
+
+/// The chunked upload; `None` once cancelled. What was sent of an upload that does not finish is
+/// dropped.
+async fn upload_chunks<C: AppClient>(
+    client: &C,
+    local: u64,
+    file_name: String,
+    bytes: &[u8],
+    out: &Out,
+    cancelled: &AtomicBool,
+) -> Option<Fallible<Attachment>> {
+    let id = match client
+        .attachment_upload_begin(file_name, bytes.len() as u64)
+        .await
+    {
+        Ok(id) => id,
+        Err(failure) => return Some(Err(failure)),
+    };
+    let mut sent = 0_u64;
+    for chunk in bytes.chunks(ATTACHMENT_CHUNK_BYTES) {
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Err(failure) = client
+            .attachment_upload_chunk(id, sent, chunk.to_vec())
+            .await
+        {
+            let _ = client.attachment_upload_cancel(id).await;
+            return Some(Err(failure));
+        }
+        sent += chunk.len() as u64;
+        out.send(Event::Composer(composer::Event::AttachmentProgress {
+            local,
+            sent,
+        }));
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        let _ = client.attachment_upload_cancel(id).await;
+        return None;
+    }
+    Some(client.attachment_upload_finish(id).await)
 }
 
 /// Where results go.
@@ -201,6 +302,31 @@ async fn attach_visual<C: AppClient>(
         .project_context_create(attach_visual::new_item(plan_id, visual_id))
         .await?;
     Ok(attach_visual::Attached::New)
+}
+
+/// Fetch a saved draft's or a stash's images into the cache, so its chips draw them.
+async fn cache_draft_images<C: AppClient>(
+    client: &C,
+    images: &AttachmentImages,
+    out: &Out,
+    entries: &[ot_client::ComposerDraftEntry],
+) {
+    for attachment in entries.iter().filter_map(|i| i.attachment.as_ref()) {
+        let key = attachment.id.to_string();
+        if !attachment.mime.is_image() || images.contains(&key) {
+            continue;
+        }
+        match client.attachment_get(attachment.id).await {
+            Ok(fetched) => images.put(
+                key,
+                AttachmentImage {
+                    mime: attachment.mime.as_str().to_owned(),
+                    bytes: fetched.data.0,
+                },
+            ),
+            Err(failure) => out.failed(&failure),
+        }
+    }
 }
 
 pub(crate) async fn perform<C: AppClient>(
@@ -765,6 +891,38 @@ pub(crate) async fn perform<C: AppClient>(
             })
             .await;
         }
+        Effect::LoadSkillText {
+            request,
+            checkout_ids,
+            driver,
+            slug,
+        } => {
+            let result = client.skills_read(checkout_ids, driver, slug).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::SkillTextLoaded {
+                request,
+                result,
+            }));
+        }
+        Effect::ForkFromComposer {
+            chat_id,
+            typed,
+            draft,
+        } => match client.chat_fork(chat_id).await {
+            Ok(chat) => {
+                out.send(Event::Conversation(
+                    conversation::Event::SessionCommandDone { change: None },
+                ));
+                out.send(Event::ForkedFromComposer {
+                    chat: Box::new(chat),
+                    typed,
+                    draft,
+                });
+            }
+            Err(failure) => out.send(conversation_failed(out, &failure)),
+        },
         Effect::LoadSlashSkills {
             checkout_ids,
             driver,
@@ -776,6 +934,22 @@ pub(crate) async fn perform<C: AppClient>(
                 out.failed(failure);
             }
             out.send(Event::Composer(composer::Event::SkillsLoaded {
+                checkout_ids,
+                driver,
+                result,
+            }));
+        }
+        Effect::LoadAgentCommands {
+            checkout_ids,
+            driver,
+        } => {
+            let result = client
+                .commands_available(checkout_ids.clone(), driver.clone())
+                .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::AgentCommandsLoaded {
                 checkout_ids,
                 driver,
                 result,
@@ -798,6 +972,33 @@ pub(crate) async fn perform<C: AppClient>(
                 out.failed(failure);
             }
             out.send(Event::Composer(composer::Event::FilesFound { seq, result }));
+        }
+        Effect::LoadMentionThreads => {
+            let result = mention_threads(client).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::MentionThreadsLoaded(
+                result,
+            )));
+        }
+        Effect::LoadPullRequests {
+            repository_id,
+            query,
+        } => {
+            // A forge that cannot be asked says so in the menu, not as a failed connection.
+            let result = client.pull_requests(repository_id, query.clone()).await;
+            out.send(Event::Composer(composer::Event::PullRequestsFound {
+                repository_id,
+                query,
+                result,
+            }));
+        }
+        Effect::LoadLinkedThreads => {
+            let linked = client.linked_threads().await;
+            out.send(Event::Composer(composer::Event::LinkedThreadsLoaded(
+                linked,
+            )));
         }
         Effect::Ping => {
             let started = Instant::now();
@@ -1173,6 +1374,44 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
+        }
+        Effect::LoadAgentModels => {
+            let event = match client.agent_models().await {
+                Ok(agents) => agent_models_settings::Event::Loaded(agents),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_models_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentModels(event)));
+        }
+        Effect::SaveAgentModel {
+            driver,
+            id,
+            name,
+            context_window,
+        } => {
+            let saved = client
+                .save_agent_model(driver, id, name, context_window)
+                .await;
+            let event = match saved {
+                Ok(agents) => agent_models_settings::Event::Saved(agents),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_models_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentModels(event)));
+        }
+        Effect::RemoveAgentModel { driver, id } => {
+            let event = match client.remove_agent_model(driver, id).await {
+                Ok(agents) => agent_models_settings::Event::Saved(agents),
+                Err(failure) => {
+                    out.failed(&failure);
+                    agent_models_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::AgentModels(event)));
         }
         Effect::LoadLocalModels => {
             let event = match client.local_models().await {
@@ -2254,6 +2493,8 @@ pub(crate) async fn perform<C: AppClient>(
                 SessionCommand::Restart => client.chat_restart(chat_id).await.map(Some),
                 // Its turn arrives on the stream; the session change follows when it succeeds.
                 SessionCommand::Compact => client.chat_compact(chat_id).await.map(|_| None),
+                // The app runs it as `Effect::ForkFromComposer`, which opens the fork.
+                SessionCommand::Fork => client.chat_fork(chat_id).await.map(|_| None),
             };
             match result {
                 Ok(change) => out.send(Event::Conversation(
@@ -2437,10 +2678,11 @@ pub(crate) async fn perform<C: AppClient>(
             turn_id,
             request_id,
             answers,
+            attachments,
         } => {
             // As with a permission answer, the stored `questionAnswered` event settles the card.
             if let Err(failure) = client
-                .chat_question_answer(chat_id, turn_id, request_id.clone(), answers)
+                .chat_question_answer(chat_id, turn_id, request_id.clone(), answers, attachments)
                 .await
             {
                 out.failed(&failure);
@@ -2548,6 +2790,12 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => conversation_failed(out, &failure),
             });
         }
+        Effect::SteerQueuedTurn { turn_id } => {
+            out.send(match client.chat_steer(turn_id).await {
+                Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
+                Err(failure) => conversation_failed(out, &failure),
+            });
+        }
         Effect::SendQueuedTurnNow { turn_id } => {
             out.send(match client.chat_queue_send_now(turn_id).await {
                 Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
@@ -2626,6 +2874,58 @@ pub(crate) async fn perform<C: AppClient>(
                 out.failed(failure);
             }
             out.send(Event::ChatSendFinished { token, result });
+        }
+        Effect::EditFrom {
+            chat_id,
+            turn_id,
+            stash,
+            restore,
+        } => {
+            let result = client
+                .chat_edit_from(chat_id, turn_id, stash, restore)
+                .await;
+            match &result {
+                Ok(edited) => cache_draft_images(client, images, out, &edited.draft.items).await,
+                Err(failure) => out.failed(failure),
+            }
+            // The composer first: the conversation's reload follows.
+            out.send(Event::Composer(composer::Event::EditFinished {
+                chat_id,
+                result: result.as_ref().ok().filter(|r| r.applied).cloned(),
+            }));
+            out.send(Event::Conversation(conversation::Event::Rewind {
+                chat_id: Some(chat_id),
+                event: crate::rewind::Event::Edited {
+                    turn_id,
+                    outcome: result,
+                },
+            }));
+        }
+        Effect::ControlGoal { chat_id, action } => {
+            match client.chat_goal_control(chat_id, action).await {
+                Ok(goal) => out.send(Event::Conversation(conversation::Event::GoalControlled {
+                    chat_id,
+                    goal,
+                })),
+                Err(failure) => out.send(conversation_failed(out, &failure)),
+            }
+        }
+        Effect::UndoEdit { chat_id } => {
+            let outcome = client.chat_undo_edit(chat_id).await;
+            match &outcome {
+                Ok(()) => out.send(Event::Composer(composer::Event::EditUndone { chat_id })),
+                Err(failure) => out.failed(failure),
+            }
+            out.send(Event::Conversation(conversation::Event::UndoEditDone {
+                chat_id,
+                outcome,
+            }));
+        }
+        Effect::SaveSentDraft { turn_id, content } => {
+            // Best effort: without it an edit puts back the sent prompt as text.
+            if let Err(failure) = client.composer_sent_save(turn_id, content).await {
+                out.failed(&failure);
+            }
         }
         Effect::LoadCatalog => {
             let loaded = async {
@@ -2902,34 +3202,97 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Detail(event));
         }
+        Effect::LoadRecentPrompts => {
+            let result = client.composer_prompts_recent().await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::RecentPromptsLoaded(
+                result,
+            )));
+        }
+        Effect::SuggestNextPrompt { turn_id } => {
+            // A suggestion that cannot be had is no error to show.
+            let text = client.composer_suggest(turn_id).await.ok().flatten();
+            out.send(Event::Composer(composer::Event::Suggested {
+                turn_id,
+                text,
+            }));
+        }
+        Effect::ListStashes => {
+            let result = client.composer_stash_list().await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::StashesListed(result)));
+        }
+        Effect::AddStash { content } => {
+            let result = client.composer_stash_add(content).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::StashAdded(result)));
+        }
+        Effect::TakeStash { id, replacement } => {
+            let result = client.composer_stash_take(id, replacement).await;
+            match &result {
+                Ok(stash) => cache_draft_images(client, images, out, &stash.items).await,
+                Err(failure) => out.failed(failure),
+            }
+            out.send(Event::Composer(composer::Event::StashTaken(result)));
+        }
+        Effect::DeleteStash { id } => {
+            if let Err(failure) = client.composer_stash_delete(id).await {
+                out.failed(&failure);
+                out.send(Event::Composer(composer::Event::StashDeleteFailed(failure)));
+            }
+        }
+        Effect::LoadDraft { target } => {
+            let result = client.composer_draft_get(target).await;
+            match &result {
+                // Its images are cached before the chips are drawn.
+                Ok(Some(draft)) => cache_draft_images(client, images, out, &draft.items).await,
+                Ok(None) => {}
+                Err(failure) => out.failed(failure),
+            }
+            out.send(Event::Composer(composer::Event::DraftLoaded {
+                target,
+                result,
+            }));
+        }
+        Effect::SaveDraft {
+            target,
+            text,
+            items,
+        } => {
+            if let Err(failure) = client
+                .composer_draft_save(target, text.clone(), items.clone())
+                .await
+            {
+                out.failed(&failure);
+                out.send(Event::Composer(composer::Event::DraftSaveFailed {
+                    target,
+                    text,
+                    items,
+                }));
+            }
+        }
         Effect::UploadAttachment {
             local,
             file_name,
             mime,
             bytes,
         } => {
-            let image = AttachmentImage {
-                mime: mime.as_str().to_owned(),
+            let upload = AttachmentUpload {
+                local,
+                file_name,
+                mime,
                 bytes,
             };
-            // A text file has no thumbnail: nothing to cache.
-            let cached = mime.is_image();
-            if cached {
-                images.put(attachments::local_key(local), image.clone());
-            }
-            let result = client
-                .attachment_upload(file_name, image.bytes.clone())
-                .await;
-            match &result {
-                Ok(attachment) if cached => images.put(attachment.id.to_string(), image),
-                Ok(_) => {}
-                Err(failure) => out.failed(failure),
-            }
-            out.send(Event::Composer(composer::Event::AttachmentUploaded {
-                local,
-                result,
-            }));
+            upload_attachment(client, upload, out, images, &AtomicBool::new(false)).await;
         }
+        // The driver holds the uploads and stops them itself.
+        Effect::CancelAttachmentUpload { .. } => {}
         Effect::LoadVisual { id } => {
             let html = match client.visual_get(id.clone()).await {
                 Ok(html) => Some(html),
@@ -3003,6 +3366,34 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 loaded,
             }));
+        }
+        Effect::LoadMarkupImage { id } => {
+            let result = attachment_preview::load_whole(client, images, id).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::MarkupImageLoaded {
+                id,
+                result,
+            }));
+        }
+        Effect::LoadPreview { generation, id } => {
+            let result = attachment_preview::load(client, images, id).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Preview(crate::attachment_preview::Event::Loaded {
+                generation,
+                result,
+            }));
+        }
+        Effect::OpenAttachment { id, reveal } => {
+            if let Err(failure) = attachment_preview::open(client, id, reveal).await {
+                out.failed(&failure);
+                out.send(Event::Preview(
+                    crate::attachment_preview::Event::ExternalFailed(failure),
+                ));
+            }
         }
         Effect::LoadScreenshot { id } => {
             let key = task_panel::screenshot_key(id);
@@ -3489,6 +3880,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::LivePlansDebounce { .. }
         | Effect::ScopedChatsDebounce { .. }
         | Effect::FileMentionDebounce { .. }
+        | Effect::PullRequestDebounce { .. }
+        | Effect::DraftDebounce { .. }
         | Effect::TerminalSearchDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }
@@ -3833,6 +4226,57 @@ async fn with_running<C: AppClient>(
 }
 
 #[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use crate::memory::MemoryDaemon;
+
+    async fn run(cancelled: bool) -> Vec<String> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let upload = AttachmentUpload {
+            local: 1,
+            file_name: "big.zip".to_owned(),
+            mime: AttachmentMime::File,
+            bytes: vec![0; 2 * ATTACHMENT_CHUNK_BYTES + 1],
+        };
+        upload_attachment(
+            &MemoryDaemon::empty(),
+            upload,
+            &Out(tx),
+            &AttachmentImages::default(),
+            &AtomicBool::new(cancelled),
+        )
+        .await;
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                Event::Composer(composer::Event::AttachmentProgress { sent, .. }) => {
+                    seen.push(format!("sent {sent}"));
+                }
+                Event::Composer(composer::Event::AttachmentUploaded { result, .. }) => {
+                    seen.push(format!("stored {}", result.is_ok_and(|a| a.byte_size > 0)));
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn a_large_file_goes_in_chunks_and_a_cancelled_one_reports_nothing() {
+        assert_eq!(
+            run(false).await,
+            [
+                "sent 1048576",
+                "sent 2097152",
+                "sent 2097153",
+                "stored true"
+            ]
+        );
+        assert!(run(true).await.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod search_tests {
     use std::cell::RefCell;
 
@@ -3912,4 +4356,30 @@ mod search_tests {
             "the keyword answer stands"
         );
     }
+}
+/// The most threads of each list the `@` menu matches against.
+const MENTION_THREADS: u32 = 200;
+
+/// The threads the `@` menu offers: the active ones, then the snoozed and the settled.
+async fn mention_threads<C: AppClient>(client: &C) -> Fallible<Vec<composer::MentionThread>> {
+    use ot_client::domain::{ChatListFilter, ChatListView};
+    let mut threads: Vec<composer::MentionThread> = Vec::new();
+    for view in [
+        ChatListView::Active,
+        ChatListView::Snoozed,
+        ChatListView::Settled,
+    ] {
+        let page = client
+            .chat_list(None, Some(MENTION_THREADS), view, ChatListFilter::default())
+            .await?;
+        for item in page.items {
+            if threads.iter().all(|t| t.id != item.chat.id) {
+                threads.push(composer::MentionThread {
+                    id: item.chat.id,
+                    title: item.chat.title,
+                });
+            }
+        }
+    }
+    Ok(threads)
 }

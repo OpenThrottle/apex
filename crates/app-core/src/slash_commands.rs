@@ -10,7 +10,7 @@
 //! literal text `/slug args`; the agent CLI runs it. An action runs when picked.
 
 use ot_client::SkillEntry;
-use ot_client::domain::ProjectActionId;
+use ot_client::domain::{AgentCommand, ProjectActionId};
 
 use crate::commander::HighlightRange;
 use crate::session_commands::SessionCommand;
@@ -102,6 +102,8 @@ pub enum SlashSection {
     /// The chat's session commands: only while the draft is nothing but the `/word`.
     Commands,
     Skills,
+    /// The agent CLI's own commands, built in and custom, under the agent's name.
+    Agent,
     /// The project actions of the thread's repository.
     Actions,
 }
@@ -112,6 +114,7 @@ impl SlashSection {
     pub const fn group(self) -> Self {
         match self {
             Self::Commands | Self::Skills => Self::Skills,
+            Self::Agent => Self::Agent,
             Self::Actions => Self::Actions,
         }
     }
@@ -158,6 +161,32 @@ impl SlashEntry {
         }
     }
 
+    /// `/goal` (plan 01a29437): it takes words after it, so picking it writes `/goal `.
+    #[must_use]
+    pub fn goal() -> Self {
+        Self {
+            slug: "goal".to_owned(),
+            description: "Keep working until your criteria are met".to_owned(),
+            command: None,
+            action: None,
+            section: SlashSection::Commands,
+            highlights: Vec::new(),
+        }
+    }
+
+    /// One of the agent CLI's own commands: picked, it is written as `/name ` like a skill.
+    #[must_use]
+    pub fn agent(command: &AgentCommand) -> Self {
+        Self {
+            slug: command.name.clone(),
+            description: command.description.clone(),
+            command: None,
+            action: None,
+            section: SlashSection::Agent,
+            highlights: Vec::new(),
+        }
+    }
+
     /// A project action: its name as a slug (`Git status` is `git-status`), and what it runs.
     #[must_use]
     pub fn action(id: ProjectActionId, name: &str, command: &str) -> Self {
@@ -191,7 +220,8 @@ pub fn action_slug(name: &str) -> String {
     }
 }
 
-/// The entries `query` offers among `candidates`, section by section (commands, skills, actions),
+/// The entries `query` offers among `candidates`, section by section (commands and skills, the
+/// agent's own, actions),
 /// best first and at most [`SLASH_LIMIT`] per section. An empty query offers every one in order.
 /// Otherwise a slug that starts with the query comes first, then other slug matches (fuzzy), then
 /// entries whose description holds the query, each by `ot-commander`'s score. A skill with a
@@ -265,6 +295,8 @@ pub struct SlashCommandView {
     pub highlights: Vec<HighlightRange>,
     /// The highlighted entry: Enter or Tab picks it.
     pub selected: bool,
+    /// Why it cannot run now, shown in place of the description.
+    pub disabled_reason: Option<String>,
 }
 
 impl SlashCommandView {
@@ -286,6 +318,7 @@ impl SlashCommandView {
                 })
                 .collect(),
             selected,
+            disabled_reason: None,
         }
     }
 }
@@ -318,6 +351,7 @@ mod tests {
             slug: slug.to_owned(),
             description: (!description.is_empty()).then(|| description.to_owned()),
             source: SkillSource::Repository,
+            hidden: false,
         })
     }
 

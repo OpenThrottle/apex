@@ -233,6 +233,9 @@ impl OpencodeDriver {
         if let Some(model) = &request.model {
             args.extend(["-m".to_owned(), model.clone()]);
         }
+        for image in &request.images {
+            args.extend(["-f".to_owned(), image.to_string_lossy().into_owned()]);
+        }
         args.extend(["--".to_owned(), request.prompt.clone()]);
         args
     }
@@ -493,12 +496,13 @@ impl OpencodeDriver {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
             no_tools: true,
             mcp: true,
-            images: false,
+            images: true,
             native_subagents: false,
         }
     }
@@ -540,6 +544,7 @@ impl AgentDriver for OpencodeDriver {
                 name: (*name).to_owned(),
                 is_default: *id == DEFAULT_MODEL,
                 context_window: None,
+                removed: false,
             })
             .collect();
         // Allowed commands and permission prompts are this driver's alone: `local` runs the same
@@ -548,6 +553,7 @@ impl AgentDriver for OpencodeDriver {
         // run that asks it, and a headless one gets them as `bash` patterns.
         DriverCapabilities {
             permission_prompts: true,
+            steer: false,
             allowed_commands: true,
             ..Self::capabilities_as(self.id(), "OpenCode", models)
         }
@@ -628,8 +634,11 @@ impl AgentDriver for OpencodeDriver {
     /// directories named in its prefix.
     fn run_decoder(&self, request: &RunRequest, spec: &CommandSpec) -> Box<dyn Decoder> {
         if Self::over_acp(request)
-            && let Ok(run) = AcpRun::from_request(&Self::adapt(request))
+            && let Ok(mut run) = AcpRun::from_request(&Self::adapt(request))
         {
+            // OpenCode 2.4.1 lists commands and runs none sent as a prompt, over ACP or `run`
+            // (tried 2026-12-21 with a custom command), so none are offered.
+            run.commands = false;
             return Box::new(AcpDecoder::new(run));
         }
         self.decoder_for(spec)

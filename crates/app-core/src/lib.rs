@@ -71,12 +71,14 @@
 pub mod actions;
 pub mod add_repository;
 pub mod agent_clients_settings;
+pub mod agent_models_settings;
 pub mod agent_preview;
 pub mod agents;
 pub mod app;
 pub mod appearance;
 pub mod appearance_preview;
 pub mod attach_visual;
+pub mod attachment_preview;
 pub mod attachments;
 pub mod avatars;
 pub mod badge;
@@ -99,6 +101,7 @@ pub mod composer;
 pub mod composer_editor;
 pub mod composer_popover;
 pub mod connection;
+pub mod context_chips;
 pub mod context_media;
 pub mod control_tip;
 pub mod conversation;
@@ -135,7 +138,6 @@ pub mod needs_you;
 pub mod new_thread;
 pub mod notifications;
 pub mod offline_queue;
-pub mod page_chips;
 pub mod pairing;
 pub mod permission_settings;
 pub mod picker;
@@ -225,6 +227,9 @@ pub use agent_clients_settings::{
     AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
     AgentSetupView, AgentTestView, IssuedTokenView,
 };
+pub use agent_models_settings::{
+    AgentModelRowView, AgentModelsChoiceView, AgentModelsInput, AgentModelsSettingsView,
+};
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, BesidePaneView, Event, Intent, OpenTabKind, OpenTabState, OpenTabView,
@@ -237,6 +242,7 @@ pub use appearance::{
 };
 pub use appearance_preview::{AppearancePreviewView, PreviewLanguage, PreviewLanguageChoiceView};
 pub use attach_visual::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
+pub use attachment_preview::AttachmentPreviewView;
 pub use attachments::{
     AttachmentImage, AttachmentImages, AttachmentKind, AttachmentState, ComposerAttachmentView,
     FileInput, TurnAttachmentView,
@@ -276,16 +282,22 @@ pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
     AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
     BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind, FileMentionView,
-    MentionKey, ModelChipView, TargetChoiceView, TargetGroupView, WorktreePickerView,
-    WorktreeRepositoryView,
+    LinkedThreads, MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView,
+    MentionKey, MentionSection, MentionThread, ModelChipView, PromptLengthView, RecallSource,
+    RecalledPromptView, SkillInsertView, StashRowView, TargetChoiceView, TargetGroupView,
+    WorktreePickerView, WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
-    PromptSegment, prompt_segments,
+    PasteAllows, PromptSegment, prompt_segments,
 };
 pub use connection::{
     BannerAction, ConnectionAction, ConnectionBanner, ConnectionEvent, ConnectionStatus,
     ConnectionView, DaemonLifecycle, STARTING_GRACE, STARTING_RETRY,
+};
+pub use context_chips::{
+    ContextChip, ContextChipKind, ContextChipView, PageChipInput, PageContext, PageRect,
+    ReplyQuote, ReviewNote, TerminalExcerpt,
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
@@ -293,12 +305,12 @@ pub use conversation::{
     ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
     ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView,
     AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView,
-    HiddenView, LinkedIssueChipView, NativeSubagentBarView, OpenLinkView, PermissionCardView,
-    PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY,
-    ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView, StepFileView,
-    StripState, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
-    app_ask_card, permission_card,
+    EditUndoView, GoalView, HiddenView, LinkedIssueChipView, NativeSubagentBarView, OpenLinkView,
+    PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY, RuleScopeView,
+    SCHEDULE_KEY, ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView,
+    SteeredView, StepFileView, StripState, ToolCallView, ToolCategory, TurnItemView, TurnView,
+    UsageView, WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -384,9 +396,10 @@ pub use new_thread::{
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
 pub use ot_charts as charts;
 pub use ot_client::domain;
+pub use ot_client::domain::GoalAction;
 pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
-pub use page_chips::{PageChipInput, PageChipKind, PageChipView, PageContext, PageRect};
+pub use ot_preview as preview;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use permission_settings::{
     PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView, RepositoryRuleView,
@@ -459,8 +472,8 @@ pub use repository_skills::{
     SkillSourceView, SkillsCardView, SkillsSummaryView, choice_intent,
 };
 pub use rewind::{
-    RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView,
-    RewindView, RewoundRepoView,
+    RewindEditView, RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage,
+    RewindUndoRowView, RewindView, RewoundRepoView,
 };
 pub use route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,

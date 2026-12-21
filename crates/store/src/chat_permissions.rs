@@ -23,8 +23,8 @@
 
 use ot_api::domain::{
     CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatTurnId, CheckoutId, ChildRequest,
-    PermissionAnswer, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question,
-    QuestionAnswers, TurnStatus, UnixMillis,
+    MAX_TURN_ATTACHMENTS, PermissionAnswer, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL,
+    Question, QuestionAnswers, QuestionAttachments, QuestionFiles, TurnStatus, UnixMillis,
 };
 
 use crate::chat_rules::rules_in;
@@ -47,6 +47,7 @@ struct RequestRow {
     decided_at: Option<i64>,
     questions_json: Option<String>,
     answers_json: Option<String>,
+    answer_files_json: Option<String>,
 }
 
 impl TryFrom<RequestRow> for PermissionRequest {
@@ -85,6 +86,12 @@ impl TryFrom<RequestRow> for PermissionRequest {
                 .map_err(StoreError::corrupt)?,
             answers: row
                 .answers_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            files: row
+                .answer_files_json
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
@@ -174,7 +181,7 @@ async fn get_request_in(
         r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                   input_json AS "input_json!", description, blocked_path,
                   requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at,
-                  questions_json, answers_json
+                  questions_json, answers_json, answer_files_json
            FROM chat_permission_requests WHERE turn_id = ?1 AND request_id = ?2"#,
         turn_id,
         request_id,
@@ -499,6 +506,35 @@ impl Store {
         request_id: &str,
         answers: Option<QuestionAnswers>,
     ) -> Result<PermissionRequest, StoreError> {
+        self.answer_question_with_files(turn_id, request_id, answers, QuestionAttachments::new())
+            .await
+    }
+
+    /// [`Store::answer_question`] with uploaded files attached to the answers. A question with a
+    /// file needs no words. `Invalid` also when a file is for no question of the request, was
+    /// already sent, there are more than [`MAX_TURN_ATTACHMENTS`], or the question is declined.
+    pub async fn answer_question_with_files(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        mut answers: Option<QuestionAnswers>,
+        mut attachments: QuestionAttachments,
+    ) -> Result<PermissionRequest, StoreError> {
+        attachments.retain(|_, ids| !ids.is_empty());
+        if let Some(answers) = &mut answers {
+            for question in attachments.keys() {
+                answers.entry(question.clone()).or_default();
+            }
+        } else if !attachments.is_empty() {
+            return Err(StoreError::Invalid(
+                "a declined question takes no files".to_owned(),
+            ));
+        }
+        if attachments.values().map(Vec::len).sum::<usize>() > MAX_TURN_ATTACHMENTS {
+            return Err(StoreError::Invalid(format!(
+                "an answer can carry at most {MAX_TURN_ATTACHMENTS} attachments"
+            )));
+        }
         let answer = match &answers {
             Some(_) => PermissionAnswer::Allow,
             None => PermissionAnswer::Deny {
@@ -509,7 +545,7 @@ impl Store {
             turn_id,
             request_id,
             answer,
-            answers,
+            answers.map(|answers| (answers, attachments)),
             PermissionResolvedBy::User,
             Expect::Question,
         )
@@ -545,10 +581,15 @@ impl Store {
         turn_id: ChatTurnId,
         request_id: &str,
         answer: PermissionAnswer,
-        answers: Option<QuestionAnswers>,
+        // A question's answers, with the files to attach to them.
+        answered: Option<(QuestionAnswers, QuestionAttachments)>,
         by: PermissionResolvedBy,
         expect: Expect,
     ) -> Result<PermissionRequest, StoreError> {
+        let (answers, attachments) = match answered {
+            Some((answers, attachments)) => (Some(answers), attachments),
+            None => (None, QuestionAttachments::new()),
+        };
         let turn_key = turn_id.to_string();
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
@@ -582,15 +623,38 @@ impl Store {
             return Err(Refusal::PermissionTurnSettled { turn_id }.into());
         }
         if let (Some(questions), Some(answers)) = (&existing.questions, &answers)
-            && let Some(missing) = questions
-                .iter()
-                .find(|q| answers.get(&q.question).is_none_or(|a| a.trim().is_empty()))
+            && let Some(missing) = questions.iter().find(|q| {
+                !attachments.contains_key(&q.question)
+                    && answers.get(&q.question).is_none_or(|a| a.trim().is_empty())
+            })
         {
             return Err(StoreError::Invalid(format!(
                 "no answer to the question {:?}",
                 missing.question
             )));
         }
+        let mut files = QuestionFiles::new();
+        for (question, ids) in &attachments {
+            if !existing
+                .questions
+                .iter()
+                .flatten()
+                .any(|q| q.question == *question)
+            {
+                return Err(StoreError::Invalid(format!(
+                    "request {request_id} has no question {question:?}"
+                )));
+            }
+            let sent = crate::attachments::attach_to_answer_in(&mut tx, ids, &turn_key, request_id)
+                .await?;
+            files.insert(question.clone(), sent);
+        }
+        let files = (!files.is_empty()).then_some(files);
+        let files_json = files
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         let decision = answer.as_str();
         let deny_message = match &answer {
             PermissionAnswer::Deny { message } => message.as_deref(),
@@ -605,7 +669,7 @@ impl Store {
         let updated = sqlx::query!(
             "UPDATE chat_permission_requests
              SET decision = ?3, deny_message = ?4, decided_by = ?5, decided_at = ?6,
-                 answers_json = ?7
+                 answers_json = ?7, answer_files_json = ?8
              WHERE turn_id = ?1 AND request_id = ?2 AND decision IS NULL",
             turn_key,
             request_id,
@@ -614,6 +678,7 @@ impl Store {
             decided_by,
             now,
             answers_json,
+            files_json,
         )
         .execute(&mut *tx)
         .await?
@@ -629,6 +694,7 @@ impl Store {
             ChatAgentEvent::QuestionAnswered {
                 request_id: request_id.to_owned(),
                 answers,
+                files,
                 by,
             }
         } else {
@@ -681,7 +747,7 @@ impl Store {
             r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                       input_json AS "input_json!", description, blocked_path,
                       requested_at AS "requested_at!", decision, deny_message, decided_by,
-                      decided_at, questions_json, answers_json
+                      decided_at, questions_json, answers_json, answer_files_json
                FROM chat_permission_requests
                WHERE turn_id = ?1 AND decision IS NULL
                ORDER BY requested_at, request_id

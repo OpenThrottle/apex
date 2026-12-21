@@ -5366,6 +5366,7 @@ pub(crate) mod tests {
             target_required: false,
             fork: true,
             permission_prompts: false,
+            steer: false,
             native_compact: true,
             allowed_commands: false,
             hide_skills: false,

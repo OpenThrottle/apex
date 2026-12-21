@@ -11,8 +11,8 @@ use dioxus::prelude::*;
 use ot_app_core::FileInput;
 use ot_app_core::driver::Controller;
 
-/// How many encoded thumbnails stay in memory: app-core's own cache keeps 64 images.
-const URLS_KEPT: usize = 64;
+/// How many encoded thumbnails stay in memory: app-core's own cache keeps 160 images.
+const URLS_KEPT: usize = 160;
 
 thread_local! {
     /// `data:` URLs already encoded, by image key: an image is encoded once, not on every render.

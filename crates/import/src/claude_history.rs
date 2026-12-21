@@ -402,6 +402,9 @@ async fn write(
             agent_account: None,
             kind: Default::default(),
             attachments: Vec::new(),
+            app_sent: false,
+            goal_step: None,
+            steering: false,
         };
         sqlx::query(
             "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,

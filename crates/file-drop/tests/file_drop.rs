@@ -395,21 +395,29 @@ fn a_chat_takes_any_utf8_file_the_context_tab_refuses() {
 }
 
 #[test]
-fn a_chat_refuses_what_is_not_text_with_its_own_reason() {
-    use ot_file_drop::{CHAT_BINARY, CHAT_NOT_UTF8, CHAT_TEXT_TOO_LONG, classify_for_chat};
-    assert_eq!(classify_for_chat("a", b"ab\0c"), Kind::Refused(CHAT_BINARY));
-    assert_eq!(
-        classify_for_chat("a", &[0xff, 0xfe, 0x41]),
-        Kind::Refused(CHAT_NOT_UTF8)
-    );
+fn a_chat_takes_any_file() {
+    use ot_file_drop::classify_for_chat;
+    for other in [b"ab\0c".as_slice(), &[0xff, 0xfe, 0x41], b"%PDF-1.7"] {
+        assert_eq!(classify_for_chat("a", other), Kind::File);
+    }
     let long = vec![b'a'; 256 * 1024 + 1];
-    assert_eq!(
-        classify_for_chat("a", &long),
-        Kind::Refused(CHAT_TEXT_TOO_LONG)
-    );
-    assert!(classify_for_chat("a", &long[..256 * 1024]).usable());
+    assert!(matches!(classify_for_chat("a", &long), Kind::Text { .. }));
     assert_eq!(
         classify_for_chat("a.png", &encoded(Codec::Png, 2, 2)),
         classify("a.png", &encoded(Codec::Png, 2, 2))
     );
+}
+
+#[test]
+fn only_an_oversized_picture_is_scaled_down() {
+    use ot_file_drop::decode::shrink_to;
+    let small = encoded(Codec::Png, 40, 20);
+    assert_eq!(shrink_to(&small, 100, 1 << 20), Ok(None));
+    let wide = encoded(Codec::Png, 400, 200);
+    let scaled = shrink_to(&wide, 100, 1 << 20)
+        .expect("decodes")
+        .expect("was too wide");
+    let image = ot_file_drop::decode::decode(&scaled.bytes).expect("decodes");
+    assert_eq!((image.width(), image.height()), (100, 50));
+    assert!(shrink_to(b"not a picture", 100, 1).is_err());
 }

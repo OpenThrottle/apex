@@ -27,6 +27,8 @@ fn recordings() -> anyhow::Result<Vec<Recording>> {
     let recordings: Vec<Recording> = paths
         .iter()
         .filter(|p| p.extension().is_some_and(|e| e == "ndjson"))
+        // The steered turn is over ACP, not this headless protocol: `replays_steer` reads it.
+        .filter(|p| p.file_stem().is_none_or(|stem| stem != "steer"))
         .map(|p| Recording::load(p))
         .collect::<Result<_, _>>()?;
     anyhow::ensure!(
@@ -145,6 +147,17 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 add_dirs: vec![PathBuf::from("<EXTRA1>")],
                 ..request(&prompt)
             },
+            // The staged picture's folder is the last `--add-dir`.
+            "image" => RunRequest {
+                add_dirs: recording
+                    .argv
+                    .iter()
+                    .zip(recording.argv.iter().skip(1))
+                    .filter(|(flag, dir)| *flag == "--add-dir" && *dir != "<CWD>")
+                    .map(|(_, dir)| PathBuf::from(dir))
+                    .collect(),
+                ..request(&prompt)
+            },
             "error" => RunRequest {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
@@ -170,6 +183,11 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
             "auto-review.turn-2" => RunRequest {
                 permission: PermissionMode::AcceptEdits,
                 session: Session::Resume(SESSION.to_owned()),
+                ..request(&prompt)
+            },
+            "steer" => RunRequest {
+                permission_prompts: true,
+                steerable: true,
                 ..request(&prompt)
             },
             _ => request(&prompt),
@@ -436,5 +454,21 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
         finished(&rejected),
         Some((Outcome::Error { message }, None)) if message.contains("invalid model selection")
     ));
+    Ok(())
+}
+
+/// The model saw the picture: it named the stripes' colours, which the prompt does not.
+#[test]
+fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()> {
+    let answer: String = decode(&recording("image")?)
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Text(text) => Some(text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for colour in ["orange", "green", "blue"] {
+        assert!(answer.contains(colour), "{answer}");
+    }
     Ok(())
 }

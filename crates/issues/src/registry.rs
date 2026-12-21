@@ -11,13 +11,13 @@ use ot_agents::secrets::SecretStore;
 use ot_loop::ForgeRegistry;
 use ot_store::Store;
 use ot_store::domain::{
-    IssueTrackerKind, Repository, SettingKey, clone_url_host, remote_project_path,
+    ForgeKind, IssueTrackerKind, Repository, SettingKey, clone_url_host, remote_project_path,
 };
 
 use crate::forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::jira::JiraTracker;
 use crate::linear::{LINEAR_API_URL, LinearTracker};
-use crate::{FakeTracker, IssueError, IssueTracker};
+use crate::{FakeTracker, IssueError, IssueTracker, PullRequestSource};
 
 /// Chooses and builds the tracker for a repository.
 #[derive(Debug)]
@@ -158,6 +158,104 @@ impl TrackerRegistry {
             IssueTrackerKind::AzureDevOps | IssueTrackerKind::Forgejo => true,
             IssueTrackerKind::Linear | IssueTrackerKind::Jira => false,
         }
+    }
+
+    /// Whether `repository`'s pull requests are listed from a checkout ([`Self::needs_checkout`],
+    /// for the forge rather than the tracker: they are the forge's whatever its issues are in).
+    ///
+    /// # Errors
+    /// As [`Self::pull_requests`].
+    pub async fn pull_requests_need_checkout(
+        &self,
+        repository: &Repository,
+    ) -> Result<bool, IssueError> {
+        if self.fake.is_some() {
+            return Ok(false);
+        }
+        let kind = self.forge_tracker_kind(repository).await?;
+        Ok(Self::needs_checkout(kind, repository))
+    }
+
+    async fn forge_tracker_kind(
+        &self,
+        repository: &Repository,
+    ) -> Result<IssueTrackerKind, IssueError> {
+        let forge: ForgeKind = self
+            .forges
+            .kind_of(repository)
+            .await
+            .map_err(|err| IssueError::Unavailable(err.0))?;
+        IssueTrackerKind::for_forge(forge).ok_or_else(|| {
+            IssueError::Unavailable(format!(
+                "{} pull requests cannot be listed yet",
+                forge.display_name()
+            ))
+        })
+    }
+
+    /// The listing of `repository`'s pull requests, from its forge whatever `issues.tracker`
+    /// says.
+    ///
+    /// # Errors
+    /// The forge cannot be told or is one apex lists nothing from (Bitbucket), or what its CLI
+    /// needs is missing (a remote, a checkout).
+    pub async fn pull_requests(
+        &self,
+        repository: &Repository,
+        checkout: Option<&Path>,
+    ) -> Result<Arc<dyn PullRequestSource>, IssueError> {
+        if let Some(fake) = &self.fake {
+            return Ok(Arc::clone(fake) as Arc<dyn PullRequestSource>);
+        }
+        let kind = self.forge_tracker_kind(repository).await?;
+        let remote = repository.remote_url.as_deref();
+        let host = remote.and_then(clone_url_host);
+        let project = remote.and_then(remote_project_path);
+        let unreadable = || {
+            IssueError::Unavailable(format!(
+                "Repository {} has no {} remote: add one with `git remote add origin <url>`",
+                repository.name,
+                kind.display_name()
+            ))
+        };
+        let dir = match checkout {
+            Some(checkout) => checkout.to_path_buf(),
+            None if Self::needs_checkout(kind, repository) => {
+                return Err(IssueError::Unavailable(format!(
+                    "{} has no checkout on this Mac, and {} needs one",
+                    repository.name,
+                    kind.display_name()
+                )));
+            }
+            None => std::env::temp_dir(),
+        };
+        Ok(match kind {
+            IssueTrackerKind::GitHub => {
+                let tracker = GhTracker::new(dir, host.as_deref());
+                Arc::new(match project.as_deref() {
+                    Some(project) => tracker.with_repo(project),
+                    None => tracker,
+                })
+            }
+            IssueTrackerKind::GitLab => {
+                let tracker = GlabTracker::new(dir, host.as_deref());
+                Arc::new(match project.as_deref() {
+                    Some(project) => tracker.with_project(project),
+                    None => tracker,
+                })
+            }
+            IssueTrackerKind::AzureDevOps => Arc::new(
+                remote
+                    .and_then(|remote| AzureTracker::for_remote(dir, remote))
+                    .ok_or_else(unreadable)?,
+            ),
+            IssueTrackerKind::Forgejo => Arc::new(
+                remote
+                    .and_then(|remote| ForgejoTracker::for_remote(dir, remote))
+                    .ok_or_else(unreadable)?,
+            ),
+            IssueTrackerKind::Linear | IssueTrackerKind::Jira => return Err(unreadable()),
+        })
     }
 
     /// The adapter for `repository`'s issues. `checkout` (the repository's primary checkout) is

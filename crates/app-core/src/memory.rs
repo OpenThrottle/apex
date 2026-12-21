@@ -2,6 +2,10 @@
 //! output, and switches to make it unreachable. It implements [`AppClient`], so it is the demo
 //! source for the UIs and the benchmark, and the fake the headless tests run the app against.
 
+use ot_client::domain::{ChatGoal, GoalAction};
+use ot_client::{
+    ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,13 +22,14 @@ use ot_client::domain::{
     NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule, NewTaskReviewComment, Note,
     NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
     PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId,
-    RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit,
-    SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TaskReviewComment,
-    TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeOverrides, WorktreeSettings,
-    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
+    Task, TaskId, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, TurnEdit, UnixMillis,
+    UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    resolve_worktree_settings,
 };
 use ot_client::domain::{ArtifactId, WorkArtifact};
 use ot_client::{
@@ -101,6 +106,11 @@ impl Default for Demo {
 
 #[derive(Debug)]
 struct State {
+    /// What `pullRequests.list` answers per repository; nothing when unset.
+    pull_requests: std::collections::HashMap<
+        RepositoryId,
+        Result<Vec<ot_client::domain::RepositoryPullRequest>, String>,
+    >,
     plans: Vec<Plan>,
     tasks: Vec<Task>,
     runs: Vec<PlanRun>,
@@ -229,8 +239,12 @@ struct Inner {
     rests: Mutex<Vec<(ChatId, RestAction)>>,
     /// The paths `files.search` serves, per checkout (a trailing `/` marks a folder).
     files: Mutex<HashMap<CheckoutId, Vec<String>>>,
+    /// What `linked_threads` answers.
+    linked_threads: Mutex<Vec<crate::composer::LinkedThreads>>,
     /// Every `files.search` answered: the checkouts and the query.
     file_searches: Mutex<Vec<(Vec<CheckoutId>, String)>>,
+    /// The commands `commands.available` serves, for any checkouts and driver.
+    agent_commands: Mutex<Vec<ot_client::domain::AgentCommand>>,
     /// The skills `skills.available` serves, for any checkouts and driver.
     skills: Mutex<Vec<SkillEntry>>,
     /// Every `skills.available` answered: the checkouts and the driver.
@@ -421,6 +435,7 @@ impl MemoryDaemon {
         Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
+                    pull_requests: std::collections::HashMap::new(),
                     plans: Vec::new(),
                     tasks: Vec::new(),
                     runs: Vec::new(),
@@ -517,9 +532,11 @@ impl MemoryDaemon {
                 lose_rest_answer: AtomicBool::new(false),
                 rests: Mutex::new(Vec::new()),
                 files: Mutex::new(HashMap::new()),
+                linked_threads: Mutex::new(Vec::new()),
                 file_searches: Mutex::new(Vec::new()),
                 skills: Mutex::new(Vec::new()),
                 skill_lookups: Mutex::new(Vec::new()),
+                agent_commands: Mutex::new(Vec::new()),
                 demo: Demo::default(),
             }),
         }
@@ -567,6 +584,29 @@ impl MemoryDaemon {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Set what `pullRequests.list` answers for a repository: its pull requests, or why its
+    /// forge cannot be asked.
+    pub fn set_pull_requests(
+        &self,
+        repository_id: RepositoryId,
+        answer: Result<Vec<ot_client::domain::RepositoryPullRequest>, String>,
+    ) {
+        self.state().pull_requests.insert(repository_id, answer);
+    }
+
+    fn pull_requests_now(
+        &self,
+        repository_id: RepositoryId,
+        query: &str,
+    ) -> Fallible<Vec<ot_client::domain::RepositoryPullRequest>> {
+        let answer = self.state().pull_requests.get(&repository_id).cloned();
+        let mut found = answer
+            .unwrap_or_else(|| Ok(Vec::new()))
+            .map_err(|why| ClientFailure::new(FailureKind::Invalid, why))?;
+        found.retain(|pull| ot_client::domain::pull_request_rank(pull, query).is_some());
+        Ok(found)
     }
 
     fn reach(&self) -> Fallible<()> {
@@ -893,6 +933,15 @@ impl MemoryDaemon {
             .clone()
     }
 
+    /// Serve `commands` from `commands.available`, whatever the checkouts and driver.
+    pub fn set_agent_commands(&self, commands: Vec<ot_client::domain::AgentCommand>) {
+        *self
+            .inner
+            .agent_commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = commands;
+    }
+
     /// Serve `skills` from `skills.available`, whatever the checkouts and driver.
     pub fn set_skills(&self, skills: Vec<SkillEntry>) {
         *self
@@ -925,6 +974,7 @@ impl MemoryDaemon {
             slug: slug.to_owned(),
             description: Some(description.to_owned()),
             source,
+            hidden: false,
         };
         self.set_skills(vec![
             skill(
@@ -2239,6 +2289,15 @@ impl AppClient for MemoryDaemon {
         self.cleanup_log_now(scope, after, limit)
     }
 
+    async fn pull_requests(
+        &self,
+        repository_id: RepositoryId,
+        query: String,
+    ) -> Fallible<Vec<ot_client::domain::RepositoryPullRequest>> {
+        self.reach()?;
+        self.pull_requests_now(repository_id, &query)
+    }
+
     async fn issues_list(
         &self,
         repository_id: RepositoryId,
@@ -2787,6 +2846,29 @@ impl AppClient for MemoryDaemon {
         }
         apply_phone_access(&mut state.phone, &update);
         Ok(state.phone.clone())
+    }
+
+    // The demo daemon has no agent CLIs whose lists could be changed.
+    async fn agent_models(&self) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        Ok(Vec::new())
+    }
+
+    async fn save_agent_model(
+        &self,
+        _driver: String,
+        _id: String,
+        _name: Option<String>,
+        _context_window: Option<u64>,
+    ) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        Ok(Vec::new())
+    }
+
+    async fn remove_agent_model(
+        &self,
+        _driver: String,
+        _id: String,
+    ) -> Fallible<Vec<ot_client::domain::AgentModels>> {
+        Ok(Vec::new())
     }
 
     async fn textgen(&self) -> Fallible<ot_client::TextGenState> {
@@ -4016,6 +4098,38 @@ impl AppClient for MemoryDaemon {
             .clone())
     }
 
+    async fn commands_available(
+        &self,
+        _checkout_ids: Vec<CheckoutId>,
+        _driver: String,
+    ) -> Fallible<Vec<ot_client::domain::AgentCommand>> {
+        self.reach()?;
+        Ok(self
+            .inner
+            .agent_commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
+    }
+
+    async fn skills_read(
+        &self,
+        _checkout_ids: Vec<CheckoutId>,
+        _driver: String,
+        slug: String,
+    ) -> Fallible<String> {
+        self.reach()?;
+        Ok(format!("# {slug}"))
+    }
+
+    async fn linked_threads(&self) -> Vec<crate::composer::LinkedThreads> {
+        self.inner
+            .linked_threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     async fn search_files(&self, params: FileSearchParams) -> Fallible<FileSearchResult> {
         self.reach()?;
         self.inner
@@ -4748,14 +4862,110 @@ impl AppClient for MemoryDaemon {
         Ok(sent)
     }
 
+    async fn attachment_upload_begin(
+        &self,
+        file_name: String,
+        byte_size: u64,
+    ) -> Fallible<AttachmentId> {
+        self.attachment_upload_begin_now(file_name, byte_size)
+    }
+
+    async fn attachment_upload_chunk(
+        &self,
+        id: AttachmentId,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Fallible<()> {
+        self.attachment_upload_chunk_now(id, offset, &data)
+    }
+
+    async fn attachment_upload_finish(&self, id: AttachmentId) -> Fallible<Attachment> {
+        self.attachment_upload_finish_now(id)
+    }
+
+    async fn attachment_upload_cancel(&self, id: AttachmentId) -> Fallible<()> {
+        self.attachment_upload_cancel_now(id);
+        Ok(())
+    }
+
     async fn attachment_upload(&self, file_name: String, data: Vec<u8>) -> Fallible<Attachment> {
         self.reach()?;
         self.attachment_upload_now(&file_name, data)
     }
 
+    async fn attachment_read(&self, id: AttachmentId, offset: u64) -> Fallible<AttachmentData> {
+        let mut answer = self.attachment_get_now(id)?;
+        let from = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(answer.data.0.len());
+        answer.data.0.drain(..from);
+        answer
+            .data
+            .0
+            .truncate(ot_client::domain::ATTACHMENT_CHUNK_BYTES);
+        Ok(answer)
+    }
+
     async fn attachment_get(&self, id: AttachmentId) -> Fallible<AttachmentData> {
         self.reach()?;
         self.attachment_get_now(id)
+    }
+
+    async fn composer_prompts_recent(&self) -> Fallible<Vec<String>> {
+        self.reach()?;
+        Ok(self.composer_prompts_recent_now())
+    }
+
+    async fn composer_suggest(
+        &self,
+        _turn_id: ot_client::domain::ChatTurnId,
+    ) -> Fallible<Option<String>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    async fn composer_stash_list(&self) -> Fallible<Vec<ComposerStash>> {
+        self.reach()?;
+        Ok(self.composer_stash_list_now())
+    }
+
+    async fn composer_stash_add(&self, content: ComposerStashContent) -> Fallible<()> {
+        self.reach()?;
+        self.composer_stash_add_now(content)
+    }
+
+    async fn composer_stash_take(
+        &self,
+        id: ot_client::domain::ComposerStashId,
+        replacement: Option<ComposerStashContent>,
+    ) -> Fallible<ComposerStash> {
+        self.reach()?;
+        self.composer_stash_take_now(id, replacement)
+    }
+
+    async fn composer_stash_delete(&self, id: ot_client::domain::ComposerStashId) -> Fallible<()> {
+        self.reach()?;
+        self.composer_stash_delete_now(id);
+        Ok(())
+    }
+
+    async fn composer_draft_get(
+        &self,
+        target: ComposerDraftTarget,
+    ) -> Fallible<Option<ComposerDraft>> {
+        self.reach()?;
+        Ok(self.composer_draft_get_now(target))
+    }
+
+    async fn composer_draft_save(
+        &self,
+        target: ComposerDraftTarget,
+        text: String,
+        items: Vec<ComposerDraftItem>,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.composer_draft_save_now(target, text, items);
+        Ok(())
     }
 
     /// The demo's visuals inline no local image, so none is kept.
@@ -4851,6 +5061,7 @@ impl AppClient for MemoryDaemon {
         _turn_id: ChatTurnId,
         _request_id: String,
         _answers: Option<QuestionAnswers>,
+        _attachments: QuestionAttachments,
     ) -> Fallible<()> {
         // The demo agent never asks, so there is nothing to answer.
         self.reach()
@@ -4893,6 +5104,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> Fallible<()> {
         self.reach()?;
         self.chat_queue_remove_now(turn_id)
+    }
+
+    async fn chat_steer(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        self.reach()?;
+        self.chat_steer_now(turn_id)
     }
 
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
@@ -5400,6 +5616,45 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<RewindResult> {
         self.reach()?;
         self.chat_rewind_now(chat_id, turn_id, confirm)
+    }
+
+    async fn chat_edit_from(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        stash: Option<ComposerStashContent>,
+        restore: Option<RewindConfirm>,
+    ) -> Fallible<ot_client::EditFromResult> {
+        self.reach()?;
+        let rewind = match restore {
+            Some(confirm) => Some(self.chat_rewind_now(chat_id, turn_id, confirm)?),
+            None => None,
+        };
+        self.chat_edit_from_now(chat_id, turn_id, stash, rewind)
+    }
+
+    async fn chat_undo_edit(&self, chat_id: ChatId) -> Fallible<()> {
+        self.reach()?;
+        self.chat_undo_edit_now(chat_id)
+    }
+
+    async fn chat_goal_control(
+        &self,
+        chat_id: ChatId,
+        action: GoalAction,
+    ) -> Fallible<Option<ChatGoal>> {
+        self.reach()?;
+        self.chat_goal_control_now(chat_id, action)
+    }
+
+    async fn composer_sent_save(
+        &self,
+        turn_id: ChatTurnId,
+        content: ComposerStashContent,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.composer_sent_save_now(turn_id, content);
+        Ok(())
     }
 
     async fn worktree_commands(&self, repository_id: RepositoryId) -> Fallible<WorktreeCommands> {

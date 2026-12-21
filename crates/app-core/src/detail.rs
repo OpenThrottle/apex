@@ -1002,7 +1002,9 @@ impl PlanDetailScreen {
             drivers: agents::driver_choices(&self.capabilities, &self.agents, driver),
             models: run_config::choices(
                 caps.into_iter()
-                    .flat_map(|c| c.models.iter().map(|m| (m.id.clone(), m.name.clone()))),
+                    .flat_map(|c| &c.models)
+                    .filter(|m| m.offered(settings.model.as_deref()))
+                    .map(|m| (m.id.clone(), m.name.clone())),
                 settings.model.as_deref(),
                 "Automatic",
             ),
@@ -2063,6 +2065,7 @@ mod tests {
                     name: m.to_uppercase(),
                     is_default: at == 0,
                     context_window: None,
+                    removed: false,
                 })
                 .collect(),
             efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
@@ -2072,6 +2075,7 @@ mod tests {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            steer: false,
             native_compact: false,
             allowed_commands: false,
             hide_skills: false,
