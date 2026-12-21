@@ -13,10 +13,11 @@ use ot_agents::{
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    ChildState, DriverCapabilities, McpToolsets, PermissionAnswer, PermissionResolvedBy, PlanId,
-    RepositoryId, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted,
-    TaskId, TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
+    BUILTIN_MCP_NAME, BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome,
+    ChatTurn, ChatTurnId, ChildState, DriverCapabilities, McpToolset, McpToolsets,
+    PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, SUBAGENT_ENDED_EVENT,
+    SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TaskId, TurnPrUrl, TurnStatus,
+    WorktreeSettings, unhideable_skills_warning,
 };
 use ot_store::{CHAT_TURN_JOB, LiveOutput, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
@@ -98,6 +99,8 @@ struct Fresh {
     retried: bool,
     /// The run called a tool that may have changed something.
     changed: bool,
+    /// The chat has `get_chat`, so the fresh session's history may point at it.
+    get_chat: bool,
 }
 
 /// What to do about a run that overflowed the context window.
@@ -487,21 +490,6 @@ impl ChatRunner {
                 return Ok(());
             }
         }
-        // A session begun mid-thread with no summary to start from is told what came before.
-        if seed_wanted
-            && let Some(history) = self
-                .handoff_history(
-                    &chat,
-                    &started,
-                    &driver.capabilities(),
-                    &request.prompt,
-                    false,
-                )
-                .await
-        {
-            request.append_system_prompt =
-                join_system_prompts(request.append_system_prompt.take(), Some(history));
-        }
         request.permission_prompts = driver.capabilities().permission_prompts
             && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
         // The commands a schedule allows travel with its turn (D2). A driver that cannot take
@@ -560,6 +548,33 @@ impl ChatRunner {
             }
             PreparedMcp::default()
         };
+        // The handoff history points at `get_chat` only when this chat's ot-mcp serves it: the
+        // built-in made it into the servers above, with the chats toolset.
+        let get_chat = mcp
+            .resolution
+            .included
+            .iter()
+            .any(|server| server.name.as_str() == BUILTIN_MCP_NAME)
+            && self
+                .mcp_toolsets(&started, &chat)
+                .await
+                .has(McpToolset::Chats);
+        // A session begun mid-thread with no summary to start from is told what came before.
+        if seed_wanted
+            && let Some(history) = self
+                .handoff_history(
+                    &chat,
+                    &started,
+                    &driver.capabilities(),
+                    &request.prompt,
+                    get_chat,
+                    false,
+                )
+                .await
+        {
+            request.append_system_prompt =
+                join_system_prompts(request.append_system_prompt.take(), Some(history));
+        }
         // A driver may bring a browser of its own (Codex's in-app browser), which is not signed in.
         if mcp
             .resolution
@@ -706,6 +721,7 @@ impl ChatRunner {
                             possible: resumed && !retried,
                             retried,
                             changed: seen.changed,
+                            get_chat,
                         },
                     )
                     .await;
@@ -1053,6 +1069,7 @@ impl ChatRunner {
         turn: &ChatTurn,
         capabilities: &ot_store::domain::DriverCapabilities,
         prompt: &str,
+        get_chat: bool,
         smaller: bool,
     ) -> Option<String> {
         let newest = match self
@@ -1092,7 +1109,7 @@ impl ChatRunner {
             turns: &turns,
             prompt,
             context_window: window,
-            mcp: capabilities.mcp,
+            get_chat,
             smaller,
         })
     }
@@ -1121,8 +1138,15 @@ impl ChatRunner {
         let history = if fresh.changed {
             None
         } else {
-            self.handoff_history(chat, turn, &driver.capabilities(), &request.prompt, true)
-                .await
+            self.handoff_history(
+                chat,
+                turn,
+                &driver.capabilities(),
+                &request.prompt,
+                fresh.get_chat,
+                true,
+            )
+            .await
         };
         let retry = !fresh.changed && history.is_some();
         let started = self
@@ -1227,6 +1251,22 @@ impl ChatRunner {
         Some(subject_system_prompt(plan.id, &plan.title, task.as_ref()))
     }
 
+    /// The toolsets the built-in `ot-mcp` serves `chat` in this turn (plan 01a28f12).
+    async fn mcp_toolsets(&self, turn: &ChatTurn, chat: &Chat) -> McpToolsets {
+        match self.store.chat_mcp_toolsets(chat).await {
+            Ok(toolsets) => toolsets,
+            Err(err) => {
+                // Never wider than it should be: a delegated chat falls back to the core.
+                tracing::warn!(%err, turn = %turn.id, "could not read the chat's MCP toolsets");
+                if chat.parent_chat_id.is_some() {
+                    McpToolsets::none()
+                } else {
+                    McpToolsets::all()
+                }
+            }
+        }
+    }
+
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
     /// the global set when the target is not a registered repository's. A server that cannot be
     /// set up is left out with a warning in the chat; the turn goes on. The browser server is added
@@ -1242,18 +1282,7 @@ impl ChatRunner {
         browser_grant: &mut Option<ot_agents::browser_grant::BrowserGrant>,
     ) -> PreparedMcp {
         let browser = chat.browser;
-        let toolsets = match self.store.chat_mcp_toolsets(chat).await {
-            Ok(toolsets) => toolsets,
-            Err(err) => {
-                // Never wider than it should be: a delegated chat falls back to the core.
-                tracing::warn!(%err, turn = %turn.id, "could not read the chat's MCP toolsets");
-                if chat.parent_chat_id.is_some() {
-                    McpToolsets::none()
-                } else {
-                    McpToolsets::all()
-                }
-            }
-        };
+        let toolsets = self.mcp_toolsets(turn, chat).await;
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
             Ok(mut instances) => {
                 // A turn about a plan is told to use the OpenThrottle tools, so it gets the

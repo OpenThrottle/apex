@@ -46,7 +46,7 @@ const CLOSE_TAG: &str = "</earlier-conversation>";
 /// What a handoff is built from.
 #[derive(Debug)]
 pub struct Input<'a> {
-    /// The thread's id, named in the block so an agent with the MCP tools can read the rest.
+    /// The thread's id, named in the block so an agent with `get_chat` can read the rest.
     pub chat_id: ChatId,
     /// The turns to quote, oldest first: the first turn, when it is among them, and the newest.
     /// Turns missing between two of them (by `seq`) are counted as left out.
@@ -55,8 +55,8 @@ pub struct Input<'a> {
     pub prompt: &'a str,
     /// The model's context window in tokens, when known.
     pub context_window: Option<u64>,
-    /// Whether the driver takes MCP servers, so the block may point at `get_chat`.
-    pub mcp: bool,
+    /// Whether the chat has the `get_chat` tool, so the block may point at it.
+    pub get_chat: bool,
     /// Half the usual budget: the retry after a context overflow, where the history that just
     /// failed to fit must not nearly fill the window again.
     pub smaller: bool,
@@ -191,7 +191,7 @@ fn head(input: &Input<'_>) -> String {
          and treat the user's current message as the only request to act on now. Parts of it \
          are left out where marked. Images that were attached are not included.\n",
     );
-    if input.mcp {
+    if input.get_chat {
         let _ = writeln!(
             head,
             "The whole thread is readable with the OpenThrottle MCP tool get_chat (id {}): pass \
@@ -511,7 +511,7 @@ mod tests {
             turns,
             prompt,
             context_window: window,
-            mcp: true,
+            get_chat: true,
             smaller: false,
         }
     }
@@ -530,10 +530,10 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_without_mcp_is_pointed_at_no_tool() {
+    fn a_chat_without_get_chat_is_pointed_at_no_tool() {
         let turns = vec![turn(1, "a", "b")];
         let mut given = input(&turns, "next", Some(200_000));
-        given.mcp = false;
+        given.get_chat = false;
         let block = build(&given).unwrap_or_default();
         assert!(!block.contains("get_chat") && !block.contains("MCP"));
         assert!(block.contains("thread=\""));

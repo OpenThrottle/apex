@@ -73,14 +73,27 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   A step on an agent that does not stream shows only that it is running, and for how long.
   A subagent the agent starts itself (OT plan 95d8cd91, P8) is carried as `AgentEvent::SubagentStarted { id, parent,
   call_id, title, prompt }`, `AgentEvent::Subagent { id, event }` (its text, thinking, tool calls and results, never
-  the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports only what its CLI's stream says:
-  `claude` (the `Agent` call's `task_started` and `task_notification`, and the messages with `parent_tool_use_id`
-  that `--forward-subagent-text` adds text and thinking to; a subagent started by another goes under it) and `copilot`
-  (`subagent.started`, `.completed` and `.failed`, and every event with an `agentId`). `codex`, `grok`, `antigravity`,
-  `cursor` and `opencode` show a subagent's start, or its end, and nothing of its steps, so they report none; `pi` has
-  no subagents, `cline` started none in its run, and `goose` and `hermes` are unchecked. `DriverCapabilities::native_subagents`
-  is true for `claude` and `copilot` only, and Settings › Agents and the composer's switch notice say so for the
-  rest. A Copilot run that asks the app goes over ACP, whose decoder reports no subagents either. The chat runner stores each as a read-only child thread (`chats.native_subagent`,
+  the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports only what its CLI's stream says.
+  Per agent, from the survey, which asked each CLI it checked to start two subagents at once (95d8cd91 § Decisions):
+  - `claude`: reported. The `Agent` call's `task_started` and `task_notification`, and the messages with
+    `parent_tool_use_id`, which carry text and thinking only with `--forward-subagent-text`; a subagent started by
+    another goes under it.
+  - `copilot`: reported. `subagent.started`, `.completed` and `.failed`, and every event with an `agentId`.
+  - `codex`: not reported. Only the spawn is in the stream: no steps, text or end.
+  - `grok`: not reported. The spawn is a tool call; the steps are inline with no parent field, so they cannot be told
+    from the parent's, and no end is in the stream (the parent polls).
+  - `antigravity`: not reported. The stream shows the start and the step going `DONE`, not the steps or text.
+  - `cursor`: not reported. The stream shows the task call and its completion, not the steps or text.
+  - `opencode`: not reported. The stream shows the call and `background_wait`, not the child's output.
+  - `pi`: has no subagent feature.
+  - `cline`: not observed. It started none in the survey run; its events carry `agentId` and `parentAgentId`, so a run
+    that does start one may differ.
+  - `goose`: unchecked (no credits).
+  - `hermes`: unchecked (its gateway was not set up).
+
+  `DriverCapabilities::native_subagents` is true for `claude` and `copilot` only, and Settings › Agents and the
+  composer's switch notice say so for the rest. A Copilot run that asks the app goes over ACP, whose decoder reports
+  no subagents either. The chat runner stores each as a read-only child thread (`chats.native_subagent`,
   `parent_chat_id` its starter) with one turn and no job: its events are the subagent's own, the starter's transcript
   gets a `subagentStarted` and a `subagentEnded` card event, and the thread ends with its starter's turn. otd refuses
   `chat.send`, `fork`, `clear`, `compact`, `restart`, `rewind` and `delegate` on it (`refuse_native`); the thread list,
