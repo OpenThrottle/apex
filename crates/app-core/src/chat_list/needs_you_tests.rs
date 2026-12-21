@@ -715,11 +715,18 @@ fn a_scheduled_threads_prompt_gets_an_allow_on_every_run_button_with_the_default
     }));
     assert_eq!(
         effects,
-        [Effect::LoadScheduleOffer {
-            chat_id: id,
-            turn_id: t.id,
-            request_id: "p1".to_owned(),
-        }]
+        [
+            Effect::LoadScheduleOffer {
+                chat_id: id,
+                turn_id: t.id,
+                request_id: "p1".to_owned(),
+            },
+            Effect::LoadRepositoryOffer {
+                chat_id: id,
+                turn_id: t.id,
+                request_id: "p1".to_owned(),
+            }
+        ]
     );
     assert_eq!(permission_view(&panel(&screen).unwrap()).schedule, None);
 
@@ -824,6 +831,59 @@ fn a_full_schedule_disables_the_button_and_an_unscheduled_thread_has_none() {
         token,
         page: page(&t, vec![permission(1, &t, "p1")]),
     }));
-    assert_eq!(effects, []);
+    assert!(matches!(effects[..], [Effect::LoadRepositoryOffer { .. }]));
     assert_eq!(permission_view(&panel(&screen).unwrap()).schedule, None);
+}
+
+#[test]
+fn the_repository_offer_adds_a_button_that_sends_its_default_rule() {
+    let row = waiting("Runs", 100, ChatAttention::NeedsApproval);
+    let id = row.chat.id;
+    let t = turn(id, 1, TurnStatus::Running, "go");
+    let mut screen = list(vec![row]);
+    let token = read_token(&screen.sync_needs_you(), id);
+    load(&mut screen, id, token, &t, vec![permission(1, &t, "p1")]);
+    assert_eq!(
+        permission_view(&panel(&screen).unwrap()).repository_label,
+        ""
+    );
+    let rule = ot_client::domain::RuleSpec {
+        tool: "Bash".to_owned(),
+        kind: ot_client::domain::RuleKind::Command,
+        value: "cargo test".to_owned(),
+    };
+    screen.update(Event::NeedsYou(needs_you::Event::RepositoryOfferLoaded {
+        chat_id: id,
+        turn_id: t.id,
+        request_id: "p1".to_owned(),
+        offer: Some(ot_client::RepositoryGrantOffer {
+            repository_id: ot_client::domain::RepositoryId::new_v7(),
+            repository_name: "apex".to_owned(),
+            scopes: vec![rule.clone()],
+            default_scope: 0,
+        }),
+    }));
+    let view = panel(&screen).unwrap();
+    let shown = permission_view(&view);
+    assert_eq!(
+        (
+            shown.repository_label.as_str(),
+            shown.repository_key.as_str()
+        ),
+        ("Always allow cargo test in this repository", "5")
+    );
+    assert_eq!(
+        screen.update(Event::NeedsYou(needs_you::Event::Permission {
+            request_id: "p1".to_owned(),
+            choice: PermissionChoice::AlwaysAllowInRepository,
+        })),
+        [Effect::RespondPermission {
+            chat_id: id,
+            turn_id: t.id,
+            request_id: "p1".to_owned(),
+            choice: PermissionChoice::AlwaysAllowInRepository,
+            message: None,
+            rule: Some(rule),
+        }]
+    );
 }

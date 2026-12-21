@@ -1149,6 +1149,16 @@ async fn an_agent_may_not_use_full_access_and_is_capped() -> anyhow::Result<()> 
         .await
         .expect_err("full access is refused");
     assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::FullAccess));
+    // Auto is refused the same way.
+    let auto = ScheduleDraft {
+        access: ChatAccess::Auto,
+        ..full.clone()
+    };
+    let err = store
+        .create_schedule_as_agent(agent_new(auto, "auto"), NOW)
+        .await
+        .expect_err("auto is refused");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::Auto));
     // The same schedule is fine for a person (a new worktree per run, D4).
     make(&store, full.clone()).await?;
 

@@ -218,6 +218,16 @@ pub struct CommittedChange {
     pub subject: String,
 }
 
+/// A push that was not made because it would run hooks of the repository and the thread is below
+/// full access (OT plan 01a29438). Repeat the call with `confirmHooks` to run them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushConfirmation {
+    pub repository_name: String,
+    /// The hooks the push would run (`pre-push`), never empty.
+    pub hooks: Vec<String>,
+}
+
 /// What `chat.commit`, `chat.push`, `chat.openPullRequest` and each entry of `chat.shipAll` did to
 /// one checkout. A step that did not run, or did not fail, leaves its field empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +239,9 @@ pub struct RepoActionResult {
     pub committed: Option<CommittedChange>,
     /// A push happened (it is false when the branch was already up to date).
     pub pushed: bool,
+    /// Set instead of doing anything when the push needs the user's yes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_confirmation: Option<Box<PushConfirmation>>,
     #[serde(default)]
     pub pull_request: Option<ChatPullRequest>,
     /// The step that failed, which ended the action for this checkout.
@@ -248,6 +261,7 @@ impl RepoActionResult {
             repository_id,
             committed: None,
             pushed: false,
+            needs_confirmation: None,
             pull_request: None,
             error: None,
             warnings: Vec::new(),

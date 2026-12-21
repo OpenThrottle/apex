@@ -1203,6 +1203,9 @@ fn AccessShield(composer: ComposerView, disabled: bool, where_: bool) -> Element
                             }
                         }
                     }
+                    if let Some(note) = &composer.access_note {
+                        div { class: "access-note", role: "note", "{note}" }
+                    }
                     if shield.risky && let Some(warning) = &composer.warning {
                         div { class: "composer-warning", role: "note",
                             Icon { d: ICON_WARN }

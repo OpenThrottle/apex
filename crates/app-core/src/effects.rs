@@ -14,6 +14,7 @@ use ot_client::domain::{
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
 use crate::mcp_import::McpImportEvent;
+use crate::permission_settings;
 use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
@@ -1257,6 +1258,50 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadPermissionSettings { scope } => {
+            let key = ot_client::domain::SettingKey::ChatDefaultAccess;
+            let loaded = async {
+                let own = client.get_setting(scope, key).await?;
+                let global = match scope {
+                    SettingsScope::Global => own.clone(),
+                    SettingsScope::Repository(_) => {
+                        client.get_setting(SettingsScope::Global, key).await?
+                    }
+                };
+                Ok::<_, ClientFailure>((own, global))
+            }
+            .await;
+            let event = match loaded {
+                Ok((own, global)) => permission_settings::Event::Loaded { own, global },
+                Err(failure) => {
+                    out.failed(&failure);
+                    permission_settings::Event::LoadFailed { scope, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Permissions(event)));
+        }
+        Effect::WritePermissionSetting { scope, value } => {
+            let key = ot_client::domain::SettingKey::ChatDefaultAccess;
+            let result = match value {
+                Some(value) => client.set_setting(scope, key, value).await,
+                None => client.clear_setting(scope, key).await,
+            };
+            let event = match result {
+                Ok(_) => permission_settings::Event::Written { scope },
+                Err(failure) => {
+                    out.failed(&failure);
+                    permission_settings::Event::WriteFailed { scope, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Permissions(event)));
+        }
+        Effect::LoadAccessDefaults => match client.chat_access_defaults().await {
+            Ok(defaults) => out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
+                defaults,
+            ))),
+            // The composer keeps the last ones; the daemon applies the current ones anyway.
+            Err(failure) => out.failed(&failure),
+        },
         Effect::LoadSettingsOverrides => {
             match client.repository_overrides().await {
                 Ok(overrides) => {
@@ -2256,6 +2301,87 @@ pub(crate) async fn perform<C: AppClient>(
                 },
             ));
         }
+        Effect::LoadPushHooks {
+            chat_id,
+            turn_id,
+            request_id,
+        } => {
+            // A failed read names no hook: the card is as it was.
+            let hooks = client
+                .chat_permission_push_hooks(chat_id, turn_id, request_id.clone())
+                .await
+                .unwrap_or_default();
+            out.send(Event::ChatList(chat_list::Event::NeedsYou(
+                needs_you::Event::PushHooksLoaded {
+                    chat_id,
+                    turn_id,
+                    request_id: request_id.clone(),
+                    hooks: hooks.clone(),
+                },
+            )));
+            out.send(Event::Conversation(conversation::Event::PushHooksLoaded {
+                turn_id,
+                request_id,
+                hooks,
+            }));
+        }
+        Effect::LoadRepositoryOffer {
+            chat_id,
+            turn_id,
+            request_id,
+        } => {
+            // A failed read offers nothing: the card keeps its other answers.
+            let offer = client
+                .chat_permission_repository_offer(chat_id, turn_id, request_id.clone())
+                .await
+                .ok()
+                .flatten();
+            out.send(Event::ChatList(chat_list::Event::NeedsYou(
+                needs_you::Event::RepositoryOfferLoaded {
+                    chat_id,
+                    turn_id,
+                    request_id: request_id.clone(),
+                    offer: offer.clone(),
+                },
+            )));
+            out.send(Event::Conversation(
+                conversation::Event::RepositoryOfferLoaded {
+                    turn_id,
+                    request_id,
+                    offer,
+                },
+            ));
+        }
+        Effect::LoadRepositoryRules { repository_id } => {
+            let event = match client.repository_rules_list(repository_id).await {
+                Ok(rules) => permission_settings::Event::RulesLoaded {
+                    repository_id,
+                    rules,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    permission_settings::Event::LoadFailed {
+                        scope: ot_client::domain::SettingsScope::Repository(repository_id),
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Permissions(event)));
+        }
+        Effect::RevokeRepositoryRule {
+            repository_id,
+            rule_id,
+        } => {
+            let scope = ot_client::domain::SettingsScope::Repository(repository_id);
+            let event = match client.repository_rules_revoke(repository_id, rule_id).await {
+                Ok(()) => permission_settings::Event::Written { scope },
+                Err(failure) => {
+                    out.failed(&failure);
+                    permission_settings::Event::WriteFailed { scope, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Permissions(event)));
+        }
         Effect::RespondPermission {
             chat_id,
             turn_id,
@@ -2434,7 +2560,8 @@ pub(crate) async fn perform<C: AppClient>(
                 let capabilities = client.chat_capabilities().await?;
                 let checkouts = client.checkout_list(None).await?;
                 let repositories = client.repository_list(true).await?;
-                Ok::<_, ClientFailure>((capabilities, checkouts, repositories))
+                let defaults = client.chat_access_defaults().await?;
+                Ok::<_, ClientFailure>((capabilities, checkouts, repositories, defaults))
             }
             .await;
             // Which CLIs can run is a nicety here: a daemon that cannot say leaves every driver
@@ -2461,11 +2588,16 @@ pub(crate) async fn perform<C: AppClient>(
                 )));
             }
             let event = match loaded {
-                Ok((capabilities, checkouts, repositories)) => composer::Event::SetupLoaded {
-                    capabilities,
-                    checkouts,
-                    repositories,
-                },
+                Ok((capabilities, checkouts, repositories, defaults)) => {
+                    out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
+                        defaults,
+                    )));
+                    composer::Event::SetupLoaded {
+                        capabilities,
+                        checkouts,
+                        repositories,
+                    }
+                }
                 Err(failure) => {
                     out.failed(&failure);
                     composer::Event::SetupFailed { failure }

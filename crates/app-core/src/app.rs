@@ -57,6 +57,7 @@ use crate::needs_you;
 use crate::notifications::NotifyPrefs;
 use crate::offline_queue::{QueuedAction, RestOutcome};
 use crate::page_chips::PageChipInput;
+use crate::permission_settings::PermissionSettingsInput;
 use crate::plan_context::{self, PlanContextInput};
 use crate::plan_layout::PlanTab;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
@@ -219,6 +220,10 @@ pub enum Intent {
     /// Something in Settings > Issues (see [`IssueSettingsInput`]).
     IssueSettings {
         input: IssueSettingsInput,
+    },
+    /// Something in Settings > Permissions (see [`PermissionSettingsInput`]).
+    PermissionSettings {
+        input: PermissionSettingsInput,
     },
     /// Link the issue at `url` to the chat on screen: what a paste into its composer does when
     /// `composer_editor::paste_action` answers `LinkIssue`. A failure is the composer's error.
@@ -889,6 +894,11 @@ pub enum Intent {
     /// Allow it, and every later request of its thread the rule shown on its card covers
     /// (`NeedsYouPermissionView::always_label`).
     NeedsYouAlwaysAllow {
+        request_id: String,
+    },
+    /// Allow it, and every later request of its repository the rule on the button covers
+    /// (`NeedsYouPermissionView::repository_label`, plan 01a29438).
+    NeedsYouAlwaysAllowInRepository {
         request_id: String,
     },
     /// Allow it on every run of the schedule that started its turn, with the scope the button
@@ -4843,6 +4853,9 @@ impl App {
             Intent::IssueSettings { input } => self.settings.update(settings::Event::Issues(
                 crate::issue_settings::Event::Input(input),
             )),
+            Intent::PermissionSettings { input } => self.settings.update(
+                settings::Event::Permissions(crate::permission_settings::Event::Input(input)),
+            ),
             Intent::OpenPlan { plan_id } => match plan_id.parse() {
                 Ok(plan_id) => {
                     self.tab.stack.push(Route::Detail(plan_id));
@@ -5508,6 +5521,13 @@ impl App {
                         choice: PermissionChoice::AlwaysAllow,
                     }))
             }
+            Intent::NeedsYouAlwaysAllowInRepository { request_id } => {
+                self.chat_list
+                    .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
+                        request_id,
+                        choice: PermissionChoice::AlwaysAllowInRepository,
+                    }))
+            }
             Intent::NeedsYouAllowOnSchedule { request_id } => {
                 self.chat_list
                     .update(chat_list::Event::NeedsYou(needs_you::Event::Permission {
@@ -5635,6 +5655,7 @@ impl App {
             Intent::LoadMoreChats => self.chat_list.update(chat_list::Event::LoadMore),
             Intent::SetUtcOffset { seconds } => {
                 self.utc_offset_secs = seconds;
+                self.settings.set_utc_offset(seconds);
                 if let Some(conversation) = self.conversation.as_mut() {
                     conversation.set_utc_offset(seconds);
                 }

@@ -395,6 +395,35 @@ impl ChatRunner {
         // The exception is a full-access turn a schedule started: nobody is there to answer, so it
         // runs without prompts as before, and the CLI refuses a question rather than wait on it.
         let mut request = request;
+        // A saved or inherited mode the driver does not offer (Auto, on one without a review) runs
+        // in the highest offered mode below it, never a higher one; with none, the turn is refused.
+        match driver.capabilities().access_for(started.access) {
+            Some(access) if access != started.access => {
+                self.warn(
+                    &started,
+                    &format!(
+                        "{} does not offer {} access: this turn runs in {}",
+                        driver.capabilities().name,
+                        started.access.as_str(),
+                        access.as_str()
+                    ),
+                )
+                .await;
+                started.access = access;
+                request.permission = PermissionMode::from(access);
+            }
+            Some(_) => {}
+            None => {
+                let message = format!(
+                    "{} does not offer {} access or any mode below it, so this turn was not run",
+                    driver.capabilities().name,
+                    started.access.as_str()
+                );
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        }
         request.permission_prompts = driver.capabilities().permission_prompts
             && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
         // The commands a schedule allows travel with its turn (D2). A driver that cannot take

@@ -136,6 +136,7 @@ pub mod notifications;
 pub mod offline_queue;
 pub mod page_chips;
 pub mod pairing;
+pub mod permission_settings;
 pub mod picker;
 pub mod plan_context;
 pub mod plan_layout;
@@ -248,9 +249,9 @@ pub use browser_settings::{
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
-    LineCommentView, PullRequestLinkView, ReviewCommentView, ReviewDirView, ReviewFileView,
-    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, SidePane,
-    ThreadPane,
+    LineCommentView, PullRequestLinkView, PushConfirmView, ReviewCommentView, ReviewDirView,
+    ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
+    SidePane, ThreadPane,
 };
 pub use chat_list::{
     BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,
@@ -287,13 +288,13 @@ pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
     ActionRunNoteView, ActivityCountView, ActivityDetailView, ActivityFailureView, ActivityFilter,
     ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
-    ActivityStepView, AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView,
-    CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView, OpenLinkView, PermissionCardView,
-    PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueueHeaderView, QueuedTurnView, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
-    ScheduleGrantedView, ScheduleScopeView, StatusStripView, StripState, ToolCallView,
-    ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
-    permission_card,
+    ActivityStepView, AlwaysInRepositoryView, AnswerRowView, AppAskView, AppDecidedView,
+    AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView, LinkedIssueChipView,
+    OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOptionView,
+    QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY,
+    RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView,
+    StatusStripView, StripState, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
+    WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -382,6 +383,9 @@ pub use ot_client::domain::{ContextKind, ContextSourceKind};
 pub use ot_markdown as markdown;
 pub use page_chips::{PageChipInput, PageChipKind, PageChipView, PageContext, PageRect};
 pub use pairing::{Credentials, PairScreen, PairView};
+pub use permission_settings::{
+    PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView, RepositoryRuleView,
+};
 pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
 pub use plan_context::{PlanContextInput, PlanContextRowView, PlanContextView};
 pub use plan_layout::{

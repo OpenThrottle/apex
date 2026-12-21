@@ -70,6 +70,46 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,modelpicker,sleep:800,shot:model-picker",
     },
     Scenario {
+        name: "default-access",
+        about: "Settings › Permissions with a repository's default mode, and a new thread saying \
+                where its mode came from",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:800,permissions,sleep:1200,shot:permissions-global,\
+                 permissionscope:1,sleep:800,defaultaccess:auto,sleep:1200,\
+                 shot:permissions-repository,tab:chats,sleep:1000,newthread,sleep:1500,accessmenu,sleep:800,\
+                 shot:new-thread-access",
+    },
+    Scenario {
+        name: "repository-rules",
+        about: "Always allow in this repository: the card's choice and the rule it saves, a later \
+                request the rule answers, and the list with Revoke in Settings › Permissions",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{askchat},sleep:3000,shot:permission-card,\
+                 permissionrow:3,sleep:800,shot:repository-scopes,permissionkey:5,sleep:35000,\
+                 shot:allowed-by-repository-rule,tab:settings,sleep:800,permissions,sleep:1200,\
+                 permissionscope:1,sleep:1500,shot:repository-rules",
+    },
+    Scenario {
+        name: "push-hooks",
+        about: "a repository with a pre-push hook: the permission card of an agent's git push \
+                naming it, and Ship all asking before it runs",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{pushchat},sleep:3000,shot:push-permission-card,\
+                 pane:changes,sleep:3000,shipall,sleep:3000,shot:ship-all-asks",
+    },
+    Scenario {
         name: "threads-list",
         about: "the Threads list: its icon toolbar and status-only rows",
         open_task: false,
@@ -1094,6 +1134,22 @@ fn scripted_chat(
         .context("ot thread start printed no chatId")
 }
 
+/// A thread whose agent asks to `git push`, in the fixture repository with a `pre-push` hook and
+/// a change to ship.
+fn push_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let repo = sandbox.dir.join("fixture/repo");
+    let hook = repo.join(".git/hooks/pre-push");
+    fs::create_dir_all(repo.join(".git/hooks"))?;
+    fs::write(&hook, "#!/bin/sh\nexit 0\n").context("writing the pre-push hook")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+    }
+    fs::write(repo.join("src/push.txt"), "a change to ship\n")?;
+    scripted_chat(root, sandbox, false, "scripted-push")
+}
+
 /// For a [`Scenario::remote`] scenario, a pairing code for the app, from `ot pair` on the sandbox
 /// daemon (which serves TCP+TLS on a loopback port).
 fn remote_pairing(
@@ -1148,6 +1204,14 @@ fn drive(
     if script.contains("{threads}") {
         more_threads(root, sandbox)?;
         script = script.replace("{threads}", "");
+    }
+    if script.contains("{askchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
+        script = script.replace("{askchat}", &chat);
+    }
+    if script.contains("{pushchat}") {
+        let chat = push_chat(root, sandbox)?;
+        script = script.replace("{pushchat}", &chat);
     }
     if script.contains("{visualchat}") {
         let chat = visual_chat(root, sandbox)?;

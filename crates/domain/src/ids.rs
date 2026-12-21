@@ -128,6 +128,10 @@ id_type!(
     ChatRuleId
 );
 id_type!(
+    /// An "always allow in this repository" rule's id: a row of `repository_rules`.
+    RepositoryRuleId
+);
+id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );

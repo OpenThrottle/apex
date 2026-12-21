@@ -41,10 +41,12 @@ mod project;
 mod project_action;
 mod project_context;
 mod project_folder;
+mod push_command;
 mod remote_repository;
 mod reply;
 mod repositories_layout;
 mod repository;
+mod repository_rule;
 mod run;
 mod schedule;
 mod search;
@@ -95,14 +97,15 @@ pub use chain::{
     tree_needs_you, tree_order, tree_progress,
 };
 pub use chat::{
-    AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
-    ChatActivity, ChatActivityKind, ChatAgentEvent, ChatAttention, ChatBulkAction, ChatBulkFailure,
-    ChatBulkResult, ChatChild, ChatCounts, ChatEvent, ChatGroup, ChatListFilter, ChatListItem,
-    ChatListView, ChatParseError, ChatPlace, ChatPullRequest, ChatRowDetail, ChatRunOutcome,
-    ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnKind, ChildRequest,
-    ChildState, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn,
-    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL,
-    Question, QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    AccessDefaultSource, AccessDefaults, AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX,
+    CHILD_REQUEST_EVENT, Chat, ChatAccess, ChatActivity, ChatActivityKind, ChatAgentEvent,
+    ChatAttention, ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts,
+    ChatEvent, ChatGroup, ChatListFilter, ChatListItem, ChatListView, ChatParseError, ChatPlace,
+    ChatPullRequest, ChatRowDetail, ChatRunOutcome, ChatSettledBy, ChatSort, ChatState,
+    ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
+    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
+    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
+    QuestionOption, RepositoryAccessDefault, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{
@@ -119,8 +122,8 @@ pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
     ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ContextItemId, DeviceId,
     IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId,
-    ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId,
-    TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
+    ProjectFolderId, ProjectId, RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId,
+    SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -200,6 +203,7 @@ pub use project_folder::{
     DiscoveryReport, PROJECT_FOLDER_CAP, PROJECT_REPOSITORY_CAP, ProjectFolder, ProjectFolderKind,
     RefusedFolder, RefusedFolderReason, WorkspaceImport,
 };
+pub use push_command::{PushCommand, git_pushes};
 pub use remote_repository::{
     CreatedRepository, NewProjectRemote, NewRemoteRepository, OwnerKind, PublishStep,
     PublishedRepository, RemoteOwner, RemoteRepository,
@@ -210,6 +214,7 @@ pub use repository::{
     AddedFolder, Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository,
     RepositoryPatch, ResolvedCheckout, is_local_path_remote, normalize_path, normalize_remote_url,
 };
+pub use repository_rule::{RepositoryRule, RepositoryScopes, ThreadCheckout};
 pub use run::{
     CommandOutcome, FinalGate, GateCommand, GateRecord, GateScope, PlanRun, RunMcpServer, RunSkill,
     RunStatus, TaskCheck, TaskCheckOutcome,

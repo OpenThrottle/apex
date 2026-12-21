@@ -298,7 +298,7 @@ impl PiDriver {
     fn tool_args(request: &RunRequest) -> Vec<String> {
         let tools = match request.permission {
             PermissionMode::Default => READ_TOOLS,
-            PermissionMode::AcceptEdits => EDIT_TOOLS,
+            PermissionMode::AcceptEdits | PermissionMode::Auto => EDIT_TOOLS,
             PermissionMode::Bypass => return Vec::new(),
         };
         let mut tools = tools.to_owned();
@@ -356,7 +356,10 @@ impl PiDriver {
         if let Some(mcp) = request.mcp.as_ref().filter(|mcp| !mcp.included.is_empty()) {
             config.insert("mcpServers".to_owned(), Self::mcp_servers(mcp));
         }
-        if request.permission == PermissionMode::AcceptEdits {
+        if matches!(
+            request.permission,
+            PermissionMode::AcceptEdits | PermissionMode::Auto
+        ) {
             config.insert("roots".to_owned(), json!(request.add_dirs));
         }
         if request.permission != PermissionMode::Bypass && !request.allowed_commands.is_empty() {
@@ -447,7 +450,7 @@ impl AgentDriver for PiDriver {
             models,
             efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
             default_effort: DEFAULT_EFFORT.to_owned(),
-            access_modes: ChatAccess::ALL.to_vec(),
+            access_modes: ChatAccess::WITHOUT_AUTO.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
             fork: true,

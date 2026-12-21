@@ -46,7 +46,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  retrying with the same key returns the schedule the first call made. The schedule \
                  is created DISABLED with approvalState \"pending\": the user must approve it in the \
                  OpenThrottle app before it can run, and you cannot approve it yourself. Access is \
-                 \"supervised\" (default) or \"autoAcceptEdits\"; fullAccess is refused. At most 10 \
+                 \"supervised\" (default) or \"autoAcceptEdits\"; auto and fullAccess are refused. At most 10 \
                  schedules may be agent-made at once. {SHAPES}"
             ),
             create,
@@ -177,6 +177,7 @@ fn json_arg<T: serde::de::DeserializeOwned>(what: &str, value: Value) -> Result<
         .map_err(|err| ToolError::new(format!("{what} is not valid: {err}. {SHAPES}")))
 }
 
+/// `auto` parses too, so the store can refuse it by name.
 fn access(value: &str) -> Result<ChatAccess, ToolError> {
     parse("access", value, "supervised, autoAcceptEdits")
 }

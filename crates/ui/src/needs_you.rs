@@ -191,6 +191,7 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
         view.request_id.clone(),
         view.request_id.clone(),
     );
+    let repository_id = view.request_id.clone();
     rsx! {
         div { class: "perm-card", role: "group", aria_label: "Permission request",
             div { class: "perm-title",
@@ -205,6 +206,9 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
             }
             if !view.why.is_empty() {
                 div { class: "caption perm-note", "{view.why}" }
+            }
+            if !view.push_hooks.is_empty() {
+                div { class: "caption warn", "{view.push_hooks}" }
             }
             div { class: "perm-actions",
                 if let Some(reason) = &view.disabled_reason {
@@ -226,6 +230,16 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                         onclick: move |_| send(Intent::NeedsYouAlwaysAllow { request_id: always_id.clone() }),
                         "{view.always_label}"
                         kbd { class: "key-hint", "{view.always_key}" }
+                    }
+                }
+                if !view.repository_label.is_empty() {
+                    button {
+                        class: "btn",
+                        disabled: !view.can_answer,
+                        "data-key": "{view.repository_key}",
+                        onclick: move |_| send(Intent::NeedsYouAlwaysAllowInRepository { request_id: repository_id.clone() }),
+                        "{view.repository_label}"
+                        kbd { class: "key-hint", "{view.repository_key}" }
                     }
                 }
                 button {

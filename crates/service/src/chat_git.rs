@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ot_api::domain::{
-    Chat, ChatId, ChatPullRequest, Checkout, CheckoutId, ForgeKind, Repository, RepositoryId,
-    SettingKey,
+    Chat, ChatAccess, ChatId, ChatPullRequest, ChatTurn, Checkout, CheckoutId, ForgeKind,
+    Repository, RepositoryId, SettingKey, ThreadCheckout, git_pushes,
 };
 use ot_api::{
     ApiError, ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind,
-    FileChangeKind, FileDiff, GitActionError, GitActionStep, RepoActionResult, RepoChanges,
-    RepoDiff, RpcResult, ShipMessages,
+    FileChangeKind, FileDiff, GitActionError, GitActionStep, PushConfirmation, RepoActionResult,
+    RepoChanges, RepoDiff, RpcResult, ShipMessages,
 };
 use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
 use ot_git::{ChangeKind, CommitRequest, DiffBase, Git, GitError, HookCheck, LineKind};
@@ -241,6 +241,22 @@ fn fallback_message(chat: &Chat, conventions: &CommitConventions) -> String {
     format!("chore: changes from chat \"{title}\"")
 }
 
+/// What Ship all has to do in the working tree at `dir`: nothing (`None`), or push, committing
+/// first when the answer is `true`.
+async fn to_ship(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<bool>, GitError> {
+    let status = ot_git::status(git, dir, cancel).await?;
+    let dirty = !status.is_clean();
+    let unpushed = status.ahead > 0
+        || ot_git::has_unpushed(git, dir, cancel)
+            .await
+            .unwrap_or(false);
+    Ok((dirty || unpushed).then_some(dirty))
+}
+
 fn is_https(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
@@ -252,6 +268,114 @@ impl Service {
             .await
             .map_err(store_error)?
             .ok_or_else(|| ApiError::NotFound(format!("chat {chat_id}")).into())
+    }
+
+    /// The local hooks the `git push`es of a permission request of `turn` would run, per
+    /// repository (OT plan 01a29438, P4).
+    pub(crate) async fn push_hooks_of(
+        &self,
+        turn: &ChatTurn,
+        request_id: &str,
+    ) -> RpcResult<Vec<PushConfirmation>> {
+        let request = self
+            .store
+            .get_permission_request(turn.id, request_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
+        let command = request.input.get("command").and_then(|c| c.as_str());
+        let pushes = command.map(git_pushes).unwrap_or_default();
+        if request.tool != "Bash" || pushes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let checkouts = self
+            .store
+            .thread_checkouts(&turn.targets)
+            .await
+            .map_err(store_error)?;
+        // The folder the agent says the command runs in, when it says one.
+        let named = ["cwd", "workdir", "working_directory", "path"]
+            .iter()
+            .find_map(|key| request.input.get(*key).and_then(|v| v.as_str()))
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let mut found: Vec<PushConfirmation> = Vec::new();
+        for push in pushes {
+            // A folder the line names is where it pushes. Without one the agent's shell may be in
+            // any of the thread's checkouts, so each is asked.
+            let start = named
+                .clone()
+                .or_else(|| checkouts.first().map(|c| PathBuf::from(&c.path)));
+            let folder = (named.is_some() || !push.folders.is_empty())
+                .then(|| {
+                    push.folders
+                        .iter()
+                        .fold(start, |at, next| at.map(|at| at.join(next)))
+                })
+                .flatten()
+                .filter(|folder| folder.is_dir());
+            let folders = folder.map_or_else(
+                || checkouts.iter().map(|c| PathBuf::from(&c.path)).collect(),
+                |folder| vec![folder],
+            );
+            for folder in folders {
+                // A folder that is no working tree has no push to speak of.
+                let Ok(mut hooks) = ot_git::push_hooks(&git, &folder, &cancel).await else {
+                    continue;
+                };
+                if push.no_verify {
+                    hooks.retain(|hook| !hook.starts_with("pre-push"));
+                }
+                if hooks.is_empty() {
+                    continue;
+                }
+                let name = self
+                    .folder_repository_name(&git, &folder, &checkouts)
+                    .await?;
+                let entry = PushConfirmation {
+                    repository_name: name,
+                    hooks,
+                };
+                if !found.contains(&entry) {
+                    found.push(entry);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The name of the repository `folder` is in: the thread's checkout it is the top of, else the
+    /// folder's own name.
+    async fn folder_repository_name(
+        &self,
+        git: &Git,
+        folder: &Path,
+        checkouts: &[ThreadCheckout],
+    ) -> RpcResult<String> {
+        let top = ot_git::toplevel(git, folder, &CancellationToken::new())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| folder.to_path_buf());
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let top = real(&top);
+        for checkout in checkouts {
+            if real(Path::new(&checkout.path)) == top
+                && let Some(repository) = self
+                    .store
+                    .get_repository(checkout.repository_id)
+                    .await
+                    .map_err(store_error)?
+            {
+                return Ok(repository.name);
+            }
+        }
+        Ok(top.file_name().map_or_else(
+            || top.to_string_lossy().into_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ))
     }
 
     /// The chat's groups: each target checkout, then its checked-out submodules. A target that
@@ -708,6 +832,36 @@ impl Service {
         }
     }
 
+    /// Whether a push of `group` waits for the user's yes (OT plan 01a29438, P4): the chat is
+    /// below full access, the call carries no confirmation and the push would run hooks. Sets
+    /// `result.needs_confirmation`, or `result.error` when the hooks cannot be listed.
+    async fn push_held(
+        &self,
+        chat: &Chat,
+        group: &Group,
+        confirmed: bool,
+        result: &mut RepoActionResult,
+    ) -> bool {
+        if confirmed || chat.access == ChatAccess::FullAccess {
+            return false;
+        }
+        let git = Git::new("git");
+        match ot_git::push_hooks(&git, &group.path, &CancellationToken::new()).await {
+            Ok(hooks) if hooks.is_empty() => false,
+            Ok(hooks) => {
+                result.needs_confirmation = Some(Box::new(PushConfirmation {
+                    repository_name: group.name.clone(),
+                    hooks,
+                }));
+                true
+            }
+            Err(err) => {
+                result.error = Some(failure(GitActionStep::Push, err.to_string()));
+                true
+            }
+        }
+    }
+
     /// Push the group's branch to `remote` with its upstream. Sets `result.pushed`, or
     /// `result.error` (with `step`) on a failure.
     async fn push_step(
@@ -771,6 +925,7 @@ impl Service {
         body: Option<String>,
         draft: Option<bool>,
         index: usize,
+        confirmed: bool,
         result: &mut RepoActionResult,
     ) -> Option<Opened> {
         let git = Git::new("git");
@@ -790,6 +945,9 @@ impl Service {
             }
         };
         if status.upstream.is_none() || status.ahead > 0 {
+            if self.push_held(chat, group, confirmed, result).await {
+                return None;
+            }
             self.push_step(
                 group,
                 &resolved.remote,
@@ -933,10 +1091,15 @@ impl Service {
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<RepoActionResult> {
         let chat = self.chat_for_git(chat_id).await?;
         let group = self.action_group(&chat, checkout_id).await?;
         let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+        let confirmed = confirm_hooks.unwrap_or(false);
+        if self.push_held(&chat, &group, confirmed, &mut result).await {
+            return Ok(result);
+        }
         let remote = self.remote_name(&group.repository).await?;
         self.push_step(&group, &remote, None, GitActionStep::Push, &mut result)
             .await;
@@ -951,11 +1114,13 @@ impl Service {
         title: Option<String>,
         body: Option<String>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<RepoActionResult> {
         let chat = self.chat_for_git(chat_id).await?;
         let group = self.action_group(&chat, checkout_id).await?;
         let mut result = RepoActionResult::new(checkout_id, group.repository.id);
-        self.pull_request_step(&chat, &group, title, body, draft, 0, &mut result)
+        let confirmed = confirm_hooks.unwrap_or(false);
+        self.pull_request_step(&chat, &group, title, body, draft, 0, confirmed, &mut result)
             .await;
         Ok(result)
     }
@@ -966,6 +1131,7 @@ impl Service {
         chat_id: ChatId,
         messages: Option<ShipMessages>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<Vec<RepoActionResult>> {
         let chat = self.chat_for_git(chat_id).await?;
         let git = Git::new("git");
@@ -988,14 +1154,38 @@ impl Service {
         }
 
         let mut results: Vec<Option<RepoActionResult>> = vec![None; groups.len()];
+        let confirmed = confirm_hooks.unwrap_or(false);
+        // Every repository's push hooks are asked about once, before anything is committed or
+        // pushed.
+        let mut held = Vec::new();
+        for &index in &order {
+            let group = &groups[index];
+            let Some(checkout_id) = group.checkout_id else {
+                continue;
+            };
+            // A status that cannot be read is reported by the loop below.
+            if !matches!(to_ship(&git, &group.path, &cancel).await, Ok(Some(_))) {
+                continue;
+            }
+            let mut result = RepoActionResult::new(checkout_id, group.repository.id);
+            if self.push_held(&chat, group, confirmed, &mut result).await {
+                held.push(result);
+            }
+        }
+        if !held.is_empty() {
+            return Ok(held);
+        }
+
         let mut opened: Vec<Opened> = Vec::new();
         for index in order {
             let group = &groups[index];
             let Some(checkout_id) = group.checkout_id else {
                 continue;
             };
-            let status = match ot_git::status(&git, &group.path, &cancel).await {
-                Ok(status) => status,
+            // Read here, not above: a submodule's commit can dirty its parent.
+            let dirty = match to_ship(&git, &group.path, &cancel).await {
+                Ok(Some(dirty)) => dirty,
+                Ok(None) => continue,
                 Err(err) => {
                     let mut result = RepoActionResult::new(checkout_id, group.repository.id);
                     result.error = Some(failure(GitActionStep::Commit, err.to_string()));
@@ -1003,14 +1193,6 @@ impl Service {
                     continue;
                 }
             };
-            let dirty = !status.is_clean();
-            let unpushed = status.ahead > 0
-                || ot_git::has_unpushed(&git, &group.path, &cancel)
-                    .await
-                    .unwrap_or(false);
-            if !dirty && !unpushed {
-                continue;
-            }
             let mut result = RepoActionResult::new(checkout_id, group.repository.id);
             if dirty {
                 self.commit_step(
@@ -1022,9 +1204,19 @@ impl Service {
                 )
                 .await;
             }
+            // A push not foreseen above (the parent of a submodule just committed) asks here.
             if result.error.is_none()
                 && let Some(new) = self
-                    .pull_request_step(&chat, group, None, None, draft, index, &mut result)
+                    .pull_request_step(
+                        &chat,
+                        group,
+                        None,
+                        None,
+                        draft,
+                        index,
+                        confirmed,
+                        &mut result,
+                    )
                     .await
             {
                 opened.push(new);
@@ -1192,6 +1384,14 @@ mod tests {
     }
 
     async fn chat_of(service: &Service, targets: Vec<CheckoutId>) -> anyhow::Result<ChatId> {
+        chat_with(service, targets, ChatAccess::Supervised).await
+    }
+
+    async fn chat_with(
+        service: &Service,
+        targets: Vec<CheckoutId>,
+        access: ChatAccess,
+    ) -> anyhow::Result<ChatId> {
         Ok(service
             .store
             .create_chat(NewChat {
@@ -1201,7 +1401,7 @@ mod tests {
                 driver: "claude".to_owned(),
                 model: None,
                 effort: None,
-                access: ChatAccess::Supervised,
+                access,
                 targets,
             })
             .await?
@@ -1474,12 +1674,12 @@ mod tests {
             ))
         );
 
-        let pushed = service.chat_push(chat, lib_checkout).await?;
+        let pushed = service.chat_push(chat, lib_checkout, None).await?;
         assert!(pushed.pushed && pushed.error.is_none(), "{pushed:?}");
         assert_eq!(service.chat_changes(chat, None).await?.groups[0].ahead, 0);
 
         // Not one of the chat's targets.
-        let refused = service.chat_push(chat, other_checkout).await;
+        let refused = service.chat_push(chat, other_checkout, None).await;
         assert!(refused.is_err());
         let refused = service
             .chat_commit(chat, CheckoutId::new_v7(), None, None)
@@ -1524,7 +1724,14 @@ mod tests {
             .await?;
 
         let opened = service
-            .chat_open_pull_request(chat, lib_checkout, Some("feat: b".to_owned()), None, None)
+            .chat_open_pull_request(
+                chat,
+                lib_checkout,
+                Some("feat: b".to_owned()),
+                None,
+                None,
+                None,
+            )
             .await?;
         assert_eq!(opened.error, None, "{opened:?}");
         assert!(
@@ -1539,7 +1746,7 @@ mod tests {
 
         // Again: the same one comes back and nothing new is opened.
         let again = service
-            .chat_open_pull_request(chat, lib_checkout, None, None, None)
+            .chat_open_pull_request(chat, lib_checkout, None, None, None, None)
             .await?;
         assert_eq!(again.pull_request, Some(pull_request));
         let fake = service.forges.fake_forge().expect("fake forge");
@@ -1592,7 +1799,9 @@ mod tests {
 
         let mut messages = ShipMessages::new();
         messages.insert(checkouts[0], "feat: one".to_owned());
-        let results = service.chat_ship_all(chat, Some(messages), None).await?;
+        let results = service
+            .chat_ship_all(chat, Some(messages), None, None)
+            .await?;
         assert_eq!(results.len(), 3);
 
         let by_checkout = |id: CheckoutId| {
@@ -1640,7 +1849,7 @@ mod tests {
         assert!(one.warnings.is_empty() && two.warnings.is_empty());
 
         // Everything shipped but `three`; running it again has only `three` left to do.
-        let again = service.chat_ship_all(chat, None, None).await?;
+        let again = service.chat_ship_all(chat, None, None, None).await?;
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].checkout_id, checkouts[2]);
         Ok(())
@@ -1654,7 +1863,7 @@ mod tests {
         let fake = service.forges.fake_forge().expect("fake forge");
         fake.refuse_edits(true);
 
-        let results = service.chat_ship_all(chat, None, None).await?;
+        let results = service.chat_ship_all(chat, None, None, None).await?;
         let shipped: Vec<_> = results
             .iter()
             .filter(|r| r.pull_request.is_some())
@@ -1674,11 +1883,70 @@ mod tests {
         let (_, checkouts) = ship_setup(dir.path(), &service).await?;
         let chat = chat_of(&service, vec![checkouts[0]]).await?;
 
-        let results = service.chat_ship_all(chat, None, None).await?;
+        let results = service.chat_ship_all(chat, None, None, None).await?;
         assert_eq!(results.len(), 1);
         assert!(results[0].pull_request.is_some() && results[0].error.is_none());
         let fake = service.forges.fake_forge().expect("fake forge");
         assert!(fake.edits().is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_that_runs_hooks_asks_first_below_full_access() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (chat, checkouts) = ship_setup(dir.path(), &service).await?;
+        for name in ["one", "two"] {
+            let hook = dir.path().join(name).join(".git/hooks/pre-push");
+            std::fs::write(&hook, "#!/bin/sh\ntouch ran-pre-push\n")?;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let ran = |name: &str| dir.path().join(name).join("ran-pre-push").exists();
+        let asked = |result: &RepoActionResult| {
+            result
+                .needs_confirmation
+                .as_ref()
+                .map(|ask| (ask.repository_name.clone(), ask.hooks.clone()))
+        };
+        let hooks = vec!["pre-push".to_owned()];
+
+        // Ship all asks once, for every repository with hooks, and does nothing.
+        let held = service.chat_ship_all(chat, None, None, None).await?;
+        assert_eq!(
+            held.iter().filter_map(asked).collect::<Vec<_>>(),
+            [
+                ("one".to_owned(), hooks.clone()),
+                ("two".to_owned(), hooks.clone())
+            ]
+        );
+        assert!(held.iter().all(|r| r.committed.is_none() && !r.pushed));
+        let pushed = service.chat_push(chat, checkouts[0], None).await?;
+        assert_eq!(asked(&pushed), Some(("one".to_owned(), hooks.clone())));
+        // Opening a pull request asks only when it has to push: once the branch is ahead.
+        let one = dir.path().join("one");
+        sh(&one, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+        let opened = service
+            .chat_open_pull_request(chat, checkouts[0], None, None, None, None)
+            .await?;
+        assert_eq!(asked(&opened), Some(("one".to_owned(), hooks.clone())));
+        assert!(opened.pull_request.is_none() && !ran("one"));
+
+        // A repository without hooks, and a full-access thread, push without asking.
+        let none = service.chat_push(chat, checkouts[2], None).await?;
+        assert_eq!(none.needs_confirmation, None);
+        let full = chat_with(&service, checkouts.clone(), ChatAccess::FullAccess).await?;
+        let pushed = service.chat_push(full, checkouts[1], None).await?;
+        assert_eq!(pushed.needs_confirmation, None);
+        assert!(ran("two"));
+
+        let confirmed = service.chat_push(chat, checkouts[0], Some(true)).await?;
+        assert_eq!(confirmed.needs_confirmation, None);
+        assert!(ran("one"));
+        let shipped = service.chat_ship_all(chat, None, None, Some(true)).await?;
+        assert!(shipped.iter().all(|r| r.needs_confirmation.is_none()));
+        assert!(shipped.iter().any(|r| r.pull_request.is_some()));
         Ok(())
     }
 

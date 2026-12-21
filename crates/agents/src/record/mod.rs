@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use self::profile::{Profile, profile};
 use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
-pub use self::scenario::{Answer, Scenario, Turn, scenarios};
+pub use self::scenario::{Answer, ArgSwap, Scenario, Turn, scenarios};
 use crate::claude::ClaudeDriver;
 use crate::{
     AgentDriver, AgentEvent, CommandSpec, PermissionMode, RunRequest, Session, SessionIds,
@@ -97,6 +97,9 @@ pub async fn record_scenario(
         }
         std::fs::write(path, content)?;
     }
+    if scenario.git {
+        git_init(cwd.path()).await?;
+    }
     let mut extras = Vec::new();
     if scenario.extra_dirs.len() > scenario::MAX_EXTRA_DIRS {
         return Err(fail("too many extra directories".to_owned()));
@@ -168,9 +171,13 @@ pub async fn record_scenario(
                 .collect(),
             ..RunRequest::new(turn.prompt, session)
         };
-        let spec = driver
+        let mut spec = driver
             .command(&request)
             .map_err(|e| fail(format!("building the command: {e}")))?;
+        swap_args(&mut spec.args, turn.swap_args).map_err(fail)?;
+        if let Some(before_run) = turn.before_run {
+            before_run(&spec).map_err(|e| fail(format!("before the run: {e}")))?;
+        }
         // Hermes is started by the sandbox, which has no version to tell.
         let program = match driver.binary() {
             Some(binary) if spec.program == crate::hermes::guard::SANDBOX_EXEC => binary.program(),
@@ -191,17 +198,19 @@ pub async fn record_scenario(
         )
         .await?;
 
-        if turn.prompts.is_some() && capture.answered == 0 {
+        if turn.prompts.is_some() && !turn.no_prompt_expected && capture.answered == 0 {
             return Err(fail(format!(
                 "{stem}: the CLI sent no permission request to answer"
             )));
         }
 
         if !scenario.expect_failure && capture.code != Some(0) {
+            let tail = capture.stdout.len().saturating_sub(3);
             return Err(fail(format!(
-                "{stem}: exited {:?}; stderr: {}",
+                "{stem}: exited {:?}; stderr: {}; last stdout: {}",
                 capture.code,
-                capture.stderr.trim()
+                capture.stderr.trim(),
+                capture.stdout[tail..].join("\n")
             )));
         }
         // Cline says that it was stopped, and exits 0.
@@ -261,6 +270,69 @@ pub async fn record_scenario(
         std::fs::write(path, text)?;
     }
     Ok(pending.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Replace each `(from, to)` run of arguments in `args` ([`Turn::swap_args`]).
+///
+/// # Errors
+///
+/// When `args` has no run equal to a `from`.
+pub fn swap_args<T: PartialEq<str> + From<&'static str>>(
+    args: &mut Vec<T>,
+    swaps: &[ArgSwap],
+) -> Result<(), String> {
+    for (from, to) in swaps {
+        let at = args
+            .windows(from.len())
+            .position(|window| window.iter().zip(from.iter()).all(|(a, b)| a == *b))
+            .ok_or_else(|| format!("the argv has no {from:?} to swap"))?;
+        args.splice(at..at + from.len(), to.iter().map(|arg| T::from(arg)));
+    }
+    Ok(())
+}
+
+/// The swaps of the turn recorded as `stem` in `driver`'s scenarios, none if there is no such
+/// turn: what a replay test applies to the argv it builds.
+#[must_use]
+pub fn turn_swaps(driver: &str, stem: &str) -> &'static [ArgSwap] {
+    scenarios()
+        .into_iter()
+        .filter(|scenario| scenario.is_for(driver))
+        .find_map(|scenario| {
+            (0..scenario.turns.len())
+                .find(|&index| scenario.stem(index) == stem)
+                .map(|index| scenario.turns[index].swap_args)
+        })
+        .unwrap_or_default()
+}
+
+/// Make `dir` a git repository holding its files in one commit, with a throwaway author.
+async fn git_init(dir: &Path) -> Result<(), RecordError> {
+    let steps: [&[&str]; 3] = [
+        &["init", "-q", "-b", "main"],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=probe",
+            "-c",
+            "user.email=probe@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "seed",
+        ],
+    ];
+    for step in steps {
+        let status = Command::new("git")
+            .args(step)
+            .current_dir(dir)
+            .status()
+            .await?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!("git {} failed", step.join(" "))).into());
+        }
+    }
+    Ok(())
 }
 
 /// The session id the CLI reported, as the driver's decoder reads it.
@@ -653,6 +725,22 @@ mod tests {
         assert_eq!(rfc3339_millis(at), "2026-11-06T21:22:03.456Z");
         let leap = SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_164_800);
         assert_eq!(rfc3339_millis(leap), "2024-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn a_swap_replaces_consecutive_arguments_or_fails() {
+        let mut args: Vec<std::ffi::OsString> = ["-p", "--permission-mode", "acceptEdits", "--"]
+            .map(Into::into)
+            .to_vec();
+        let swaps: &[ArgSwap] = &[(
+            &["--permission-mode", "acceptEdits"],
+            &["--permission-mode", "auto"],
+        )];
+        assert_eq!(swap_args(&mut args, swaps), Ok(()));
+        assert_eq!(args, ["-p", "--permission-mode", "auto", "--"]);
+        // Out of order is not a match: the turn fails rather than record the wrong flags.
+        let missing: &[ArgSwap] = &[(&["acceptEdits", "--permission-mode"], &[])];
+        assert!(swap_args(&mut args, missing).is_err());
     }
 
     /// The whole path against a stand-in CLI (a shell script), no network: sanitized, replayable,

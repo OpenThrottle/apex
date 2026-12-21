@@ -188,6 +188,11 @@ impl CopilotDriver {
             PermissionMode::AcceptEdits => {
                 args.extend(["--allow-tool=write", "--disallow-temp-dir"].map(str::to_owned));
             }
+            // Copilot's safety judge works in prompt mode only, so an Auto run is never over ACP
+            // (`asks_the_app`): it approves what it judges safe and denies the rest.
+            PermissionMode::Auto => {
+                args.extend(["--assisted-approval", "--disallow-temp-dir"].map(str::to_owned));
+            }
             PermissionMode::Bypass => args.push("--allow-all".to_owned()),
         }
         if request.no_tools {

@@ -26,6 +26,11 @@
 //! `feedbacktitle:<text>`, `feedbackbody:<text>`, `feedbacksubmit` (waits for the answer) and
 //! `feedbackbrowser` and `feedbackdiagnostics` (the app-details checkbox) drive the open "Report a bug" sheet (open it with `palettetype:`);
 //! `provider:<id>` filters Usage to one provider; `modelpicker` opens the composer's model picker;
+//! `permissions` opens Settings › Permissions, `permissionscope:<n>` picks the n-th repository of
+//! its scope bar, `defaultaccess:<mode>` the shown scope's default permission mode, and
+//! `newthread` opens a new thread and `accessmenu` the composer's access popover.
+//! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
+//! several scopes opens them), and `permissionkey:<k>` answers with number key `k`.
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
 //! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
@@ -131,9 +136,11 @@ use crate::chat_list::ChatListView;
 use crate::common::IN_REVIEW;
 use crate::connection::{ConnectionAction, ConnectionStatus};
 use crate::conversation::ChatView;
+use crate::permission_settings::PermissionSettingsInput;
 use crate::plan_layout::PlanTab;
 use crate::project_context::{ContextGroupView, ContextInput, ProjectContextView};
 use crate::projects::ProjectTab;
+use crate::settings::SettingsPage;
 use crate::stepper::StepDirection;
 use crate::task_changes::{TaskChangesInput, TaskChangesView};
 use crate::task_panel::TaskTab;
@@ -313,6 +320,8 @@ enum Step {
     OpenCommander,
     /// Open the composer's model picker, as the model chip does.
     ModelPicker,
+    /// Ship all in the open thread's changes, as its button does.
+    ShipAll,
     /// Show this under the open thread's header, as its switch and split button do.
     Pane(crate::chat_changes::ThreadPane),
     /// Open this address in a new tab of the thread's Browser pane, once the pane shows, or of
@@ -475,6 +484,10 @@ enum Step {
     /// Send this from the plan chat dock's composer, as Return there does.
     DockSend(String),
     Task(usize),
+    NewThread,
+    Permissions,
+    PermissionScope(usize),
+    DefaultAccess(String),
     TaskNext,
     NewTerminal,
     NextTerminal,
@@ -846,6 +859,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         ),
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
+        "shipall" => one(Step::ShipAll),
         "pane" => {
             use crate::chat_changes::{SidePane, ThreadPane};
             let pane = match arg {
@@ -1054,6 +1068,34 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
             None => Err(format!("`{raw}`: a size such as 600x800")),
         },
+        "newthread" => one(Step::NewThread),
+        "permissions" => one(Step::Permissions),
+        "permissionscope" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::PermissionScope(n)),
+            _ => Err(format!("`{raw}`: pick a repository by its number, from 1")),
+        },
+        "defaultaccess" if !arg.is_empty() => one(Step::DefaultAccess(arg.to_owned())),
+        "permissionrow" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".perm-card .choice-row".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick an answer row by its number, from 1")),
+        },
+        "permissionkey" => match arg.parse::<u8>() {
+            Ok(key) => one(Step::Gesture(
+                format!(".perm-card [data-key=\"{key}\"]"),
+                1,
+                Gesture::Click,
+            )),
+            Err(_) => Err(format!("`{raw}`: a number key of the card")),
+        },
+        "accessmenu" => one(Step::Gesture(
+            "button[aria-label^=\"Access:\"]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "viewsheet" => one(Step::ViewSheet),
         "rowclick" | "rowtab" | "rowwindow" | "rowmiddle" | "rowmenu" | "rowmenukey"
         | "planwindow" | "planmenu" => {
@@ -1892,6 +1934,15 @@ impl Step {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::ShipAll => match open_thread(view) {
+                Some(chat) if chat.changes.can_ship_all => Act::Send(
+                    vec![Intent::Changes {
+                        input: ChangesInput::ShipAll,
+                    }],
+                    None,
+                ),
+                _ => Act::NotYet("the open thread has nothing to ship".to_owned()),
+            },
             Self::Pane(pane) => match open_thread(view) {
                 Some(chat) if chat.changes.visible => Act::Send(
                     vec![Intent::Changes {
@@ -2532,6 +2583,50 @@ impl Step {
                 ),
                 _ => not_yet("no plan on screen"),
             },
+            Self::NewThread => Act::Send(vec![Intent::OpenChat { chat_id: None }], None),
+            Self::Permissions => Act::Send(
+                vec![Intent::OpenSettingsPage {
+                    page: SettingsPage::Permissions,
+                }],
+                None,
+            ),
+            Self::PermissionScope(n) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                let repository = view
+                    .thread_permissions
+                    .scope_groups
+                    .iter()
+                    .flat_map(|group| &group.options)
+                    .filter_map(|option| option.repository_id.clone())
+                    .nth(n - 1);
+                match repository {
+                    Some(id) => Act::Send(
+                        vec![Intent::PermissionSettings {
+                            input: PermissionSettingsInput::ScopeChanged {
+                                repository_id: Some(id),
+                            },
+                        }],
+                        None,
+                    ),
+                    None => not_yet("no such repository in the scope bar"),
+                }
+            }
+            Self::DefaultAccess(id) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.thread_permissions.default_access.enabled {
+                    return not_yet("the permission setting is not loaded");
+                }
+                Act::Send(
+                    vec![Intent::PermissionSettings {
+                        input: PermissionSettingsInput::DefaultAccessChosen { id: id.clone() },
+                    }],
+                    None,
+                )
+            }
             Self::DockSend(text) => {
                 let dock = match &view.screen {
                     ScreenView::PlanDetail { view } => Some(&view.dock),

@@ -35,6 +35,10 @@ pub enum PermissionMode {
     Default,
     /// File edits allowed; other actions as default.
     AcceptEdits,
+    /// The agent's own review approves routine actions and refuses risky ones. Only a driver
+    /// that lists `auto` in its access modes is ever handed it; any other maps it to
+    /// `AcceptEdits` and never to `Bypass`.
+    Auto,
     /// Everything allowed. Plan runs use it only inside an isolated worktree; chat may use it on
     /// any checkout, primary included, because a person is watching (ADR-24).
     Bypass,
@@ -45,6 +49,7 @@ impl From<ChatAccess> for PermissionMode {
         match access {
             ChatAccess::Supervised => Self::Default,
             ChatAccess::AutoAcceptEdits => Self::AcceptEdits,
+            ChatAccess::Auto => Self::Auto,
             ChatAccess::FullAccess => Self::Bypass,
         }
     }

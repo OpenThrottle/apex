@@ -50,6 +50,7 @@ mod page;
 mod page_scroll;
 mod pair_phone;
 mod pairing;
+mod permission_settings;
 mod phone;
 mod picker;
 mod plans;

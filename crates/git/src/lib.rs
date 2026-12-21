@@ -16,6 +16,7 @@ mod inspect;
 mod log;
 pub mod loop_config;
 mod push;
+mod push_hooks;
 mod repository_lock;
 mod snapshot;
 mod status;
@@ -38,6 +39,7 @@ pub use inspect::{
 };
 pub use log::{LoggedCommit, commits, commits_naming};
 pub use push::{PushError, PushOutcome, push_upstream, push_upstream_detecting_rejection};
+pub use push_hooks::push_hooks;
 pub use repository_lock::{RepositoryGuard, lock_repository};
 pub use snapshot::{
     DroppedCommits, MARKER as SNAPSHOT_MARKER, Snapshot, capture_tree, delete_refs,

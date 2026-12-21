@@ -63,27 +63,28 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
-    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction, ChatBulkResult,
-    ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
-    ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
-    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    FiledFeedback, ForgeKind, HideReason, Issue, IssueComment, IssueCounts, IssueFilter,
-    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope,
-    McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue,
-    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule,
-    NewTask, NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan,
-    PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag,
-    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId,
-    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting,
-    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
+    AccessDefaults, ActionSuggestion, Activity, AddedFolder, AgentClient, AgentClientId,
+    AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId,
+    BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatBulkAction,
+    ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem, ContextItemId,
+    ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, FiledFeedback, ForgeKind, HideReason, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    McpField, McpScope, McpTransport, MessageKind, MessageStatus, NewCheckout, NewContextItem,
+    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, NewTaskReviewComment, Note, NoteId, NotePatch,
+    OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch,
+    PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
+    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId,
+    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
     TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
     TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
     WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
@@ -105,13 +106,14 @@ pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
     CHILD_STARTED_EVENT, ChatAppCall, ChatAppResolution, ChatAppResource, ChatSent, ChatSession,
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree,
-    ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    RepositoryGrantOffer, ScheduleGrantOffer, ScheduleGrantScope, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
     chat_turns_limit,
 };
 pub use chat_changes::{
     ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
-    FileDiff, GitActionError, GitActionStep, RepoActionResult, RepoChanges, RepoDiff, ShipMessages,
+    FileDiff, GitActionError, GitActionStep, PushConfirmation, RepoActionResult, RepoChanges,
+    RepoDiff, ShipMessages,
 };
 pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
@@ -2044,6 +2046,12 @@ pub trait OtApi {
     #[method(name = "chat.capabilities")]
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>>;
 
+    /// The default permission modes of new threads (plan 01a29438): the global
+    /// `chat.defaultAccess` and the repositories that override it. A read, so a phone may call
+    /// it; not offered to agents.
+    #[method(name = "chat.accessDefaults")]
+    async fn chat_access_defaults(&self) -> RpcResult<AccessDefaults>;
+
     /// Every registered agent CLI: whether it is installed (path and version), whether it is logged
     /// in, and the account a run would bill (provider, credential kind, email, org, plan and a stable
     /// external account id), or why that is unknown. Probed with the environment a run gets and
@@ -2456,6 +2464,28 @@ pub trait OtApi {
         rule: Option<RuleSpec>,
     ) -> RpcResult<()>;
 
+    /// The local Git hooks the `git push`es of a permission request would run, one entry per
+    /// repository (OT plan 01a29438, P4). Empty when the request is no push or no hook would
+    /// run. It informs the card only: nothing is answered or refused by it.
+    #[method(name = "chat.permission.pushHooks", param_kind = map)]
+    async fn chat_permission_push_hooks(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Vec<PushConfirmation>>;
+
+    /// What "Always allow in this repository" offers on a request of a turn (plan 01a29438):
+    /// none for a question, a request no safe rule can be formed for, and one whose repository
+    /// cannot be told. Read from the stored request. Local and paired clients only.
+    #[method(name = "chat.permission.repositoryOffer", param_kind = map)]
+    async fn chat_permission_repository_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Option<RepositoryGrantOffer>>;
+
     /// What "Allow on every run of <schedule>" offers on a pending permission request (plan
     /// 01a2804e): null unless the request is a shell command of a turn a schedule started (not
     /// the user's own follow-up) whose schedule is not deleted. Otherwise the schedule, the
@@ -2481,6 +2511,23 @@ pub trait OtApi {
     /// another chat's rule id is `NOT_FOUND` too, so a chat never reaches another's rules.
     #[method(name = "chat.rules.revoke", param_kind = map)]
     async fn chat_rules_revoke(&self, chat_id: ChatId, rule_id: ChatRuleId) -> RpcResult<()>;
+
+    /// The repository's "always allow" rules, oldest first (plan 01a29438). Local and paired
+    /// clients only.
+    #[method(name = "repository.rules.list", param_kind = map)]
+    async fn repository_rules_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Vec<RepositoryRule>>;
+
+    /// Revoke one of the repository's rules: the next request it covered is asked again. Local
+    /// and paired clients only.
+    #[method(name = "repository.rules.revoke", param_kind = map)]
+    async fn repository_rules_revoke(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> RpcResult<()>;
 
     /// Answer a clarifying question of a running turn (the `questionAsked` event it paused on):
     /// `answers` maps each question's text to its answer (a picked label, labels joined with
@@ -2680,19 +2727,23 @@ pub trait OtApi {
     ) -> RpcResult<RewindResult>;
 
     /// Push a checkout's branch to its remote, setting the upstream. Never forced: a rejected push
-    /// is the result's `error`. Validation as for `chat.commit`.
+    /// is the result's `error`. Validation as for `chat.commit`. Below full access, a repository
+    /// whose push would run hooks is not pushed without `confirmHooks`: the result's
+    /// `needsConfirmation` names them. Nothing is remembered.
     #[method(name = "chat.push", param_kind = map)]
     async fn chat_push(
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<RepoActionResult>;
 
     /// Open the chat's pull request in a checkout's repository (`draft` defaults to true), pushing
     /// first when the branch has no upstream or is ahead. A chat has one per repository: when one
     /// exists it is returned and nothing is opened. Title and body come from the background text
     /// model when absent and one is configured. The pull request is stored on the chat
-    /// (`Chat.pullRequests`). Validation as for `chat.commit`.
+    /// (`Chat.pullRequests`). Validation as for `chat.commit`. When it has to push first, it asks
+    /// about the push's hooks as `chat.push` does.
     #[method(name = "chat.openPullRequest", param_kind = map)]
     async fn chat_open_pull_request(
         &self,
@@ -2701,6 +2752,7 @@ pub trait OtApi {
         title: Option<String>,
         body: Option<String>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<RepoActionResult>;
 
     /// Commit (when dirty), push and open a pull request for every group of the chat that has
@@ -2708,12 +2760,16 @@ pub trait OtApi {
     /// message per checkout. It carries on past a repository that fails and reports it. After the
     /// last pull request opens, each pull request's body gets a "Related pull requests" list of
     /// the chat's others (skipped for a single one); a failed edit is a warning on that result.
+    /// Below full access, when any push would run hooks and `confirmHooks` is not set, nothing is
+    /// committed or pushed anywhere: the answer is one `needsConfirmation` result per such
+    /// repository.
     #[method(name = "chat.shipAll", param_kind = map)]
     async fn chat_ship_all(
         &self,
         chat_id: ChatId,
         messages: Option<ShipMessages>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<Vec<RepoActionResult>>;
 
     /// Agent usage over `range` (plan ed3dae8b): totals, per provider, per model and per bucket

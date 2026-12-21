@@ -23,8 +23,8 @@ use ot_client::domain::{
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget,
-    ScheduleGrantOffer, TurnSettings,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, PushConfirmation,
+    RepositoryGrantOffer, ScheduleGrantOffer, TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
@@ -37,10 +37,11 @@ pub use self::activity::{
 };
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
 pub use self::request_card::{
-    ALLOW_KEY, ALWAYS_ALLOW_KEY, AnswerRowView, CardDiffLine, DENY_KEY, PermissionCardView,
-    QuestionCardView, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView, ScheduleScopeView,
-    app_ask_card, option_key, permission_card, question_card, schedule_choice,
-    schedule_default_scope, waiting_label, widened_note, with_schedule,
+    ALLOW_KEY, ALWAYS_ALLOW_KEY, AlwaysInRepositoryView, AnswerRowView, CardDiffLine, DENY_KEY,
+    PermissionCardView, QuestionCardView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY,
+    ScheduleChoiceView, ScheduleScopeView, app_ask_card, asks_to_push, option_key, permission_card,
+    push_hooks_line, question_card, repository_choice, schedule_choice, schedule_default_scope,
+    waiting_label, widened_note, with_push_hooks, with_repository, with_schedule,
 };
 pub use self::status_strip::{StatusStripView, StripState};
 use crate::attach_visual::{self, AttachVisualModel, AttachVisualView};
@@ -207,7 +208,8 @@ pub enum Event {
     /// is ignored for an allow. `scope` is the index of the "always allow" scope picked on the card
     /// (`PermissionCardView::scopes`); none, or one out of range, is the default rule. For
     /// `AllowOnSchedule` it indexes the schedule choice's own scopes (`ScheduleChoiceView::scopes`),
-    /// and none is its `default_scope`.
+    /// and none is its `default_scope`; `AlwaysAllowInRepository` likewise
+    /// (`AlwaysInRepositoryView::scopes`).
     PermissionAnswerTapped {
         turn_id: ChatTurnId,
         request_id: String,
@@ -233,6 +235,20 @@ pub enum Event {
         turn_id: ChatTurnId,
         request_id: String,
         offer: Option<ScheduleGrantOffer>,
+    },
+    /// The hooks a pending prompt's `git push` would run (plan 01a29438).
+    PushHooksLoaded {
+        turn_id: ChatTurnId,
+        request_id: String,
+        hooks: Vec<PushConfirmation>,
+    },
+    /// What "Always allow in this repository" offers on the request, read with
+    /// [`Effect::LoadRepositoryOffer`] (plan 01a29438); none when nothing can be saved, or the
+    /// read failed.
+    RepositoryOfferLoaded {
+        turn_id: ChatTurnId,
+        request_id: String,
+        offer: Option<RepositoryGrantOffer>,
     },
     /// Answer a clarifying question on a running turn: `answers` maps each question to its
     /// answer, `None` declines it.
@@ -660,6 +676,8 @@ pub enum PermissionOutcome {
     AllowedByRule,
     /// The allowed commands of the schedule that started the turn allowed it; nobody was asked.
     AllowedBySchedule,
+    /// An "always allow in this repository" rule covered it: nobody was asked (plan 01a29438).
+    AllowedByRepositoryRule,
     Denied,
     /// The turn was stopped while the request was pending.
     Cancelled,
@@ -1520,6 +1538,11 @@ pub struct ConversationScreen {
     /// What "Allow on every run of <schedule>" offers on each pending shell request of a
     /// scheduled chat, by turn and request: `None` while read, or when nothing is offered.
     schedule_offers: HashMap<(ChatTurnId, String), Option<ScheduleGrantOffer>>,
+    /// What "Always allow in this repository" offers on each pending request, by turn and
+    /// request: `None` while read, or when nothing is offered.
+    repository_offers: HashMap<(ChatTurnId, String), Option<RepositoryGrantOffer>>,
+    /// The hooks each pending `git push` prompt would run; empty while the daemon is asked.
+    push_hooks: HashMap<(ChatTurnId, String), Vec<PushConfirmation>>,
     /// The requests allowed on every run of a schedule from here, for their answered line.
     schedule_grants: HashMap<(ChatTurnId, String), ScheduleGrantedView>,
 }
@@ -1623,6 +1646,8 @@ impl ConversationScreen {
             open_cards: HashSet::new(),
             action_runs: Vec::new(),
             schedule_offers: HashMap::new(),
+            repository_offers: HashMap::new(),
+            push_hooks: HashMap::new(),
             schedule_grants: HashMap::new(),
         }
     }
@@ -1941,6 +1966,8 @@ impl ConversationScreen {
         effects.extend(self.resolve_apps());
         effects.extend(self.load_images());
         effects.extend(self.load_schedule_offers());
+        effects.extend(self.load_repository_offers());
+        effects.extend(self.load_push_hooks());
         effects.extend(self.load_visuals());
         effects.extend(self.update_repositories(&open_before, reads_again));
         effects
@@ -2049,6 +2076,93 @@ impl ConversationScreen {
     /// The schedule offer read for `request_id` of `turn_id`, if any.
     fn schedule_offer(&self, turn_id: ChatTurnId, request_id: &str) -> Option<&ScheduleGrantOffer> {
         self.schedule_offers
+            .get(&(turn_id, request_id.to_owned()))
+            .and_then(Option::as_ref)
+    }
+
+    /// Read what "Always allow in this repository" offers on each pending request of a running
+    /// turn, once each (plan 01a29438). The daemon says which repository it is in, if any.
+    fn load_repository_offers(&mut self) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        for state in self
+            .turns
+            .iter()
+            .filter(|t| t.turn.status == TurnStatus::Running)
+        {
+            for item in &state.items {
+                let Item::Permission {
+                    request_id,
+                    resolution: None,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                if let std::collections::hash_map::Entry::Vacant(entry) = self
+                    .repository_offers
+                    .entry((state.turn.id, request_id.clone()))
+                {
+                    entry.insert(None);
+                    effects.push(Effect::LoadRepositoryOffer {
+                        chat_id,
+                        turn_id: state.turn.id,
+                        request_id: request_id.clone(),
+                    });
+                }
+            }
+        }
+        effects
+    }
+
+    /// Read the hooks each pending `git push` prompt of a running turn would run, once each
+    /// (plan 01a29438).
+    fn load_push_hooks(&mut self) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        for state in self
+            .turns
+            .iter()
+            .filter(|t| t.turn.status == TurnStatus::Running)
+        {
+            for item in &state.items {
+                let Item::Permission {
+                    request_id,
+                    tool,
+                    input,
+                    resolution: None,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                if asks_to_push(tool, input)
+                    && let std::collections::hash_map::Entry::Vacant(entry) =
+                        self.push_hooks.entry((state.turn.id, request_id.clone()))
+                {
+                    entry.insert(Vec::new());
+                    effects.push(Effect::LoadPushHooks {
+                        chat_id,
+                        turn_id: state.turn.id,
+                        request_id: request_id.clone(),
+                    });
+                }
+            }
+        }
+        effects
+    }
+
+    /// The repository offer read for `request_id` of `turn_id`, if any.
+    fn repository_offer(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+    ) -> Option<&RepositoryGrantOffer> {
+        self.repository_offers
             .get(&(turn_id, request_id.to_owned()))
             .and_then(Option::as_ref)
     }
@@ -2578,6 +2692,16 @@ impl ConversationScreen {
                         .iter()
                         .find(|t| t.turn.id == turn_id)
                         .and_then(|t| t.rule_scopes(&request_id).into_iter().nth(index)),
+                    (PermissionChoice::AlwaysAllowInRepository, index) => {
+                        // Only one of the rules otd offered; without an offer there is no row.
+                        let Some(offer) = self.repository_offer(turn_id, &request_id) else {
+                            return Vec::new();
+                        };
+                        let index = index
+                            .filter(|i| *i < offer.scopes.len())
+                            .unwrap_or(offer.default_scope as usize);
+                        offer.scopes.get(index).cloned()
+                    }
                     _ => None,
                 };
                 // Only a running turn's prompt can be answered, and only once.
@@ -2601,7 +2725,8 @@ impl ConversationScreen {
                         .filter(|m| !m.is_empty()),
                     PermissionChoice::Allow
                     | PermissionChoice::AlwaysAllow
-                    | PermissionChoice::AllowOnSchedule => None,
+                    | PermissionChoice::AllowOnSchedule
+                    | PermissionChoice::AlwaysAllowInRepository => None,
                 };
                 vec![Effect::RespondPermission {
                     chat_id,
@@ -2714,6 +2839,27 @@ impl ConversationScreen {
                 let key = (turn_id, request_id);
                 if self.schedule_offers.contains_key(&key) {
                     self.schedule_offers.insert(key, offer);
+                }
+                Vec::new()
+            }
+            Event::PushHooksLoaded {
+                turn_id,
+                request_id,
+                hooks,
+            } => {
+                if let Some(held) = self.push_hooks.get_mut(&(turn_id, request_id)) {
+                    *held = hooks;
+                }
+                Vec::new()
+            }
+            Event::RepositoryOfferLoaded {
+                turn_id,
+                request_id,
+                offer,
+            } => {
+                let key = (turn_id, request_id);
+                if self.repository_offers.contains_key(&key) {
+                    self.repository_offers.insert(key, offer);
                 }
                 Vec::new()
             }
@@ -3398,6 +3544,15 @@ impl ConversationScreen {
                                     blocked_path.as_deref(),
                                     state.times.get(event_id).map(|at| now - at),
                                 );
+                                let card = match self.push_hooks.get(&(turn.id, request_id.clone()))
+                                {
+                                    Some(hooks) => with_push_hooks(card, hooks),
+                                    None => card,
+                                };
+                                let card = match self.repository_offer(turn.id, request_id) {
+                                    Some(offer) => with_repository(card, offer),
+                                    None => card,
+                                };
                                 match self.schedule_offer(turn.id, request_id) {
                                     Some(offer) => with_schedule(card, offer),
                                     None => card,
@@ -3938,6 +4093,7 @@ impl PermissionOutcome {
             Self::Allowed => "Allowed",
             Self::AllowedByRule => "Allowed by rule",
             Self::AllowedBySchedule => "Allowed by the schedule",
+            Self::AllowedByRepositoryRule => "Allowed by a rule for this repository",
             Self::Denied => "Denied",
             Self::Cancelled => "Stopped",
             Self::Interrupted => "Interrupted",
@@ -3970,12 +4126,14 @@ fn question_outcome(answered: &Answered) -> QuestionOutcome {
         (
             PermissionResolvedBy::User
             | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::RepositoryRule
             | PermissionResolvedBy::Schedule,
             Some(_),
         ) => QuestionOutcome::Answered,
         (
             PermissionResolvedBy::User
             | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::RepositoryRule
             | PermissionResolvedBy::Schedule,
             None,
         ) => QuestionOutcome::Declined,
@@ -4067,6 +4225,9 @@ fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
         (PermissionResolvedBy::Cancel, _) => PermissionOutcome::Cancelled,
         (PermissionResolvedBy::Interrupted, _) => PermissionOutcome::Interrupted,
         (PermissionResolvedBy::Rule, PermissionAnswer::Allow) => PermissionOutcome::AllowedByRule,
+        (PermissionResolvedBy::RepositoryRule, PermissionAnswer::Allow) => {
+            PermissionOutcome::AllowedByRepositoryRule
+        }
         (PermissionResolvedBy::Schedule, PermissionAnswer::Allow) => {
             PermissionOutcome::AllowedBySchedule
         }
@@ -4074,6 +4235,7 @@ fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
         (
             PermissionResolvedBy::User
             | PermissionResolvedBy::Rule
+            | PermissionResolvedBy::RepositoryRule
             | PermissionResolvedBy::Schedule,
             PermissionAnswer::Deny { .. },
         ) => PermissionOutcome::Denied,

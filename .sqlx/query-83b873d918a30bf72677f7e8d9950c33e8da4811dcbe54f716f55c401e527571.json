@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", repository_id AS \"repository_id!\", tool AS \"tool!\",\n                      kind AS \"kind!\", value AS \"value!\", created_at AS \"created_at!\"\n               FROM repository_rules\n               WHERE repository_id = ?1 AND tool = ?2 AND kind = ?3 AND value = ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "tool!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "tool"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "value!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "value"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_rules",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "83b873d918a30bf72677f7e8d9950c33e8da4811dcbe54f716f55c401e527571"
+}

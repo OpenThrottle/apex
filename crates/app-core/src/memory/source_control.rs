@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use ot_client::domain::{
-    ForgeKind, RepositoryId, SettingKey, SettingSource, SettingsScope, WorktreeOverrides,
-    host_mappings, mask_secret, resolve_setting,
+    AccessDefaults, ChatAccess, ForgeKind, RepositoryAccessDefault, RepositoryId, SettingKey,
+    SettingSource, SettingsScope, WorktreeOverrides, host_mappings, mask_secret, resolve_setting,
 };
 use ot_client::{
     ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, RepositoryOverrides,
@@ -263,6 +263,28 @@ impl MemoryDaemon {
             key,
             is_set: stored.is_some(),
             value: stored.unwrap_or_else(|| key.default_value()),
+        }
+    }
+
+    /// `chat.accessDefaults` as the demo daemon answers it.
+    #[must_use]
+    pub fn access_defaults_now(&self) -> AccessDefaults {
+        let state = self.state();
+        let key = SettingKey::ChatDefaultAccess;
+        let mode = |value: &Value| value.as_str().and_then(|v| v.parse::<ChatAccess>().ok());
+        AccessDefaults {
+            global: state.source_control.global.get(&key).and_then(mode),
+            repositories: state
+                .source_control
+                .repositories
+                .iter()
+                .filter_map(|(repository_id, row)| {
+                    Some(RepositoryAccessDefault {
+                        repository_id: *repository_id,
+                        access: mode(row.get(&key)?),
+                    })
+                })
+                .collect(),
         }
     }
 

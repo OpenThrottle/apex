@@ -224,6 +224,7 @@ impl CursorDriver {
         match request.permission {
             PermissionMode::Default => args.extend(["--mode".to_owned(), "ask".to_owned()]),
             PermissionMode::AcceptEdits => {}
+            PermissionMode::Auto => args.push("--auto-review".to_owned()),
             PermissionMode::Bypass => args.push("--force".to_owned()),
         }
         if let Session::Resume(id) = &request.session {
@@ -405,9 +406,11 @@ impl AgentDriver for CursorDriver {
         // directory, which the CLI reads from its process cwd only (see the module docs). The
         // repository stays the workspace; without one the cwd is the workspace, so it stays.
         let cwd = match (&mcp_dir, request.permission, &request.cwd) {
-            (Some(dir), PermissionMode::Default | PermissionMode::AcceptEdits, Some(_)) => {
-                Some(dir.clone())
-            }
+            (
+                Some(dir),
+                PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Auto,
+                Some(_),
+            ) => Some(dir.clone()),
             _ => request.cwd.clone(),
         };
         Ok(CommandSpec {

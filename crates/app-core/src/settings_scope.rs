@@ -18,6 +18,7 @@ pub(crate) enum ScopedPage {
     Worktrees,
     SourceControl,
     Issues,
+    Permissions,
 }
 
 impl ScopedPage {
@@ -38,6 +39,7 @@ impl ScopedPage {
             | SettingKey::IssuesLinearTeam
             | SettingKey::IssuesJiraSite
             | SettingKey::IssuesJiraProject => Some(Self::Issues),
+            SettingKey::ChatDefaultAccess => Some(Self::Permissions),
             // Global only: no repository can have its own.
             SettingKey::RepositoriesLocation
             | SettingKey::BrowserLocation
@@ -64,7 +66,9 @@ impl ScopedPage {
             .iter()
             .filter(|o| match self {
                 Self::Worktrees => o.worktrees,
-                Self::SourceControl | Self::Issues => o.keys.iter().any(|&k| self.has_key(k)),
+                Self::SourceControl | Self::Issues | Self::Permissions => {
+                    o.keys.iter().any(|&k| self.has_key(k))
+                }
             })
             .map(|o| o.repository_id)
             .collect()

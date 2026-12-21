@@ -286,6 +286,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.capabilities",
     "chat.children",
     "chat.clear",
+    // The default permission modes are the user's settings, like `settings.*`.
+    "chat.accessDefaults",
     "chat.commit",
     "chat.compact",
     "chat.create",
@@ -301,6 +303,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.markRead",
     "chat.markUnread",
     "chat.openPullRequest",
+    // The repository choice is the user's own grant too.
+    "chat.permission.pushHooks",
+    "chat.permission.repositoryOffer",
     "chat.permission.respond",
     "chat.permission.scheduleOffer",
     "chat.pin",
@@ -318,6 +323,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // "Always allow in this thread" is the user's own grant, and revoking it theirs.
     "chat.rules.list",
     "chat.rules.revoke",
+    "repository.rules.list",
+    "repository.rules.revoke",
     "chat.session",
     "chat.setAutoSettle",
     // Only the user turns the browser on for a thread.
@@ -698,6 +705,15 @@ mod tests {
             assert!(allows(AgentTier::Full, full), "{full} needs full");
         }
         assert!(allows(AgentTier::ReadOnly, "plan.get"));
+    }
+
+    // The default permission mode of new threads is a setting (plan 01a29438).
+    #[test]
+    fn an_agent_of_any_tier_cannot_write_a_setting() {
+        for tier in [AgentTier::ReadOnly, AgentTier::Launch, AgentTier::Full] {
+            assert!(!allows(tier, "settings.set"));
+            assert!(!allows(tier, "settings.clear"));
+        }
     }
 
     #[test]

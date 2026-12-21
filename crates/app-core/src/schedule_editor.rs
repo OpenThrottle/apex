@@ -28,7 +28,7 @@ use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
-use crate::composer::{DEFAULT_DRIVER, access_text};
+use crate::composer::{DEFAULT_DRIVER, access_text_for};
 use crate::detail::ProjectChoiceView;
 use crate::effect::Effect;
 use crate::projects::RepositoryChoiceView;
@@ -968,7 +968,9 @@ impl ScheduleEditorScreen {
                 self.effort = caps.preselected_effort();
             }
             if !caps.access_modes.contains(&self.access) {
-                self.access = caps.least_access();
+                self.access = caps
+                    .access_for(self.access)
+                    .unwrap_or_else(|| caps.least_access());
             }
         }
         // D4: full access only with a new worktree per run.
@@ -1606,7 +1608,8 @@ impl ScheduleEditorScreen {
             .into_iter()
             .filter(|a| caps.is_none_or(|c| c.access_modes.contains(a)))
             .map(|access| {
-                let (label, description) = access_text(access);
+                let (label, description) =
+                    access_text_for(access, caps.map_or("", |c| c.id.as_str()));
                 let blocked = access == ChatAccess::FullAccess && !is_new_worktree;
                 ScheduleAccessChoiceView {
                     access,

@@ -111,6 +111,7 @@ pub(crate) struct ReadArgs {
 enum Mode {
     Supervised,
     AutoAcceptEdits,
+    Auto,
     FullAccess,
 }
 
@@ -119,6 +120,7 @@ impl From<Mode> for ChatAccess {
         match access {
             Mode::Supervised => Self::Supervised,
             Mode::AutoAcceptEdits => Self::AutoAcceptEdits,
+            Mode::Auto => Self::Auto,
             Mode::FullAccess => Self::FullAccess,
         }
     }

@@ -141,6 +141,9 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
                 SettingsPage::Issues => rsx! { crate::issue_settings::IssueSettingsSection { view: view.issues } },
+                SettingsPage::Permissions => rsx! {
+                    crate::permission_settings::PermissionSettingsSection { view: view.thread_permissions }
+                },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::ConnectedAgents => rsx! { AgentClientsPage { view: view.agent_clients } },
                 SettingsPage::Devices => rsx! {

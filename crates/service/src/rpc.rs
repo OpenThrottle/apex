@@ -5,34 +5,35 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
-    ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId, BrowserSites,
-    BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent, ChatBulkAction,
-    ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId, ChatId,
-    ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy, ChatSort,
-    ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent,
-    CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId, ContextItemPatch,
-    ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    FiledFeedback, ForgeKind, HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter,
-    IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
-    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam,
-    LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides,
-    MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets, McpTransport, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
-    PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage,
-    PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch,
-    ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
-    SkillUsageWindow, SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    AccessDefaults, Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd,
+    AgentStatus, AgentTier, ArtifactId, ArtifactKind, Attachment, AttachmentId, BrowserProfileId,
+    BrowserSites, BrowserTabId, ChainId, ChainSettings, Chat, ChatAccess, ChatAgentEvent,
+    ChatBulkAction, ChatBulkFailure, ChatBulkResult, ChatChild, ChatCounts, ChatGroup, ChatGroupId,
+    ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSettledBy,
+    ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
+    CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem, ContextItemId,
+    ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId, DiscoveryReport,
+    DriverCapabilities, FiledFeedback, ForgeKind, HideReason, IdQuery, Issue, IssueComment,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
+    LoopListKind, LoopOverrides, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
+    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
+    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId, RepositoryScopes,
+    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -52,18 +53,18 @@ use ot_api::{
     ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask,
     OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
     Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, RecordedVisual, RepositoryActivity,
-    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
-    SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
-    SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId, TerminalScreenText,
-    TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual,
+    RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositorySkills, ResolvedItem,
+    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -254,6 +255,7 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
             ScheduleGuard::ApprovalPending => ApiError::Invalid(guard.to_string()),
             ScheduleGuard::FullAccess
+            | ScheduleGuard::Auto
             | ScheduleGuard::CapReached { .. }
             | ScheduleGuard::NotAgentOwned => ApiError::Forbidden(guard.to_string()),
             ScheduleGuard::AllowedCommandsFull { max } => {
@@ -695,8 +697,56 @@ impl Service {
         })
     }
 
-    /// Settings for a new chat or turn: what the caller gave, else `fallback`, else the driver's
-    /// defaults; then checked.
+    /// The mode a new chat starts in when the caller names none (plan 01a29438): the lowest
+    /// default of the repositories it works in, else the global one, lowered to what the driver
+    /// offers. `None` when no default is set.
+    async fn default_access(
+        &self,
+        caps: &DriverCapabilities,
+        given: &TurnSettings,
+    ) -> RpcResult<Option<ChatAccess>> {
+        let mut repositories = Vec::new();
+        match &given.worktree {
+            Some(wanted) => {
+                repositories.push(wanted.repository_id);
+                repositories.extend(
+                    wanted
+                        .additional_repositories
+                        .iter()
+                        .map(|more| more.repository_id),
+                );
+            }
+            None => {
+                for target in given.targets.iter().flatten() {
+                    // An unknown checkout is refused by the check that follows.
+                    if let Some(checkout) = self
+                        .store
+                        .get_checkout(*target)
+                        .await
+                        .map_err(store_error)?
+                    {
+                        repositories.push(checkout.repository_id);
+                    }
+                }
+            }
+        }
+        let defaults = self.store.access_defaults().await.map_err(store_error)?;
+        let Some((wanted, _)) = defaults.resolve(&repositories) else {
+            return Ok(None);
+        };
+        match caps.access_for(wanted) {
+            Some(access) => Ok(Some(access)),
+            None => invalid(&format!(
+                "the default access is {}, and {} offers neither it nor any mode below it: \
+                 pick one",
+                wanted.as_str(),
+                caps.name
+            )),
+        }
+    }
+
+    /// Settings for a new chat or turn: what the caller gave, else `fallback`, else for a new chat
+    /// the default access setting, else the driver's defaults; then checked.
     async fn resolve_chat_settings(
         &self,
         caps: &DriverCapabilities,
@@ -718,6 +768,11 @@ impl Service {
         } else {
             (carried, None)
         };
+        // The setting seeds a new chat only: an existing one keeps its own mode.
+        let default_access = match (given.access, fallback) {
+            (None, None) => self.default_access(caps, &given).await?,
+            _ => None,
+        };
         let settings = ChatSettings {
             replaced_model,
             model: given.model.or(carried).or_else(|| default_model(caps)),
@@ -725,10 +780,24 @@ impl Service {
                 .effort
                 .or_else(|| fallback.and_then(|chat| chat.effort.clone()))
                 .or_else(|| caps.preselected_effort()),
-            access: given
-                .access
-                .or_else(|| fallback.map(|chat| chat.access))
-                .unwrap_or_default(),
+            access: match given.access.or(default_access) {
+                Some(access) => access,
+                // A saved mode the driver does not offer runs in the highest offered one below it,
+                // never a higher one (OT plan 01a29438, P1).
+                None => {
+                    let saved = fallback.map(|chat| chat.access).unwrap_or_default();
+                    match caps.access_for(saved) {
+                        Some(access) => access,
+                        None => {
+                            return invalid(&format!(
+                                "{} does not offer {} access or any mode below it",
+                                caps.name,
+                                saved.as_str()
+                            ));
+                        }
+                    }
+                }
+            },
             targets: given
                 .targets
                 .or_else(|| fallback.map(|chat| chat.targets.clone()))
@@ -920,6 +989,35 @@ impl Service {
             ));
         }
         Ok(turn)
+    }
+
+    /// The repository rules `request_id` of `turn` can be allowed by (plan 01a29438), formed
+    /// from the stored request and the checkouts the turn works in.
+    async fn repository_scopes(
+        &self,
+        turn: &ChatTurn,
+        request_id: &str,
+    ) -> RpcResult<Option<RepositoryScopes>> {
+        let request = self
+            .store
+            .get_permission_request(turn.id, request_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("permission request".to_owned()))?;
+        if request.is_question() {
+            return Ok(None);
+        }
+        let checkouts = self
+            .store
+            .thread_checkouts(&turn.targets)
+            .await
+            .map_err(store_error)?;
+        Ok(RepositoryScopes::for_request(
+            &request.tool,
+            &request.input,
+            request.blocked_path.as_deref(),
+            &checkouts,
+        ))
     }
 
     /// "Allow on every run of <schedule>" (plan 01a2804e, Q4 to Q7): add the entry formed from
@@ -3442,6 +3540,10 @@ impl OtApiServer for Service {
             .map_err(store_error)
     }
 
+    async fn chat_access_defaults(&self) -> RpcResult<AccessDefaults> {
+        self.store.access_defaults().await.map_err(store_error)
+    }
+
     async fn chat_create(
         &self,
         title: Option<String>,
@@ -4208,8 +4310,25 @@ impl OtApiServer for Service {
             Some(above) => parent.access.capped_at(above),
             None => parent.access,
         };
+        let explicit_access = access.is_some();
         let access =
-            Self::under_ceiling(access.unwrap_or(ceiling), access.is_some(), Some(ceiling))?;
+            Self::under_ceiling(access.unwrap_or(ceiling), explicit_access, Some(ceiling))?;
+        // A child that inherits its parent's mode on a driver without it takes the highest offered
+        // below it, never a higher one (OT plan 01a29438, P1).
+        let access = if explicit_access {
+            access
+        } else {
+            match caps.access_for(access) {
+                Some(access) => access,
+                None => {
+                    return invalid(&format!(
+                        "{} does not offer {} access or any mode below it",
+                        caps.name,
+                        access.as_str()
+                    ));
+                }
+            }
+        };
         let given = TurnSettings {
             model: model.or_else(|| parent.model.clone().filter(|_| same_driver)),
             effort: effort.or_else(|| parent.effort.clone().filter(|_| same_driver)),
@@ -4371,6 +4490,28 @@ impl OtApiServer for Service {
             .map_err(store_error)?
             .filter(|turn| turn.chat_id == chat_id)
             .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        // As below, for the repository's rule: formed from the stored request, and saved only
+        // once the prompt is answered.
+        let repository_rule = if decision == PermissionChoice::AlwaysAllowInRepository {
+            let found = self
+                .repository_scopes(&turn, &request_id)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::Invalid(
+                        "no safe rule can be formed for this request in one repository; \
+                         allow it once"
+                            .to_owned(),
+                    )
+                })?;
+            let spec = match &rule {
+                Some(picked) if found.scopes.contains(picked) => picked.clone(),
+                Some(_) => return invalid("that rule is not one this request offers"),
+                None => found.scopes[found.default_scope].clone(),
+            };
+            Some((found.repository_id, spec))
+        } else {
+            None
+        };
         // "Always allow" forms its rule from the request the daemon stored, never from anything the
         // client sent, and only for a pending prompt: a refusal here answers nothing.
         let saves_rule = matches!(
@@ -4432,7 +4573,61 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?;
         }
+        if let Some((repository_id, spec)) = repository_rule {
+            self.store
+                .add_repository_rule(repository_id, &spec)
+                .await
+                .map_err(store_error)?;
+        }
         Ok(())
+    }
+
+    async fn chat_permission_push_hooks(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Vec<PushConfirmation>> {
+        let turn = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        self.push_hooks_of(&turn, &request_id).await
+    }
+
+    async fn chat_permission_repository_offer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+    ) -> RpcResult<Option<RepositoryGrantOffer>> {
+        let turn = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        let Some(found) = self.repository_scopes(&turn, &request_id).await? else {
+            return Ok(None);
+        };
+        let Some(repository) = self
+            .store
+            .get_repository(found.repository_id)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(RepositoryGrantOffer {
+            repository_id: repository.id,
+            repository_name: repository.name,
+            default_scope: u32::try_from(found.default_scope).unwrap_or_default(),
+            scopes: found.scopes,
+        }))
     }
 
     async fn chat_permission_schedule_offer(
@@ -4499,6 +4694,27 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         Ok(())
+    }
+
+    async fn repository_rules_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<Vec<RepositoryRule>> {
+        self.store
+            .list_repository_rules(repository_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn repository_rules_revoke(
+        &self,
+        repository_id: RepositoryId,
+        rule_id: RepositoryRuleId,
+    ) -> RpcResult<()> {
+        self.store
+            .revoke_repository_rule(repository_id, rule_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn chat_question_answer(
@@ -4737,8 +4953,9 @@ impl OtApiServer for Service {
         &self,
         chat_id: ChatId,
         checkout_id: CheckoutId,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<ot_api::RepoActionResult> {
-        Self::chat_push(self, chat_id, checkout_id).await
+        Self::chat_push(self, chat_id, checkout_id, confirm_hooks).await
     }
 
     async fn chat_open_pull_request(
@@ -4748,8 +4965,18 @@ impl OtApiServer for Service {
         title: Option<String>,
         body: Option<String>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<ot_api::RepoActionResult> {
-        Self::chat_open_pull_request(self, chat_id, checkout_id, title, body, draft).await
+        Self::chat_open_pull_request(
+            self,
+            chat_id,
+            checkout_id,
+            title,
+            body,
+            draft,
+            confirm_hooks,
+        )
+        .await
     }
 
     async fn chat_ship_all(
@@ -4757,8 +4984,9 @@ impl OtApiServer for Service {
         chat_id: ChatId,
         messages: Option<ot_api::ShipMessages>,
         draft: Option<bool>,
+        confirm_hooks: Option<bool>,
     ) -> RpcResult<Vec<ot_api::RepoActionResult>> {
-        Self::chat_ship_all(self, chat_id, messages, draft).await
+        Self::chat_ship_all(self, chat_id, messages, draft, confirm_hooks).await
     }
 
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {

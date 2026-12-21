@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::common::{Daemon, Timing, is_code};
 use ot_client::domain::{
     ChatAccess, ChatSubject, CheckoutId, CheckoutKind, NewCheckout, NewPlan, NewRepository, PlanId,
-    TurnEdit, TurnStatus,
+    SettingKey, SettingsScope, TurnEdit, TurnStatus,
 };
 use ot_client::{ChatStreamEvent, Client, OtApiClient, Subscription, TurnSettings, codes};
 
@@ -97,6 +97,65 @@ async fn capabilities_come_from_the_driver() -> anyhow::Result<()> {
     assert!(claude.models.iter().any(|m| m.is_default));
     assert!(claude.efforts.contains(&claude.default_effort));
     assert!(claude.target_required && claude.max_targets >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_chat_takes_the_default_access_and_existing_ones_keep_theirs() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let repository = client
+        .checkout_list(None)
+        .await?
+        .into_iter()
+        .find(|c| c.id == target)
+        .ok_or_else(|| anyhow::anyhow!("no checkout"))?
+        .repository_id;
+    let key = SettingKey::ChatDefaultAccess;
+    client
+        .settings_set(SettingsScope::Global, key, serde_json::json!("fullAccess"))
+        .await?;
+    client
+        .settings_set(
+            SettingsScope::Repository(repository),
+            key,
+            serde_json::json!("autoAcceptEdits"),
+        )
+        .await?;
+
+    let first = client
+        .chat_send(None, "one".to_owned(), None, on(target), None)
+        .await?;
+    assert_eq!(first.chat.access, ChatAccess::AutoAcceptEdits);
+    // The user's pick wins.
+    let picked = client
+        .chat_send(
+            None,
+            "two".to_owned(),
+            None,
+            Some(TurnSettings {
+                access: Some(ChatAccess::Supervised),
+                targets: Some(vec![target]),
+                ..TurnSettings::default()
+            }),
+            None,
+        )
+        .await?;
+    assert_eq!(picked.chat.access, ChatAccess::Supervised);
+
+    client
+        .settings_clear(SettingsScope::Repository(repository), key)
+        .await?;
+    let second = client
+        .chat_send(Some(first.chat.id), "again".to_owned(), None, None, None)
+        .await?;
+    assert_eq!(second.chat.access, ChatAccess::AutoAcceptEdits);
+    let third = client
+        .chat_create(None, None, None, None, None, Some(vec![target]))
+        .await?;
+    assert_eq!(third.access, ChatAccess::FullAccess);
     Ok(())
 }
 

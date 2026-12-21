@@ -53,6 +53,7 @@ impl Tagged for System {
         "task_summary",
         "post_turn_summary",
         "compact_boundary",
+        "permission_check_status",
     ];
 }
 
@@ -178,6 +179,18 @@ pub enum System {
     /// Claude Code 2.1.332: `/compact` replaced the conversation so far with a summary. The summary
     /// follows as a synthetic `user` message.
     CompactBoundary(CompactBoundary),
+    /// Claude Code 2.1.353, in auto mode: the classifier is judging a tool call (`checking`), then
+    /// has judged it (`done`). Its verdict is not here: a denial is in the `result`'s
+    /// `permission_denials` and the tool's error (OT plan 01a29438).
+    PermissionCheckStatus(PermissionCheckStatus),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionCheckStatus {
+    pub tool_use_id: String,
+    /// `checking` or `done`.
+    pub status: String,
+    pub session_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

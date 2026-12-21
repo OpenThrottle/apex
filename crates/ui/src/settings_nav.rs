@@ -53,6 +53,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Worktrees => "M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
         SettingsPage::SourceControl => tab_icon(Tab::Repositories),
         SettingsPage::Issues => tab_icon(Tab::Issues),
+        // A shield, as the composer's access button.
+        SettingsPage::Permissions => "M12 3l8 3v6c0 5-3.500 8-8 9c-4.500-1-8-4-8-9V6z",
         SettingsPage::ScheduledRuns => tab_icon(Tab::Scheduled),
         // A phone.
         SettingsPage::Devices => "M7 2h10v20H7zM11 18h2",

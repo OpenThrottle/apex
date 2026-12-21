@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO repository_rules (id, repository_id, tool, kind, value, created_at)\n             SELECT ?1, ?2, ?3, ?4, ?5, ?6\n             WHERE EXISTS (SELECT 1 FROM repositories WHERE id = ?2)\n             ON CONFLICT (repository_id, tool, kind, value) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "bfd02b7f9749e465f1858978623b9ee6e65db4751999aa646470deb340a74f37"
+}

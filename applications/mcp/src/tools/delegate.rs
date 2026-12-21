@@ -88,6 +88,7 @@ enum TargetKind {
 enum Mode {
     Supervised,
     AutoAcceptEdits,
+    Auto,
     FullAccess,
 }
 
@@ -96,6 +97,7 @@ impl From<Mode> for ChatAccess {
         match access {
             Mode::Supervised => Self::Supervised,
             Mode::AutoAcceptEdits => Self::AutoAcceptEdits,
+            Mode::Auto => Self::Auto,
             Mode::FullAccess => Self::FullAccess,
         }
     }
@@ -117,8 +119,9 @@ struct Delegate {
     /// The driver's effort; defaults as `model` does.
     #[serde(default)]
     effort: Option<String>,
-    /// supervised, autoAcceptEdits or fullAccess; defaults to the parent's and is capped at it.
-    /// Use supervised for review or research that should not change files; goose, cline and
+    /// supervised, autoAcceptEdits, auto or fullAccess; defaults to the parent's and is capped at it.
+    /// Use supervised for review or research that should not change files; auto only on an agent whose own
+    /// review a live test proved (claude, codex, cursor, grok, copilot); goose, cline and
     /// hermes run only with fullAccess.
     #[serde(default)]
     access: Option<Mode>,
@@ -169,7 +172,7 @@ struct DelegateTask {
     /// The driver's effort; defaults as `model` does.
     #[serde(default)]
     effort: Option<String>,
-    /// supervised, autoAcceptEdits or fullAccess; defaults to the parent's and is capped at it.
+    /// supervised, autoAcceptEdits, auto or fullAccess; defaults to the parent's and is capped at it.
     /// Use supervised for review or research that should not change files; goose, cline and
     /// hermes run only with fullAccess.
     #[serde(default)]

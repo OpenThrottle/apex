@@ -153,6 +153,28 @@ fn CommitBar(view: ChangesView, group: Option<ChangeGroupView>) -> Element {
     let ship_tip = tip(view.can_ship_all, &view.ship_all_disabled_reason);
     let several = view.groups.len() > 1;
     rsx! {
+        if let Some(ask) = &view.push_confirmation {
+            div { class: "push-confirm", role: "alertdialog", aria_label: "{ask.title}",
+                div { class: "push-confirm-text",
+                    span { "{ask.title}" }
+                    for line in ask.lines.iter() {
+                        span { class: "mono", "{line}" }
+                    }
+                    span { class: "caption", "{ask.note}" }
+                }
+                span { class: "spacer" }
+                button {
+                    class: "btn",
+                    onclick: move |_| changes(ChangesInput::CancelPush),
+                    "{ask.cancel_label}"
+                }
+                button {
+                    class: "btn primary",
+                    onclick: move |_| changes(ChangesInput::ConfirmPush),
+                    "{ask.confirm_label}"
+                }
+            }
+        }
         div { class: "commit-bar", role: "group", aria_label: "Commit and ship",
             if let Some(group) = group.filter(|g| g.checkout_id.is_some()) {
                 CommitControls { group, several }

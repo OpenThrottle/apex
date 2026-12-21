@@ -482,6 +482,17 @@ const INDEX: &[Indexed] = &[
         "Where issues are read from and filed: the forge, Linear or Jira.",
     ),
     card(
+        P::Permissions,
+        "New threads",
+        "What a new thread may do without asking, for all repositories or one.",
+    ),
+    row(
+        P::Permissions,
+        "New threads",
+        "Default permission mode",
+        "Supervised, auto-accept edits, auto or full access for a new thread.",
+    ),
+    card(
         P::Issues,
         "Linear",
         "Your Linear API key and the team issues come from.",
