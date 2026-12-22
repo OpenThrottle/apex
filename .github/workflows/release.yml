@@ -3,7 +3,8 @@
 # and iPad build to TestFlight. The frozen SwiftUI app (OpenThrottle Beta) is not released (plan
 # 9be2c046). Triggers: a push to main that is not docs-only (the version is a patch bump of the
 # highest vX.Y.Z tag), a hand-pushed `v*` tag (a minor or major release; it uses that tag), and a
-# manual run. Secrets and setup: docs/release.md.
+# manual run, which releases only from main or a `v*` tag (on any other branch it publishes
+# nothing). Secrets and setup: docs/release.md.
 #
 # Why the workflow creates the tag itself: a tag or release made with GITHUB_TOKEN starts no other
 # workflow, so it never pushes a tag for the tag trigger to see. `gh release create --target
@@ -49,8 +50,12 @@ jobs:
         id: resolve
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == v* ]]; then
             version="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            # A manual run on another branch or a non-v* tag: releases are immutable, so publish nothing.
+            echo "::notice::$GITHUB_REF is neither main nor a v* tag; no release is made."
+            version=""
           elif [[ -n "$(git tag --points-at "$GITHUB_SHA" 'v*')" ]]; then
             # A hand-pushed tag on this commit is building the release.
             echo "$GITHUB_SHA already has a v* tag; skipping."

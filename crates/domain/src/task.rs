@@ -233,6 +233,10 @@ pub struct TaskPatch {
     pub parent_task_id: Patch<TaskId>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub skill_slug: Patch<String>,
+    /// Replaces the stored caveats whole, or clears them: a caveat resolved by hand (plan
+    /// 01a29bd5). The loop writes its own through `set_task_caveats`.
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub caveats: Patch<TaskCaveats>,
 }
 
 impl TaskPatch {

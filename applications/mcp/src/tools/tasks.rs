@@ -5,11 +5,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ot_client::domain::{NewTask, Patch, PlanId, Task, TaskDraft, TaskId, TaskPatch, WorkStatus};
+use ot_client::domain::{
+    NewTask, Patch, PlanId, Task, TaskCaveats, TaskDraft, TaskId, TaskPatch, WorkStatus,
+};
 use ot_client::{Client, OtApiClient, TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::state::Shared;
 use crate::support::{
@@ -113,7 +115,12 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  omit to leave unchanged. Not consumed for execution yet.). planId is accepted \
                  only when it is the task's own plan (apex does not move tasks between plans); \
                  project and projectId are accepted and ignored. Pass null to clear description, \
-                 category, assignee or summary."
+                 category, assignee or summary. caveats (the loop's notes, in the shape get_task \
+                 returns: {{\"notVerified\": {{\"state\": \"items\", \"items\": [\"...\"]}}, \
+                 \"decided\": {{\"state\": \"nothing\"}}, \"obstacles\": {{\"state\": \"notReported\"}}}}; \
+                 a decided item is {{\"text\": \"...\", \"trust\": true|false}}) replaces the stored \
+                 caveats whole, null clears them, omitting it leaves them; there is no per-heading \
+                 edit, so pass every heading to keep."
             ),
             update_task,
         ),
@@ -473,6 +480,9 @@ struct UpdateTask {
     sort_order: Option<i64>,
     #[serde(default)]
     wave: Field<i64>,
+    /// Checked by `update_task`, so a malformed object's error names the field.
+    #[serde(default)]
+    caveats: Field<Value>,
     #[serde(default)]
     plan_id: Option<String>,
     #[serde(default, rename = "project")]
@@ -502,6 +512,14 @@ async fn update_task(shared: Arc<Shared>, args: UpdateTask) -> ToolResult {
     {
         return Err(ToolError::new("a wave starts at 1"));
     }
+    let caveats = match args.caveats {
+        Field::Absent => Patch::Keep,
+        Field::Null => Patch::Clear,
+        Field::Value(value) => Patch::Set(
+            serde_json::from_value::<TaskCaveats>(value)
+                .map_err(|err| ToolError::new(format!("caveats is not valid: {err}")))?,
+        ),
+    };
     let patch = TaskPatch {
         title: non_blank(args.title),
         category: args.category.into_patch(),
@@ -514,6 +532,7 @@ async fn update_task(shared: Arc<Shared>, args: UpdateTask) -> ToolResult {
         wave,
         parent_task_id: Patch::Keep,
         skill_slug: Patch::Keep,
+        caveats,
     };
     let task = client.task_update(task_id, patch).await?;
     Ok(Outcome::new(

@@ -135,8 +135,10 @@ v1 shares stay.
 
   The workflow uses that tag as it is. A main push for a commit that already carries a `v*` tag
   makes no second release. Later merges bump the patch from the new tag (`v0.2.1`).
-- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); a run on `main`
-  behaves like a main push.
+- **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); it releases only
+  from `main` or a `v*` tag. A run on `main` behaves like a main push and one on a tag like a pushed
+  tag. On any other branch the `version` job prints a notice naming the ref and sets no version, so
+  the `macos` and `homebrew` jobs are skipped and the run ends green with nothing published.
 
 A release made by the workflow does not push a tag: a tag or release made with `GITHUB_TOKEN`
 starts no other workflow. It builds first, then `gh release create vX.Y.Z --target $GITHUB_SHA`
@@ -307,6 +309,5 @@ The Rust targets must be installed: `rustup target add aarch64-apple-ios`.
   `actool` cannot fix, generate an Xcode project (XcodeGen or Tuist) for the iOS archive only.
 - iOS `altool --upload-app` is the upload path; Apple has deprecated it in favour of `iTMSTransporter`,
   but it still accepts API keys.
-- The release workflow has run on GitHub only from a test tag (2026-12-19: signed, notarized and
-  stapled DMG); the merge-triggered path has not run yet. Its iOS and TestFlight step has never run: the iOS secrets are not set.
+- The release workflow's iOS and TestFlight step has never run: the iOS secrets are not set.
 - No in-app updates (ADR-19: after the first release).

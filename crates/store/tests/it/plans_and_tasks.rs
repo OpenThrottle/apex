@@ -1,8 +1,8 @@
 //! Plans and tasks against a real SQLite file.
 
 use ot_api::domain::{
-    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, PlanSort, TaskDraft,
-    TaskPatch, WorkStatus,
+    Decision, NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, PlanSort,
+    Reported, TaskCaveats, TaskDraft, TaskPatch, WorkStatus,
 };
 use ot_store::{PlanKey, PlanPageQuery, Store, StoreError};
 
@@ -121,6 +121,50 @@ async fn a_task_for_a_missing_plan_is_not_found() -> anyhow::Result<()> {
         .create_task(new_task(PlanId::new_v7(), "orphan"))
         .await;
     assert!(matches!(err, Err(StoreError::NotFound("plan"))), "{err:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_patch_sets_keeps_and_clears_caveats() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    let task = store.create_task(new_task(plan.id, "t")).await?;
+    let caveats = TaskCaveats {
+        not_verified: Reported::Items(vec!["a live run".to_owned()]),
+        decided: Reported::Items(vec![Decision {
+            text: "kept the name".to_owned(),
+            trust: false,
+        }]),
+        obstacles: Reported::Nothing,
+    };
+
+    let set = store
+        .update_task(
+            task.id,
+            TaskPatch {
+                caveats: Patch::Set(caveats.clone()),
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(set.caveats.as_ref(), Some(&caveats));
+
+    let kept = store
+        .update_task(task.id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    assert_eq!(kept.caveats.as_ref(), Some(&caveats));
+
+    store
+        .update_task(
+            task.id,
+            TaskPatch {
+                caveats: Patch::Clear,
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    let cleared = store.get_task(task.id).await?.expect("the task is there");
+    assert_eq!(cleared.caveats, None);
     Ok(())
 }
 
