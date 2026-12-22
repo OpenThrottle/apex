@@ -5,9 +5,26 @@
 
 name: Homebrew
 
+# Three ways in: a person publishes a release; the release workflow calls this one (a release made with
+# GITHUB_TOKEN does not fire `release: published`); or run it by hand to redo a failed cask update.
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag, exactly v<major>.<minor>.<patch>
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, exactly v<major>.<minor>.<patch>
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,12 +35,13 @@ concurrency:
 
 jobs:
   cask:
-    if: ${{ !github.event.release.prerelease }}
+    # The prerelease skip is for the release event only; a tag given as input is always wanted.
+    if: ${{ inputs.tag != '' || !github.event.release.prerelease }}
     # macOS, for `stapler` and `spctl`.
     runs-on: macos-26
     timeout-minutes: 15
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v5
 
