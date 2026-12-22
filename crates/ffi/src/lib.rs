@@ -39,65 +39,68 @@ use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
 };
+use ot_app_core::missing_thread::MissingThreadView;
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::plan_context::PlanContextActionView;
+use ot_app_core::thread_settings::{ThreadSettingsInput, ThreadSettingsView};
 use ot_app_core::{
     AccessChoiceView, AccessShieldView, ActionFormView, ActionRunNoteView, ActionRunRowView,
     ActionRunState, ActionSettingsRowView, ActionSuggestionRowView, ActionSuggestionsView,
     ActionsInput, ActionsLabelsView, ActionsSettingsView, ActivityCountView, ActivityDetailView,
     ActivityFailureView, ActivityFilter, ActivityFilterView, ActivityGroupView, ActivityKind,
     ActivityLiveView, ActivityState, ActivityStepView, ActivityView, ActivityVisibility, AddAction,
-    AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AgentChoiceView,
-    AgentClientRowView, AgentClientsInput, AgentClientsSettingsView, AgentInstallView,
-    AgentModelRowView, AgentModelsChoiceView, AgentModelsInput, AgentModelsSettingsView,
-    AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView, AllowedCommandNoteView,
-    AlreadyClonedView, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView, AppAskView,
-    AppDecidedView, AppSurfaceView, AppView, ArchivedBarView, AttachmentImage, AttachmentKind,
-    AttachmentPreviewView, AttachmentState, AvatarImage, AvatarRef, AvatarState, BannerAction,
-    BreadcrumbView, BrowserAccessView, BrowserChoiceRowView, BrowserChoiceView, BrowserConfirmView,
-    BrowserCustomSearchView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
-    BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileChoiceView,
-    BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView, BrowserSettingsView,
-    BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine, ChainCardState, ChainCardView,
-    ChainInput, ChainPanelView, ChainPhase, ChainRowView, ChainSegmentView, ChainSettingsView,
-    ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping, ChatGroupingOptionView,
-    ChatInlineAction, ChatInlineActionView, ChatListView, ChatPhase, ChatRowState, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatSortOptionView, ChatTab, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CloneProgressView, CloneView, CloseOutView, CommanderGroupView,
-    CommanderHintView, CommanderOpenTabView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerAttachmentView, ComposerView, ConnectionAction, ConnectionBanner, ConnectionStatus,
-    ConnectionView, ContextChipKind, ContextChipView, ContextView, CostView, Credentials,
-    CrumbView, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
-    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
-    EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView, FileInput, FileMentionKind,
-    FileMentionView, FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView,
-    GroupActionsView, GroupBulkAction, GroupTargetKind, GroupTargetView, HiddenView,
-    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView,
-    LastRunView, LivePlanView, LiveThreadView, LocalChoiceView, LocalModelsInput,
-    LocalModelsSettingsView, LocalModelsTestView, LoopActionOptionView, LoopActionView,
-    LoopFileView, LoopListView, LoopNodeView, LoopPlanChoiceView, LoopRowView, LoopSettingRowView,
-    LoopSettingView, LoopStateView, LoopStopConfirmView, LoopValidationInput,
-    LoopValidationLabelsView, LoopValidationView, LoopVerifyView, LoopsFilterView, LoopsInput,
-    LoopsScopeGroupView, LoopsView, McpAddByUrlView, MentionKey, MentionSection, MisfireChoiceView,
-    ModelChipView, ModelDownloadState, ModelDownloadView, ModelGroupView, ModelPickerAgentView,
-    ModelPickerView, ModelRowView, NativeSubagentBarView, NeedsYouOptionView,
-    NeedsYouPermissionView, NeedsYouQuestionView, NeedsYouReplyView, NeedsYouRequestView,
-    NeedsYouScheduleView, NeedsYouView, NewGroupView, NewProjectView, NewThreadIssueView,
-    NewThreadIssuesView, NewThreadView, OpenLinkView, OwnerChoiceView, PageChipInput, PageContext,
-    PageRect, PairView, PairingView, PanelNoticeView, PermissionCardView, PermissionOutcome,
-    PermissionRowView, PermissionsView, PhoneAccessView, PickMode, PlanDetailView, PlanFilter,
-    PlanGroup, PlanGroupView, PlanIssueView, PlanProjectEditView, PlanRowActionKind,
-    PlanRowActionView, PlanRowView, PlanSelectionView, PlanState, PlanStateKind, PlanTab,
-    PlanTaskRowView, PlansView, PreviewFireView, PrimaryActionView, ProjectBadge, ProjectChoice,
-    ProjectChoiceView, ProjectColumnsView, ProjectCompactRowView, ProjectDeleteConfirmView,
-    ProjectDetailInput, ProjectDetailView, ProjectEditorView, ProjectGroupView, ProjectKeyHintView,
-    ProjectMissingFolderView, ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView,
-    ProjectPlanRowView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectSetupStepKind, ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy,
-    ProjectsGroupChoiceView, ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab,
-    ProjectsTabView, ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView,
-    PublishInput, PublishView, PullRequestView, QuestionCardView, QuestionOptionView,
-    QuestionOutcome, QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView,
+    AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView, AddToChatView,
+    AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
+    AgentInstallView, AgentModelRowView, AgentModelsChoiceView, AgentModelsInput,
+    AgentModelsSettingsView, AgentPathNoteView, AgentRowView, AgentSetupView, AgentTestView,
+    AllowedCommandNoteView, AlreadyClonedView, AlwaysInRepositoryView, AnnouncementLevel,
+    AnswerRowView, AppAskView, AppDecidedView, AppSurfaceView, AppView, ArchivedBarView,
+    AttachmentImage, AttachmentKind, AttachmentPreviewView, AttachmentState, AvatarImage,
+    AvatarRef, AvatarState, BannerAction, BreadcrumbView, BrowserAccessView, BrowserChoiceRowView,
+    BrowserChoiceView, BrowserConfirmView, BrowserCustomSearchView, BrowserImportSiteView,
+    BrowserImportSourceView, BrowserImportView, BrowserInput, BrowserPageRow, BrowserPagesView,
+    BrowserProfileChoiceView, BrowserProfilePickerView, BrowserProfileRowView, BrowserProfilesView,
+    BrowserSettingsView, BrowserSitesView, BrowserToggleView, BulkAction, CardDiffLine,
+    ChainCardState, ChainCardView, ChainInput, ChainPanelView, ChainPhase, ChainRowView,
+    ChainSegmentView, ChainSettingsView, ChatBulkConfirmView, ChatBulkView, ChatDropTarget,
+    ChatGrouping, ChatGroupingOptionView, ChatInlineAction, ChatInlineActionView, ChatListView,
+    ChatPhase, ChatRowState, ChatRowView, ChatSectionKind, ChatSectionView, ChatSortOptionView,
+    ChatTab, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CloseOutView, CommanderGroupView, CommanderHintView, CommanderOpenTabView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerAttachmentView, ComposerView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextChipKind,
+    ContextChipView, ContextView, CostView, Credentials, CrumbView, DaemonLifecycle, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EffortSliderView, EffortStopView, EnvironmentRow, ExtraPathView,
+    FileInput, FileMentionKind, FileMentionView, FilterChipView, FolderBrowserView,
+    FolderEntryView, ForgeTabView, GroupActionsView, GroupBulkAction, GroupTargetKind,
+    GroupTargetView, HiddenView, HighlightRange, InFlightView, InitialiseView, Intent,
+    IntervalUnitChoiceView, IssuedTokenView, LastRunView, LivePlanView, LiveThreadView,
+    LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
+    LoopActionOptionView, LoopActionView, LoopFileView, LoopListView, LoopNodeView,
+    LoopPlanChoiceView, LoopRowView, LoopSettingRowView, LoopSettingView, LoopStateView,
+    LoopStopConfirmView, LoopValidationInput, LoopValidationLabelsView, LoopValidationView,
+    LoopVerifyView, LoopsFilterView, LoopsInput, LoopsScopeGroupView, LoopsView, McpAddByUrlView,
+    MentionKey, MentionSection, MisfireChoiceView, ModelChipView, ModelDownloadState,
+    ModelDownloadView, ModelGroupView, ModelPickerAgentView, ModelPickerView, ModelRowView,
+    NativeSubagentBarView, NeedsYouOptionView, NeedsYouPermissionView, NeedsYouQuestionView,
+    NeedsYouReplyView, NeedsYouRequestView, NeedsYouScheduleView, NeedsYouView, NewGroupView,
+    NewProjectView, NewThreadIssueView, NewThreadIssuesView, NewThreadView, OpenLinkView,
+    OwnerChoiceView, PageChipInput, PageContext, PageRect, PairView, PairingView, PanelNoticeView,
+    PermissionCardView, PermissionOutcome, PermissionRowView, PermissionsView, PhoneAccessView,
+    PickMode, PlanDetailView, PlanFilter, PlanGroup, PlanGroupView, PlanIssueView,
+    PlanProjectEditView, PlanRowActionKind, PlanRowActionView, PlanRowView, PlanSelectionView,
+    PlanState, PlanStateKind, PlanTab, PlanTaskRowView, PlansView, PreviewFireView,
+    PrimaryActionView, ProjectBadge, ProjectChoice, ProjectChoiceView, ProjectColumnsView,
+    ProjectCompactRowView, ProjectDeleteConfirmView, ProjectDetailInput, ProjectDetailView,
+    ProjectEditorView, ProjectGroupView, ProjectKeyHintView, ProjectMissingFolderView,
+    ProjectOpenWorkView, ProjectPlanGroupView, ProjectPlanProgressView, ProjectPlanRowView,
+    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectSetupStepKind,
+    ProjectSetupStepView, ProjectSetupView, ProjectTab, ProjectsGroupBy, ProjectsGroupChoiceView,
+    ProjectsInput, ProjectsSort, ProjectsSortChoiceView, ProjectsTab, ProjectsTabView,
+    ProjectsView, PromptLengthView, PropertyRowView, PublishIncompleteView, PublishInput,
+    PublishView, PullRequestView, QuestionCardView, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueueChipView, QueueHeaderView, QueuedTurnView,
     RecalledPromptView, RecentThreadView, RecentThreadsView, RecoverView, ReferenceKind,
     ReferenceView, RemoteRepositoryRowView, RepositoriesGroupBy, RepositoriesGroupChoiceView,
     RepositoriesInput, RepositoriesSort, RepositoriesSortChoiceView, RepositoriesTab,
@@ -125,10 +128,10 @@ use ot_app_core::{
     ScheduledWorktreesView, ScopedChatsView, ScreenProblem, ScreenView, SearchGroupView,
     SearchHitView, SearchView, SegmentView, SessionActionView, SessionCommand, SessionDividerKind,
     SessionDividerView, SessionView, SettingsGroup, SettingsGroupEntry, SettingsPage,
-    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SkillActivityView,
-    SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView, SkillAttentionView,
-    SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView, SkillChip,
-    SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
+    SettingsPageEntry, SettingsReveal, SettingsView, SetupCell, SetupCellView, SideChatOfView,
+    SkillActivityView, SkillAgentBadgeView, SkillAgentCountView, SkillAgentUsageView,
+    SkillAttentionView, SkillCallRowView, SkillCallsTabView, SkillCallsView, SkillChartView,
+    SkillChip, SkillChipChoiceView, SkillChipView, SkillChoiceBlockView, SkillCompareView,
     SkillComparedFileView, SkillContentKind, SkillContentView, SkillCopyDifferenceView,
     SkillCountView, SkillDayBarView, SkillDaySegmentView, SkillFieldView, SkillFileRowView,
     SkillFileView, SkillFlagView, SkillGroupKind, SkillGroupView, SkillInsertView, SkillLegendView,
@@ -184,7 +187,7 @@ use ot_app_core::{
     IssueTrackerPickerView, IssueTransitionView, IssueTypeView, IssueUserView, IssuesInput,
     IssuesUnavailableView, IssuesView, JiraSettingsView, LinearSettingsView, LinkedWorkView,
     NewIssueSheetView, PermissionModeOptionView, PermissionSettingsInput, PermissionSettingsView,
-    PickerRowView, PickerView, RepositoryRuleView,
+    UsageLimitAction, UsageLimitView,
 };
 use ot_app_core::{AttachPlanGroupView, AttachPlanView, AttachVisualInput, AttachVisualView};
 use ot_app_core::{
@@ -254,10 +257,12 @@ use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
 };
+use ot_app_core::{PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
 };
+use ot_app_core::{ThreadDetail, ThreadDetailOptionView, ThreadDetailsMenuView};
 use ot_client::MarkColor;
 use ot_client::domain::GoalAction;
 use ot_client::{
@@ -1457,6 +1462,9 @@ pub enum Intent {
     PermissionSettings {
         input: PermissionSettingsInput,
     },
+    ThreadSettings {
+        input: ThreadSettingsInput,
+    },
     LinkPastedIssue {
         url: String,
     },
@@ -1668,6 +1676,9 @@ pub enum Intent {
         query: String,
     },
     SubmitQuery,
+    SetSearchIncludeArchived {
+        include: bool,
+    },
     StartPairing,
     DismissPairing,
     RevokeDevice {
@@ -1806,6 +1817,13 @@ pub enum Intent {
     OpenChatBeside {
         chat_id: String,
         parent_chat_id: Option<String>,
+    },
+    OpenParentChat {
+        chat_id: String,
+    },
+    AddToParentChat {
+        turn_id: Option<String>,
+        text: Option<String>,
     },
     NewThreadIn {
         repository_id: Option<String>,
@@ -1966,6 +1984,11 @@ pub enum Intent {
         on: bool,
     },
     ResetRowDetails,
+    SetThreadDetail {
+        detail: ThreadDetail,
+        on: bool,
+    },
+    ResetThreadDetails,
     ToggleChatGroup {
         group_id: String,
     },
@@ -2056,6 +2079,9 @@ pub enum Intent {
     },
     SendQueuedTurnNow {
         turn_id: String,
+    },
+    UsageLimit {
+        action: UsageLimitAction,
     },
     RetryTurn {
         turn_id: String,
@@ -3991,6 +4017,7 @@ pub struct TurnView {
     pub streaming: Option<Document>,
     pub usage: Option<UsageView>,
     pub failure: Option<String>,
+    pub usage_limit: Option<UsageLimitView>,
     pub can_retry: bool,
     pub retry_disabled_reason: Option<String>,
     pub created_at_ms: i64,
@@ -4553,6 +4580,31 @@ pub struct ChatView {
     pub strip_visible: bool,
     pub new_thread: Option<NewThreadView>,
     pub goal: Option<GoalView>,
+    pub missing: Option<MissingThreadView>,
+    pub side_chat_of: Option<SideChatOfView>,
+    pub add_to_chat: Option<AddToChatView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AddToChatView {
+    pub label: String,
+    pub tooltip: String,
+    pub disabled_reason: Option<String>,
+    pub turn_ids: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SideChatOfView {
+    pub label: String,
+    pub parent_title: String,
+    pub parent_chat_id: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct MissingThreadView {
+    pub title: String,
+    pub message: String,
+    pub copy: Option<CopyActionView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -5685,6 +5737,37 @@ pub struct ThreadPropertiesView {
     pub allowed: Vec<AllowedRuleView>,
     pub dev_servers: Vec<DevServerRowView>,
     pub keys: Vec<PropertyRowView>,
+    pub menu: ThreadDetailsMenuView,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ThreadDetail {
+    Status,
+    Project,
+    Agent,
+    Access,
+    Context,
+    Started,
+    Branch,
+    Plan,
+    PullRequests,
+    ChangedFiles,
+    DevServers,
+    Allowed,
+    Keys,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadDetailOptionView {
+    pub detail: ThreadDetail,
+    pub label: String,
+    pub on: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadDetailsMenuView {
+    pub options: Vec<ThreadDetailOptionView>,
+    pub can_reset: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -5692,6 +5775,7 @@ pub struct DevServerRowView {
     pub url: String,
     pub source: String,
     pub open: ToolbarActionView,
+    pub stop: ToolbarActionView,
 }
 
 #[uniffi::remote(Record)]
@@ -8720,6 +8804,7 @@ pub struct SearchHitView {
     pub chat_id: Option<String>,
     pub project_id: Option<String>,
     pub can_open: bool,
+    pub archived: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -8743,6 +8828,7 @@ pub struct SearchView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub stale: bool,
+    pub include_archived: bool,
 }
 
 // The usage screen (plan ed3dae8b) and the chart models it carries (`ot-charts`). The charts are
@@ -9089,6 +9175,7 @@ pub enum SettingsPage {
     Issues,
     Permissions,
     ScheduledRuns,
+    Threads,
     Devices,
 }
 
@@ -9166,6 +9253,7 @@ pub struct SettingsView {
     pub source_control: SourceControlView,
     pub issues: IssueSettingsView,
     pub thread_permissions: PermissionSettingsView,
+    pub threads: ThreadSettingsView,
     pub terminal: TerminalSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
@@ -10255,6 +10343,48 @@ pub struct IssueCredentialView {
     pub can_clear: bool,
     pub busy: bool,
     pub error: Option<String>,
+}
+
+/// The usage-limit card under a turn: see `ot_app_core::UsageLimitView`.
+#[uniffi::remote(Record)]
+pub struct UsageLimitView {
+    pub chat_id: String,
+    pub pending_label: Option<String>,
+    pub cancel_label: String,
+    pub resume_now_label: String,
+    pub resume_at_label: Option<String>,
+    pub snooze_label: String,
+    pub snooze_opens_presets: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// A button of the usage-limit card: see `ot_app_core::UsageLimitAction`.
+#[uniffi::remote(Enum)]
+pub enum UsageLimitAction {
+    ResumeNow,
+    ResumeAtReset,
+    SnoozeUntilReset,
+    CancelResume,
+}
+
+/// Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsView`.
+#[uniffi::remote(Record)]
+pub struct ThreadSettingsView {
+    pub heading: String,
+    pub auto_resume_label: String,
+    pub auto_resume_description: String,
+    pub auto_resume: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What the user does on Settings › Threads: see `ot_app_core::thread_settings::ThreadSettingsInput`.
+#[uniffi::remote(Enum)]
+pub enum ThreadSettingsInput {
+    Open,
+    AutoResumeChanged { on: bool },
 }
 
 #[uniffi::remote(Enum)]

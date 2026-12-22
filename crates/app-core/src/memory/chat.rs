@@ -15,13 +15,14 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
     Attachment, AttachmentId, AttachmentMime, Chat, ChatAccess, ChatActivity, ChatAttention,
-    ChatChild, ChatCounts, ChatEvent, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
-    ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule, ChatRuleId, ChatSettledBy,
-    ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    ChildState, ComposerStashId, CredentialKind, DriverCapabilities, JobId, LoginStatus,
-    ModelOption, PermissionChoice, PlanId, ProjectId, Repository, RepositoryId, RepositoryRule,
-    RepositoryRuleId, RepositoryScopes, RuleSpec, ScheduleId, ThreadCheckout, TokenUsage, TurnEdit,
-    TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    ChatChild, ChatCounts, ChatEvent, ChatFindFields, ChatGroup, ChatGroupId, ChatId,
+    ChatListFilter, ChatListItem, ChatListView as ChatListKind, ChatPlace, ChatRowDetail, ChatRule,
+    ChatRuleId, ChatSettledBy, ChatSort, ChatState as ChatStateKind, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CheckoutKind, ChildState, ComposerStashId, CredentialKind,
+    DriverCapabilities, JobId, LoginStatus, ModelOption, PermissionChoice, PlanId, ProjectId,
+    Repository, RepositoryId, RepositoryRule, RepositoryRuleId, RepositoryScopes, RuleSpec,
+    ScheduleId, ThreadCheckout, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis,
+    derive_title,
 };
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent,
@@ -326,6 +327,7 @@ impl ChatState {
             snoozed_at: None,
             snoozed_until: None,
             woke_at: None,
+            resume_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -564,6 +566,7 @@ impl ChatState {
             snoozed_at: None,
             snoozed_until: None,
             woke_at: None,
+            resume_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -1113,6 +1116,7 @@ impl MemoryDaemon {
                 snoozed_at: None,
                 snoozed_until: None,
                 woke_at: None,
+                resume_at: None,
                 auto_settle: true,
                 browser: false,
                 browser_profile_id: None,
@@ -1919,6 +1923,31 @@ impl MemoryDaemon {
         })
     }
 
+    /// What the text filter matches a chat by besides its title, as otd's `chat_find_terms`.
+    fn find_fields(state: &super::State, chat: &Chat) -> ChatFindFields {
+        let mut fields = ChatFindFields {
+            pull_requests: chat.pull_requests.clone(),
+            ..ChatFindFields::default()
+        };
+        for checkout in chat
+            .targets
+            .iter()
+            .filter_map(|target| state.chat.checkouts.iter().find(|c| c.id == *target))
+        {
+            fields.branches.extend(checkout.branch.clone());
+            for (project, _) in state
+                .links
+                .iter()
+                .filter(|(_, repository)| *repository == checkout.repository_id)
+            {
+                if let Some(project) = state.projects.iter().find(|p| p.id == *project) {
+                    fields.projects.push(project.name.clone());
+                }
+            }
+        }
+        fields
+    }
+
     /// Whether a chat has a target that is a checkout of `repository`.
     fn in_repository(state: &super::State, chat: &Chat, repository: RepositoryId) -> bool {
         chat.targets.iter().any(|target| {
@@ -1938,7 +1967,7 @@ impl MemoryDaemon {
         project: Option<ProjectId>,
         repository: Option<RepositoryId>,
     ) -> bool {
-        title.is_none_or(|needle| chat.title.to_lowercase().contains(needle))
+        title.is_none_or(|needle| Self::find_fields(state, chat).keeps(&chat.title, needle))
             && project.is_none_or(|project| Self::in_project(state, chat, project))
             && repository.is_none_or(|repository| Self::in_repository(state, chat, repository))
     }
@@ -2220,7 +2249,7 @@ impl MemoryDaemon {
     }
 
     /// Change a chat and tell the sidebar; `Err` when there is no such chat.
-    fn edit_chat(
+    pub(super) fn edit_chat(
         &self,
         chat_id: ChatId,
         change: impl FnOnce(&mut Chat, bool) -> Result<(), ClientFailure>,
@@ -2279,6 +2308,7 @@ impl MemoryDaemon {
             snoozed_at: None,
             snoozed_until: None,
             woke_at: None,
+            resume_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -3234,6 +3264,7 @@ impl MemoryDaemon {
                         snoozed_at: None,
                         snoozed_until: None,
                         woke_at: None,
+                        resume_at: None,
                         auto_settle: true,
                         browser: settings.browser == Some(true),
                         browser_profile_id: None,

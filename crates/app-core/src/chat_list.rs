@@ -25,9 +25,11 @@
 //! [`ChatListScreen::row_actions`]), and send [`Event::ShortcutPressed`] (through
 //! `Intent::ChatShortcut`) only while the list has focus and no text field is editing.
 //!
-//! The filter field above the list (not in the archived view, which hides it): typing searches chats
-//! (`search.query` with the chat source, debounced like the Search tab) and replaces the sections
-//! with one "Matches" section, best first, each row carrying its snippet. An answer for an older
+//! The filter field above the list: typing searches chats (`search.query` with the chat source,
+//! debounced like the Search tab) and replaces the sections with one "Matches" section, best first,
+//! each row carrying its snippet. In the archived view it searches archived chats only
+//! (`includeArchived`, and only the hits marked archived are kept: OT plan 01a29ab9), so what an
+//! archived thread said finds it there; elsewhere archived chats are never searched. An answer for an older
 //! query is dropped. A hit for a chat the list has not loaded is drawn from the hit alone (no menu,
 //! no time). Offline, or when the search fails, it matches the loaded titles instead and says so.
 //!
@@ -1109,7 +1111,8 @@ pub struct ChatListView {
     pub archived: bool,
     /// The filter field's text (what the UI shows in it).
     pub filter: String,
-    /// The filter field is offered: not in the archived view.
+    /// The filter field is offered. Always, since the archived view searches archived chats (OT
+    /// plan 01a29ab9); kept for the clients that read it.
     pub can_filter: bool,
     /// The filter's search is in flight.
     pub filter_searching: bool,
@@ -1450,9 +1453,11 @@ fn settled_caption(chat: &Chat) -> Option<String> {
     }
 }
 
-/// A row's caption: its snooze, or why it settled.
+/// A row's caption: when it resumes after a usage limit, its snooze, or why it settled.
 fn row_caption(chat: &Chat, now: i64, zone: &TimeZone) -> Option<String> {
-    snooze::caption(chat, now, zone).or_else(|| settled_caption(chat))
+    crate::usage_limit::caption(chat, now, zone)
+        .or_else(|| snooze::caption(chat, now, zone))
+        .or_else(|| settled_caption(chat))
 }
 
 /// Settled's order: newest settled first.
@@ -2768,7 +2773,17 @@ impl ChatListScreen {
 
     /// Whether the filter is replacing the sections.
     fn filtering(&self) -> bool {
-        !self.archived && !self.filter_query().is_empty()
+        !self.filter_query().is_empty()
+    }
+
+    /// Keep the filter's text but drop its answer and any search in flight: the view it searched
+    /// (archived or not) changed, and the refresh searches again.
+    fn restart_filter(&mut self) {
+        self.filter_token += 1;
+        self.filter_generation += 1;
+        self.filter_searching = false;
+        self.filter_failed = false;
+        self.filter_answer = None;
     }
 
     /// Empty the filter and drop any search in flight.
@@ -2793,13 +2808,14 @@ impl ChatListScreen {
         Some(Effect::SearchChats {
             query: self.filter_query().to_owned(),
             generation: self.filter_generation,
+            archived: self.archived,
         })
     }
 
     fn handle_filter(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::FilterChanged(text) => {
-                if self.archived || text == self.filter {
+                if text == self.filter {
                     return Vec::new();
                 }
                 self.filter = text;
@@ -2826,10 +2842,12 @@ impl ChatListScreen {
             } if generation == self.filter_generation && query == self.filter_query() => {
                 self.filter_searching = false;
                 self.filter_failed = false;
+                // The archived view lists archived chats only, the others never one.
+                let archived = self.archived;
                 let hits: Vec<SearchHit> = results
                     .hits
                     .into_iter()
-                    .filter(|hit| hit.source == SearchSource::Chat)
+                    .filter(|hit| hit.source == SearchSource::Chat && hit.archived == archived)
                     .collect();
                 // A hit for a chat not loaded: ask its state, to badge it when it is settled.
                 let unknown: Vec<ChatId> = hits
@@ -3569,8 +3587,8 @@ impl ChatListScreen {
                 self.error = None;
                 self.renaming = None;
                 self.state_counts = None;
-                // The search filter lives in the chat list only.
-                self.clear_filter();
+                // The search filter is kept, and searches the view now showing.
+                self.restart_filter();
                 self.refresh(Duration::ZERO)
             }
             Event::SortChanged(sort) => {
@@ -3642,8 +3660,8 @@ impl ChatListScreen {
                 self.loaded = false;
                 self.error = None;
                 self.renaming = None;
-                // The filter lives in the chat list only.
-                self.clear_filter();
+                // The search filter is kept, and searches the view now showing.
+                self.restart_filter();
                 self.refresh(Duration::ZERO)
             }
             Event::ActionTapped { chat_id, action } => self.run_action(chat_id, action),
@@ -4266,6 +4284,11 @@ impl ChatListScreen {
                 .filter_map(|hit| {
                     let id: ChatId = hit.id.parse().ok()?;
                     let snippet = Some(hit.snippet.clone()).filter(|s| !s.trim().is_empty());
+                    let hit_state = if hit.archived {
+                        ChatRowState::Archived
+                    } else {
+                        ChatRowState::Idle
+                    };
                     let mut row = match self.chat(id) {
                         Some(item) => row_view(item),
                         None => ChatRowView {
@@ -4280,9 +4303,9 @@ impl ChatListScreen {
                             // Not loaded: its time is not known, so none is drawn.
                             updated_at_ms: 0,
                             last_activity: String::new(),
-                            state: ChatRowState::Idle,
+                            state: hit_state,
                             tone: Tone::Neutral,
-                            status: ChatRowState::Idle.label().to_owned(),
+                            status: hit_state.label().to_owned(),
                             lead: String::new(),
                             line: String::new(),
                             project: None,
@@ -4587,7 +4610,7 @@ impl ChatListScreen {
             banner_tone: Tone::Danger,
             archived: self.archived,
             filter: self.filter.clone(),
-            can_filter: !self.archived,
+            can_filter: true,
             filter_searching: self.filter_searching,
             filter_note,
             renaming_id: self.renaming.map(|id| id.to_string()),
@@ -4767,6 +4790,7 @@ pub(crate) mod tests {
             snoozed_at: None,
             snoozed_until: None,
             woke_at: None,
+            resume_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,
@@ -6706,6 +6730,8 @@ pub(crate) mod tests {
             project_id: None,
             title: title.to_owned(),
             snippet: snippet.to_owned(),
+            matched: None,
+            archived: false,
             score: 0.1,
             similarity: None,
             text_rank: Some(1),
@@ -6736,7 +6762,11 @@ pub(crate) mod tests {
             .update(Event::FilterDebounceElapsed { token })
             .as_slice()
         {
-            [Effect::SearchChats { query, generation }] => (query.clone(), *generation),
+            [
+                Effect::SearchChats {
+                    query, generation, ..
+                },
+            ] => (query.clone(), *generation),
             other => panic!("one search, got {other:?}"),
         }
     }
@@ -6764,6 +6794,7 @@ pub(crate) mod tests {
             [Effect::SearchChats {
                 query: "al".to_owned(),
                 generation: screen.filter_generation,
+                archived: false,
             }]
         );
         assert!(screen.view(None).filter_searching);
@@ -6939,23 +6970,62 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_archived_view_has_no_filter_and_toggling_clears_it() {
+    fn the_archived_view_searches_archived_chats_only_and_keeps_the_filter() {
         let mut screen = screen();
         load(&mut screen, vec![item("alpha", NOW, false, false)], None);
-        let (query, generation) = type_and_search(&mut screen, "alp");
-        screen.update(Event::ArchivedToggled);
+        let (query, generation) = type_and_search(&mut screen, "quasar");
+        // Into the archived view: the filter stays and searches archived chats.
+        let effects = screen.update(Event::ArchivedToggled);
         let view = screen.view(None);
-        assert!(view.archived && !view.can_filter && view.filter.is_empty());
-        assert_eq!(screen.update(Event::FilterChanged("x".to_owned())), []);
-        // The answer of the cleared filter is dropped.
+        assert!(view.archived && view.can_filter);
+        assert_eq!(view.filter, "quasar");
+        let archived_search = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::SearchChats {
+                    query,
+                    generation,
+                    archived: true,
+                } => Some((query.clone(), *generation)),
+                _ => None,
+            })
+            .expect("an archived search");
+        assert_eq!(archived_search.0, "quasar");
+        // The answer of the active view's search is dropped.
         screen.update(Event::FilterAnswered {
             generation,
             query,
             results: answer(vec![chat_hit(ChatId::new_v7(), "Late", "l")]),
         });
         assert!(screen.filter_answer.is_none());
-        screen.update(Event::ArchivedToggled);
-        assert!(screen.view(None).can_filter);
+        // Only the hits marked archived are listed, each as an archived row.
+        let old = ChatId::new_v7();
+        screen.update(Event::FilterAnswered {
+            generation: archived_search.1,
+            query: archived_search.0,
+            results: answer(vec![
+                SearchHit {
+                    archived: true,
+                    ..chat_hit(old, "Old thread", "the quasar reply")
+                },
+                chat_hit(ChatId::new_v7(), "Live thread", "another quasar"),
+            ]),
+        });
+        let view = screen.view(None);
+        let rows: Vec<_> = view
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .map(|r| (r.id.clone(), r.state))
+            .collect();
+        assert_eq!(rows, [(old.to_string(), ChatRowState::Archived)]);
+        // Back to the chat list: it searches again, without archived chats.
+        let effects = screen.update(Event::ArchivedToggled);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::SearchChats { archived: false, query, .. } if query == "quasar"
+        )));
+        assert!(screen.filter_answer.is_none());
     }
 
     #[test]

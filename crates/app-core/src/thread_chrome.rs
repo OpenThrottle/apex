@@ -24,6 +24,7 @@ use crate::route_toolbar::{
     ToolbarMenuView, ToolbarStatusView,
 };
 use crate::session_commands::SessionActionView;
+use crate::thread_details::{ThreadDetails, ThreadDetailsMenuView};
 use crate::thread_repositories::{ThreadRepositoriesInput, ThreadRepositoriesView};
 use crate::{Intent, Tab};
 
@@ -423,6 +424,9 @@ pub struct ThreadPropertiesView {
     /// printed, each with Open; none draws no section.
     pub dev_servers: Vec<DevServerRowView>,
     pub keys: Vec<PropertyRowView>,
+    /// "Show in details" on the column's header. It is drawn whatever is hidden, so a column
+    /// with every row hidden still offers them back.
+    pub menu: ThreadDetailsMenuView,
 }
 
 /// What the properties column needs.
@@ -443,35 +447,45 @@ pub struct PropertiesInput<'a> {
     pub allowed: &'a [ChatRule],
     /// The thread's running dev servers ([`crate::dev_servers::rows`]).
     pub dev_servers: Vec<DevServerRowView>,
+    /// The rows and sections this device shows ("Show in details").
+    pub shown: ThreadDetails,
 }
 
-/// The properties column's rows.
+/// The properties column's rows: those the device shows ([`PropertiesInput::shown`]) that have
+/// something to say.
 #[must_use]
 pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
+    let shown = input.shown;
     let mut rows = Vec::new();
-    if let Some(status) = input.status {
+    if let Some(status) = input.status.filter(|_| shown.status) {
         rows.push(PropertyRowView::new("Status", status.label.clone()).with_tone(status.tone));
     }
-    rows.push(PropertyRowView::or_none("Project", input.project));
-    if let Some(session) = input.session {
-        let mut agent = vec![session.driver.clone(), session.model.clone()];
-        agent.extend(session.effort.clone());
-        rows.push(PropertyRowView::new("Agent", agent.join(" · ")));
-        rows.push(PropertyRowView::new("Access", session.access.clone()));
+    if shown.project {
+        rows.push(PropertyRowView::or_none("Project", input.project));
     }
-    if let Some(context) = input.context {
+    if let Some(session) = input.session {
+        if shown.agent {
+            let mut agent = vec![session.driver.clone(), session.model.clone()];
+            agent.extend(session.effort.clone());
+            rows.push(PropertyRowView::new("Agent", agent.join(" · ")));
+        }
+        if shown.access {
+            rows.push(PropertyRowView::new("Access", session.access.clone()));
+        }
+    }
+    if let Some(context) = input.context.filter(|_| shown.context) {
         let value = context
             .percent_label
             .clone()
             .or_else(|| context.amount_label.clone());
         rows.push(PropertyRowView::or_none("Context", value.as_deref()));
     }
-    if let Some(at) = input.started_at_ms {
+    if let Some(at) = input.started_at_ms.filter(|_| shown.started) {
         rows.push(PropertyRowView::at("Started", at));
     }
     let branch = input
         .branch
-        .filter(|b| !b.trim().is_empty())
+        .filter(|b| shown.branch && !b.trim().is_empty())
         .map(|branch| BranchRowView {
             branch: branch.to_owned(),
             copy: ToolbarActionView::new(
@@ -483,7 +497,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
             ),
         });
     let mut work = Vec::new();
-    if let Some(plan) = input.plan {
+    if let Some(plan) = input.plan.filter(|_| shown.plan) {
         work.push(
             PropertyRowView::new("Plan", plan.title.clone()).with_link(Intent::OpenPlan {
                 plan_id: plan.plan_id.clone(),
@@ -496,12 +510,17 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
             ));
         }
     }
-    if input.pull_requests.is_empty() {
+    let pull_requests = if shown.pull_requests {
+        input.pull_requests
+    } else {
+        &[]
+    };
+    if shown.pull_requests && pull_requests.is_empty() {
         let mut none = PropertyRowView::new("Pull request", "Not opened yet");
         none.muted = true;
         work.push(none);
     }
-    for pr in input.pull_requests {
+    for pr in pull_requests {
         let mut text = pr
             .number
             .map_or_else(|| "Open".to_owned(), |number| format!("#{number}"));
@@ -520,6 +539,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         .changes
         .groups
         .iter()
+        .filter(|_| shown.changed_files)
         .flat_map(|group| {
             group.files.iter().map(|file| ChangedFileRowView {
                 path: file.path.clone(),
@@ -552,6 +572,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
     let allowed = input
         .allowed
         .iter()
+        .filter(|_| shown.allowed)
         .map(|rule| AllowedRuleView {
             rule_id: rule.id.to_string(),
             label: rule.subject(),
@@ -564,7 +585,7 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         })
         .collect();
     let mut keys = Vec::new();
-    if input.can_stop {
+    if input.can_stop && shown.keys {
         keys.push(PropertyRowView::shortcut("Stop the running turn", "Esc"));
     }
     ThreadPropertiesView {
@@ -575,8 +596,13 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         files,
         review,
         allowed,
-        dev_servers: input.dev_servers.clone(),
+        dev_servers: if shown.dev_servers {
+            input.dev_servers.clone()
+        } else {
+            Vec::new()
+        },
         keys,
+        menu: shown.menu(),
     }
 }
 
@@ -927,6 +953,7 @@ mod tests {
             can_stop: true,
             allowed: &[],
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         });
         let rows: Vec<(&str, &str)> = view
             .rows
@@ -983,6 +1010,7 @@ mod tests {
             can_stop: false,
             allowed,
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         };
         let view = properties(&input(&rules));
         let listed: Vec<(&str, &str)> = view
@@ -1027,6 +1055,7 @@ mod tests {
             can_stop: false,
             allowed: &[],
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         });
         assert!(view.rows.iter().all(|r| r.muted));
         assert!(view.branch.is_none() && view.keys.is_empty());
@@ -1059,6 +1088,7 @@ mod tests {
             can_stop: false,
             allowed: &[],
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         });
         let work: Vec<(&str, &str)> = view
             .work
@@ -1093,10 +1123,68 @@ mod tests {
             can_stop: false,
             allowed: &[],
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         });
         assert_eq!(none.work.len(), 1);
         assert_eq!(none.work[0].value, "Not opened yet");
         assert!(none.work[0].muted);
+    }
+
+    #[test]
+    fn hidden_rows_and_sections_leave_the_column_but_the_menu_stays() {
+        use crate::thread_details::ThreadDetail;
+        let status = ThreadStatus::Done.view(0);
+        let context = ContextView {
+            percent_label: Some("38% used".to_owned()),
+            amount_label: None,
+            fraction: Some(0.38),
+            rows: Vec::new(),
+        };
+        let session = session();
+        let changes = changes(&[("a.rs", 1, 0)], false);
+        let input = |shown| PropertiesInput {
+            status: Some(&status),
+            project: Some("Apex"),
+            session: Some(&session),
+            context: Some(&context),
+            started_at_ms: Some(5),
+            branch: Some("feat/x"),
+            plan: None,
+            pull_requests: &[],
+            changes: &changes,
+            can_stop: true,
+            allowed: &[],
+            dev_servers: Vec::new(),
+            shown,
+        };
+        let mut shown = ThreadDetails::default();
+        shown.set(ThreadDetail::Context, false);
+        shown.set(ThreadDetail::Started, false);
+        let view = properties(&input(shown));
+        let labels: Vec<&str> = view.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Status", "Project", "Agent", "Access"]);
+        assert!(view.branch.is_some() && !view.files.is_empty());
+        let context_option = &view.menu.options[4];
+        assert_eq!(
+            (context_option.label.as_str(), context_option.on),
+            ("Context", false)
+        );
+        assert!(view.menu.can_reset);
+
+        let mut none = ThreadDetails::default();
+        for detail in ThreadDetail::ALL {
+            none.set(detail, false);
+        }
+        let empty = properties(&input(none));
+        assert!(empty.rows.is_empty() && empty.work.is_empty() && empty.keys.is_empty());
+        assert!(empty.branch.is_none() && empty.files.is_empty() && empty.review.is_none());
+        assert_eq!(empty.menu.options.len(), ThreadDetail::ALL.len());
+
+        let all = properties(&input(ThreadDetails::default()));
+        assert_eq!(all.rows.len(), 6);
+        assert!(!all.menu.can_reset);
+        // A row with nothing to say stays out, whatever the choice.
+        assert!(all.dev_servers.is_empty() && all.allowed.is_empty());
     }
 
     #[test]
@@ -1117,6 +1205,7 @@ mod tests {
             can_stop: false,
             allowed: &[],
             dev_servers: Vec::new(),
+            shown: ThreadDetails::default(),
         });
         assert_eq!(view.files.len(), CHANGED_FILES_SHOWN);
         assert_eq!(

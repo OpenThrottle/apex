@@ -68,7 +68,8 @@ pub(crate) fn executable(app: &Path) -> PathBuf {
 
 fn info_plist() -> String {
     // Its own bundle id, so it can be made the default browser without touching the release app.
-    let url_types = crate::apple::WEB_URL_TYPES;
+    // Web links only: thread links (`openthrottle:`) stay the installed app's.
+    let url_types = crate::apple::url_types(&[crate::apple::WEB_URL_TYPE]);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -96,5 +97,10 @@ mod tests {
         let plist = super::info_plist();
         assert!(plist.contains("<key>CFBundleURLTypes</key>"));
         assert!(plist.contains("<string>http</string><string>https</string>"));
+    }
+
+    #[test]
+    fn the_dev_app_leaves_thread_links_to_the_installed_app() {
+        assert!(!super::info_plist().contains("<string>openthrottle</string>"));
     }
 }

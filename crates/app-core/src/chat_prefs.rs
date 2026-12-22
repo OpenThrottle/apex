@@ -127,6 +127,10 @@ pub struct ChatPrefs {
     /// The details a thread row shows (Row details), per device; none until the user changes it.
     #[serde(default)]
     pub row_details: Option<crate::chat_list::RowDetails>,
+    /// The rows and sections the thread details column shows ("Show in details"), per device;
+    /// none until the user changes it.
+    #[serde(default)]
+    pub thread_details: Option<crate::thread_details::ThreadDetails>,
     /// How much of a turn's work the thread shows, for every thread.
     #[serde(default)]
     pub activity_visibility: ActivityVisibility,
@@ -243,6 +247,18 @@ impl ChatPrefs {
     #[must_use]
     pub fn row_details(&self) -> crate::chat_list::RowDetails {
         self.row_details.unwrap_or_default()
+    }
+
+    /// Remember the rows the thread details column shows; `None` is the default again.
+    pub fn set_thread_details(&mut self, details: Option<crate::thread_details::ThreadDetails>) {
+        self.version = VERSION;
+        self.thread_details = details;
+    }
+
+    /// The rows the thread details column shows on this device.
+    #[must_use]
+    pub fn thread_details(&self) -> crate::thread_details::ThreadDetails {
+        self.thread_details.unwrap_or_default()
     }
 
     /// Remember how much of a turn's work the thread shows.
@@ -376,6 +392,11 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &theirs.collapsed_projects,
         ),
         row_details: pick(&base.row_details, &mine.row_details, &theirs.row_details),
+        thread_details: pick(
+            &base.thread_details,
+            &mine.thread_details,
+            &theirs.thread_details,
+        ),
         activity_visibility: pick(
             &base.activity_visibility,
             &mine.activity_visibility,
@@ -574,6 +595,16 @@ mod tests {
             .map(|r| r.model.as_str())
             .collect();
         assert_eq!(recent, ["gpt-5", "sonnet"]);
+        // Details rows hidden in one window reach the other, and survive a relaunch.
+        let hidden = crate::thread_details::ThreadDetails {
+            context: false,
+            ..crate::thread_details::ThreadDetails::default()
+        };
+        let mut one = base.clone();
+        one.set_thread_details(Some(hidden));
+        let shared = merge(&base, &one, &theirs);
+        assert_eq!(shared.thread_details(), hidden);
+        assert!(shared.plain_composer);
         // Nothing changed on one side: the other side as it is.
         assert_eq!(merge(&base, &base, &theirs), theirs);
     }

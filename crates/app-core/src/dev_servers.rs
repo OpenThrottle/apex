@@ -1,6 +1,6 @@
 //! A thread's running dev servers (plan 01a27bad): the local URLs its terminals printed, as the
 //! properties column lists them under **Running dev servers**, each with an Open that shows it in
-//! the thread's Browser pane.
+//! the thread's Browser pane, and a Stop that ends the terminal that printed it.
 //!
 //! The daemon finds the URLs on each terminal's parsed screen and drops them when the terminal
 //! exits (`TerminalSummary::urls`). Here they become rows: running terminals only, each URL once,
@@ -25,6 +25,10 @@ pub struct DevServerRowView {
     pub source: String,
     /// "Open": the URL in the thread's Browser pane.
     pub open: ToolbarActionView,
+    /// "Stop": `terminals.stop` for the terminal that printed the URL, so every row it printed
+    /// goes once it exits. Its tooltip names the terminal ("Stop dev"); off while a stop is on its
+    /// way or the daemon is away.
+    pub stop: ToolbarActionView,
 }
 
 /// The URL as a browser on this machine opens it: a `0.0.0.0` host (a server listening on every
@@ -72,14 +76,14 @@ pub fn terminal_link_intent(url: &str) -> Option<Intent> {
     })
 }
 
-/// The rows of `terminals` (each with the title the UI gives it), in their order: the URLs of the
-/// running ones, each once by the URL it opens.
+/// The rows of `terminals` (each with the title the UI gives it and why its Stop is off, if it
+/// is), in their order: the URLs of the running ones, each once by the URL it opens.
 #[must_use]
 pub fn rows<'a>(
-    terminals: impl IntoIterator<Item = (&'a TerminalSummary, String)>,
+    terminals: impl IntoIterator<Item = (&'a TerminalSummary, String, Option<String>)>,
 ) -> Vec<DevServerRowView> {
     let mut rows: Vec<DevServerRowView> = Vec::new();
-    for (terminal, source) in terminals {
+    for (terminal, source, stop_off) in terminals {
         if terminal.status != TerminalStatus::Running {
             continue;
         }
@@ -88,6 +92,16 @@ pub fn rows<'a>(
             if rows.iter().any(|row| row.url == url) {
                 continue;
             }
+            let stop = ToolbarActionView::new(
+                "Stop",
+                Intent::StopTerminal {
+                    terminal_id: terminal.id.to_string(),
+                },
+            );
+            let stop = match &stop_off {
+                Some(reason) => stop.disabled(reason.clone()),
+                None => stop.with_tooltip(format!("Stop {source}")),
+            };
             rows.push(DevServerRowView {
                 open: ToolbarActionView::new(
                     "Open",
@@ -95,6 +109,7 @@ pub fn rows<'a>(
                 ),
                 url,
                 source: source.clone(),
+                stop,
             });
         }
     }
@@ -189,7 +204,7 @@ mod tests {
         );
         let ended = terminal("old", &["http://localhost:1111"], false);
         let all = [&web, &api, &ended];
-        let rows = rows(all.iter().map(|(t, title)| (t, title.clone())));
+        let rows = rows(all.iter().map(|(t, title)| (t, title.clone(), None)));
         let urls: Vec<(&str, &str)> = rows
             .iter()
             .map(|r| (r.url.as_str(), r.source.as_str()))
@@ -209,5 +224,29 @@ mod tests {
                 url: "http://localhost:9229".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn each_row_stops_the_terminal_that_printed_it_named_in_its_tooltip() {
+        let web = terminal(
+            "dev",
+            &["http://localhost:5173/", "http://localhost:9229"],
+            true,
+        );
+        let api = terminal("api", &["http://127.0.0.1:8000"], true);
+        let rows = rows([
+            (&web.0, web.1.clone(), None),
+            (&api.0, api.1.clone(), Some("Stopping…".to_owned())),
+        ]);
+        let stop_dev = Intent::StopTerminal {
+            terminal_id: "dev".to_owned(),
+        };
+        assert_eq!(rows[0].stop.label, "Stop");
+        assert_eq!(rows[0].stop.intent, stop_dev);
+        assert_eq!(rows[1].stop.intent, stop_dev, "one terminal, one stop");
+        assert_eq!(rows[0].stop.tooltip.as_deref(), Some("Stop dev"));
+        assert!(rows[0].stop.enabled());
+        assert!(!rows[2].stop.enabled(), "a stop on its way");
+        assert_eq!(rows[2].stop.disabled_reason.as_deref(), Some("Stopping…"));
     }
 }

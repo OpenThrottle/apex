@@ -119,6 +119,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
     rsx! {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view, loops } },
+                SettingsPage::Threads => rsx! { ThreadsSection { view: view.threads } },
                 SettingsPage::Appearance => rsx! { AppearancePage { announcements: view.announcements } },
                 SettingsPage::Terminal => rsx! {
                     ShellSection { view: view.terminal }
@@ -247,6 +248,40 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
             suggest: view.suggest_prompts,
             suggest_label: view.suggest_prompts_label.clone(),
             suggest_description: view.suggest_prompts_description.clone(),
+        }
+    }
+}
+
+/// Threads: carrying on after a usage limit (`chat.autoResume`, plan 01a29ab9).
+#[component]
+fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Element {
+    let on = view.auto_resume;
+    rsx! {
+        SettingsSection { title: view.heading.clone(),
+            PlainRow {
+                id: "threads-auto-resume",
+                label: view.auto_resume_label.clone(),
+                description: view.auto_resume_description.clone(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: on,
+                    disabled: !view.enabled,
+                    title: view.disabled_reason.clone().unwrap_or_default(),
+                    aria_checked: if on { "true" } else { "false" },
+                    aria_labelledby: "threads-auto-resume-title",
+                    aria_describedby: "threads-auto-resume-desc",
+                    onchange: move |event| send(Intent::ThreadSettings {
+                        input: ot_app_core::thread_settings::ThreadSettingsInput::AutoResumeChanged {
+                            on: event.checked(),
+                        },
+                    }),
+                }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
         }
     }
 }

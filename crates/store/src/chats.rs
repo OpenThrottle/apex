@@ -48,7 +48,8 @@ pub struct ChatPageQuery {
     pub view: ChatListView,
     /// Only chats in this derived state.
     pub state: Option<ChatState>,
-    /// Only chats whose title contains this, ignoring case; blank keeps every chat.
+    /// Only chats this is part of, ignoring case: the title, a branch, a pull request or a
+    /// project's name (`ChatListFilter.title`); blank keeps every chat.
     pub title: Option<String>,
     /// Only chats working in a repository of this project.
     pub project_id: Option<ProjectId>,
@@ -113,6 +114,7 @@ struct ChatRow {
     snoozed_at: Option<i64>,
     snoozed_until: Option<i64>,
     woke_at: Option<i64>,
+    resume_at: Option<i64>,
     auto_settle: bool,
     browser: bool,
     browser_profile_id: Option<String>,
@@ -167,6 +169,7 @@ impl TryFrom<ChatRow> for Chat {
             snoozed_at: row.snoozed_at.map(UnixMillis),
             snoozed_until: row.snoozed_until.map(UnixMillis),
             woke_at: row.woke_at.map(UnixMillis),
+            resume_at: row.resume_at.map(UnixMillis),
             auto_settle: row.auto_settle,
             browser: row.browser,
             browser_profile_id: row
@@ -368,7 +371,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                  deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -1062,8 +1065,9 @@ impl Store {
     /// - `Settled`: by the sort (`updated` means `settled_at`), then id; pin ignored.
     /// - `Archived`: by the sort, then id; pin ignored.
     ///
-    /// `state` keeps the chats in that derived state (the `chat_states` view), `title` those whose
-    /// title contains it (case-insensitive for ASCII), `project_id` those working in a repository
+    /// `state` keeps the chats in that derived state (the `chat_states` view), `title` those it is
+    /// part of (case-insensitive for ASCII): the title, or a branch, pull request or project name
+    /// in `chat_find_terms` (migration 0130), `project_id` those working in a repository
     /// of that project (by the chat's checkouts). Filtering and sorting happen here, not over
     /// loaded rows, because the list pages: a client holding one page cannot know what the next
     /// ones hold.
@@ -1130,7 +1134,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1140,7 +1144,9 @@ impl Store {
                                 WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
                                 ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
-                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\' OR EXISTS (
+                               SELECT 1 FROM chat_find_terms f
+                               WHERE f.chat_id = chats.id AND f.term LIKE ?7 ESCAPE '\'))
                          AND (?8 IS NULL OR EXISTS (
                                SELECT 1 FROM json_each(chats.targets) j
                                JOIN repository_checkouts k ON k.id = j.value
@@ -1184,7 +1190,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1194,7 +1200,9 @@ impl Store {
                                 WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
                                 ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
-                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\' OR EXISTS (
+                               SELECT 1 FROM chat_find_terms f
+                               WHERE f.chat_id = chats.id AND f.term LIKE ?7 ESCAPE '\'))
                          AND (?8 IS NULL OR EXISTS (
                                SELECT 1 FROM json_each(chats.targets) j
                                JOIN repository_checkouts k ON k.id = j.value
@@ -1230,7 +1238,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id AND s.driver = chats.driver
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
+                          deleted_at, archived_at, settled_at, settled_by, snoozed_at, snoozed_until, woke_at, resume_at, auto_settle AS "auto_settle!: bool", browser AS "browser!: bool", browser_profile_id, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, native_subagent AS "native_subagent!: bool", plan_id, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                        WHERE deleted_at IS NULL AND native_subagent = 0
@@ -1240,7 +1248,9 @@ impl Store {
                                 WHEN 'snoozed' THEN archived_at IS NULL AND snoozed_at IS NOT NULL
                                 ELSE archived_at IS NULL AND settled_at IS NULL AND snoozed_at IS NULL END)
                          AND (?6 IS NULL OR id IN (SELECT chat_id FROM chat_states WHERE state = ?6))
-                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\')
+                         AND (?7 IS NULL OR title LIKE ?7 ESCAPE '\' OR EXISTS (
+                               SELECT 1 FROM chat_find_terms f
+                               WHERE f.chat_id = chats.id AND f.term LIKE ?7 ESCAPE '\'))
                          AND (?8 IS NULL OR EXISTS (
                                SELECT 1 FROM json_each(chats.targets) j
                                JOIN repository_checkouts k ON k.id = j.value
@@ -1322,7 +1332,9 @@ impl Store {
                FROM chats c
                JOIN chat_states s ON s.chat_id = c.id
                WHERE c.deleted_at IS NULL AND c.native_subagent = 0
-                 AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\')
+                 AND (?1 IS NULL OR c.title LIKE ?1 ESCAPE '\' OR EXISTS (
+                       SELECT 1 FROM chat_find_terms f
+                       WHERE f.chat_id = c.id AND f.term LIKE ?1 ESCAPE '\'))
                  AND (?2 IS NULL OR EXISTS (
                        SELECT 1 FROM json_each(c.targets) j
                        JOIN repository_checkouts k ON k.id = j.value
@@ -1701,7 +1713,8 @@ impl Store {
         let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
         let changed = sqlx::query!(
-            "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+            // A deleted thread never resumes, nor after a restore.
+            "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2), resume_at = NULL WHERE id = ?1",
             id,
             now,
         )
@@ -1752,7 +1765,7 @@ impl Store {
         let changed = sqlx::query!(
             "UPDATE chats SET archived_at = COALESCE(archived_at, ?2),
                               settled_at = NULL, settled_by = NULL,
-                              snoozed_at = NULL, snoozed_until = NULL
+                              snoozed_at = NULL, snoozed_until = NULL, resume_at = NULL
              WHERE id = ?1",
             id,
             now,
@@ -2513,13 +2526,14 @@ impl Store {
             None => Vec::new(),
         };
         // A new user turn reactivates a settled or snoozed chat and counts as looking at it. It leaves an
-        // archived chat archived: the service refuses a send to one.
+        // archived chat archived: the service refuses a send to one. It also drops a pending resume
+        // after a usage limit: the user carried on first (or this is that resume).
         sqlx::query!(
             "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL
                                                       OR snoozed_at IS NOT NULL THEN ?2
                                                   ELSE unsettled_at END,
                               settled_at = NULL, settled_by = NULL,
-                              snoozed_at = NULL, snoozed_until = NULL, unread = 0
+                              snoozed_at = NULL, snoozed_until = NULL, unread = 0, resume_at = NULL
              WHERE id = ?1",
             chat_id,
             now,
@@ -2773,6 +2787,10 @@ impl Store {
             )));
         }
         let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        // A scheduled run's limit follows the scheduler's policy instead.
+        if status == TurnStatus::Failed && run_change.is_none() {
+            crate::chat_resume::auto_resume_in(&mut tx, &turn, UnixMillis::now()).await?;
+        }
         // A message the agent had not taken waits in the queue again.
         let released = crate::chat_steer::release_steers_in(&mut tx, &id).await?;
         let (goal_events, goal_job) =

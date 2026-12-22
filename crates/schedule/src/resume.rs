@@ -7,11 +7,9 @@
 //! test. A held run stays `USAGE_LIMITED` and records [`Hold::describe`] as the reason.
 
 use ot_domain::UnixMillis;
-
-/// How long after the reset the continuation starts.
-pub const RESUME_DELAY_MS: i64 = 60_000;
-/// A reset further away than this is a weekly window: the run is held.
-pub const MAX_RESET_AHEAD_MS: i64 = 24 * 60 * 60_000;
+/// How long after the reset the continuation starts, and a reset further away than which is a
+/// weekly window (the run is held): shared with an interactive thread's resume (plan 01a29ab9).
+pub use ot_domain::{MAX_RESET_AHEAD_MS, RESUME_DELAY_MS};
 /// A reset already further in the past than this is stale: the run is held.
 pub const MAX_RESET_PAST_MS: i64 = 15 * 60_000;
 /// A chain is held once it has been limited this many times (the limited run plus two resumes).

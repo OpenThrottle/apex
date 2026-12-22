@@ -23,6 +23,21 @@ pub fn Properties(title: String, rows: Vec<PropertyRowView>) -> Element {
     }
 }
 
+/// `rows` with no title, for a section that draws its own header.
+#[component]
+pub fn PropertyRows(label: String, rows: Vec<PropertyRowView>) -> Element {
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "props", role: "group", aria_label: "{label}",
+            for (at , row) in rows.iter().enumerate() {
+                PropertyRow { key: "{at}", row: row.clone() }
+            }
+        }
+    }
+}
+
 #[component]
 fn PropertyRow(row: PropertyRowView) -> Element {
     let value = match row.at_ms {

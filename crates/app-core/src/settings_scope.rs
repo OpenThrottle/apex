@@ -55,7 +55,8 @@ impl ScopedPage {
             | SettingKey::AttachmentsLocation
             | SettingKey::TerminalShell
             | SettingKey::TerminalShellArgs
-            | SettingKey::LoopsMaxConcurrent => None,
+            | SettingKey::LoopsMaxConcurrent
+            | SettingKey::ChatAutoResume => None,
         };
         page == Some(self)
     }

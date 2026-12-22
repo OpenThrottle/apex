@@ -31,6 +31,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Appearance => {
             "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 3v18M12 7h4M12 11h6M12 15h5"
         }
+        // A speech bubble with a clock hand: threads that carry on by themselves.
+        SettingsPage::Threads => "M4 5h16v11H9l-5 4zM12 8v3l2 1",
         SettingsPage::Terminal => crate::terminal::ICON_TERMINAL,
         // A microphone on its stand.
         SettingsPage::Dictation => {

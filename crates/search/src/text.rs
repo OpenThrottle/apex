@@ -56,6 +56,7 @@ impl Entity {
                 .map(plain_text)
                 .collect::<Vec<_>>()
                 .join(&crate::SECTION_BREAK.to_string()),
+            archived: false,
         }
     }
 }

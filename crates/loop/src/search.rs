@@ -126,11 +126,13 @@ impl Search {
     /// Search `sources` (empty: all) for `text`: v1's hybrid when the model is available, else
     /// lexical only, with the reason. The model takes seconds to load, so unless `wait_for_model`,
     /// a query that finds it not loaded is answered lexically while it loads in the background.
+    /// Archived chats are left out unless `include_archived`.
     pub async fn query(
         &self,
         text: &str,
         limit: usize,
         sources: &[SearchSource],
+        include_archived: bool,
         wait_for_model: bool,
     ) -> Result<SearchResults, SearchError> {
         let model_loading = !wait_for_model && self.embedder.ready() == Ok(false);
@@ -147,8 +149,10 @@ impl Search {
         }
         let hits = self
             .index
-            .search(text, vector.as_deref(), sources, limit)
+            .search(text, vector.as_deref(), sources, include_archived, limit)
             .await?;
+        let mut hits: Vec<SearchHit> = hits.into_iter().map(wire_hit).collect();
+        self.name_matched_fields(text, &mut hits).await?;
         Ok(SearchResults {
             mode: if vector.is_some() {
                 SearchMode::Hybrid
@@ -157,8 +161,31 @@ impl Search {
             },
             reason,
             model_loading,
-            hits: hits.into_iter().map(wire_hit).collect(),
+            hits,
         })
+    }
+
+    /// Set `matched` on each chat hit that `text` found by its branch, a pull request or its
+    /// project rather than its title (OT plan 01a29ab9).
+    async fn name_matched_fields(
+        &self,
+        text: &str,
+        hits: &mut [SearchHit],
+    ) -> Result<(), SearchError> {
+        let chats: Vec<String> = hits
+            .iter()
+            .filter(|hit| hit.source == SearchSource::Chat)
+            .map(|hit| hit.id.clone())
+            .collect();
+        let fields = self.store.chat_find_fields(&chats).await?;
+        for hit in hits {
+            if hit.source == SearchSource::Chat
+                && let Some(fields) = fields.get(&hit.id)
+            {
+                hit.matched = fields.matched(&hit.title, text);
+            }
+        }
+        Ok(())
     }
 
     /// Mark dirty every entity the index lacks or holds without vectors (when the model is there
@@ -255,15 +282,18 @@ impl Search {
             self.index.remove(marked.source, &marked.id).await?;
             return Ok(self.store.clear_search_dirty(marked).await?);
         };
-        let entity = Entity::from_markdown(
-            text.source,
-            text.id,
-            text.plan_id,
-            text.task_id,
-            text.project_id,
-            text.title,
-            &text.body,
-        );
+        let entity = Entity {
+            archived: text.archived,
+            ..Entity::from_markdown(
+                text.source,
+                text.id,
+                text.plan_id,
+                text.task_id,
+                text.project_id,
+                text.title,
+                &text.body,
+            )
+        };
         let mut kept: HashMap<String, Vec<f32>> = HashMap::new();
         if let Some(held) = self.index.get(entity.source, &entity.id).await? {
             // Same text, and nothing more the model could add: a tag rewrite, a status change.
@@ -353,6 +383,8 @@ fn wire_hit(hit: Hit) -> SearchHit {
         project_id: hit.project_id.and_then(|id| id.parse().ok()),
         title: hit.title,
         snippet: hit.snippet,
+        matched: None,
+        archived: hit.archived,
         score: hit.fused,
         similarity: hit.similarity,
         text_rank: hit.text_rank.and_then(|rank| u32::try_from(rank).ok()),

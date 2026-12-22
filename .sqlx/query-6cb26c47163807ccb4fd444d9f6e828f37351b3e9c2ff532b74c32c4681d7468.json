@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!: String\", field AS \"field!: String\",\n                      term AS \"term!: String\"\n               FROM chat_find_terms\n               WHERE chat_id IN (SELECT value FROM json_each(?1))\n                 AND field IN ('branch', 'project')\n               ORDER BY chat_id, field, term COLLATE NOCASE",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "field!: String",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "term!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "6cb26c47163807ccb4fd444d9f6e828f37351b3e9c2ff532b74c32c4681d7468"
+}

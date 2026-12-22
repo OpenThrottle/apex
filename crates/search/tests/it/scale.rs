@@ -99,6 +99,7 @@ async fn query_latency_by_corpus_size() -> anyhow::Result<()> {
                 project_id: None,
                 title: format!("{} {}", WORDS[n % WORDS.len()], n),
                 body: content.join(" "),
+                archived: false,
             };
             let chunk = Chunk {
                 text: entity.body.clone(),
@@ -112,7 +113,13 @@ async fn query_latency_by_corpus_size() -> anyhow::Result<()> {
             let query = rng.unit_vector();
             let start = Instant::now();
             let hits = index
-                .search("lease recovery after a daemon crash", Some(&query), &[], 10)
+                .search(
+                    "lease recovery after a daemon crash",
+                    Some(&query),
+                    &[],
+                    false,
+                    10,
+                )
                 .await?;
             samples.push(start.elapsed());
             assert_eq!(hits.len(), 10);

@@ -529,6 +529,11 @@ pub struct Chat {
     /// [`Self::listed_at`].
     #[serde(default)]
     pub woke_at: Option<UnixMillis>,
+    /// When the daemon resumes the chat after a usage limit (`chat.resumeAtReset`, or by itself with
+    /// `chat.autoResume` on): it sends [`RESUME_PROMPT`] as a new turn then, once. Any send, an
+    /// archive or a delete drops it first; `None` when no resume is pending.
+    #[serde(default)]
+    pub resume_at: Option<UnixMillis>,
     /// Whether the auto-settle sweep may settle this chat.
     #[serde(default = "default_auto_settle")]
     pub auto_settle: bool,
@@ -581,8 +586,47 @@ pub struct Chat {
     pub updated_at: UnixMillis,
 }
 
+/// What a resume after a usage limit asks the agent: a scheduled run's continuation and an
+/// interactive thread's Resume (plan 01a29ab9, decision 7) send the same text.
+pub const RESUME_PROMPT: &str = "The usage limit has reset. Continue the previous run from where it stopped, and finish the task.";
+
+/// How long after a usage limit's reset a resume starts.
+pub const RESUME_DELAY_MS: i64 = 60_000;
+/// A reset further away than this is a weekly window: nothing resumes at it.
+pub const MAX_RESET_AHEAD_MS: i64 = 24 * 60 * 60_000;
+
+/// When "Resume at reset" would resume a thread whose limit lifts at `resets_at` (Unix seconds,
+/// as the agent reports it): [`RESUME_DELAY_MS`] after the reset. `None` when the reset is unknown,
+/// has already passed (resume now instead) or is more than [`MAX_RESET_AHEAD_MS`] away.
+#[must_use]
+pub fn resume_at_reset(resets_at: Option<i64>, now: UnixMillis) -> Option<UnixMillis> {
+    let reset_ms = resets_at?.saturating_mul(1000);
+    let until = reset_ms.saturating_sub(now.0);
+    (until > 0 && until <= MAX_RESET_AHEAD_MS)
+        .then(|| UnixMillis(reset_ms.saturating_add(RESUME_DELAY_MS)))
+}
+
 const fn default_auto_settle() -> bool {
     true
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn resume_at_reset_is_a_minute_after_a_reset_within_a_day() {
+        let now = UnixMillis(1_000_000_000_000);
+        let secs = |ms: i64| Some((now.0 + ms) / 1000);
+        assert_eq!(
+            resume_at_reset(secs(3_600_000), now),
+            Some(UnixMillis(now.0 + 3_600_000 + RESUME_DELAY_MS))
+        );
+        assert!(resume_at_reset(secs(MAX_RESET_AHEAD_MS), now).is_some());
+        assert_eq!(resume_at_reset(secs(MAX_RESET_AHEAD_MS + 1000), now), None);
+        assert_eq!(resume_at_reset(secs(-1000), now), None, "already reset");
+        assert_eq!(resume_at_reset(None, now), None, "unknown");
+    }
 }
 
 impl Chat {
@@ -839,7 +883,10 @@ pub struct ChatListFilter {
     /// Only chats in this derived state.
     #[serde(default)]
     pub state: Option<ChatState>,
-    /// Only chats whose title contains this, ignoring case; blank keeps every chat.
+    /// Only chats this text is part of, ignoring case: the title, a branch of the chat's targets,
+    /// one of its pull requests (URL, `owner/repo#n` or `#n`) or the name of one of its projects
+    /// (OT plan 01a29ab9, decision 4). Blank keeps every chat. Named `title` on the wire, as it
+    /// was when it matched only the title, so older clients keep working.
     #[serde(default)]
     pub title: Option<String>,
     /// Only chats working in a repository of this project.

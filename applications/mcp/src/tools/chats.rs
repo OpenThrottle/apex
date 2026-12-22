@@ -187,6 +187,7 @@ async fn list_chats(shared: Arc<Shared>, args: List) -> ToolResult {
                 Some(limit),
                 Some(vec![SearchSource::Chat]),
                 Some(true),
+                None,
             )
             .await?;
         let mut chats = Vec::new();

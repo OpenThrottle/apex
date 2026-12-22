@@ -261,6 +261,11 @@ impl App {
             }
             _ => {}
         }
+        if let Some(text) = crate::side_chat::parse(&draft)
+            && self.conversation_chat_id().is_some()
+        {
+            return self.side_chat(&draft, text);
+        }
         match SessionCommand::parse(self.composer.draft()) {
             Some(command) if self.conversation_chat_id().is_some() => self.session_command(command),
             _ => {

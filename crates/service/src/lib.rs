@@ -22,6 +22,7 @@ mod chain_runner;
 mod chat_edit;
 mod chat_git;
 mod chat_repositories;
+mod chat_resume;
 mod chat_rewind;
 mod clone;
 mod composer_drafts;
@@ -487,6 +488,8 @@ pub struct Service {
     /// Notified after every `chat.snooze` and `chat.wake`, so the wake timer (which sleeps until
     /// the next wake time) looks again at once.
     snooze_changed: Arc<Notify>,
+    /// Notified after every `chat.resumeAtReset`, so the resume timer looks again at once.
+    resume_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
     /// The daemon-wide keep-awake hold while any loop is active or any chain runs (decision 6);
@@ -667,6 +670,7 @@ impl Service {
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             snooze_changed: Arc::new(Notify::new()),
+            resume_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
             loops_awake: Arc::default(),
             loop_slots: Arc::new(
@@ -1151,6 +1155,8 @@ impl Service {
         let settle_service = self.clone();
         let snooze_shutdown = shutdown.clone();
         let snooze_service = self.clone();
+        let resume_shutdown = shutdown.clone();
+        let resume_service = self.clone();
         let review_shutdown = shutdown.clone();
         let review_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
@@ -1188,6 +1194,7 @@ impl Service {
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
                 snooze_service.snooze_wake_loop(snooze_shutdown),
+                resume_service.chat_resume_loop(resume_shutdown),
                 review_service.review_watch_loop(review_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 chain_service.chain_loop(chain_shutdown),

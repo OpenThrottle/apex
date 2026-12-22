@@ -42,6 +42,8 @@ pub(super) struct ActionState {
     output_from: Vec<Option<u64>>,
     /// How long after `terminals.stop` the process ends, as the real daemon's does.
     stop_delay: std::time::Duration,
+    /// `terminals.stop` fails with this message, as when the daemon cannot signal the process.
+    stop_refusal: Option<String>,
     /// `terminals.foreground` fails, so a test can see the app ask anyway.
     foreground_fails: bool,
     /// `terminals.foreground` calls answered, in order.
@@ -725,6 +727,9 @@ impl MemoryDaemon {
                 .find(|t| t.id == *id)
                 .cloned()
                 .ok_or_else(|| not_found("terminal"))?;
+            if let Some(message) = &state.actions_state.stop_refusal {
+                return Err(invalid(message));
+            }
             (summary, state.actions_state.stop_delay)
         };
         if summary.status == TerminalStatus::Running {
@@ -850,6 +855,11 @@ impl MemoryDaemon {
     /// How long a stopped terminal takes to end (none by default), so a test can see "Stopping…".
     pub fn set_stop_delay(&self, delay: std::time::Duration) {
         self.state().actions_state.stop_delay = delay;
+    }
+
+    /// Make `terminals.stop` fail with `message` (`None` stops again), the terminal left running.
+    pub fn refuse_terminal_stop(&self, message: Option<&str>) {
+        self.state().actions_state.stop_refusal = message.map(str::to_owned);
     }
 
     /// Make `terminals.foreground` fail (or answer again).

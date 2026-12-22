@@ -35,10 +35,13 @@ pub struct SearchText {
     pub title: String,
     /// Everything but the title: summary, description, and for a task its `Plan: <title>` line;
     /// for a note its content and tags, for a chat the turns' prompts and reply text in order
-    /// (the most recent [`CHAT_BODY_CHARS`] of them, in sections split by [`SECTION_BREAK`]); for a
+    /// (the most recent [`CHAT_BODY_CHARS`] of them, in sections split by [`SECTION_BREAK`]) and a
+    /// last section of its branches, pull requests and projects; for a
     /// context item its body, URL snapshot, thread summary or file path. Markdown, as written:
     /// `ot-search` turns it (and a note's title) into the plain text it indexes.
     pub body: String,
+    /// An archived chat: indexed, and left out of a search that does not ask for archived ones.
+    pub archived: bool,
 }
 
 /// A chat is indexed by its title and the most recent this many characters of its turns' text
@@ -310,11 +313,12 @@ impl Store {
                     .fetch_all(&self.pool)
                     .await?
             }
-            // A soft-deleted or archived chat is not indexed, so a backfill drops it from the index too.
+            // A soft-deleted chat is not indexed, so a backfill drops it from the index too. An
+            // archived one is, with its state, so it can be found when asked for (OT plan 01a29ab9).
             SearchSource::Chat => {
                 sqlx::query_scalar!(
                     r#"SELECT id AS "id!" FROM chats
-                       WHERE deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0"#
+                       WHERE deleted_at IS NULL AND native_subagent = 0"#
                 )
                 .fetch_all(&self.pool)
                 .await?
@@ -351,6 +355,7 @@ impl Store {
                 project_id: None,
                 title: row.title,
                 body: join(&[row.summary.as_deref(), row.description.as_deref()]),
+                archived: false,
             }),
             SearchSource::Task => sqlx::query!(
                 "SELECT t.title, t.summary, t.description, t.plan_id, p.title AS plan_title
@@ -371,6 +376,7 @@ impl Store {
                     row.description.as_deref(),
                     Some(&format!("Plan: {}", row.plan_title)),
                 ]),
+                archived: false,
             }),
             SearchSource::Note => sqlx::query!(
                 r#"SELECT n.content,
@@ -392,6 +398,7 @@ impl Store {
                     project_id: None,
                     title: note_title(&row.content),
                     body: join(&[Some(&row.content), tags.as_deref()]),
+                    archived: false,
                 }
             }),
             SearchSource::Chat => self.chat_search_text(id).await?,
@@ -425,17 +432,21 @@ impl Store {
                         path.as_deref(),
                         visual.as_deref(),
                     ]),
+                    archived: false,
                 }
             }),
         })
     }
 
     /// A chat's indexed text: its title, and its turns' prompts and reply text (the `text` events
-    /// of each turn) in order, cut to the most recent [`CHAT_BODY_CHARS`]. None when the chat
-    /// does not exist, is soft-deleted or is archived. Settled chats are indexed.
+    /// of each turn) in order, cut to the most recent [`CHAT_BODY_CHARS`], then a section with its
+    /// branches, pull requests and projects ([`Store::chat_find_fields`]). None when the chat
+    /// does not exist or is soft-deleted. Settled and archived chats are indexed, an archived one
+    /// marked [`SearchText::archived`].
     async fn chat_search_text(&self, id: &str) -> Result<Option<SearchText>, StoreError> {
         let Some(chat) = sqlx::query!(
-            "SELECT title FROM chats WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL",
+            r#"SELECT title, archived_at IS NOT NULL AS "archived!: bool" FROM chats
+               WHERE id = ?1 AND deleted_at IS NULL"#,
             id,
         )
         .fetch_optional(&self.pool)
@@ -476,6 +487,21 @@ impl Store {
                     .collect::<Vec<_>>(),
             ));
         }
+        let mut body = chat_sections(&parts, CHAT_BODY_CHARS);
+        // The branches, pull requests and projects come last, in a section of their own, so a
+        // new one changes no section of the turns (and their embeddings), and a hit's snippet
+        // without a matching chunk still opens with the conversation.
+        let fields = self
+            .chat_find_fields(&[id.to_owned()])
+            .await?
+            .remove(id)
+            .and_then(|fields| fields.search_text());
+        if let Some(fields) = fields {
+            if !body.is_empty() {
+                body.push(SECTION_BREAK);
+            }
+            body.push_str(&fields);
+        }
         Ok(Some(SearchText {
             source: SearchSource::Chat,
             id: id.to_owned(),
@@ -483,7 +509,8 @@ impl Store {
             task_id: None,
             project_id: None,
             title: chat.title,
-            body: chat_sections(&parts, CHAT_BODY_CHARS),
+            body,
+            archived: chat.archived,
         }))
     }
 }

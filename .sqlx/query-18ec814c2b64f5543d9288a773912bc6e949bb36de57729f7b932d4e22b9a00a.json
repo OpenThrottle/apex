@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(resume_at) AS \"next?: i64\" FROM chats\n               WHERE resume_at IS NOT NULL AND deleted_at IS NULL AND archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "next?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "18ec814c2b64f5543d9288a773912bc6e949bb36de57729f7b932d4e22b9a00a"
+}

@@ -19,8 +19,9 @@
 //! `tab:<plans|loops|chats|scheduled|projects|repositories|issues|search|usage|settings>`;
 //! `chat:<title prefix>` opens a thread from the Threads list, `chat:<full id>` any thread;
 //! `send:<text>` sends a message once the composer can; `type:<text>`, `filtertype:<text>`,
-//! `palettetype:<text>` and `schedtype:<text>` type into the composer, the Plans title filter, the
-//! ⌘K palette (opening it) or the schedule editor's Name one character at a time, [`KEYSTROKE`]
+//! `threadfiltertype:<text>`, `palettetype:<text>` and `schedtype:<text>` type into the composer,
+//! the Plans title filter, the Threads text filter, the ⌘K palette (opening it) or the schedule
+//! editor's Name one character at a time, [`KEYSTROKE`]
 //! apart, as input events on the page's field; `earlier` loads earlier turns; `scroll:top|bottom`
 //! jumps the transcript; `shown` waits until a turn of it is drawn in view; `plan:<id>` opens a
 //! plan; `task:<n>` its n-th task; `tasknext` steps to the next task (J); `newterm` opens a
@@ -37,7 +38,10 @@
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
 //! several scopes opens them), and `permissionkey:<k>` answers with number key `k`.
 //! `opensubagent:<title>` opens the subagent thread whose card in the open thread starts with it (OT plan 95d8cd91);
-//! `forkchat:<title>` forks the Threads list's row that starts with it; `agent:<id>` picks that agent for the open thread's composer (a switch, on a started thread);
+//! `forkchat:<title>` forks the Threads list's row that starts with it; `archivechat:<title>`
+//! archives it; `chattab:<active|archived>` shows that Threads tab; `threadsearch:<text>` searches the
+//! threads' messages from the Threads filter (its Messages mode); `searcharchived` the Search tab's Include archived switch and
+//! `searchunarchive:<n>` its nth Unarchive; `agent:<id>` picks that agent for the open thread's composer (a switch, on a started thread);
 //! `viewsheet` taps a narrow list toolbar's View button and `viewrow:<n>` its sheet's nth row;
 //! `pane:<chat|changes|browser|split|browsersplit>` shows that under the open thread's header (a
 //! split puts the changes, or the browser, beside the chat), and `browseropen:<url>` opens the
@@ -60,8 +64,12 @@
 //! tenth is Reset to default),
 //! `subagentcard:<n>` clicks the nth subagent or delegated chat's card in the open thread (it
 //! opens beside), `subagentcardtab:<n>` ⌘-clicks it (a new tab), `panepromote` and `paneclose`
-//! press the beside pane's Promote and Close, `paneback` the focused pane's Back, and
-//! `chatdrawer` opens or closes the open thread's details column (plan 01a29ab9),
+//! press the beside pane's Promote and Close, `paneback` the focused pane's Back (plan 01a29ab9),
+//! `detailsmenu` opens the thread details column's "Show in details" menu and `detailsitem:<n>`
+//! toggles its nth line (the fourteenth is Reset to default),
+//! `chatdrawer` opens or closes the open thread's details column, and `sidechatparent` clicks the parent's title in a fork's "Side chat of" line (plan 01a29ab9),
+//! `addtochat:<n>` presses Add to chat under the nth reply that offers it, and `moremenu` opens the
+//! toolbar's More actions menu (plan 01a29ab9),
 //! `dropfiles:<n>` drops a .md, a .rs and a PNG on the threads list's nth drawn row (plan 01a29439).
 //! `newgroup:<name>` makes a thread group, `rowgroup:<n>:<g>` puts the nth drawn row into the gth
 //! group, `pingroup:<g>` pins or unpins it, `groupmenu:<g>` opens its header menu,
@@ -69,7 +77,8 @@
 //! question (plan 01a29439).
 //! `grouping:<yourGroups|status|project>` picks the threads list's grouping and
 //! `projecttoggle:<n>` collapses or opens its nth project section (plan 01a29439).
-//! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed.
+//! `devserver:<n>` clicks Open on the nth row of the thread's Running dev servers, once listed;
+//! `devserverstop:<n>` clicks that row's Stop, and `devservers:<n>` waits until exactly `n` are listed.
 //! `pagechip:<element|region>` adds a sample page element or page region chip, with a crop, to
 //! the open thread's composer, as the element picker and region annotations will.
 //! `attachfiles` attaches a sample `.md`, `.rs` and PNG to the open thread's composer, as a drop would.
@@ -129,7 +138,8 @@
 //! `maximizekey` ⌥⌘E on the page, as the keys do (plan 01a29ab9). `browsertabmenu:<n>` right-clicks the nth tab of the
 //! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
 //! Tab). `settingspage:<n>` opens the nth page of Settings
-//! (7 is MCP & Skills).
+//! (7 is MCP & Skills, 15 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
+//! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -221,6 +231,8 @@ const PAGE_RETRY: Duration = Duration::from_millis(100);
 pub enum Field {
     Composer,
     PlansFilter,
+    /// The Threads list's text filter (`threadfiltertype:`): title, branch, PR or project.
+    ThreadsFilter,
     Commander,
     ScheduleName,
     /// The Browser pane's find bar (`findtype:`), once `browserfind` opened it.
@@ -237,6 +249,7 @@ impl Field {
         match self {
             Self::Composer => "#composer-input",
             Self::PlansFilter => "#plans-filter",
+            Self::ThreadsFilter => "#chat-filter",
             Self::Commander => ".cmd-input",
             Self::ScheduleName => "#schedule-name",
             Self::BrowserFind => "#browser-find",
@@ -296,6 +309,11 @@ pub enum PageStep {
     /// open yet; done once the window has the script, which then goes on there.
     InWindow(usize),
 }
+
+/// The More actions button of the focused split pane, or the only one when the window is not
+/// split (`moremenu`).
+const MORE_MENU: &str = ".pane.focused button[aria-label='More actions'], \
+     body:not(:has(.split)) button[aria-label='More actions']";
 
 /// What [`PageStep::Gesture`] does to its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +445,10 @@ enum Step {
     /// Click Open on the `n`th (1-based) row of the thread's Running dev servers (plan 01a27bad),
     /// once the properties column lists that many.
     DevServer(usize),
+    /// Click Stop on the `n`th (1-based) row of the thread's Running dev servers, once listed.
+    DevServerStop(usize),
+    /// Wait until the thread's Running dev servers list exactly `n` rows (`devservers:<n>`).
+    DevServers(usize),
     /// Click Attach to plan… on the open thread's first visual (`attachvisual`, plan 01a27cfe), or
     /// the `n`th (1-based) plan of the picker it opens (`attachpick:<n>`), once it is listed.
     AttachVisual,
@@ -582,6 +604,12 @@ enum Step {
     /// Open the attach dialog for the thread whose title starts with this (the first when empty).
     /// Fork the Threads list's row whose title starts with this.
     ForkChat(String),
+    /// Archive the Threads list's row whose title starts with this (`archivechat:`).
+    ArchiveChat(String),
+    /// Show a Threads status tab (`chattab:<active|archived>`).
+    ChatTab(crate::chat_list::ChatTab),
+    /// Search the threads' messages from the Threads filter (`threadsearch:<text>`).
+    ThreadSearch(String),
     /// Open the subagent thread whose card in the open thread's transcript starts with this.
     OpenSubagent(String),
     CtxAttach(String),
@@ -978,6 +1006,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "send" if !arg.is_empty() => one(Step::Send(arg.to_owned())),
         "type" => typing(Field::Composer, Vec::new()),
         "filtertype" => typing(Field::PlansFilter, Vec::new()),
+        "threadfiltertype" => typing(Field::ThreadsFilter, Vec::new()),
         "schedtype" => typing(Field::ScheduleName, Vec::new()),
         "palettetype" => typing(
             Field::Commander,
@@ -1019,6 +1048,14 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "devserver" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::DevServer(n)),
             _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
+        },
+        "devserverstop" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::DevServerStop(n)),
+            _ => Err(format!("`{raw}`: pick a dev server by its number, from 1")),
+        },
+        "devservers" => match arg.parse::<usize>() {
+            Ok(n) => one(Step::DevServers(n)),
+            _ => Err(format!("`{raw}`: wait for a number of dev servers")),
         },
         "attachvisual" => one(Step::AttachVisual),
         "attachpick" => match arg.parse::<usize>() {
@@ -1133,6 +1170,21 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: give a number from 1")),
         },
         "cite" => one(Step::Gesture(".cite-button".to_owned(), 1, Gesture::Click)),
+        // Add to chat under the nth reply that offers it (plan 01a29ab9), and the toolbar's
+        // More actions menu.
+        "addtochat" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "button.add-to-chat".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "moremenu" => one(Step::Gesture(
+            MORE_MENU.to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "sendtap" => one(Step::Gesture("button.btn.send".to_owned(), 1, Gesture::Click)),
         // Edit from here on the nth message that offers it, its "Also restore files" box, its
         // confirmation and the Undo after it.
@@ -1653,6 +1705,8 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Gesture::Click,
         )),
         "palettekey" => match arg {
+            // Escape closes the palette.
+            "escape" => one(Step::Gesture(".cmd-input".to_owned(), 1, Gesture::Escape)),
             "enter" | "cmdenter" => one(Step::Gesture(
                 ".cmd-input".to_owned(),
                 1,
@@ -1666,7 +1720,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::NewWindowEnter,
             )),
             _ => Err(format!(
-                "`{raw}`: press `enter`, `cmdenter` or `shiftcmdenter`"
+                "`{raw}`: press `escape`, `enter`, `cmdenter` or `shiftcmdenter`"
             )),
         },
         "viewrow" => match arg.parse::<usize>() {
@@ -1732,6 +1786,25 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 Gesture::Click,
             )),
             _ => Err(format!("`{raw}`: pick a checklist item by its number, from 1")),
+        },
+        "detailsmenu" => one(Step::Gesture(
+            ".props-menu-btn".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "sidechatparent" => one(Step::Gesture(
+            ".side-chat-parent".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "detailsitem" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".props-details-menu [role=menuitemcheckbox], .props-details-menu [role=menuitem]"
+                    .to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a details item by its number, from 1")),
         },
         "grouping" => match crate::chat_list::ChatGrouping::from_key(arg) {
             Some(grouping) => one(Step::Grouping(grouping)),
@@ -1842,6 +1915,47 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
         },
         "forkchat" => one(Step::ForkChat(arg.to_owned())),
+        "archivechat" => one(Step::ArchiveChat(arg.to_owned())),
+        "chattab" => match arg {
+            "active" => one(Step::ChatTab(crate::chat_list::ChatTab::Active)),
+            "archived" => one(Step::ChatTab(crate::chat_list::ChatTab::Archived)),
+            _ => Err(format!("`{raw}`: use `chattab:active` or `chattab:archived`")),
+        },
+        // The Threads filter's message search, as its Messages mode types it (OT plan 01a29ab9).
+        "threadsearch" if !arg.is_empty() => one(Step::ThreadSearch(arg.to_owned())),
+        // The Search tab's Include archived switch, and the nth hit's Unarchive.
+        "usagelimit" => {
+            let class = match arg {
+                "resumenow" => ".ul-resume-now",
+                "resumeat" => ".ul-resume-at",
+                "snooze" => ".ul-snooze",
+                "cancel" => ".ul-cancel",
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: press resumenow, resumeat, snooze or cancel on the usage-limit card"
+                    ));
+                }
+            };
+            one(Step::Gesture(class.to_owned(), 1, Gesture::Click))
+        }
+        "autoresume" => one(Step::Gesture(
+            "[data-row=threads-auto-resume] .ws-switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "searcharchived" => one(Step::Gesture(
+            ".search-archived .switch".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "searchunarchive" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                ".search-unarchive".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pick a hit's Unarchive by its number, from 1")),
+        },
         "opensubagent" => one(Step::OpenSubagent(arg.to_owned())),
         "ctxattach" => one(Step::CtxAttach(arg.to_owned())),
         "ctxattachpick" => one(Step::CtxAttachPick(arg.to_owned())),
@@ -2004,6 +2118,14 @@ fn open_thread(view: &AppView) -> Option<&crate::conversation::ChatView> {
         ScreenView::ChatList { selected, .. } => selected.as_ref(),
         _ => None,
     }
+}
+
+/// How many rows the open thread's Running dev servers list.
+fn listed_dev_servers(view: &AppView) -> usize {
+    open_thread(view)
+        .and_then(|chat| chat.drawer.as_ref())
+        .and_then(|drawer| drawer.properties.as_ref())
+        .map_or(0, |properties| properties.dev_servers.len())
 }
 
 /// A step in the Import sign-ins sheet ([`Step::BrowserImport`]).
@@ -2465,6 +2587,7 @@ impl Step {
                 let ready = match field {
                     Field::Composer => open_chat(view).is_some(),
                     Field::PlansFilter => matches!(view.screen, ScreenView::Plans { .. }),
+                    Field::ThreadsFilter => matches!(view.screen, ScreenView::ChatList { .. }),
                     Field::Commander => view.commander.is_some(),
                     Field::ScheduleName => {
                         matches!(view.screen, ScreenView::ScheduleEditor { .. })
@@ -2493,6 +2616,14 @@ impl Step {
             Self::Echo(field, text) => {
                 let shown = match (field, &view.screen) {
                     (Field::PlansFilter, ScreenView::Plans { view }) => Some(&view.title),
+                    // The field's Messages mode fills the search filter, its Titles mode the other.
+                    (Field::ThreadsFilter, ScreenView::ChatList { view, .. }) => {
+                        if view.filter == *text {
+                            Some(&view.filter)
+                        } else {
+                            Some(&view.title_filter)
+                        }
+                    }
                     (Field::Commander, _) => view.commander.as_ref().map(|c| &c.query),
                     (Field::ScheduleName, ScreenView::ScheduleEditor { view, .. }) => {
                         Some(&view.name)
@@ -2614,20 +2745,32 @@ impl Step {
                     Act::NotYet(format!("{n} plans in the picker (there are {listed})"))
                 }
             }
-            Self::DevServer(n) => {
-                let listed = open_thread(view)
-                    .and_then(|chat| chat.drawer.as_ref())
-                    .and_then(|drawer| drawer.properties.as_ref())
-                    .map_or(0, |properties| properties.dev_servers.len());
+            Self::DevServer(n) | Self::DevServerStop(n) => {
+                let listed = listed_dev_servers(view);
+                let selector = if matches!(self, Self::DevServer(_)) {
+                    ".dev-server-open"
+                } else {
+                    ".dev-server-stop"
+                };
                 if listed >= *n {
                     Act::Page(PageStep::Gesture {
-                        selector: ".dev-server .link".to_owned(),
+                        selector: selector.to_owned(),
                         nth: *n,
                         gesture: Gesture::Click,
                     })
                 } else {
                     Act::NotYet(format!(
                         "{n} running dev servers listed (there are {listed})"
+                    ))
+                }
+            }
+            Self::DevServers(n) => {
+                let listed = listed_dev_servers(view);
+                if listed == *n {
+                    Act::Done
+                } else {
+                    Act::NotYet(format!(
+                        "exactly {n} running dev servers listed (there are {listed})"
                     ))
                 }
             }
@@ -3206,6 +3349,38 @@ impl Step {
                     None => Act::NotYet(format!("no subagent card titled `{prefix}…` is drawn")),
                 }
             }
+            Self::ArchiveChat(prefix) => {
+                let Some(list) = chat_list(view) else {
+                    return not_yet("the Threads list is not on screen");
+                };
+                let row = list
+                    .sections
+                    .iter()
+                    .flat_map(|section| &section.rows)
+                    .find(|row| row.title.starts_with(prefix.as_str()));
+                match row {
+                    Some(row) => Act::Send(
+                        vec![Intent::ChatRowAction {
+                            chat_id: row.id.clone(),
+                            action: crate::chat_list::RowAction::Archive,
+                        }],
+                        None,
+                    ),
+                    None => {
+                        Act::NotYet(format!("no thread titled `{prefix}…` in the Threads list"))
+                    }
+                }
+            }
+            Self::ChatTab(tab) => Act::Send(vec![Intent::SetChatTab { tab: *tab }], None),
+            Self::ThreadSearch(text) => match chat_list(view) {
+                Some(_) => Act::Send(
+                    vec![Intent::SetChatFilter {
+                        query: text.clone(),
+                    }],
+                    None,
+                ),
+                None => not_yet("the Threads list is not on screen"),
+            },
             Self::ForkChat(prefix) => {
                 let Some(list) = chat_list(view) else {
                     return not_yet("the Threads list is not on screen");
@@ -3892,6 +4067,17 @@ mod tests {
     }
 
     #[test]
+    fn the_threads_filter_is_typed_into_and_echoed() {
+        let script = Script::parse("threadfiltertype:#1").unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps.last(),
+            Some(&&Step::Echo(Field::ThreadsFilter, "#1".to_owned()))
+        );
+        assert_eq!(Field::ThreadsFilter.selector(), "#chat-filter");
+    }
+
+    #[test]
     fn the_schedule_name_is_typed_into_and_echoed() {
         let script = Script::parse("schedtype:ab").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
@@ -3919,6 +4105,40 @@ mod tests {
         assert_eq!(script.steps[0].1, Step::Agent("scripted-b".to_owned()));
         let fork = Script::parse("forkchat:Fixture").unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(fork.steps[0].1, Step::ForkChat("Fixture".to_owned()));
+        let archive = Script::parse("archivechat:scripted-reply,chattab:archived,threadsearch:quasar,searcharchived,searchunarchive:1")
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            archive.steps[0].1,
+            Step::ArchiveChat("scripted-reply".to_owned())
+        );
+        assert_eq!(
+            archive.steps[1].1,
+            Step::ChatTab(crate::chat_list::ChatTab::Archived)
+        );
+        assert_eq!(archive.steps[2].1, Step::ThreadSearch("quasar".to_owned()));
+        assert!(Script::parse("chattab:idle").is_err());
+        assert!(Script::parse("searchunarchive:0").is_err());
+    }
+
+    #[test]
+    fn usagelimit_and_autoresume_click_their_buttons() {
+        let script = Script::parse(
+            "usagelimit:resumenow,usagelimit:resumeat,usagelimit:snooze,usagelimit:cancel,autoresume",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
+        let click = |selector: &str| Step::Gesture(selector.to_owned(), 1, Gesture::Click);
+        assert_eq!(
+            steps,
+            [
+                &click(".ul-resume-now"),
+                &click(".ul-resume-at"),
+                &click(".ul-snooze"),
+                &click(".ul-cancel"),
+                &click("[data-row=threads-auto-resume] .ws-switch"),
+            ]
+        );
+        assert!(Script::parse("usagelimit:later").is_err());
     }
 
     #[test]
@@ -3981,6 +4201,49 @@ mod tests {
             Step::DevServer(2)
         );
         assert!(Script::parse("devserver:0").is_err());
+        assert_eq!(
+            Script::parse("devserverstop:1,devservers:0")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps
+                .iter()
+                .map(|(_, step)| step.clone())
+                .collect::<Vec<_>>(),
+            [Step::DevServerStop(1), Step::DevServers(0)]
+        );
+        assert!(Script::parse("devserverstop:0").is_err());
+        assert_eq!(
+            Script::parse("detailsmenu,detailsitem:5")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps
+                .iter()
+                .map(|(_, step)| step.clone())
+                .collect::<Vec<_>>(),
+            [
+                Step::Gesture(".props-menu-btn".to_owned(), 1, Gesture::Click),
+                Step::Gesture(
+                    ".props-details-menu [role=menuitemcheckbox], .props-details-menu [role=menuitem]"
+                        .to_owned(),
+                    5,
+                    Gesture::Click
+                ),
+            ]
+        );
+        assert_eq!(
+            Script::parse("chatdrawer,sidechatparent,addtochat:2,moremenu")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps
+                .iter()
+                .map(|(_, step)| step.clone())
+                .collect::<Vec<_>>(),
+            [
+                Step::ChatDrawer,
+                Step::Gesture(".side-chat-parent".to_owned(), 1, Gesture::Click),
+                Step::Gesture("button.add-to-chat".to_owned(), 2, Gesture::Click),
+                Step::Gesture(MORE_MENU.to_owned(), 1, Gesture::Click),
+            ]
+        );
+        assert!(Script::parse("detailsitem:0").is_err());
+        assert!(Script::parse("devservers:x").is_err());
         assert_eq!(
             Script::parse("attachvisual,attachpick:2")
                 .unwrap_or_else(|err| panic!("{err}"))

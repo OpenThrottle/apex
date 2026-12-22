@@ -845,8 +845,8 @@ fn RowDetailsButton(options: Vec<RowDetailOptionView>, active: bool) -> Element 
 /// never reach the list's one-letter shortcuts.
 #[component]
 fn TitleFilter(initial_title: String, initial_search: String) -> Element {
-    // Local text, so the caret stays where it is while the view catches up a frame later.
     let mut messages = use_signal(|| !initial_search.is_empty());
+    // Local text, so the caret stays where it is while the view catches up a frame later.
     let mut draft = use_signal(|| {
         if initial_search.is_empty() {
             initial_title.clone()
@@ -854,6 +854,14 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
             initial_search.clone()
         }
     });
+    // A message search set from elsewhere (a script, or the field drawn again in Titles mode)
+    // switches the field to it. Only from Titles: in Messages mode the field leads the view.
+    use_effect(use_reactive!(|initial_search| {
+        if !initial_search.is_empty() && !*messages.peek() {
+            messages.set(true);
+            draft.set(initial_search);
+        }
+    }));
     let set = move |text: String, messages: bool| {
         if messages {
             send(Intent::SetChatFilter { query: text });
@@ -868,7 +876,7 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
                 r#type: "search",
                 aria_label: if messages() { "Search thread messages" } else { "Filter threads" },
                 aria_keyshortcuts: "/",
-                placeholder: if messages() { "Search messages in threads" } else { "Filter by title, or switch to messages" },
+                placeholder: if messages() { "Search messages in threads" } else { "Filter by title, branch, PR or project" },
                 value: "{draft}",
                 oninput: move |event| {
                     draft.set(event.value());
@@ -892,7 +900,7 @@ fn TitleFilter(initial_title: String, initial_search: String) -> Element {
             r#type: "button",
             class: "chat-filter-mode",
             aria_label: if messages() { "Search in: Messages" } else { "Search in: Titles" },
-            "data-tip": if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles" },
+            "data-tip": if messages() { "Searching message text; switch back to titles" } else { "Search the text of every message instead of titles, branches, PRs and projects" },
             onclick: move |_| {
                 let text = draft.peek().clone();
                 let was = messages();

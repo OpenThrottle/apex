@@ -9,8 +9,8 @@
 
 use ot_api::domain::{
     ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, Destination, NewChat,
-    NewChatTurn, Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
-    ScheduleRunTrigger, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
+    NewChatTurn, RESUME_PROMPT, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunStatus, ScheduleRunTrigger, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
 };
 use ot_schedule::{
     ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide, run_title,
@@ -51,8 +51,6 @@ pub enum LimitResolution {
     Held(Box<ScheduleRun>),
 }
 
-/// What a continuation asks the agent.
-const RESUME_PROMPT: &str = "The usage limit has reset. Continue the previous run from where it stopped, and finish the task.";
 /// How far back a chain of continuations is followed; far past the policy's limit.
 const MAX_CHAIN_WALK: u32 = 16;
 
@@ -319,7 +317,7 @@ async fn checkout_path_in(
 
 /// The usage limit a failed turn ended on, from the `finished` event the runner stored before it
 /// settled the turn.
-async fn usage_limit_in(
+pub(crate) async fn usage_limit_in(
     conn: &mut SqliteConnection,
     turn_id: &str,
 ) -> Result<Option<(Option<String>, Option<i64>)>, StoreError> {

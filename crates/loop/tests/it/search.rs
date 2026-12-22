@@ -54,7 +54,12 @@ async fn drain(fx: &Fixture) -> anyhow::Result<usize> {
 }
 
 async fn count(fx: &Fixture, query: &str) -> anyhow::Result<usize> {
-    Ok(fx.search.query(query, 10, &[], false).await?.hits.len())
+    Ok(fx
+        .search
+        .query(query, 10, &[], false, false)
+        .await?
+        .hits
+        .len())
 }
 
 #[tokio::test]
@@ -75,7 +80,7 @@ async fn the_drain_indexes_what_is_marked_and_clears_the_marks() -> anyhow::Resu
 
     assert_eq!(drain(&fx).await?, 3);
     assert_eq!(fx.store.search_dirty_count().await?, 0);
-    let results = fx.search.query("pulsars", 10, &[], false).await?;
+    let results = fx.search.query("pulsars", 10, &[], false, false).await?;
     assert_eq!(results.mode, SearchMode::Lexical);
     assert!(results.reason.is_some_and(|r| r.contains("no-model")));
     assert_eq!(results.hits.len(), 1);
@@ -221,7 +226,7 @@ async fn markdown_is_indexed_as_its_words_and_snippets_show_no_syntax() -> anyho
     for query in ["retry", "ot-jobs", "jobs"] {
         let hits = fx
             .search
-            .query(query, 10, &[SearchSource::Task], false)
+            .query(query, 10, &[SearchSource::Task], false, false)
             .await?
             .hits;
         assert_eq!(hits.len(), 1, "{query:?} inside bold or code still matches");
@@ -233,7 +238,7 @@ async fn markdown_is_indexed_as_its_words_and_snippets_show_no_syntax() -> anyho
 
     let hits = fx
         .search
-        .query("comet", 10, &[SearchSource::Note], false)
+        .query("comet", 10, &[SearchSource::Note], false, false)
         .await?
         .hits;
     assert_eq!(hits.len(), 1);
@@ -344,7 +349,7 @@ async fn a_chat_is_indexed_by_title_and_text_and_leaves_with_its_deletion() -> a
     assert_eq!(drain(&fx).await?, 1);
     let only = [SearchSource::Chat];
     for word in ["orbit", "satellites", "endlessly"] {
-        let results = fx.search.query(word, 10, &only, false).await?;
+        let results = fx.search.query(word, 10, &only, false, false).await?;
         assert_eq!(results.hits.len(), 1, "{word}");
         assert_eq!(results.hits[0].source, SearchSource::Chat);
         assert_eq!(results.hits[0].id, chat.id.to_string());
@@ -519,7 +524,7 @@ async fn context_items_are_found_by_their_text_and_name_their_project() -> anyho
         ("mount", &file),
     ] {
         for sources in [&only[..], &[]] {
-            let hits = fx.search.query(word, 10, sources, false).await?.hits;
+            let hits = fx.search.query(word, 10, sources, false, false).await?.hits;
             assert_eq!(hits.len(), 1, "{word}");
             let hit = &hits[0];
             assert_eq!(hit.source, SearchSource::Context);
@@ -530,9 +535,17 @@ async fn context_items_are_found_by_their_text_and_name_their_project() -> anyho
         }
     }
     let snippet = |hits: Vec<ot_store::domain::SearchHit>| hits[0].snippet.clone();
-    let hits = fx.search.query("parabola", 10, &only, false).await?.hits;
+    let hits = fx
+        .search
+        .query("parabola", 10, &only, false, false)
+        .await?
+        .hits;
     assert_eq!(snippet(hits), "Polish the parabola to nanometres.");
-    let hits = fx.search.query("azimuth", 10, &only, false).await?.hits;
+    let hits = fx
+        .search
+        .query("azimuth", 10, &only, false, false)
+        .await?
+        .hits;
     assert_eq!(snippet(hits), "docs/__azimuth__.md");
     assert_eq!(fx.search.backfill().await?, 0);
 
@@ -586,7 +599,7 @@ async fn a_query_with_a_cold_model_is_lexical_at_once_then_hybrid() -> anyhow::R
     let search = Search::with_embedder(fx.store.clone(), embedder).await?;
 
     for _ in 0..2 {
-        let cold = search.query("quasar", 10, &[], false).await?;
+        let cold = search.query("quasar", 10, &[], false, false).await?;
         assert_eq!(cold.mode, SearchMode::Lexical);
         assert!(cold.model_loading);
         assert_eq!(
@@ -599,9 +612,73 @@ async fn a_query_with_a_cold_model_is_lexical_at_once_then_hybrid() -> anyhow::R
 
     release.send(())?;
     // Waiting for the model joins the load already under way: the loader is never run again.
-    let waited = search.query("quasar", 10, &[], true).await?;
+    let waited = search.query("quasar", 10, &[], false, true).await?;
     assert_eq!(waited.mode, SearchMode::Hybrid);
-    let warm = search.query("quasar", 10, &[], false).await?;
+    let warm = search.query("quasar", 10, &[], false, false).await?;
     assert_eq!((warm.mode, warm.model_loading), (SearchMode::Hybrid, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chat_is_found_by_its_branch_and_pull_request_and_the_hit_says_which()
+-> anyhow::Result<()> {
+    use ot_store::domain::{CheckoutKind, NewCheckout};
+
+    let fx = fixture().await?;
+    let repository = fx
+        .store
+        .register_repository(NewRepository {
+            name: "apex".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = fx
+        .store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: "/w/apex".to_owned(),
+            branch: Some("feat/quasar-filter".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat = fx
+        .store
+        .create_chat(NewChat {
+            targets: vec![checkout.id],
+            ..new_chat("Orbit planning")
+        })
+        .await?;
+    drain(&fx).await?;
+    let only = [SearchSource::Chat];
+    let hit = |query: &'static str| {
+        let search = fx.search.clone();
+        async move {
+            let mut hits = search.query(query, 10, &only, false, false).await?.hits;
+            anyhow::Ok((hits.len() == 1).then(|| hits.remove(0)))
+        }
+    };
+    let found = hit("quasar").await?.expect("found by its branch");
+    assert_eq!(found.id, chat.id.to_string());
+    assert_eq!(found.matched.as_deref(), Some("feat/quasar-filter"));
+    assert!(hit("#4321").await?.is_none());
+
+    // A pull request is found once the index catches up.
+    fx.store
+        .upsert_chat_pull_request(
+            chat.id,
+            repository.id,
+            "https://github.com/acme/apex/pull/4321",
+            Some(4321),
+        )
+        .await?;
+    assert_eq!(drain(&fx).await?, 1);
+    let found = hit("#4321").await?.expect("found by its pull request");
+    assert_eq!(found.matched.as_deref(), Some("#4321"));
+    // A hit by its title names no field.
+    let found = hit("orbit").await?.expect("found by its title");
+    assert_eq!(found.matched, None);
     Ok(())
 }

@@ -399,7 +399,8 @@ async fn a_chats_text_is_its_title_and_turns_in_order_and_a_deleted_chat_has_non
         "what is a pulsar\n\nA pulsar is a neutron star.\n\nIt beams radiation.\n\nand a quasar"
     );
 
-    // Settled chats stay indexed; archived ones leave and come back.
+    // Settled and archived chats stay indexed, an archived one marked so (OT plan 01a29ab9).
+    assert!(!text.archived);
     store.settle_chat(chat.id, ChatSettledBy::User).await?;
     assert!(
         store
@@ -408,24 +409,25 @@ async fn a_chats_text_is_its_title_and_turns_in_order_and_a_deleted_chat_has_non
             .is_some()
     );
     store.archive_chat(chat.id).await?;
-    assert!(
-        store
-            .search_text(SearchSource::Chat, &chat.id.to_string())
-            .await?
-            .is_none()
-    );
-    assert!(
-        store
-            .search_entity_ids(SearchSource::Chat)
-            .await?
-            .is_empty()
-    );
-    store.unarchive_chat(chat.id).await?;
+    let archived = store
+        .search_text(SearchSource::Chat, &chat.id.to_string())
+        .await?
+        .expect("an archived chat is indexed");
+    assert!(archived.archived);
+    assert_eq!(archived.body, text.body);
     assert_eq!(
         store.search_entity_ids(SearchSource::Chat).await?,
         vec![chat.id.to_string()]
     );
+    store.unarchive_chat(chat.id).await?;
+    let back = store
+        .search_text(SearchSource::Chat, &chat.id.to_string())
+        .await?
+        .expect("indexed");
+    assert!(!back.archived);
 
+    // Archived, then deleted: it leaves the index.
+    store.archive_chat(chat.id).await?;
     store.delete_chat(chat.id).await?;
     assert!(
         store
@@ -460,5 +462,100 @@ async fn a_long_chat_keeps_only_its_recent_text() -> anyhow::Result<()> {
     assert!(text.body.chars().count() <= 50_000, "{}", text.body.len());
     assert!(text.body.ends_with("NEWEST"));
     assert!(!text.body.contains("OLDEST"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chats_branch_pull_requests_and_project_are_in_its_text_and_mark_it() -> anyhow::Result<()>
+{
+    use ot_api::domain::{CheckoutKind, NewCheckout, NewProject, NewRepository, ProjectPatch};
+
+    let (_dir, store) = store().await?;
+    let repository = store
+        .register_repository(NewRepository {
+            name: "apex".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: "/w/apex".to_owned(),
+            branch: Some("feat/find".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat = store
+        .create_chat(NewChat {
+            targets: vec![checkout.id],
+            ..new_chat("Pulsar chat")
+        })
+        .await?;
+    let id = chat.id.to_string();
+    let mark = vec![(SearchSource::Chat, id.clone())];
+    drain(&store).await?;
+    let body = |store: Store| {
+        let id = id.clone();
+        async move {
+            anyhow::Ok(
+                store
+                    .search_text(SearchSource::Chat, &id)
+                    .await?
+                    .expect("text")
+                    .body,
+            )
+        }
+    };
+    assert_eq!(body(store.clone()).await?, "Branch: feat/find");
+
+    store
+        .upsert_chat_pull_request(
+            chat.id,
+            repository.id,
+            "https://github.com/acme/apex/pull/7",
+            Some(7),
+        )
+        .await?;
+    assert_eq!(drain(&store).await?, mark, "a new pull request marks it");
+
+    let project = store
+        .create_project(NewProject {
+            name: "Platform".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    store.link_repository(project, repository.id).await?;
+    assert_eq!(
+        drain(&store).await?,
+        mark,
+        "its repository joining a project marks it"
+    );
+    store
+        .update_project(
+            project,
+            ProjectPatch {
+                name: Some("Core".to_owned()),
+                ..ProjectPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        drain(&store).await?,
+        mark,
+        "the project's new name marks it"
+    );
+    store
+        .repoint_checkout(checkout.id, "/w/apex-2", Some("fix/other".to_owned()))
+        .await?;
+    assert_eq!(drain(&store).await?, mark, "a new branch marks it");
+    assert_eq!(
+        body(store.clone()).await?,
+        "Branch: fix/other\nPull request: acme/apex#7\nProject: Core"
+    );
     Ok(())
 }

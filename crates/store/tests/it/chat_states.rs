@@ -719,3 +719,96 @@ async fn a_chats_title_style_is_its_projects_and_none_outside_one() -> anyhow::R
     assert_eq!(store.chat_title_style(apex.id).await?, None, "cleared");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_text_filter_also_finds_a_chat_by_branch_pull_request_and_project() -> anyhow::Result<()>
+{
+    let (_dir, store) = store().await?;
+    let repository = store
+        .register_repository(NewRepository {
+            name: "apex".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: "/w/apex".to_owned(),
+            branch: Some("feat/Search-Branches".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let project: ProjectId = store
+        .create_project(NewProject {
+            name: "Platform".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project
+        .id;
+    store.link_repository(project, repository.id).await?;
+    let found = chat(&store, "Fix the list", vec![checkout.id]).await?;
+    store
+        .upsert_chat_pull_request(
+            found.id,
+            repository.id,
+            "https://github.com/acme/apex/pull/123",
+            None,
+        )
+        .await?;
+    chat(&store, "Something else", Vec::new()).await?;
+    let archived = chat(&store, "Fix the archived one", vec![checkout.id]).await?;
+    store
+        .upsert_chat_pull_request(
+            archived.id,
+            repository.id,
+            "https://github.com/acme/apex/pull/123",
+            None,
+        )
+        .await?;
+    store.archive_chat(archived.id).await?;
+
+    let filter = |text: &str| ChatPageQuery {
+        title: Some(text.to_owned()),
+        ..ChatPageQuery::default()
+    };
+    for text in [
+        "fix the",
+        "search-branch",
+        "#123",
+        "acme/apex#12",
+        "https://github.com/acme/apex/pull/123",
+        "platform",
+    ] {
+        assert_eq!(
+            titles(&store, filter(text)).await?,
+            ["Fix the list"],
+            "{text}"
+        );
+        assert_eq!(
+            store.count_chat_states(Some(text), None, None).await?,
+            counts(1, 0, 0, 1, 1),
+            "{text}: counted alike, the archived chat apart"
+        );
+    }
+    let archived_view = ChatPageQuery {
+        view: ChatListView::Archived,
+        ..filter("platform")
+    };
+    assert_eq!(
+        titles(&store, archived_view).await?,
+        ["Fix the archived one"]
+    );
+    for text in ["#124", "main", "else list"] {
+        assert!(titles(&store, filter(text)).await?.is_empty(), "{text}");
+    }
+    let by_title = ChatPageQuery {
+        sort: ChatSort::Title,
+        ..filter("123")
+    };
+    assert_eq!(titles(&store, by_title).await?, ["Fix the list"]);
+    Ok(())
+}

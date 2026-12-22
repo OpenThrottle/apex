@@ -726,7 +726,11 @@ fn search_hit(hit: &SearchHit) -> ot_commander::SearchHit {
         plan_id,
         project_id: hit.project_id.map(|id| id.to_string()),
         title: hit.title.clone(),
-        snippet: (!hit.snippet.is_empty()).then(|| hit.snippet.clone()),
+        // A thread found by its branch, pull request or project says which as its detail line.
+        snippet: hit
+            .matched
+            .clone()
+            .or_else(|| (!hit.snippet.is_empty()).then(|| hit.snippet.clone())),
     }
 }
 
@@ -1644,6 +1648,8 @@ mod tests {
             project_id: None,
             title: title.to_owned(),
             snippet: String::new(),
+            matched: None,
+            archived: false,
             score: 1.0,
             similarity: None,
             text_rank: None,
@@ -1725,6 +1731,35 @@ mod tests {
         screen.update(Event::MoveSelection(1), &cmds);
         let selected = screen.view(&cmds).selected;
         assert!(selected.is_some_and(|key| row_keys(&screen).contains(&key)));
+    }
+
+    #[test]
+    fn a_thread_found_by_its_branch_or_pull_request_says_which_as_its_detail_line() {
+        let mut screen = open(true);
+        let cmds = commands(true);
+        let token = debounce_token(&type_query(&mut screen, "quasar")).unwrap_or_default();
+        screen.update(Event::DebounceElapsed { token }, &cmds);
+        let chat = |id: &str, matched: Option<&str>| SearchHit {
+            source: SearchSource::Chat,
+            snippet: "what the agent said".to_owned(),
+            matched: matched.map(str::to_owned),
+            ..note_hit(id, "Orbit planning")
+        };
+        answer(
+            &mut screen,
+            token,
+            vec![chat("c1", Some("feat/quasar")), chat("c2", None)],
+        );
+        let view = screen.view(&cmds);
+        let subtitle = |id: &str| {
+            view.groups
+                .iter()
+                .flat_map(|g| g.rows.iter())
+                .find(|r| r.id == format!("search:{id}"))
+                .and_then(|r| r.subtitle.clone())
+        };
+        assert_eq!(subtitle("c1").as_deref(), Some("feat/quasar"));
+        assert_eq!(subtitle("c2").as_deref(), Some("what the agent said"));
     }
 
     #[test]
