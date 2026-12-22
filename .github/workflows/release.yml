@@ -49,10 +49,12 @@ on:
         default: ""
 
 # A retry is named for its attempt and image, so it can be spotted in the Actions list and counted.
+# A push or tag run gets '' here, which leaves GitHub's own name (the commit subject): the commit
+# message would show every line of it.
 run-name: >-
   ${{ inputs.retry_of != '' && format('Release retry {0} ({1})', inputs.attempt, inputs.runner)
   || github.event_name == 'workflow_dispatch' && format('Release ({0})', inputs.runner)
-  || github.event.head_commit.message || github.ref_name }}
+  || '' }}
 
 concurrency:
   group: release
