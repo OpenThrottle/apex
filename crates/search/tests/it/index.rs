@@ -25,6 +25,7 @@ fn entity(source: SearchSource, id: &str, title: &str, body: &str) -> Entity {
         project_id: None,
         title: title.to_owned(),
         body: body.to_owned(),
+        archived: false,
     }
 }
 
@@ -71,7 +72,9 @@ async fn vectors_and_words_are_fused_per_entity() -> anyhow::Result<()> {
         )
         .await?;
 
-    let hits = index.search("sqlite", Some(&unit(0)), &[], 10).await?;
+    let hits = index
+        .search("sqlite", Some(&unit(0)), &[], false, 10)
+        .await?;
     assert_eq!(
         ids(&hits)[0],
         "both",
@@ -112,7 +115,7 @@ async fn many_chunks_of_one_entity_are_one_hit_ranked_by_its_best_chunk() -> any
             Some(&[chunk("elsewhere", blend(0, 9))]),
         )
         .await?;
-    let hits = index.search("", Some(&unit(0)), &[], 10).await?;
+    let hits = index.search("", Some(&unit(0)), &[], false, 10).await?;
     assert_eq!(
         ids(&hits),
         ["long", "other"],
@@ -147,7 +150,7 @@ async fn the_words_are_anded_and_the_title_outweighs_the_body() -> anyhow::Resul
         .upsert(&task("half", "Zebra only", "no road marking"), None)
         .await?;
 
-    let hits = index.search("zebra crossing", None, &[], 10).await?;
+    let hits = index.search("zebra crossing", None, &[], false, 10).await?;
     assert_eq!(
         ids(&hits),
         ["title", "body"],
@@ -163,12 +166,17 @@ async fn the_words_are_anded_and_the_title_outweighs_the_body() -> anyhow::Resul
     // Stopwords are dropped, so they cannot make a query fail to match.
     assert_eq!(
         index
-            .search("the zebra crossing", None, &[], 10)
+            .search("the zebra crossing", None, &[], false, 10)
             .await?
             .len(),
         2
     );
-    assert!(index.search("what is the", None, &[], 10).await?.is_empty());
+    assert!(
+        index
+            .search("what is the", None, &[], false, 10)
+            .await?
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -189,13 +197,18 @@ async fn upsert_replaces_text_and_vectors() -> anyhow::Result<()> {
         .await?;
 
     assert_eq!(index.count().await?, 1);
-    assert!(index.search("obsolete", None, &[], 5).await?.is_empty());
-    let stale = index.search("", Some(&unit(0)), &[], 5).await?;
+    assert!(
+        index
+            .search("obsolete", None, &[], false, 5)
+            .await?
+            .is_empty()
+    );
+    let stale = index.search("", Some(&unit(0)), &[], false, 5).await?;
     assert!(
         stale.iter().all(|h| h.similarity.is_none_or(|s| s < 0.5)),
         "the old vector is gone: {stale:#?}"
     );
-    let hits = index.search("fresh", Some(&unit(5)), &[], 5).await?;
+    let hits = index.search("fresh", Some(&unit(5)), &[], false, 5).await?;
     assert_eq!(
         (hits[0].id.as_str(), hits[0].text_rank, hits[0].vector_rank),
         ("a", Some(1), Some(1))
@@ -229,8 +242,13 @@ async fn removing_an_entity_removes_its_text_and_vectors() -> anyhow::Result<()>
         "already gone"
     );
     assert_eq!(index.count().await?, 1);
-    assert!(index.search("ephemeral", None, &[], 5).await?.is_empty());
-    let hits = index.search("", Some(&unit(3)), &[], 5).await?;
+    assert!(
+        index
+            .search("ephemeral", None, &[], false, 5)
+            .await?
+            .is_empty()
+    );
+    let hits = index.search("", Some(&unit(3)), &[], false, 5).await?;
     assert_eq!(
         ids(&hits),
         ["stays"],
@@ -256,7 +274,10 @@ async fn sources_filter_both_halves() -> anyhow::Result<()> {
             .await?;
     }
     assert_eq!(
-        index.search("shared", Some(&unit(1)), &[], 10).await?.len(),
+        index
+            .search("shared", Some(&unit(1)), &[], false, 10)
+            .await?
+            .len(),
         3
     );
     let only = index
@@ -264,6 +285,7 @@ async fn sources_filter_both_halves() -> anyhow::Result<()> {
             "shared",
             Some(&unit(1)),
             &[SearchSource::Note, SearchSource::Plan],
+            false,
             10,
         )
         .await?;
@@ -271,7 +293,7 @@ async fn sources_filter_both_halves() -> anyhow::Result<()> {
     found.sort_unstable();
     assert_eq!(found, ["n", "p"]);
     let lexical = index
-        .search("shared", None, &[SearchSource::Task], 10)
+        .search("shared", None, &[SearchSource::Task], false, 10)
         .await?;
     assert_eq!(ids(&lexical), ["t"]);
     assert_eq!(lexical[0].source, SearchSource::Task);
@@ -286,7 +308,7 @@ async fn the_limit_applies_after_fusion() -> anyhow::Result<()> {
             .upsert(&task(&format!("t{n}"), "common", "common words"), None)
             .await?;
     }
-    assert_eq!(index.search("common", None, &[], 3).await?.len(), 3);
+    assert_eq!(index.search("common", None, &[], false, 3).await?.len(), 3);
     Ok(())
 }
 
@@ -311,7 +333,7 @@ async fn query_punctuation_is_not_fts_syntax() -> anyhow::Result<()> {
         .upsert(&task("a", "t", "ot-loop: plan \"runs\" (AND) NOT"), None)
         .await?;
     let hits = index
-        .search("ot-loop: \"runs\" AND (NOT", None, &[], 5)
+        .search("ot-loop: \"runs\" AND (NOT", None, &[], false, 5)
         .await?;
     assert_eq!(hits.len(), 1);
     Ok(())
@@ -327,7 +349,12 @@ async fn a_wrong_width_vector_is_refused() -> anyhow::Result<()> {
             .is_err()
     );
     assert_eq!(index.count().await?, 0, "nothing half-written");
-    assert!(index.search("x", Some(&[1.0]), &[], 5).await.is_err());
+    assert!(
+        index
+            .search("x", Some(&[1.0]), &[], false, 5)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -366,8 +393,68 @@ async fn searching_while_entities_are_reindexed_never_fails() -> anyhow::Result<
     };
     for round in 0..300_usize {
         let vector = (round % 2 == 0).then(|| unit(round % 4));
-        index.search("churn", vector.as_deref(), &[], 10).await?;
+        index
+            .search("churn", vector.as_deref(), &[], false, 10)
+            .await?;
     }
     writer.await??;
+    Ok(())
+}
+
+/// An archived chat is indexed but found only by a search that asks for archived entities, and
+/// its hits say it is archived (OT plan 01a29ab9).
+#[tokio::test]
+async fn an_archived_chat_is_found_only_when_asked_for() -> anyhow::Result<()> {
+    let (_dir, index) = index().await?;
+    let archived = Entity {
+        archived: true,
+        ..entity(
+            SearchSource::Chat,
+            "old",
+            "Old thread",
+            "the quasar filter reply",
+        )
+    };
+    index
+        .upsert(
+            &archived,
+            Some(&[chunk("the quasar filter reply", unit(0))]),
+        )
+        .await?;
+    index
+        .upsert(
+            &entity(SearchSource::Chat, "live", "Live thread", "another quasar"),
+            Some(&[chunk("another quasar", unit(1))]),
+        )
+        .await?;
+    for vector in [None, Some(unit(0))] {
+        let default = index
+            .search("quasar", vector.as_deref(), &[], false, 10)
+            .await?;
+        assert_eq!(ids(&default), ["live"]);
+        let all = index
+            .search("quasar", vector.as_deref(), &[SearchSource::Chat], true, 10)
+            .await?;
+        let mut found: Vec<(&str, bool)> = all
+            .iter()
+            .map(|hit| (hit.id.as_str(), hit.archived))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [("live", false), ("old", true)]);
+    }
+    // Unarchived: indexed again with the flag off, it is found by default.
+    index
+        .upsert(
+            &Entity {
+                archived: false,
+                ..archived
+            },
+            None,
+        )
+        .await?;
+    let hits = index.search("quasar", None, &[], false, 10).await?;
+    let mut found = ids(&hits);
+    found.sort_unstable();
+    assert_eq!(found, ["live", "old"]);
     Ok(())
 }

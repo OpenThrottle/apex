@@ -8,15 +8,17 @@ use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
 use ot_app_core::{
-    ActionRunRowView, ActionRunState, CopyActionView, Intent, ThreadPropertiesView, Tone,
+    ActionRunRowView, ActionRunState, CopyActionView, Intent, ThreadDetailsMenuView,
+    ThreadPropertiesView, Tone,
 };
 
 use crate::common::{Banner, Dot, Icon, send};
 use crate::open_in_tab::tab_attr;
-use crate::properties::Properties;
+use crate::properties::{Properties, PropertyRows};
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
+const ICON_SHOW_IN_DETAILS: &str = "M4 6h16M4 12h10M4 18h13";
 
 /// The drawer's sections, in a column. `sheet` adds a title bar with a close button; `copy` are the
 /// chat's "Copy …" actions, drawn as a first section when there are any.
@@ -91,7 +93,11 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
 fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
     rsx! {
         div { class: "drawer-section thread-props",
-            Properties { title: "Properties", rows: properties.rows.clone() }
+            div { class: "props-head",
+                h2 { class: "props-title", "Properties" }
+                ShowInDetails { menu: properties.menu.clone() }
+            }
+            PropertyRows { label: "Properties", rows: properties.rows.clone() }
             if let Some(warning) = &properties.warning {
                 Banner { text: warning.clone(), tone: Tone::Warning }
             }
@@ -122,6 +128,12 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                 for server in properties.dev_servers.iter().cloned() {
                     {
                         let intent = server.open.intent.clone();
+                        let stop = server.stop.clone();
+                        let stop_tip = stop
+                            .disabled_reason
+                            .clone()
+                            .or_else(|| stop.tooltip.clone())
+                            .unwrap_or_default();
                         rsx! {
                             div { key: "{server.url}", class: "dev-server",
                                 div { class: "dev-server-text",
@@ -129,10 +141,21 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                                     span { class: "dev-server-source caption", title: "{server.source}", "{server.source}" }
                                 }
                                 button {
-                                    class: "link",
+                                    class: "link dev-server-open",
                                     aria_label: "Open {server.url} in the browser pane",
                                     onclick: move |_| send(intent.clone()),
                                     "{server.open.label}"
+                                }
+                                button {
+                                    class: "link dev-server-stop",
+                                    disabled: !stop.enabled(),
+                                    "data-tip": "{stop_tip}",
+                                    aria_label: "{stop_tip}",
+                                    onclick: {
+                                        let intent = stop.intent.clone();
+                                        move |_| send(intent.clone())
+                                    },
+                                    "{stop.label}"
                                 }
                             }
                         }
@@ -193,6 +216,67 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The header's "Show in details" menu: a check per row and section of the column, then Reset to
+/// default. A tick applies at once and keeps the menu open, as Row details does.
+#[component]
+fn ShowInDetails(menu: ThreadDetailsMenuView) -> Element {
+    let mut open = use_signal(|| false);
+    let class = if menu.can_reset {
+        "icon-btn props-menu-btn active"
+    } else {
+        "icon-btn props-menu-btn"
+    };
+    rsx! {
+        div { class: "plans-sort props-menu",
+            button {
+                class,
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                aria_label: "Show in details",
+                "data-tip": "Show in details",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_SHOW_IN_DETAILS }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu chat-tool-menu props-details-menu",
+                    role: "menu",
+                    aria_label: "Show in details",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            open.set(false);
+                        }
+                    },
+                    div { class: "menu-heading", "Show in details" }
+                    for option in menu.options.iter() {
+                        button {
+                            key: "{option.label}",
+                            role: "menuitemcheckbox",
+                            aria_checked: "{option.on}",
+                            onclick: {
+                                let (detail, on) = (option.detail, !option.on);
+                                move |_| send(Intent::SetThreadDetail { detail, on })
+                            },
+                            span { class: "menu-label", "{option.label}" }
+                            if option.on {
+                                span { class: "menu-check", aria_hidden: "true", "\u{2713}" }
+                            }
+                        }
+                    }
+                    button {
+                        class: "props-details-reset",
+                        role: "menuitem",
+                        disabled: !menu.can_reset,
+                        onclick: move |_| send(Intent::ResetThreadDetails),
+                        span { class: "menu-label", "Reset to default" }
                     }
                 }
             }

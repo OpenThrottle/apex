@@ -344,6 +344,8 @@ pub enum Effect {
     },
     Search {
         query: String,
+        /// Archived threads too (`includeArchived`): the Search tab's Include archived switch.
+        include_archived: bool,
     },
     /// After `delay`, report `DebounceElapsed { token }`.
     Debounce {
@@ -658,6 +660,13 @@ pub enum Effect {
     /// Write the Issues list's remembered view (the driver's own: a file beside the cache).
     SaveIssuesPrefs {
         prefs: crate::issues_prefs::IssuesPrefs,
+    },
+    /// Read Settings > Threads' `chat.autoResume` (global): answered as
+    /// `thread_settings::Event::Loaded`.
+    LoadThreadSettings,
+    /// Write `chat.autoResume` (global), then read it back as `LoadThreadSettings` does.
+    WriteThreadSetting {
+        auto_resume: bool,
     },
     /// Read what Settings > Permissions shows for a scope.
     LoadPermissionSettings {
@@ -1047,6 +1056,16 @@ pub enum Effect {
     WakeChat {
         chat_id: ChatId,
     },
+    /// Resume a usage-limited chat a minute after its limit resets (`chat.resumeAtReset`):
+    /// answered as `chat_list::Event::Updated`, or a toast.
+    ResumeChatAtReset {
+        chat_id: ChatId,
+    },
+    /// Drop a chat's pending resume (`chat.cancelResume`): answered as
+    /// `chat_list::Event::Updated`, or a toast.
+    CancelChatResume {
+        chat_id: ChatId,
+    },
     /// Turn auto-settle on or off for a chat (`chat.setAutoSettle`): answered as
     /// `chat_list::Event::Updated`.
     SetAutoSettle {
@@ -1361,10 +1380,12 @@ pub enum Effect {
         delay: Duration,
     },
     /// `search.query` over chats only. `generation` and `query` are echoed back so an answer to an
-    /// older query is dropped.
+    /// older query is dropped. `archived`: the archived view's search, which asks for archived
+    /// chats too (`includeArchived`).
     SearchChats {
         query: String,
         generation: u64,
+        archived: bool,
     },
 
     // ----- the composer's `@` file menu -----
@@ -1448,6 +1469,18 @@ pub enum Effect {
         chat_id: ChatId,
         typed: String,
         draft: String,
+    },
+    /// `/side` or `/btw` (plan 01a29ab9): `chat.fork`, answered with `Event::SideChatForked`
+    /// (which sends `message` to the fork and shows it beside) or `Event::SideChatRefused`.
+    ForkSideChat {
+        chat_id: ChatId,
+        typed: String,
+        message: Option<crate::side_chat::SideMessage>,
+    },
+    /// `chat.get` of a side chat's or subagent's parent the thread list does not hold, to tell
+    /// whether Add to chat can reach it: answered with `Event::ParentChatLoaded`.
+    LoadParentChat {
+        chat_id: ChatId,
     },
     /// `skills.available` for the chat's checkouts and driver; answered with the composer's
     /// `SkillsLoaded`, which echoes both back.

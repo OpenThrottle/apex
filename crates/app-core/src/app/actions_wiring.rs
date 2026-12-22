@@ -15,7 +15,7 @@ use crate::common::OFFLINE_REASON;
 use crate::dev_servers::DevServerRowView;
 use crate::effect::Effect;
 use crate::slash_commands::SlashEntry;
-use crate::terminal::{Labels, TerminalPanelView};
+use crate::terminal::{Labels, TerminalPanelView, TerminalViewModel};
 
 fn terminal_id(id: String) -> ot_client::TerminalId {
     ot_client::TerminalId(id)
@@ -378,7 +378,13 @@ impl App {
             self.terminals
                 .summaries()
                 .filter(|t| t.checkout_id.is_some_and(|id| targets.contains(&id)))
-                .map(|t| (t, self.terminal_title(t))),
+                .map(|t| {
+                    let stop_off = self
+                        .terminals
+                        .model(&t.id)
+                        .and_then(TerminalViewModel::stop_disabled_reason);
+                    (t, self.terminal_title(t), stop_off)
+                }),
         )
     }
 

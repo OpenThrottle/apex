@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET archived_at = COALESCE(archived_at, ?2),\n                              settled_at = NULL, settled_by = NULL,\n                              snoozed_at = NULL, snoozed_until = NULL, resume_at = NULL\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "29755cfefaf76981daaa66453f030a3895c1b4147b42e311050ebb10e82cb1d1"
+}

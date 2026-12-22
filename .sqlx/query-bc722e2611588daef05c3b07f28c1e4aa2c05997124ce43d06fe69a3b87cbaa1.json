@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2), resume_at = NULL WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "bc722e2611588daef05c3b07f28c1e4aa2c05997124ce43d06fe69a3b87cbaa1"
+}

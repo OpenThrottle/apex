@@ -3482,6 +3482,7 @@ impl OtApiServer for Service {
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
         wait_for_model: Option<bool>,
+        include_archived: Option<bool>,
     ) -> RpcResult<SearchResults> {
         if blank(&query) {
             return invalid("a search needs a query");
@@ -3493,6 +3494,7 @@ impl OtApiServer for Service {
                 query.trim(),
                 limit,
                 &sources.unwrap_or_default(),
+                include_archived.unwrap_or(false),
                 wait_for_model.unwrap_or(false),
             )
             .await
@@ -3978,6 +3980,14 @@ impl OtApiServer for Service {
         let chat = self.store.wake_chat(id).await.map_err(store_error)?;
         self.snooze_changed.notify_one();
         Ok(chat)
+    }
+
+    async fn chat_resume_at_reset(&self, id: ChatId) -> RpcResult<Chat> {
+        self.resume_chat_at_reset(id).await
+    }
+
+    async fn chat_cancel_resume(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store.cancel_chat_resume(id).await.map_err(store_error)
     }
 
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat> {

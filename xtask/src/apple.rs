@@ -387,15 +387,35 @@ pub(crate) fn compile(
 }
 
 /// macOS: the Dioxus app opens web links, so macOS lists it as a browser and Settings › Browser can
-/// make it the default (plan 01a27bad). Spliced into the release bundle (`package-dioxus`) and
-/// `dev-app`'s.
-pub(crate) const WEB_URL_TYPES: &str = concat!(
-    "    <key>CFBundleURLTypes</key><array><dict>",
+/// make it the default (plan 01a27bad). Declared by the release bundle (`package-dioxus`) and
+/// `dev-app`'s, through [`url_types`].
+pub(crate) const WEB_URL_TYPE: &str = concat!(
+    "<dict>",
     "<key>CFBundleURLName</key><string>Web site URL</string>",
     "<key>CFBundleTypeRole</key><string>Viewer</string>",
     "<key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>",
-    "</dict></array>\n",
+    "</dict>",
 );
+
+/// macOS and iOS: thread links (`openthrottle://chat/<uuid>`, what Copy Link copies) open in the
+/// app. Only the packaged apps declare it (`package-dioxus`, `package-dioxus-mobile`): the dev app
+/// (`dev-app`) has its own bundle id and must never take these links from the installed app.
+pub(crate) const THREAD_URL_TYPE: &str = concat!(
+    "<dict>",
+    "<key>CFBundleURLName</key><string>OpenThrottle link</string>",
+    "<key>CFBundleTypeRole</key><string>Viewer</string>",
+    "<key>CFBundleURLSchemes</key><array><string>openthrottle</string></array>",
+    "</dict>",
+);
+
+/// The `CFBundleURLTypes` entry declaring `types` (each a [`WEB_URL_TYPE`]-shaped dict), as one
+/// indented Info.plist line.
+pub(crate) fn url_types(types: &[&str]) -> String {
+    format!(
+        "    <key>CFBundleURLTypes</key><array>{}</array>\n",
+        types.concat()
+    )
+}
 
 /// Every platform: on-device dictation in the chat composer (OT plan 01a22f57) asks for the mic.
 const DICTATION_KEYS: &str = concat!(

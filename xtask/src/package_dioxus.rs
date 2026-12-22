@@ -119,7 +119,7 @@ fn finish_macos(
         );
     }
     add_mac_icon(root, &app, &plist)?;
-    add_web_url_types(&plist)?;
+    add_url_types(&plist, &[apple::WEB_URL_TYPE, apple::THREAD_URL_TYPE])?;
     let bundle_id = plist_get(&plist, "CFBundleIdentifier")?;
     package::add_daemon(root, &signer, &app, &bundle_id)?;
     let dmg = out.join(format!(
@@ -135,19 +135,23 @@ fn finish_macos(
     Ok(())
 }
 
-/// Declare http and https ([`apple::WEB_URL_TYPES`]), so the app can be the default browser.
-fn add_web_url_types(plist: &Path) -> anyhow::Result<()> {
+/// Declare the URL schemes the app opens, replacing any `dx` wrote: on macOS http and https
+/// ([`apple::WEB_URL_TYPE`]), so the app can be the default browser, and on both macOS and iOS
+/// `openthrottle` ([`apple::THREAD_URL_TYPE`]), so a thread link opens it.
+fn add_url_types(plist: &Path, types: &[&str]) -> anyhow::Result<()> {
     let staged = tempfile::tempdir().context("staging the URL types")?;
     let partial = staged.path().join("url-types.plist");
-    fs::write(
-        &partial,
-        format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{}</dict>\n</plist>\n",
-            apple::WEB_URL_TYPES
-        ),
-    )?;
+    fs::write(&partial, url_types_plist(types))?;
     plist_delete(plist, "CFBundleURLTypes")?;
     plist_buddy(plist, &format!("Merge {}", partial.display()))
+}
+
+/// A plist holding only the `CFBundleURLTypes` for `types`, for PlistBuddy to merge.
+fn url_types_plist(types: &[&str]) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n{}</dict>\n</plist>\n",
+        apple::url_types(types)
+    )
 }
 
 /// Swap the `.icns` `dx` makes from the square PNG for the Icon Composer icon. macOS 26 and later
@@ -242,6 +246,8 @@ pub(crate) fn mobile(
         LOCAL_NETWORK_USAGE,
     )?;
     plist_set(&plist, "NSCameraUsageDescription", CAMERA_USAGE)?;
+    // Thread links open the app on the phone too: the paired host's thread.
+    add_url_types(&plist, &[apple::THREAD_URL_TYPE])?;
     // `dx` names a launch storyboard it does not ship, so iOS cannot draw a launch screen; an
     // empty UILaunchScreen gives the system's plain one.
     plist_delete(&plist, "UILaunchStoryboardName")?;
@@ -443,5 +449,38 @@ mod tests {
             plist_get(&plist, "LSMinimumSystemVersion").unwrap(),
             apple::MACOS_MIN
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bundles_declare_thread_links_and_the_mac_web_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("Info.plist");
+        let schemes = |types: &[&str]| -> String {
+            // A scheme `dx` declared is replaced, not kept beside ours.
+            fs::write(
+                &plist,
+                url_types_plist(&[
+                    "<dict><key>CFBundleURLSchemes</key><array><string>dx</string></array></dict>",
+                ]),
+            )
+            .unwrap();
+            add_url_types(&plist, types).unwrap();
+            let all = workspace::output(
+                Command::new("/usr/libexec/PlistBuddy")
+                    .args(["-c", "Print :CFBundleURLTypes"])
+                    .arg(&plist),
+            )
+            .unwrap();
+            all.split_whitespace()
+                .filter(|word| ["http", "https", "openthrottle", "dx"].contains(word))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            schemes(&[apple::WEB_URL_TYPE, apple::THREAD_URL_TYPE]),
+            "http https openthrottle"
+        );
+        assert_eq!(schemes(&[apple::THREAD_URL_TYPE]), "openthrottle");
     }
 }

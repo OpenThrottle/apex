@@ -824,8 +824,9 @@ fn main() {
     ))]
     let config = config.with_custom_event_handler(|event, _| match event {
         dioxus::desktop::tao::event::Event::LoopDestroyed => ot_ui::window_group().save_at_quit(),
-        // Links macOS opens with the app (it is the default browser), at launch too: those wait
-        // until a window's app and otd are up (`ot_ui::open_opened_links`).
+        // Links macOS opens with the app (it is the default browser, and the app for
+        // `openthrottle:` thread links), at launch too: those wait until a window's app and otd
+        // are up (`ot_ui::open_opened_links`).
         #[cfg(target_os = "macos")]
         dioxus::desktop::tao::event::Event::Opened { urls } => {
             windows::show_last_used();
@@ -845,6 +846,16 @@ fn main() {
     let config = config.with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides);
     #[cfg(feature = "desktop")]
     let builder = builder.with_cfg(config);
+    // iOS: a thread link (`openthrottle://chat/<id>`) tapped in another app, at launch too, opens
+    // the paired host's thread once the app and its connection are up.
+    #[cfg(all(feature = "mobile", target_os = "ios"))]
+    let builder = builder.with_cfg(dioxus::mobile::Config::new().with_custom_event_handler(
+        |event, _| {
+            if let dioxus::mobile::tao::event::Event::Opened { urls } = event {
+                ot_ui::open_opened_links(urls.iter().map(ToString::to_string));
+            }
+        },
+    ));
     builder.launch(Root);
 }
 

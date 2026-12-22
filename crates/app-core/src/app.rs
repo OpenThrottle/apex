@@ -114,6 +114,7 @@ use crate::window_tabs_file::SavedWindows;
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
+mod add_to_chat;
 mod agent_tabs_wiring;
 mod browser_pane_wiring;
 mod browser_wiring;
@@ -125,8 +126,10 @@ mod open_beside;
 mod open_tabs;
 mod saved_tabs;
 mod schedules;
+mod side_chat;
 mod skills_wiring;
 mod tab_targets;
+mod thread_links;
 pub(crate) mod toasts;
 mod watch;
 mod window_tabs;
@@ -227,6 +230,10 @@ pub enum Intent {
     /// Something in Settings > Issues (see [`IssueSettingsInput`]).
     IssueSettings {
         input: IssueSettingsInput,
+    },
+    /// Something in Settings > Threads (see [`crate::thread_settings::ThreadSettingsInput`]).
+    ThreadSettings {
+        input: crate::thread_settings::ThreadSettingsInput,
     },
     /// Something in Settings > Permissions (see [`PermissionSettingsInput`]).
     PermissionSettings {
@@ -562,6 +569,10 @@ pub enum Intent {
     },
     /// Search now (the return key).
     SubmitQuery,
+    /// The Search tab's Include archived switch.
+    SetSearchIncludeArchived {
+        include: bool,
+    },
     /// On settings: show a one-time code to pair a phone.
     StartPairing,
     /// On settings: hide the pairing code.
@@ -783,6 +794,19 @@ pub enum Intent {
         chat_id: String,
         parent_chat_id: Option<String>,
     },
+    /// A fork's "Side chat of <parent>" (plan 01a29ab9): the tab or split pane that already shows
+    /// the parent comes forward, else this tab opens it.
+    OpenParentChat {
+        chat_id: String,
+    },
+    /// Add to chat (plan 01a29ab9) on the open side chat's or subagent's reply: a quote of the
+    /// reply of turn `turn_id` (the latest finished one when `None`), or of `text` when part of it
+    /// was selected, and this thread's link chip, at the end of its parent's draft, the parent
+    /// focused. Offered while `ChatView::add_to_chat` is enabled.
+    AddToParentChat {
+        turn_id: Option<String>,
+        text: Option<String>,
+    },
     /// Open a new thread, focused, with a workspace preselected: the repository's primary
     /// checkout, else the project's only active repository's (ADR-25). A default, not a choice:
     /// it is never remembered, and a plain `OpenChat { chat_id: None }` starts unseeded again.
@@ -844,6 +868,14 @@ pub enum Intent {
     },
     /// Show the default details on the thread rows again.
     ResetRowDetails,
+    /// Show or hide one row or section of the thread details column
+    /// (`ThreadPropertiesView::menu`), on every thread.
+    SetThreadDetail {
+        detail: crate::thread_details::ThreadDetail,
+        on: bool,
+    },
+    /// Show every row of the thread details column again.
+    ResetThreadDetails,
     /// Open or close the Settled section; opening it loads its first page.
     ToggleSettledChats,
     /// Load the next page of the Settled section (`ChatSectionView::can_load_more`).
@@ -1129,6 +1161,10 @@ pub enum Intent {
         turn_id: String,
     },
     /// Send a failed turn's prompt again, with its settings.
+    /// A button of the usage-limit card on the open thread's latest turn (plan 01a29ab9).
+    UsageLimit {
+        action: crate::usage_limit::UsageLimitAction,
+    },
     RetryTurn {
         turn_id: String,
     },
@@ -1828,6 +1864,24 @@ pub enum Event {
         chat: Box<ot_client::domain::Chat>,
         typed: String,
         draft: String,
+    },
+    /// `/side` or `/btw` forked `chat` (see `Effect::ForkSideChat`): `message` goes to it, and it
+    /// shows beside its parent, the `typed` command leaving the parent's composer.
+    SideChatForked {
+        chat: Box<ot_client::domain::Chat>,
+        typed: String,
+        message: Option<crate::side_chat::SideMessage>,
+    },
+    /// `chat.fork` refused the side chat of `chat_id`; `message` is its reason.
+    SideChatRefused {
+        chat_id: ChatId,
+        message: String,
+    },
+    /// `chat.get` of a parent thread, for Add to chat (`Effect::LoadParentChat`): `None` when the
+    /// daemon has no such chat. A failed read is not sent.
+    ParentChatLoaded {
+        chat_id: ChatId,
+        chat: Option<Box<ot_client::domain::Chat>>,
     },
     /// The attachment preview's answers.
     Preview(attachment_preview::Event),
@@ -2604,6 +2658,11 @@ pub struct App {
     /// The page defaults were asked for so a waiting opened link knows where it lands
     /// (`browser.openedLinkTarget`); the links wait until they answer.
     opened_links_await_pages: bool,
+    /// Threads a link said are on a linked machine (`?machine=<name>`), by id: each opens the
+    /// screen that says where it is (`thread_links`).
+    threads_elsewhere: std::collections::HashMap<ChatId, String>,
+    /// Parents of side chats and subagents the thread list does not hold, for Add to chat.
+    parent_chats: std::collections::HashMap<ChatId, crate::add_to_chat::ParentState>,
     /// The thread on screen's agent tabs, and the run page's (plan 01a27bad).
     agent_tabs_thread: crate::agent_preview::AgentTabsModel,
     agent_tabs_run: crate::agent_preview::AgentTabsModel,
@@ -2790,6 +2849,8 @@ impl App {
             browser_pane: crate::browser_pane::BrowserPaneModel::default(),
             opened_links: Vec::new(),
             opened_links_await_pages: false,
+            threads_elsewhere: std::collections::HashMap::new(),
+            parent_chats: std::collections::HashMap::new(),
             agent_tabs_thread: crate::agent_preview::AgentTabsModel::new(
                 crate::agent_preview::AgentTabsSlot::Thread,
             ),
@@ -3312,6 +3373,10 @@ impl App {
                 effects
             }
             Event::ChatList(event) => {
+                // A Search tab hit on a thread just unarchived loses its Archived mark.
+                if let chat_list::Event::Unarchived { chat } = &event {
+                    self.search.chat_unarchived(chat.id);
+                }
                 let forked = match &event {
                     chat_list::Event::Forked { chat } => Some(chat.id),
                     _ => None,
@@ -3332,13 +3397,17 @@ impl App {
                     | chat_list::Event::ChatSettled { chat }
                     | chat_list::Event::ChatUnsettled { chat, .. }
                     | chat_list::Event::ChatSnoozed { chat }
-                    | chat_list::Event::ChatWoken { chat } => Some(chat.clone()),
+                    | chat_list::Event::ChatWoken { chat }
+                    | chat_list::Event::Updated { chat } => Some(chat.clone()),
                     chat_list::Event::RestSent {
                         outcome: RestOutcome::Done(chat),
                         ..
                     } => Some((**chat).clone()),
                     _ => None,
                 };
+                if let Some(chat) = &fresh {
+                    self.note_parent_chat(chat);
+                }
                 // The sidebar's live threads follow the same feed.
                 let mut effects = match &event {
                     chat_list::Event::Changed { item, .. } => self
@@ -3430,6 +3499,19 @@ impl App {
                     self.composer.forked(source, &typed, chat.id, draft);
                 }
                 self.apply(Event::ChatList(chat_list::Event::Forked { chat: *chat }))
+            }
+            Event::SideChatForked {
+                chat,
+                typed,
+                message,
+            } => self.side_chat_forked(*chat, &typed, message),
+            Event::SideChatRefused { chat_id, message } => {
+                self.composer.side_chat_refused(chat_id, message);
+                Vec::new()
+            }
+            Event::ParentChatLoaded { chat_id, chat } => {
+                self.parent_chat_loaded(chat_id, chat.map(|c| *c));
+                Vec::new()
             }
             Event::Conversation(event) => self.conversation_event(event),
             Event::Composer(event) => {
@@ -3990,6 +4072,7 @@ impl App {
                 .and_then(ConversationScreen::chat_id)
                 == Some(chat.id)
         {
+            effects.extend(self.load_parent_chat(&chat));
             effects.extend(self.composer.update(composer::Event::ChatLoaded(chat)));
         }
         effects.extend(self.refresh_after_dock_turn(&open_before));
@@ -5136,6 +5219,9 @@ impl App {
             Intent::IssueSettings { input } => self.settings.update(settings::Event::Issues(
                 crate::issue_settings::Event::Input(input),
             )),
+            Intent::ThreadSettings { input } => self.settings.update(settings::Event::Threads(
+                crate::thread_settings::Event::Input(input),
+            )),
             Intent::PermissionSettings { input } => self.settings.update(
                 settings::Event::Permissions(crate::permission_settings::Event::Input(input)),
             ),
@@ -5581,6 +5667,9 @@ impl App {
                 self.update(Event::Search(search::Event::QueryChanged(query)))
             }
             Intent::SubmitQuery => self.update(Event::Search(search::Event::Submit)),
+            Intent::SetSearchIncludeArchived { include } => self.update(Event::Search(
+                search::Event::IncludeArchivedChanged(include),
+            )),
             Intent::StartPairing => self.settings.update(settings::Event::PairTapped),
             Intent::DismissPairing => self.settings.update(settings::Event::DismissPairing),
             Intent::SetPhoneAccess { enabled } => self
@@ -5654,6 +5743,8 @@ impl App {
                 chat_id,
                 parent_chat_id,
             } => self.open_chat_beside(&chat_id, parent_chat_id),
+            Intent::OpenParentChat { chat_id } => self.open_parent_chat(chat_id),
+            Intent::AddToParentChat { turn_id, text } => self.add_to_parent_chat(turn_id, text),
             Intent::NewThreadIn {
                 repository_id,
                 project_id,
@@ -5721,6 +5812,14 @@ impl App {
             Intent::ResetRowDetails => self
                 .composer
                 .remember_row_details(chat_list::RowDetails::default()),
+            Intent::SetThreadDetail { detail, on } => {
+                let mut details = self.composer.thread_details();
+                details.set(detail, on);
+                self.composer.remember_thread_details(details)
+            }
+            Intent::ResetThreadDetails => self
+                .composer
+                .remember_thread_details(crate::thread_details::ThreadDetails::default()),
             Intent::ToggleChatProject { project_id } => match project_id.parse() {
                 Ok(project_id) => {
                     let mut effects = self
@@ -6152,6 +6251,9 @@ impl App {
                 }
                 Err(_) => Vec::new(),
             },
+            Intent::UsageLimit { action } => {
+                self.conversation_intent(conversation::Event::UsageLimitTapped(action))
+            }
             Intent::RetryTurn { turn_id } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => {
                     self.conversation_intent(conversation::Event::RetryTapped { turn_id })
@@ -7520,6 +7622,8 @@ impl App {
             .and_then(|id| self.chat_list.chat(id));
         let title = listed.map(|item| item.chat.title.as_str());
         let mut view = conversation.view(title, self.composer_view(conversation.has_open_turn()));
+        view.side_chat_of = self.side_chat_of(conversation);
+        view.add_to_chat = self.add_to_chat_view(conversation);
         // The sidebar's row is the freshest copy of the chat: a pull request a turn opened since
         // the chat loaded is on it.
         if let Some(item) = listed
@@ -7584,8 +7688,23 @@ impl App {
                 listed,
             );
         }
+        view.missing = self.missing_thread();
+        if let Some(missing) = &view.missing {
+            // Not "New thread": the crumb says what the screen does.
+            view.title.clone_from(&missing.title);
+        }
         self.thread_chrome(&mut view);
+        self.add_to_chat_menu(&mut view);
         self.question_files(&mut view);
+        if view.missing.is_some() {
+            // Nothing of a thread to act on: only the crumb, and no drawer.
+            view.toolbar = crate::route_toolbar::RouteToolbarView {
+                breadcrumb: view.toolbar.breadcrumb.take(),
+                ..Default::default()
+            };
+            view.drawer = None;
+            view.drawer_open = false;
+        }
         if view.is_new && self.conversation_plan.is_none() {
             view.new_thread = Some(self.new_thread.view(
                 &view.composer,
@@ -7722,6 +7841,7 @@ impl App {
                 .and_then(ConversationScreen::session)
                 .map_or(&[][..], |session| session.allowed.as_slice()),
             dev_servers: self.thread_dev_servers(),
+            shown: self.composer.thread_details(),
         }));
     }
 
@@ -8920,18 +9040,15 @@ mod tests {
                 "{url}"
             );
         }
-        // A thread link opens the thread, as Open does.
+        // A thread link opens the thread, in a tab of its own (`thread_links`).
         let chat = "01a2344c-9c46-7d8e-8b63-3a266532109f";
-        let mut twin = self::app();
-        pages_read(&mut twin, ot_client::domain::OpenedLinkTarget::BrowserPage);
-        assert_eq!(
-            opened(&mut app, &format!("openthrottle://chat/{chat}")),
-            intent(
-                &mut twin,
-                Intent::OpenChat {
-                    chat_id: Some(chat.to_owned())
-                }
-            )
+        let effects = opened(&mut app, &format!("openthrottle://chat/{chat}"));
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::LoadConversation { chat_id, .. } if chat_id.to_string() == chat
+            )),
+            "{effects:?}"
         );
     }
 

@@ -50,6 +50,10 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`permissionscope:<n>`) and given Auto (`defaultaccess:<mode>`), then a new thread's (`newthread`) access
   popover (`accessmenu`) saying where the mode came from.
 - `threads-list`: the Threads list, its icon toolbar and status-only rows.
+- `threads-find`: a thread on a branch of its own with a pull request (`{findchat}` starts it):
+  the Threads filter (`threadfiltertype:<text>`) finding it by part of its branch, by `#42`, by the
+  pull request's URL and by the project's name, then the Search tab and ⌘K by its branch and `#42`,
+  each hit's detail line naming the field that matched.
 - `threads-groups`: two groups made (`newgroup:<name>`) and filled (`rowgroup:<row>:<group>`), the
   second pinned (`pingroup:2`) so it comes first, the other's header menu (`groupmenu:2`) with its
   note and Mark all read, Settle all and Archive all, then Archive all asking with the count
@@ -58,6 +62,19 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `title-style`: Settings › Models, Background text with its Title style field.
 - `threads-project`: the Threads list grouped by Project (`grouping:project`): the project's section
   with its badge, thread count and New thread button, then collapsed (`projecttoggle:1`).
+- `search-archived`: a thread whose scripted reply says "buffering the whole input"
+  (`{archivedchat}` starts it) archived from the Threads list (`archivechat:<title>`): the Archived
+  tab (`chattab:archived`) finding it by its reply in the filter's Messages mode
+  (`threadsearch:<text>`), the Search tab leaving it out, then with Include archived on
+  (`searcharchived`) marking it Archived with Unarchive, ⌘K leaving it out
+  (`palettekey:escape` closes it), and Unarchive (`searchunarchive:<n>`) dropping the mark.
+- `usage-limit`: a thread whose scripted turn stopped on a usage limit resetting in 90 minutes
+  (`{limitchat}`; `scripted-limit <minutes|unknown>` is such a turn): its card with Resume now,
+  Resume at and Snooze until the reset, Resume at pressed (`usagelimit:<resumenow|resumeat|snooze|cancel>`)
+  showing Resumes at with Cancel, the Threads row saying when it resumes, then Cancel; a thread
+  with no reset time (`{unknownlimitchat}`) offering only Resume now and Snooze…, resumed now;
+  Settings › Threads (`settingspage:15`) with its switch turned on (`autoresume`), and a new
+  limited turn getting its resume without a click.
 - `threads-row-details`: the Threads list's Row details checklist (`rowdetails`), then Branch, Agent and
   model, Pull request and Activity turned on and Status off (`rowdetailitem:<n>`, the tenth is Reset to
   default), in a 1000 px window.
@@ -128,10 +145,18 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   has a bundle id, with Make OpenThrottle the default browser while another browser is, and Open
   links in under it, switched to the system browser (`openlinksin:system`) and back; then a
   link handed over as macOS does (`openedlink:<url>`) landing in a Browser page of its own.
+- `thread-links`: thread links handed over as the system does (`openedlink:openthrottle://chat/<id>`):
+  the thread opening in a new tab, the same link from another tab bringing that tab forward, an
+  unknown id's "This thread is not here", and a `?machine=` link's "This thread is on studio" with
+  Copy Link. `{linkchat}` gives the thread's id.
 - `opened-link-target`: from the `dev-app` bundle too: Settings › Browser's Links opened from
   other apps row, set to the focused thread's pane (`pagedefault:openedlinks:threadPane`); a link
   handed over landing in the fixture thread's Browser pane; and that tab's right-click menu
   (`browsertabmenu:1`) with Open in the other browser, Copy Address and Close Tab.
+- `thread-details-rows`: the fixture thread's details column with its "Show in details" menu
+  (`detailsmenu`): Context and Started unticked (`detailsitem:<n>`, the fourteenth is Reset to
+  default), the same rows hidden in a second window, every row hidden with the header and its
+  menu left, then Reset to default.
 - `browser-find`: find on page in that pane (⌘F), on the page sent to the streamed profile: matches
   in the page and in its same-origin frame, the next one marked in the frame, and a query with none.
 - `browser-viewport`: viewport presets in that pane: the viewport menu,
@@ -149,6 +174,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `dev-servers`: a dev server (`python3 -m http.server` on `0.0.0.0`) started in the fixture
   thread's terminal, listed under Running dev servers as `localhost`, then opened in its Browser
   pane with `devserver:1`.
+- `dev-server-stop`: one terminal printing two local URLs, both listed with Open and Stop
+  (`devservers:2` waits for them), the second's Stop pressed (`devserverstop:2`) and shown off
+  while the stop is on its way, then both rows gone with the terminal (`devservers:0`).
 - `agent-preview`: a thread whose agent (the scripted driver, with the browser on) opened two
   tabs through `ot-mcp --browser`: the live preview floating over the chat, above a grown composer,
   moved to a corner, on the other tab, collapsed, then docked in the Browser pane. `{agentchat}` in
@@ -240,6 +268,19 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   focused with Promote and Close on the beside pane, Promote (`panepromote`) showing it alone and
   its Back (`paneback`), the other card's pane closed (`paneclose`) leaving the parent alone, then
   a ⌘-click (`subagentcardtab:<n>`) opening a new tab instead.
+- `side-chat`: `/side` and `/btw` on a scripted thread (its agent cannot fork, so the fork goes
+  through the handoff) while a `scripted-steer` turn runs with a message queued: the `/` menu's
+  `/side` and `/btw`, `/side what does this function return?` opening the fork beside its parent
+  with that question as its first message and "Side chat of <parent>" above it, the parent's pane
+  brought back by that link (`sidechatparent`) with its turn and queue as they were, then `/btw`
+  alone opening an empty fork beside with its composer focused.
+- `add-to-chat`: Add to chat on a side chat (`/side scripted-reply formatter`) beside its parent:
+  the side chat's reply with Add to chat under it (`addtochat:<n>`, counting only the replies
+  that offer it, not the turn the fork carried over), its quote chip and link chip at the end of
+  the parent's draft with the parent's pane focused, the side chat's pane focused again
+  (`focuspane`) and part of its reply selected (`selectreply:2`) and added on its own, the sent
+  message, then the parent archived from the Threads list and Add to chat disabled in the side
+  chat's More actions menu (`moremenu`) and under its reply.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 
@@ -268,10 +309,10 @@ screen),
 `attachpreviews`, `preview:<file name>`, `previewsource`, `previewclose` and `previewescape` (sample files of each previewable type attached, one previewed from its chip or sent turn, Markdown's source, close and Escape),
 `attachvisual` and `attachpick:<n>` (Attach to plan… on the open thread's first visual, and the nth plan of its picker), `plantab:<label>` (a plan tab by its label, such as `chat`), `attachfiles` (a sample .md, .rs and PNG attached to the open thread's composer), `pagechip:<element|region>` (a sample page chip in the open thread's composer), `pastepull:<n>` (paste the fake forge's URL of pull request n), `browserpick`
 (the Browser pane's element picker on or off, as ⇧⌘C), `pickhover:<x>x<y>` and
-`pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
-of the thread's Running dev servers), `termdrag:<x>x<y>-<x>x<y>`, `termadd` and `askline:<text>` (select in the
+`pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `chatdrawer` (open or close the thread's details column), `sidechatparent` (the parent's title in a fork's "Side chat of" line), `addtochat:<n>` (Add to chat under the nth reply that offers it), `moremenu` (the focused toolbar's More actions menu), `devserver:<n>` and `devserverstop:<n>` (Open or Stop on the nth row
+of the thread's Running dev servers; `devservers:<n>` waits until exactly n are listed), `termdrag:<x>x<y>-<x>x<y>`, `termadd` and `askline:<text>` (select in the
 shown terminal, Add to chat, and ask about an added line of the thread's diff), `docksend:<text>` (send from the plan
-chat dock), `subagentcard:<n>` and `subagentcardtab:<n>` (click or ⌘-click the nth subagent or delegated chat's card in the open thread), `panepromote`, `paneclose` and `paneback` (the beside pane's Promote and Close, and the focused pane's Back), `chatdrawer` (open or close the thread's details column), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
+chat dock), `subagentcard:<n>` and `subagentcardtab:<n>` (click or ⌘-click the nth subagent or delegated chat's card in the open thread), `panepromote`, `paneclose` and `paneback` (the beside pane's Promote and Close, and the focused pane's Back), `threadfiltertype:<text>` (type into the Threads list's text filter), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on a new thread, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
 to New Window, Close Tab), `picktab:<n>` and `picktabrange:<n>` (⌘-click and ⇧-click the strip's nth tab: the tab selection), `closekey` and `maximizekey` (⌘W and ⌥⌘E on the page), `opentab:<n>` (the nth row of the Plans or Threads list on

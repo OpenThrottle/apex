@@ -63,6 +63,7 @@ mod activity;
 mod announce;
 mod apps;
 pub(crate) mod goal;
+mod replies;
 mod request_card;
 mod status_strip;
 mod visibility;
@@ -83,6 +84,7 @@ use crate::session_commands::{
 };
 use crate::thread_chrome::{ThreadStatus, ThreadStatusView};
 use crate::toasts::Toast;
+use crate::usage_limit::{self, UsageLimitAction, UsageLimitView};
 
 /// How long before a stream that ended on its own is followed again.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
@@ -304,6 +306,8 @@ pub enum Event {
     QueueSendNowTapped {
         turn_id: ChatTurnId,
     },
+    /// A button of the usage-limit card on the latest turn.
+    UsageLimitTapped(UsageLimitAction),
     RetryTapped {
         turn_id: ChatTurnId,
     },
@@ -778,6 +782,9 @@ pub struct TurnView {
     pub usage: Option<UsageView>,
     /// Why the turn did not finish, when it did not.
     pub failure: Option<String>,
+    /// The actions under a usage limit the thread's latest turn stopped on (plan 01a29ab9): send
+    /// `Intent::UsageLimit`. `None` on every other turn, and on an archived thread.
+    pub usage_limit: Option<UsageLimitView>,
     pub can_retry: bool,
     pub retry_disabled_reason: Option<String>,
     pub created_at_ms: i64,
@@ -995,6 +1002,15 @@ pub struct ChatView {
     /// The new thread page's setup strip and cards: set for a thread not started (and not the
     /// plan dock's), where the UI draws it in place of the empty conversation.
     pub new_thread: Option<crate::new_thread::NewThreadView>,
+    /// Drawn in place of the whole thread when this app cannot show it: the daemon has no such
+    /// thread, or a link said it is on a linked machine. Filled in by the app.
+    pub missing: Option<crate::missing_thread::MissingThreadView>,
+    /// "Side chat of <parent>" above the turns of a fork (plan 01a29ab9), with a link back. Filled
+    /// in by the app, which knows the parent's title.
+    pub side_chat_of: Option<crate::side_chat::SideChatOfView>,
+    /// Add to chat on a side chat's or subagent's replies (plan 01a29ab9); `None` on a thread
+    /// with no parent. Filled in by the app, which knows the parent.
+    pub add_to_chat: Option<crate::add_to_chat::AddToChatView>,
 }
 
 /// What replaces the composer on a native subagent's thread: why it is read-only, and a way to the
@@ -1057,6 +1073,8 @@ enum Item {
     Text {
         event_id: i64,
         doc: Document,
+        /// The Markdown it was parsed from: what Add to chat quotes ([`replies`]).
+        source: String,
     },
     Thinking {
         event_id: i64,
@@ -1293,6 +1311,7 @@ impl TurnState {
                     Item::Text {
                         event_id,
                         doc: ot_markdown::parse(&text),
+                        source: text,
                     },
                 );
             }
@@ -3389,6 +3408,7 @@ impl ConversationScreen {
                     Vec::new()
                 }
             }
+            Event::UsageLimitTapped(action) => self.usage_limit_tapped(action),
             Event::RetryTapped { turn_id } => {
                 let Some(chat_id) = self.chat_id else {
                     return Vec::new();
@@ -4095,12 +4115,98 @@ impl ConversationScreen {
                 state.turn.status,
                 TurnStatus::Failed | TurnStatus::Interrupted
             )
-            && self
-                .turns
-                .iter()
-                .rev()
-                .find(|t| !t.is_waiting())
-                .is_some_and(|last| last.turn.id == state.turn.id)
+            && self.is_latest_settled(state)
+    }
+
+    /// Whether `state` is the thread's latest turn that is not waiting in the queue.
+    fn is_latest_settled(&self, state: &TurnState) -> bool {
+        self.turns
+            .iter()
+            .rev()
+            .find(|t| !t.is_waiting())
+            .is_some_and(|last| last.turn.id == state.turn.id)
+    }
+
+    /// The usage-limit card of the latest turn, which stopped on a limit resetting at `resets_at`.
+    fn usage_limit_card(&self, resets_at: Option<i64>) -> usage_limit::Card<'_> {
+        usage_limit::Card {
+            chat_id: self.chat_id.map(|id| id.to_string()).unwrap_or_default(),
+            resets_at,
+            chat: self.chat.as_ref(),
+            now_ms: self.clock.now_ms(),
+            utc_offset_secs: self.utc_offset_secs,
+            online: self.online,
+            busy: self.retrying || self.has_open_turn(),
+        }
+    }
+
+    /// The latest turn's usage limit reset, when that turn stopped on a limit.
+    fn latest_usage_limit(&self) -> Option<(&ChatTurn, Option<i64>)> {
+        let last = self.turns.iter().rev().find(|t| !t.is_waiting())?;
+        match last.finished().map(|(outcome, ..)| outcome) {
+            Some(ChatRunOutcome::UsageLimited { resets_at, .. }) => Some((&last.turn, *resets_at)),
+            _ => None,
+        }
+    }
+
+    /// A button of the usage-limit card.
+    fn usage_limit_tapped(&mut self, action: UsageLimitAction) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id.filter(|_| !self.archived()) else {
+            return Vec::new();
+        };
+        let Some((turn, resets_at)) = self.latest_usage_limit() else {
+            return Vec::new();
+        };
+        let card = self.usage_limit_card(resets_at);
+        if !card.view().enabled {
+            return Vec::new();
+        }
+        match action {
+            UsageLimitAction::ResumeNow => {
+                // As a retry does, the resume runs as the limited turn did.
+                let effect = Effect::SendChat {
+                    token: RETRY_TOKEN,
+                    chat_id: Some(chat_id),
+                    prompt: usage_limit::resume_prompt().to_owned(),
+                    driver: None,
+                    settings: TurnSettings {
+                        subject: turn.subject,
+                        model: turn.model.clone(),
+                        effort: turn.effort.clone(),
+                        access: Some(turn.access),
+                        targets: (!turn.targets.is_empty()).then(|| turn.targets.clone()),
+                        worktree: None,
+                        plan_id: None,
+                        browser: None,
+                        browser_profile_id: None,
+                        goal: None,
+                    },
+                    attachments: Vec::new(),
+                };
+                self.retrying = true;
+                vec![effect]
+            }
+            UsageLimitAction::ResumeAtReset => {
+                if card.view().resume_at_label.is_none() {
+                    return Vec::new();
+                }
+                vec![Effect::ResumeChatAtReset { chat_id }]
+            }
+            UsageLimitAction::SnoozeUntilReset => match card.snooze_until() {
+                Some(until) => vec![Effect::SnoozeChat {
+                    chat_id,
+                    until: Some(until),
+                }],
+                None => Vec::new(),
+            },
+            UsageLimitAction::CancelResume => {
+                if self.chat.as_ref().is_some_and(|c| c.resume_at.is_some()) {
+                    vec![Effect::CancelChatResume { chat_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
     }
 
     fn phase(&self) -> (ChatPhase, String) {
@@ -4679,6 +4785,14 @@ impl ConversationScreen {
                 agent_turns,
             }
         });
+        let usage_limit = match finished.map(|(outcome, ..)| outcome) {
+            Some(ChatRunOutcome::UsageLimited { resets_at, .. })
+                if !self.archived() && self.is_latest_settled(state) =>
+            {
+                Some(self.usage_limit_card(*resets_at).view())
+            }
+            _ => None,
+        };
         let failure = match finished.map(|(outcome, ..)| outcome) {
             Some(ChatRunOutcome::Error { message }) => Some(message.clone()),
             Some(ChatRunOutcome::UsageLimited { window, .. }) => Some(match window {
@@ -4730,6 +4844,7 @@ impl ConversationScreen {
                 .map(ot_markdown::parse),
             usage,
             failure,
+            usage_limit,
             can_retry,
             retry_disabled_reason: (matches!(
                 turn.status,
@@ -4970,6 +5085,9 @@ impl ConversationScreen {
             announcement: self.announcer.text(),
         });
         ChatView {
+            missing: None,
+            side_chat_of: None,
+            add_to_chat: None,
             archived,
             native_subagent,
             snoozed: None,

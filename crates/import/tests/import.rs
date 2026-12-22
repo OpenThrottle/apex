@@ -965,7 +965,7 @@ async fn stored_vectors_are_indexed_not_recomputed_and_the_dirty_marks_cleared()
     assert!(index.get(SearchSource::Task, &id(12)).await?.is_none());
 
     // The imported vector answers a query vector that points the same way.
-    let hits = index.search("zzz", Some(&unit(1)), &[], 3).await?;
+    let hits = index.search("zzz", Some(&unit(1)), &[], false, 3).await?;
     assert_eq!(hits.first().map(|hit| hit.id.clone()), Some(id(10)));
     assert!(hits[0].similarity.is_some_and(|s| s > 0.999));
 
@@ -997,7 +997,7 @@ async fn an_imported_chunk_with_markdown_yields_a_plain_snippet() -> Result {
 
     // The plan's v1 chunk is the best match for a query vector along its axis.
     let hits = index
-        .search("zzz", Some(&unit(0)), &[SearchSource::Plan], 1)
+        .search("zzz", Some(&unit(0)), &[SearchSource::Plan], false, 1)
         .await?;
     assert_eq!(hits.first().map(|hit| hit.id.clone()), Some(id(1)));
     // The chunk opens with the plan's title, which the snippet leaves to the hit's title.

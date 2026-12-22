@@ -43,6 +43,10 @@
 //! **A steps turn.** The prompt `scripted-steps` thinks, reads, runs a command that passes and one
 //! that fails, with text between them and a final reply: a turn with an activity line.
 //!
+//! **A limited turn** (plan 01a29ab9). The prompt `scripted-limit <minutes>` stops on a `5h`
+//! usage limit that resets that many minutes from now; `scripted-limit unknown` on one that does
+//! not say when: a thread with a usage-limit card and no agent account to spend.
+//!
 //! **An edits turn.** The prompt `scripted-edits` writes [`EDITS_FILES`] and reports edit steps as
 //! Claude (`Edit`) and Codex (`file_change`, two files) name them, plus one of a file it left
 //! unchanged and one outside the repository: the steps "Open diff" is offered on.
@@ -92,6 +96,9 @@ pub(crate) const QUESTION_PROMPT: &str = "scripted-question";
 
 /// What a steering turn's prompt is.
 pub(crate) const STEER_PROMPT: &str = "scripted-steer";
+
+/// `scripted-limit <minutes|unknown>`: a turn that stops on a usage limit.
+const LIMIT_PREFIX: &str = "scripted-limit ";
 
 /// What a goal's criteria start with, before the number of turns it takes.
 const GOAL_PREFIX: &str = "scripted-goal ";
@@ -366,6 +373,21 @@ impl AgentDriver for ScriptedDriver {
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        if let Some(when) = request.prompt.trim().strip_prefix(LIMIT_PREFIX) {
+            let resets = match when.trim().parse::<u32>() {
+                Ok(minutes) => format!("$(( $(date +%s) + {} ))", u64::from(minutes) * 60),
+                Err(_) => "none".to_owned(),
+            };
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf 'session {SESSION}\nlimited %s\n' \"{resets}\"").into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if request.prompt.trim() == STEER_PROMPT {
             // Reads the prelude, then the steered message's id, then answers.
             return Ok(CommandSpec {
@@ -755,6 +777,19 @@ impl Decoder for ScriptedDecoder {
             // No result of its own: the goal reads the reply above, as for a CLI that sends none.
             Some("goal-done") => vec![AgentEvent::Finished {
                 outcome: Outcome::Success,
+                result: None,
+                cost_usd: None,
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
+            }],
+            // `limited <unix seconds|none>`: the turn stops on a five-hour usage limit.
+            Some("limited") => vec![AgentEvent::Finished {
+                outcome: Outcome::UsageLimited(ot_agents::UsageLimit {
+                    window: Some("5h".to_owned()),
+                    resets_at: words.next().and_then(|w| w.parse().ok()),
+                }),
                 result: None,
                 cost_usd: None,
                 turns: None,

@@ -166,6 +166,16 @@ impl TerminalViewModel {
         self.stopping
     }
 
+    /// Why Stop is off now (the process ended, a stop is on its way, the daemon is away); `None`
+    /// when it can be pressed. The properties column's dev-server rows use it too.
+    #[must_use]
+    pub fn stop_disabled_reason(&self) -> Option<String> {
+        self.off_reason(
+            self.is_running(),
+            (!self.online).then(|| OFFLINE_REASON.to_owned()),
+        )
+    }
+
     /// The status word and tone as drawn: "Stopping…" while a stop is pending.
     #[must_use]
     pub fn status(&self) -> (String, Tone) {

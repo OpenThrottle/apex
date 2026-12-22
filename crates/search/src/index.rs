@@ -60,6 +60,9 @@ pub struct Entity {
     pub title: String,
     /// Everything but the title.
     pub body: String,
+    /// An archived chat: indexed, but left out of a search unless it asks for archived entities
+    /// (OT plan 01a29ab9). False for every other source.
+    pub archived: bool,
 }
 
 impl Entity {
@@ -97,6 +100,8 @@ pub struct Hit {
     pub title: String,
     /// The best-matching chunk, else the start of the body; cut to a few hundred characters.
     pub snippet: String,
+    /// An archived chat, found because the search asked for archived entities.
+    pub archived: bool,
     /// The fused score: the sum of `1 / (60 + rank)` over the rankings that found it.
     pub fused: f64,
     /// Cosine similarity of the entity's best chunk to the query, when the vector ranking found it.
@@ -165,7 +170,7 @@ async fn hydrate(
             break;
         }
         let row = sqlx::query(
-            "SELECT source, id, plan_id, task_id, project_id, title, body
+            "SELECT source, id, plan_id, task_id, project_id, title, body, archived
              FROM search_entity WHERE rowid = ?1",
         )
         .bind(fused.key)
@@ -205,6 +210,7 @@ async fn hydrate(
             project_id: row.try_get("project_id")?,
             title,
             snippet: snippet(&text),
+            archived: row.try_get::<i64, _>("archived")? != 0,
             fused: fused.score,
             similarity: found.map(|&(_, distance)| 1.0 - distance),
             text_rank: fused.ranks.get(1).copied().flatten(),
@@ -212,6 +218,15 @@ async fn hydrate(
         });
     }
     Ok(hits)
+}
+
+/// Whether any indexed entity is archived.
+async fn has_archived(conn: &mut sqlx::SqliteConnection) -> Result<bool, IndexError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM search_entity WHERE archived = 1)")
+            .fetch_one(&mut *conn)
+            .await?,
+    )
 }
 
 /// Remove an entity's rows, if it has any, on `conn`.
@@ -275,6 +290,7 @@ impl Index {
                  body     TEXT    NOT NULL,
                  embedded INTEGER NOT NULL DEFAULT 0,
                  project_id TEXT,
+                 archived INTEGER NOT NULL DEFAULT 0,
                  UNIQUE (source, id)
              ) STRICT",
             "CREATE VIRTUAL TABLE IF NOT EXISTS search_entity_fts USING fts5(
@@ -296,18 +312,35 @@ impl Index {
         ] {
             sqlx::query(statement).execute(&pool).await?;
         }
-        // An index made before context items has no `project_id`.
-        let has_project: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('search_entity')
-                            WHERE name = 'project_id')",
-        )
-        .fetch_one(&pool)
-        .await?;
-        if !has_project {
-            sqlx::query("ALTER TABLE search_entity ADD COLUMN project_id TEXT")
-                .execute(&pool)
-                .await?;
+        // An index made before context items has no `project_id`, and one made before archived
+        // chats were indexed no `archived` (it held no archived chat, so 0 is right for every row).
+        for (column, add) in [
+            (
+                "project_id",
+                "ALTER TABLE search_entity ADD COLUMN project_id TEXT",
+            ),
+            (
+                "archived",
+                "ALTER TABLE search_entity ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+            ),
+        ] {
+            let has: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('search_entity')
+                                WHERE name = ?1)",
+            )
+            .bind(column)
+            .fetch_one(&pool)
+            .await?;
+            if !has {
+                sqlx::query(add).execute(&pool).await?;
+            }
         }
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS search_entity_archived ON search_entity (archived)
+             WHERE archived = 1",
+        )
+        .execute(&pool)
+        .await?;
         // An empty index holds nothing stale, so it starts at the current version; one with rows and
         // no version predates versioning (version 0).
         sqlx::query(
@@ -361,8 +394,9 @@ impl Index {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         remove_in(&mut tx, entity.source, &entity.id).await?;
         let rowid: i64 = sqlx::query_scalar(
-            "INSERT INTO search_entity (source, id, plan_id, task_id, project_id, title, body, embedded)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING rowid",
+            "INSERT INTO search_entity
+                 (source, id, plan_id, task_id, project_id, title, body, embedded, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING rowid",
         )
         .bind(entity.source.as_str())
         .bind(&entity.id)
@@ -372,6 +406,7 @@ impl Index {
         .bind(&entity.title)
         .bind(&entity.body)
         .bind(i64::from(chunks.is_some()))
+        .bind(i64::from(entity.archived))
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO search_entity_fts (rowid, title, body) VALUES (?1, ?2, ?3)")
@@ -443,8 +478,8 @@ impl Index {
     /// What the index holds for an entity.
     pub async fn get(&self, source: SearchSource, id: &str) -> Result<Option<Indexed>, IndexError> {
         let row = sqlx::query(
-            "SELECT plan_id, task_id, project_id, title, body, embedded FROM search_entity
-             WHERE source = ?1 AND id = ?2",
+            "SELECT plan_id, task_id, project_id, title, body, embedded, archived
+             FROM search_entity WHERE source = ?1 AND id = ?2",
         )
         .bind(source.as_str())
         .bind(id)
@@ -460,6 +495,7 @@ impl Index {
                     project_id: row.try_get("project_id")?,
                     title: row.try_get("title")?,
                     body: row.try_get("body")?,
+                    archived: row.try_get::<i64, _>("archived")? != 0,
                 },
                 embedded: row.try_get::<i64, _>("embedded")? != 0,
             })
@@ -478,7 +514,8 @@ impl Index {
             .collect()
     }
 
-    /// The `limit` best entities for `text`, restricted to `sources` (empty means all).
+    /// The `limit` best entities for `text`, restricted to `sources` (empty means all). Archived
+    /// chats are left out unless `include_archived`.
     ///
     /// With `vector`, the embedding of `text`, v1's hybrid: the vector half is the nearest 100
     /// chunks mapped to entities, the lexical half the best 100 entities by BM25 (title weighted
@@ -489,16 +526,21 @@ impl Index {
         text: &str,
         vector: Option<&[f32]>,
         sources: &[SearchSource],
+        include_archived: bool,
         limit: usize,
     ) -> Result<Vec<Hit>, IndexError> {
         let filter = source_filter(sources);
+        let archived = i64::from(include_archived);
         // Every read below comes from one snapshot (a deferred transaction in WAL mode), so an upsert
         // or remove committing mid-search cannot take away a row a candidate query named.
         let mut tx = self.pool.begin().await?;
         // (entity rowid, best chunk rowid, distance), nearest first, one per entity.
         let mut nearest: Vec<(i64, i64, f64)> = Vec::new();
         if let Some(vector) = vector {
-            let neighbours = if filter.is_some() {
+            // Archived chats left out filter after the scan too, so they get the wider scan
+            // whenever the index holds any.
+            let filtered = filter.is_some() || (!include_archived && has_archived(&mut tx).await?);
+            let neighbours = if filtered {
                 FILTERED_NEIGHBOURS
             } else {
                 CANDIDATES
@@ -510,11 +552,13 @@ impl Index {
                  JOIN search_entity e ON e.rowid = c.entity
                  WHERE v.embedding MATCH ?1 AND k = ?2
                    AND (?3 IS NULL OR e.source IN (SELECT value FROM json_each(?3)))
+                   AND (?4 OR e.archived = 0)
                  ORDER BY v.distance",
             )
             .bind(vector_bytes(vector)?)
             .bind(i64::try_from(neighbours).unwrap_or(i64::MAX))
             .bind(&filter)
+            .bind(archived)
             .fetch_all(&mut *tx)
             .await?;
             for row in rows {
@@ -531,11 +575,13 @@ impl Index {
                      FROM search_entity_fts f JOIN search_entity e ON e.rowid = f.rowid
                      WHERE search_entity_fts MATCH ?1
                        AND (?2 IS NULL OR e.source IN (SELECT value FROM json_each(?2)))
+                       AND (?4 OR e.archived = 0)
                      ORDER BY bm25(search_entity_fts, 5.0, 1.0) LIMIT ?3",
                 )
                 .bind(query)
                 .bind(&filter)
                 .bind(i64::try_from(CANDIDATES).unwrap_or(i64::MAX))
+                .bind(archived)
                 .fetch_all(&mut *tx)
                 .await?
             }
@@ -574,6 +620,7 @@ mod tests {
             project_id: None,
             title: title.to_owned(),
             body: body.to_owned(),
+            archived: false,
         }
     }
 
@@ -681,7 +728,7 @@ mod tests {
             ..task("c", "Spec", "body")
         };
         reopened.upsert(&spec, None).await?;
-        let mut hits = reopened.search("body", None, &[], 10).await?;
+        let mut hits = reopened.search("body", None, &[], false, 10).await?;
         hits.sort_by(|a, b| a.id.cmp(&b.id));
         let projects: Vec<_> = hits.iter().map(|hit| hit.project_id.as_deref()).collect();
         assert_eq!(projects, [Some("p1"), None]);

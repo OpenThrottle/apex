@@ -11,10 +11,11 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ActivityDetailView, ActivityGroupView, ActivityKind, ActivityState, ActivityStepView,
-    AppSurfaceView, ArchivedBarView, ChangesInput, ChatView, ComposerStyle, HiddenView, Intent,
-    LinkedIssueChipView, NativeSubagentBarView, PermissionOutcome, QuestionOutcome,
-    ScheduleGrantedView, SessionDividerView, SidePane, SnoozeInput, SnoozedBarView,
-    StatusStripView, StepFileView, StripState, ThreadPane, Tone, TurnItemView, TurnView,
+    AddToChatView, AppSurfaceView, ArchivedBarView, ChangesInput, ChatView, ComposerStyle,
+    HiddenView, Intent, LinkedIssueChipView, NativeSubagentBarView, PermissionOutcome,
+    QuestionOutcome, ScheduleGrantedView, SessionDividerView, SideChatOfView, SidePane,
+    SnoozeInput, SnoozedBarView, StatusStripView, StepFileView, StripState, ThreadPane, Tone,
+    TurnItemView, TurnView, UsageLimitAction, UsageLimitView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
@@ -86,6 +87,34 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     } else {
         view.changes.pane
     };
+    // A thread this app cannot show (gone, or a link to a linked machine's): say so, in place of
+    // an empty conversation.
+    if let Some(missing) = view.missing.clone() {
+        let actions = missing
+            .copy
+            .map(|copy| {
+                ot_app_core::ToolbarActionView::new(
+                    copy.label,
+                    Intent::CopyText {
+                        text: copy.text,
+                        label: copy.toast_label,
+                    },
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        return rsx! {
+            div { class: "chat missing",
+                crate::scheduled::EmptyState {
+                    icon: None,
+                    title: missing.title,
+                    message: missing.message,
+                    actions,
+                    heading_level: 2,
+                }
+            }
+        };
+    }
     // A thread not started is the new thread page, not an empty conversation.
     if let Some(page) = view.new_thread.clone() {
         return rsx! {
@@ -105,6 +134,9 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     };
     rsx! {
         div { class: if pane == ThreadPane::Chat { "chat" } else { "chat reviewing" },
+            if let Some(of) = view.side_chat_of.clone() {
+                SideChatOf { view: of }
+            }
             if view.strip_visible {
                 ThreadStrip { view: view.clone() }
             }
@@ -300,6 +332,25 @@ fn ThreadStrip(view: ChatView) -> Element {
     }
 }
 
+/// A fork's "Side chat of <parent>" (plan 01a29ab9): the parent's title takes you back to it, in the
+/// split's other pane when it is there.
+#[component]
+fn SideChatOf(view: SideChatOfView) -> Element {
+    let chat_id = view.parent_chat_id.clone();
+    rsx! {
+        div { class: "side-chat-of", role: "group", aria_label: "Side chat",
+            span { class: "strip-label", "{view.label}" }
+            button {
+                r#type: "button",
+                class: "link side-chat-parent",
+                "data-tip": "Open {view.parent_title}",
+                onclick: move |_| send(Intent::OpenParentChat { chat_id: chat_id.clone() }),
+                "{view.parent_title}"
+            }
+        }
+    }
+}
+
 /// The issues linked to the chat, in the strip: a muted chip once a turn has carried it
 /// to the agent, an accent one while it waits for the next send.
 #[component]
@@ -432,7 +483,10 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                         if let Some(divider) = &turn.divider {
                             SessionDivider { divider: divider.clone() }
                         }
-                        Turn { turn: turn.clone() }
+                        Turn {
+                            turn: turn.clone(),
+                            add_to_chat: view.add_to_chat.clone().filter(|add| add.turn_ids.contains(&turn.id)),
+                        }
                         for run in view.action_runs.iter().filter(|r| r.after_turn_id.as_deref() == Some(turn.id.as_str())) {
                             ActionRunNote { run: run.clone() }
                         }
@@ -611,8 +665,109 @@ fn turn_attachment(image: TurnAttachmentView) -> Element {
     }
 }
 
+/// The buttons under a turn a usage limit stopped (plan 01a29ab9): the pending resume with Cancel,
+/// or Resume now, Resume at the reset and Snooze.
 #[component]
-fn Turn(turn: TurnView) -> Element {
+fn UsageLimitActions(limit: UsageLimitView) -> Element {
+    let act = |action: UsageLimitAction| move |_| send(Intent::UsageLimit { action });
+    let disabled = !limit.enabled;
+    rsx! {
+        div { class: "failure-actions usage-limit-actions",
+            if let Some(pending) = &limit.pending_label {
+                span { class: "caption", role: "status", "{pending}" }
+                button {
+                    class: "btn ul-cancel",
+                    disabled,
+                    onclick: act(UsageLimitAction::CancelResume),
+                    "{limit.cancel_label}"
+                }
+            } else {
+                button {
+                    class: "btn primary ul-resume-now",
+                    disabled,
+                    onclick: act(UsageLimitAction::ResumeNow),
+                    Icon { d: ICON_RETRY }
+                    "{limit.resume_now_label}"
+                }
+                if let Some(label) = &limit.resume_at_label {
+                    button {
+                        class: "btn ul-resume-at",
+                        disabled,
+                        onclick: act(UsageLimitAction::ResumeAtReset),
+                        "{label}"
+                    }
+                }
+            }
+            if limit.snooze_opens_presets {
+                button {
+                    class: "btn ul-snooze",
+                    disabled,
+                    onclick: {
+                        let chat_id = limit.chat_id.clone();
+                        move |_| send(Intent::Snooze {
+                            input: SnoozeInput::OpenDialog { chat_id: chat_id.clone() },
+                        })
+                    },
+                    "{limit.snooze_label}"
+                }
+            } else {
+                button {
+                    class: "btn ul-snooze",
+                    disabled,
+                    onclick: act(UsageLimitAction::SnoozeUntilReset),
+                    "{limit.snooze_label}"
+                }
+            }
+            if let Some(reason) = &limit.disabled_reason {
+                span { class: "caption", "{reason}" }
+            }
+        }
+    }
+}
+
+/// Reads what is selected inside the reply of the turn `TURN` (Cite's own reading, so the text
+/// keeps its line breaks), or null.
+const REPLY_SELECTION: &str = r"
+const found = window.__otCiteGrab?.();
+return found && found.turn === TURN ? found.text : null;
+";
+
+/// Add to chat under a side chat's or subagent's finished reply (plan 01a29ab9): the reply, or
+/// the part of it selected, goes to the parent's draft. Quiet until the turn is hovered.
+#[component]
+fn AddToChatFooter(turn_id: String, add: AddToChatView) -> Element {
+    let disabled = add.disabled_reason.is_some();
+    rsx! {
+        div { class: "msg-footer reply-footer",
+            button {
+                class: "msg-action add-to-chat",
+                "data-add-turn": "{turn_id}",
+                disabled,
+                "data-tip": "{add.tooltip}",
+                // Pressing it must not drop the selection it adds.
+                onmousedown: move |event| event.prevent_default(),
+                onclick: move |_| {
+                    let turn_id = turn_id.clone();
+                    async move {
+                        let script = serde_json::to_string(&turn_id)
+                            .map(|turn| format!("const TURN = {turn};{REPLY_SELECTION}"))
+                            .unwrap_or_default();
+                        let text = document::eval(&script)
+                            .await
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned));
+                        send(Intent::AddToParentChat { turn_id: Some(turn_id), text });
+                        document::eval("getSelection()?.removeAllRanges();");
+                    }
+                },
+                "{add.label}"
+            }
+        }
+    }
+}
+
+#[component]
+fn Turn(turn: TurnView, add_to_chat: Option<AddToChatView>) -> Element {
     if turn.is_rewind_marker {
         return rsx! { RewindMarker { turn } };
     }
@@ -678,10 +833,15 @@ fn Turn(turn: TurnView) -> Element {
                     Markdown { doc: doc.clone() }
                 }
             }
+            if let Some(add) = add_to_chat {
+                AddToChatFooter { turn_id: id.clone(), add }
+            }
             if let Some(failure) = &turn.failure {
                 div { class: "failure",
                     Banner { text: failure.clone(), tone: Tone::Danger }
-                    if turn.can_retry || turn.retry_disabled_reason.is_some() {
+                    if let Some(limit) = turn.usage_limit.clone() {
+                        UsageLimitActions { limit }
+                    } else if turn.can_retry || turn.retry_disabled_reason.is_some() {
                         div { class: "failure-actions",
                             button {
                                 class: "btn",

@@ -131,6 +131,9 @@ pub enum SettingKey {
     /// The permission mode a new thread starts in; `null` sets none, so the app's remembered one
     /// stands (plan 01a29438). Agents cannot write it.
     ChatDefaultAccess,
+    /// Whether a thread whose turn hit a usage limit resumes by itself a minute after the reset
+    /// (global only, off by default, plan 01a29ab9). Agents cannot write it.
+    ChatAutoResume,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -152,7 +155,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -183,6 +186,7 @@ impl SettingKey {
         Self::TerminalShellArgs,
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
+        Self::ChatAutoResume,
     ];
 
     /// The stored and wire name.
@@ -219,6 +223,7 @@ impl SettingKey {
             Self::TerminalShellArgs => "terminal.shellArgs",
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
+            Self::ChatAutoResume => "chat.autoResume",
         }
     }
 
@@ -241,7 +246,8 @@ impl SettingKey {
             | Self::ForgeAzureDevOpsEnabled
             | Self::SourceControlDraft
             | Self::BrowserAgentTabsFloat
-            | Self::BrowserRecordingShowInput => SettingType::Bool,
+            | Self::BrowserRecordingShowInput
+            | Self::ChatAutoResume => SettingType::Bool,
             Self::ForgeHostMappings => SettingType::HostMappings,
             Self::ForgeKind => SettingType::OptionalForgeKind,
             Self::SourceControlRemote => SettingType::String,
@@ -293,6 +299,7 @@ impl SettingKey {
                 | Self::TerminalShell
                 | Self::TerminalShellArgs
                 | Self::LoopsMaxConcurrent
+                | Self::ChatAutoResume
         )
     }
 
@@ -300,6 +307,8 @@ impl SettingKey {
     #[must_use]
     pub fn default_value(self) -> Value {
         match self.value_type() {
+            // An unattended turn the user did not ask for: off until they turn it on.
+            SettingType::Bool if self == Self::ChatAutoResume => Value::Bool(false),
             SettingType::Bool => Value::Bool(true),
             SettingType::String => Value::String("origin".to_owned()),
             SettingType::OptionalString

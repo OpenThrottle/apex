@@ -121,7 +121,9 @@ async fn imported(db: &Path, queries: &Path, out: &Path) -> Result<(), Box<dyn s
         let qv = embedder.query(query)?;
         let t = Instant::now();
         // 100 is v1's candidate depth, so the vector ranks of the top five are all in range.
-        let hits = index.search(query, Some(&qv), &[], CANDIDATES).await?;
+        let hits = index
+            .search(query, Some(&qv), &[], false, CANDIDATES)
+            .await?;
         let took = t.elapsed();
         let key = |hit: &ot_search::Hit| format!("{}:{}", hit.source.as_str(), hit.id);
         let mut semantic: Vec<_> = hits.iter().filter(|h| h.vector_rank.is_some()).collect();

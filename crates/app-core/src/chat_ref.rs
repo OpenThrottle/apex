@@ -31,14 +31,7 @@ const UNTITLED_CHIP: &str = "Chat";
 /// A pull request as `owner/repo#123`, from its URL; the URL itself when it is not a GitHub one.
 #[must_use]
 pub fn pr_label(url: &str) -> String {
-    let parts: Vec<&str> = url
-        .strip_prefix("https://github.com/")
-        .map(|path| path.trim_end_matches('/').split('/').collect())
-        .unwrap_or_default();
-    match parts.as_slice() {
-        [owner, repo, "pull", number] if !number.is_empty() => format!("{owner}/{repo}#{number}"),
-        _ => url.to_owned(),
-    }
+    ot_client::domain::pull_request_label(url)
 }
 
 /// The link to a chat.
@@ -61,6 +54,25 @@ pub fn parse_chat_link(text: &str) -> Option<ChatId> {
         return None;
     }
     id.parse().ok()
+}
+
+/// The chat a link names and the linked machine it is on: `openthrottle://chat/<uuid>` (no
+/// machine) or `openthrottle://chat/<uuid>?machine=<name>`, as [`linked_chip_markdown`] writes it.
+/// `None` when `text` (trimmed) is neither, or the machine's name is empty.
+#[must_use]
+pub fn parse_linked_chat_link(text: &str) -> Option<(ChatId, Option<String>)> {
+    let text = text.trim();
+    let Some(at) = text.find('?') else {
+        return parse_chat_link(text).map(|id| (id, None));
+    };
+    let id = parse_chat_link(&text[..at])?;
+    let query = text[at..].strip_prefix(MACHINE_PARAM)?;
+    let name = query.split(['&', '#']).next().unwrap_or_default();
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    valid.then(|| (id, Some(name.to_owned())))
 }
 
 /// One of a chat's "Copy …" actions: the menu label and the text it copies.
@@ -471,6 +483,29 @@ mod tests {
         assert!(mentions_thread(&text));
         assert!(!mentions_thread(&model));
         assert!(chips("see openthrottle://model/a/b").is_empty());
+    }
+
+    #[test]
+    fn a_linked_link_names_its_machine() {
+        let link = chat_link(&id());
+        assert_eq!(parse_linked_chat_link(&link), Some((id(), None)));
+        assert_eq!(
+            parse_linked_chat_link(&format!("{link}?machine=studio.local")),
+            Some((id(), Some("studio.local".to_owned())))
+        );
+        assert_eq!(
+            parse_linked_chat_link(&format!(" {link}?machine=studio#top ")),
+            Some((id(), Some("studio".to_owned())))
+        );
+        for bad in ["?machine=", "?machine=a b", "?other=x"] {
+            assert_eq!(
+                parse_linked_chat_link(&format!("{link}{bad}")),
+                None,
+                "{bad}"
+            );
+        }
+        // The plain parser still takes only the bare link.
+        assert_eq!(parse_chat_link(&format!("{link}?machine=studio")), None);
     }
 
     #[test]

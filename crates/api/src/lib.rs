@@ -2085,7 +2085,9 @@ pub trait OtApi {
     /// memory (it is dropped after a while without use), the answer is full-text only too, at
     /// once and with `modelLoading` set, while the model loads for the next query;
     /// `wait_for_model` waits for it instead (default false). Changes are searchable a moment
-    /// after they are written, once the indexing job has run.
+    /// after they are written, once the indexing job has run. Archived chats are indexed but left
+    /// out unless `include_archived` (default false); a hit on one has `archived` set. A deleted
+    /// chat is never found.
     #[method(name = "search.query", param_kind = map)]
     async fn search_query(
         &self,
@@ -2093,6 +2095,7 @@ pub trait OtApi {
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
         wait_for_model: Option<bool>,
+        include_archived: Option<bool>,
     ) -> RpcResult<SearchResults>;
 
     /// Plans and tasks whose id matches `query`, a full or partial id (plan e563d222). The query is read
@@ -2224,8 +2227,9 @@ pub trait OtApi {
     /// defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to `1..=`[`CHAT_PAGE_MAX`].
     ///
     /// Filters and sort run here, not over loaded rows, because the list pages (as `plan.page`):
-    /// `state` keeps the chats in one derived state, `title` those whose title contains it
-    /// (case-insensitive for ASCII; `%`, `_` and `\` are literal), `projectId` those working in a
+    /// `state` keeps the chats in one derived state, `title` those it is part of: the title, a
+    /// branch of its targets, one of its pull requests (URL, `owner/repo#n` or `#n`) or one of its
+    /// projects' names (case-insensitive for ASCII; `%`, `_` and `\` are literal), `projectId` those working in a
     /// repository of that project, `repositoryId` those with a target that is a checkout of that
     /// repository, and `sort` orders the page (`updated`, the default, `created` or
     /// `title`; pinned chats still lead the active list). A `after` cursor of one sort is refused
@@ -2430,6 +2434,20 @@ pub trait OtApi {
         id: ChatId,
         if_not_active_since: Option<UnixMillis>,
     ) -> RpcResult<Chat>;
+
+    /// Resume a thread whose latest turn stopped on a usage limit a minute after the limit resets:
+    /// sets `chat.resumeAt`, which the daemon keeps across restarts. At that time it sends the
+    /// resume text (`RESUME_PROMPT`, which a client sends with `chat.send` to resume now) once, as
+    /// `chat.send` does, under the chat's own settings and behind a turn that is running then. Any send to the chat, archiving
+    /// or deleting it, or `chat.cancelResume` drops it first. `INVALID` when the latest turn did
+    /// not stop on a usage limit, when its reset is unknown, past or more than 24 hours away, and
+    /// for an archived or deleted chat.
+    #[method(name = "chat.resumeAtReset", param_kind = map)]
+    async fn chat_resume_at_reset(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Drop the chat's pending resume (`chat.resumeAt`); a chat with none is returned as it is.
+    #[method(name = "chat.cancelResume", param_kind = map)]
+    async fn chat_cancel_resume(&self, id: ChatId) -> RpcResult<Chat>;
 
     /// Turn a chat's automatic settling (after idle time or a merged pull request) on or off.
     #[method(name = "chat.setAutoSettle", param_kind = map)]

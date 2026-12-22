@@ -17,7 +17,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
         "Search plans, tasks, notes, chats and project context items by meaning and exact terms (hybrid). If the embedding \
          model is not available it falls back to full-text: see mode and reason. Give it a small \
          limit (3-5): each chunk carries its snippet. Optional sources limits the kinds searched \
-         (plan, task, note, chat, context). Each chunk has source, id, planId, taskId, projectId, title, content (the \
+         (plan, task, note, chat, context). Archived chats are left out unless includeArchived \
+         is true; a hit on one has archived: true. Each chunk has source, id, planId, taskId, projectId, title, content (the \
          best-matching snippet) and score; a chat hit's id is the chat id (read it with get_chat), a context \
          hit's projectId is its project. Changes become searchable a moment after they are \
          written.",
@@ -26,7 +27,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Search {
     query: String,
     #[serde(default)]
@@ -34,6 +35,9 @@ struct Search {
     /// plan, task, note, chat and/or context.
     #[serde(default)]
     sources: Option<Vec<String>>,
+    /// Include archived chats (default false).
+    #[serde(default)]
+    include_archived: Option<bool>,
 }
 
 async fn semantic_search(shared: Arc<Shared>, args: Search) -> ToolResult {
@@ -66,6 +70,7 @@ async fn semantic_search(shared: Arc<Shared>, args: Search) -> ToolResult {
             Some(args.limit.unwrap_or(20)),
             sources,
             Some(true),
+            args.include_archived,
         )
         .await?;
     let chunks = results

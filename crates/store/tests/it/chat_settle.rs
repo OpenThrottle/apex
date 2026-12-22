@@ -187,7 +187,7 @@ async fn a_send_reactivates_a_settled_chat_but_leaves_an_archived_one_archived()
 }
 
 #[tokio::test]
-async fn archiving_clears_settled_and_leaves_the_search_index() -> anyhow::Result<()> {
+async fn archiving_clears_settled_and_reindexes_the_chat_as_archived() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
     let chat = store.create_chat(new_chat("Quasar notes")).await?;
     let id = chat.id.to_string();
@@ -200,16 +200,17 @@ async fn archiving_clears_settled_and_leaves_the_search_index() -> anyhow::Resul
     assert_eq!((archived.settled_at, archived.settled_by), (None, None));
     assert_eq!(ids(&store, ChatListView::Archived).await?, vec![chat.id]);
     assert!(ids(&store, ChatListView::Settled).await?.is_empty());
-    // The mark is there, and the text it would index is gone.
+    // The mark is there, and the chat is indexed as archived (OT plan 01a29ab9).
     let marks = store.search_dirty_batch(100).await?;
     assert!(
         marks
             .iter()
             .any(|m| m.source == SearchSource::Chat && m.id == id)
     );
-    assert!(store.search_text(SearchSource::Chat, &id).await?.is_none());
+    let text = store.search_text(SearchSource::Chat, &id).await?;
+    assert!(text.is_some_and(|text| text.archived));
     assert!(
-        !store
+        store
             .search_entity_ids(SearchSource::Chat)
             .await?
             .contains(&id)
@@ -224,7 +225,8 @@ async fn archiving_clears_settled_and_leaves_the_search_index() -> anyhow::Resul
     );
 
     store.unarchive_chat(chat.id).await?;
-    assert!(store.search_text(SearchSource::Chat, &id).await?.is_some());
+    let text = store.search_text(SearchSource::Chat, &id).await?;
+    assert!(text.is_some_and(|text| !text.archived));
     Ok(())
 }
 

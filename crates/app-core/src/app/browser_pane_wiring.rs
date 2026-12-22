@@ -209,6 +209,9 @@ impl App {
             LinkDestination::Thread { chat_id } => self.intent(crate::Intent::OpenChat {
                 chat_id: Some(chat_id.to_string()),
             }),
+            LinkDestination::ThreadElsewhere { chat_id, machine } => {
+                self.open_thread_elsewhere(chat_id, machine)
+            }
             LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
                 self.open_in_browser_pane(url)
             }
@@ -228,8 +231,9 @@ impl App {
         }
     }
 
-    /// `Intent::OpenOpenedLink`: a link macOS opened in OpenThrottle as the default browser. A
-    /// thread link opens its thread; a page (and, until the PR page exists, a pull request) lands
+    /// `Intent::OpenOpenedLink`: a link the system opened in OpenThrottle (as the default
+    /// browser, or as the app for `openthrottle:` links, on macOS and iOS). A thread link opens
+    /// its thread in the tab that shows it, else a new tab; a page (and, until the PR page exists, a pull request) lands
     /// where Settings › Browser says (`browser.openedLinkTarget`): a Browser page (the one on
     /// screen, else a new one), or the focused thread's Browser pane, a Browser page when no
     /// thread is on screen. It never goes to the system browser, which is this app; another
@@ -239,6 +243,10 @@ impl App {
         if !self.online() || self.opened_links_await_pages {
             self.opened_links.push(url);
             return Vec::new();
+        }
+        // A thread opens wherever pages land: it need not wait for the page defaults.
+        if let Some((chat_id, machine)) = crate::chat_ref::parse_linked_chat_link(&url) {
+            return self.open_thread_link(chat_id, machine);
         }
         let Some(target) = self
             .settings
@@ -267,9 +275,11 @@ impl App {
             },
         );
         match destination {
-            LinkDestination::Thread { chat_id } => self.intent(crate::Intent::OpenChat {
-                chat_id: Some(chat_id.to_string()),
-            }),
+            // The tab that shows it, else a new tab (`thread_links`).
+            LinkDestination::Thread { chat_id } => self.open_thread_link(chat_id, None),
+            LinkDestination::ThreadElsewhere { chat_id, machine } => {
+                self.open_thread_link(chat_id, Some(machine))
+            }
             LinkDestination::PullRequest { url, .. } | LinkDestination::BrowserTab { url, .. } => {
                 let in_pane =
                     target == OpenedLinkTarget::ThreadPane && self.focused_thread().is_some();

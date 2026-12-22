@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET resume_at = ?2\n         WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND native_subagent = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "511a2440b5f63efc139bd1c4d0a7b7f174cf0a8eb2187d1a41a830fa44f305cb"
+}

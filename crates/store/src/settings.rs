@@ -13,7 +13,7 @@ use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
 
-const GLOBAL: &str = "global";
+pub(crate) const GLOBAL: &str = "global";
 
 fn scope_text(scope: SettingsScope) -> String {
     match scope {
@@ -45,7 +45,7 @@ async fn ensure_repository(
     Ok(())
 }
 
-async fn value_in(
+pub(crate) async fn value_in(
     conn: &mut SqliteConnection,
     scope: &str,
     key: SettingKey,

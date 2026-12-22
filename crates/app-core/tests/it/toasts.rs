@@ -552,6 +552,7 @@ fn chat_item(id: ChatId, pr_url: Option<&str>) -> ChatListItem {
             snoozed_at: None,
             snoozed_until: None,
             woke_at: None,
+            resume_at: None,
             auto_settle: true,
             browser: false,
             browser_profile_id: None,

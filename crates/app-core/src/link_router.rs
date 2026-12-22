@@ -5,7 +5,8 @@
 //! a link is, [`route`] where it goes:
 //!
 //! - an OT thread link (`openthrottle://chat/<uuid>`, what Copy Link puts on the clipboard) opens
-//!   that thread;
+//!   that thread; one to a linked machine's thread (`…?machine=<name>`) opens a screen that says
+//!   where the thread is, since this app reads only its own daemon's threads;
 //! - a pull request (GitHub, GitLab, Bitbucket or Azure DevOps shaped) of a repository OT knows
 //!   opens the PR view, once [`LinkFeatures::pull_request_page`] says it exists, and a browser
 //!   tab until then; a pull request of a repository OT does not know is a page;
@@ -24,7 +25,7 @@
 use ot_client::domain::{ChatId, Repository, RepositoryId};
 
 use crate::browser_engine::{BrowserEngine, EngineHost, is_local_host, url_host};
-use crate::chat_ref::parse_chat_link;
+use crate::chat_ref::parse_linked_chat_link;
 use crate::default_browser::{DefaultBrowserStatus, other_browser};
 use crate::link_prefs::OpenLinksIn;
 
@@ -85,6 +86,8 @@ pub enum Forge {
 pub enum LinkKind {
     /// An OT thread link.
     Thread { chat_id: ChatId },
+    /// An OT thread link to a thread on the linked machine `machine`.
+    ThreadElsewhere { chat_id: ChatId, machine: String },
     /// A pull request; `repository_id` is the repository OT knows it by, if any.
     PullRequest {
         forge: Forge,
@@ -108,6 +111,8 @@ pub enum LinkKind {
 pub enum LinkDestination {
     /// The thread.
     Thread { chat_id: ChatId },
+    /// A screen saying the thread is on the linked machine `machine`.
+    ThreadElsewhere { chat_id: ChatId, machine: String },
     /// The PR view of a pull request of a repository OT knows.
     PullRequest {
         repository_id: RepositoryId,
@@ -134,8 +139,11 @@ pub fn classify(url: &str, repositories: &[Repository], own_name: Option<&str>) 
     if url.is_empty() || url.chars().any(char::is_control) {
         return LinkKind::Unknown;
     }
-    if let Some(chat_id) = parse_chat_link(url) {
-        return LinkKind::Thread { chat_id };
+    if let Some((chat_id, machine)) = parse_linked_chat_link(url) {
+        return match machine {
+            None => LinkKind::Thread { chat_id },
+            Some(machine) => LinkKind::ThreadElsewhere { chat_id, machine },
+        };
     }
     if starts_with_ignore_case(url, PROMPT_LINK_PREFIX) {
         return prompt_text(url).map_or(LinkKind::Unknown, |text| LinkKind::Prompt { text });
@@ -187,6 +195,9 @@ pub fn route(url: &str, context: &LinkContext<'_>) -> LinkDestination {
     let own_name = context.engine_host.host_name.as_deref();
     match classify(url, context.repositories, own_name) {
         LinkKind::Thread { chat_id } => LinkDestination::Thread { chat_id },
+        LinkKind::ThreadElsewhere { chat_id, machine } => {
+            LinkDestination::ThreadElsewhere { chat_id, machine }
+        }
         LinkKind::PullRequest {
             repository_id: Some(repository_id),
             number,

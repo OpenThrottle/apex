@@ -343,6 +343,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.queue.remove",
     "chat.queue.sendNow",
     "chat.regenerateTitle",
+    "chat.cancelResume",
     "chat.removePendingRepository",
     "chat.rename",
     "chat.restart",
@@ -360,7 +361,9 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.setGroup",
     "chat.settle",
     "chat.shipAll",
-    // When a thread leaves and comes back to the list is the user's to say.
+    // When a thread leaves and comes back to the list is the user's to say, and so is when it
+    // carries on after a usage limit.
+    "chat.resumeAtReset",
     "chat.snooze",
     "chat.subscribe",
     "chat.subscribeList",

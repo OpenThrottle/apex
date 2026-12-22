@@ -2103,13 +2103,25 @@ impl AppClient for MemoryDaemon {
         Ok(plan_matches.chain(task_matches).take(limit).collect())
     }
 
-    async fn search_chats(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
-        let mut results = self.search_query(query, wait_for_model).await?;
+    async fn search_chats(
+        &self,
+        query: String,
+        wait_for_model: bool,
+        include_archived: bool,
+    ) -> Fallible<SearchResults> {
+        let mut results = self
+            .search_query(query, wait_for_model, include_archived)
+            .await?;
         results.hits.retain(|hit| hit.source == SearchSource::Chat);
         Ok(results)
     }
 
-    async fn search_query(&self, query: String, _wait_for_model: bool) -> Fallible<SearchResults> {
+    async fn search_query(
+        &self,
+        query: String,
+        _wait_for_model: bool,
+        include_archived: bool,
+    ) -> Fallible<SearchResults> {
         self.reach()?;
         let state = self.state();
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
@@ -2128,6 +2140,7 @@ impl AppClient for MemoryDaemon {
                     None,
                     plan.title.clone(),
                     snippet(&description),
+                    false,
                 ));
             }
         }
@@ -2141,6 +2154,7 @@ impl AppClient for MemoryDaemon {
                     Some(task.id),
                     task.title.clone(),
                     snippet(&description),
+                    false,
                 ));
             }
         }
@@ -2153,6 +2167,7 @@ impl AppClient for MemoryDaemon {
                     None,
                     snippet(&note.content),
                     snippet(&note.content),
+                    false,
                 ));
             }
         }
@@ -2160,7 +2175,7 @@ impl AppClient for MemoryDaemon {
             .chat
             .chats()
             .iter()
-            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_none())
+            .filter(|c| c.deleted_at.is_none() && (include_archived || c.archived_at.is_none()))
         {
             let prompts = state
                 .chat
@@ -2178,6 +2193,7 @@ impl AppClient for MemoryDaemon {
                     None,
                     chat.title.clone(),
                     snippet(&prompts),
+                    chat.archived_at.is_some(),
                 ));
             }
         }
@@ -2185,7 +2201,7 @@ impl AppClient for MemoryDaemon {
             .into_iter()
             .enumerate()
             .map(
-                |(rank, (source, id, plan_id, task_id, title, snippet))| SearchHit {
+                |(rank, (source, id, plan_id, task_id, title, snippet, archived))| SearchHit {
                     source,
                     id,
                     plan_id,
@@ -2193,6 +2209,8 @@ impl AppClient for MemoryDaemon {
                     project_id: None,
                     title,
                     snippet,
+                    matched: None,
+                    archived,
                     score: 1.0 / (60.0 + rank as f64 + 1.0),
                     similarity: None,
                     text_rank: Some(rank as u32 + 1),
@@ -4739,6 +4757,21 @@ impl AppClient for MemoryDaemon {
     }
     async fn chat_wake(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
         self.chat_rest(id, RestAction::Wake, since)
+    }
+    async fn chat_resume_at_reset(&self, _id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        // The demo's turns never stop on a usage limit, so nothing has a reset to wait for.
+        Err(ClientFailure::new(
+            FailureKind::Invalid,
+            "the thread's latest turn did not stop on a usage limit",
+        ))
+    }
+    async fn chat_cancel_resume(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.edit_chat(id, |chat, _| {
+            chat.resume_at = None;
+            Ok(())
+        })
     }
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> Fallible<Chat> {
         self.reach()?;

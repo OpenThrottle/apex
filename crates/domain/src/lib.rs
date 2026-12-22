@@ -13,6 +13,7 @@ mod browser_pages;
 mod browser_sites;
 mod chain;
 mod chat;
+mod chat_find;
 mod chat_rule;
 mod clone;
 mod cron;
@@ -116,12 +117,14 @@ pub use chat::{
     ChatEvent, ChatGroup, ChatListFilter, ChatListItem, ChatListView, ChatParseError, ChatPlace,
     ChatPullRequest, ChatRowDetail, ChatRunOutcome, ChatSettledBy, ChatSort, ChatState,
     ChatSubject, ChatTurn, ChatTurnKind, ChildRequest, ChildState, DERIVED_TITLE_MAX,
-    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
-    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
-    QuestionAttachments, QuestionFiles, QuestionOption, RepositoryAccessDefault,
-    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TokenUsage,
-    TurnEdit, TurnStatus, derive_title,
+    DriverCapabilities, MAX_RESET_AHEAD_MS, ModelOption, NewChat, NewChatTurn, PermissionAnswer,
+    PermissionChoice, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question,
+    QuestionAnswers, QuestionAttachments, QuestionFiles, QuestionOption, RESUME_DELAY_MS,
+    RESUME_PROMPT, RepositoryAccessDefault, SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT,
+    SubagentEnded, SubagentStarted, TokenUsage, TurnEdit, TurnStatus, derive_title,
+    resume_at_reset,
 };
+pub use chat_find::{ChatFindFields, pull_request_label};
 pub use chat_rule::{ChatRule, RuleKind, RuleSpec};
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,

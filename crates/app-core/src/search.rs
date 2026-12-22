@@ -1,9 +1,13 @@
 //! Search: a query box with debounce, results from `search.query` grouped by source, and the
 //! lexical-fallback banner.
+//!
+//! Archived threads are left out unless the Include archived switch is on (`includeArchived`,
+//! OT plan 01a29ab9). A hit on one is marked Archived and offers Unarchive beside Open; once the
+//! daemon has unarchived it ([`SearchScreen::chat_unarchived`]) the mark goes.
 
 use std::time::Duration;
 
-use ot_client::domain::{PlanId, SearchMode, SearchResults, SearchSource, TaskId};
+use ot_client::domain::{ChatId, PlanId, SearchMode, SearchResults, SearchSource, TaskId};
 
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
@@ -84,6 +88,8 @@ pub enum Event {
     Submit,
     /// Search again (after reconnecting).
     Refresh,
+    /// The Include archived switch: search archived threads too.
+    IncludeArchivedChanged(bool),
     Results {
         query: String,
         results: SearchResults,
@@ -112,6 +118,9 @@ pub struct SearchHitView {
     /// The project to open (`Intent::OpenProject`), for a context item hit.
     pub project_id: Option<String>,
     pub can_open: bool,
+    /// An archived thread: marked Archived, with Unarchive (`Intent::UnarchiveChat` with
+    /// `chat_id`) beside Open.
+    pub archived: bool,
 }
 
 /// The hits of one source.
@@ -148,11 +157,15 @@ pub struct SearchView {
     pub banner_tone: Tone,
     /// Results are from before the daemon became unreachable.
     pub stale: bool,
+    /// The Include archived switch is on.
+    pub include_archived: bool,
 }
 
 #[derive(Debug)]
 pub struct SearchScreen {
     query: String,
+    /// The Include archived switch.
+    include_archived: bool,
     /// Bumped on every change, so only the newest debounce fires.
     token: u64,
     searching: bool,
@@ -167,6 +180,7 @@ impl SearchScreen {
     pub fn new(debounce: Duration) -> Self {
         Self {
             query: String::new(),
+            include_archived: false,
             token: 0,
             searching: false,
             answer: None,
@@ -207,6 +221,18 @@ impl SearchScreen {
         self.query.trim()
     }
 
+    /// The daemon unarchived `chat_id`: a hit on it loses its Archived mark.
+    pub(crate) fn chat_unarchived(&mut self, chat_id: ChatId) {
+        let id = chat_id.to_string();
+        if let Some((_, results)) = &mut self.answer {
+            for hit in &mut results.hits {
+                if hit.source == SearchSource::Chat && hit.id == id {
+                    hit.archived = false;
+                }
+            }
+        }
+    }
+
     fn search_now(&mut self) -> Vec<Effect> {
         if self.trimmed().is_empty() || !self.online {
             return Vec::new();
@@ -215,6 +241,7 @@ impl SearchScreen {
         self.error = None;
         vec![Effect::Search {
             query: self.trimmed().to_owned(),
+            include_archived: self.include_archived,
         }]
     }
 
@@ -244,6 +271,15 @@ impl SearchScreen {
                 self.search_now()
             }
             Event::Refresh => self.search_now(),
+            Event::IncludeArchivedChanged(include) => {
+                if include == self.include_archived {
+                    return Vec::new();
+                }
+                self.include_archived = include;
+                // Supersedes a pending debounce.
+                self.token += 1;
+                self.search_now()
+            }
             Event::Results { query, results } if query == self.trimmed() => {
                 self.searching = false;
                 self.error = None;
@@ -271,12 +307,15 @@ impl SearchScreen {
                     .hits
                     .iter()
                     .filter(|h| SourceKind::of(h.source) == kind)
+                    // An answer from before the switch went off may still hold archived hits.
+                    .filter(|h| self.include_archived || !h.archived)
                     .map(|h| SearchHitView {
                         source: kind,
                         source_label: kind.singular().to_owned(),
                         id: h.id.clone(),
                         title: h.title.clone(),
-                        snippet: h.snippet.clone(),
+                        // A thread found by its branch, pull request or project names it.
+                        snippet: h.matched.clone().unwrap_or_else(|| h.snippet.clone()),
                         plan_id: h.plan_id.map(|id| id.to_string()),
                         task_id: h.task_id.map(|id| id.to_string()),
                         chat_id: (h.source == SearchSource::Chat).then(|| h.id.clone()),
@@ -284,6 +323,7 @@ impl SearchScreen {
                         can_open: h.plan_id.is_some()
                             || h.project_id.is_some()
                             || h.source == SearchSource::Chat,
+                        archived: h.archived && h.source == SearchSource::Chat,
                     })
                     .collect();
                 (!hits.is_empty()).then(|| SearchGroupView {
@@ -321,6 +361,7 @@ impl SearchScreen {
             },
             banner: self.error.clone(),
             stale: !self.online && results.is_some(),
+            include_archived: self.include_archived,
         }
     }
 }
@@ -340,6 +381,8 @@ mod tests {
             project_id: (source == SearchSource::Context).then(ProjectId::new_v7),
             title: title.to_owned(),
             snippet: format!("…{title}…"),
+            matched: None,
+            archived: false,
             score: 0.1,
             similarity: None,
             text_rank: Some(1),
@@ -383,7 +426,8 @@ mod tests {
         assert_eq!(
             screen.update(Event::DebounceElapsed { token: second }),
             [Effect::Search {
-                query: "spike".to_owned()
+                query: "spike".to_owned(),
+                include_archived: false,
             }]
         );
         assert!(screen.view().searching);
@@ -514,7 +558,8 @@ mod tests {
         assert_eq!(
             screen.update(Event::Submit),
             [Effect::Search {
-                query: "spike".to_owned()
+                query: "spike".to_owned(),
+                include_archived: false,
             }]
         );
         assert_eq!(screen.update(Event::DebounceElapsed { token }), []);
@@ -541,8 +586,67 @@ mod tests {
         assert_eq!(
             screen.update(Event::Refresh),
             [Effect::Search {
-                query: "spike".to_owned()
+                query: "spike".to_owned(),
+                include_archived: false,
             }]
         );
+    }
+
+    #[test]
+    fn include_archived_searches_again_and_marks_archived_hits_until_unarchived() {
+        let mut screen = online();
+        screen.update(Event::QueryChanged("quasar".to_owned()));
+        assert_eq!(
+            screen.update(Event::IncludeArchivedChanged(true)),
+            [Effect::Search {
+                query: "quasar".to_owned(),
+                include_archived: true,
+            }]
+        );
+        assert_eq!(screen.update(Event::IncludeArchivedChanged(true)), []);
+        let chat_id = ChatId::new_v7();
+        let archived = SearchHit {
+            id: chat_id.to_string(),
+            archived: true,
+            ..hit(SearchSource::Chat, "Old thread", None)
+        };
+        screen.update(Event::Results {
+            query: "quasar".to_owned(),
+            results: results(
+                SearchMode::Hybrid,
+                vec![archived, hit(SearchSource::Chat, "Live thread", None)],
+            ),
+        });
+        let view = screen.view();
+        assert!(view.include_archived);
+        let marks: Vec<_> = view.groups[0]
+            .hits
+            .iter()
+            .map(|h| (h.title.as_str(), h.archived))
+            .collect();
+        assert_eq!(marks, [("Old thread", true), ("Live thread", false)]);
+
+        screen.chat_unarchived(chat_id);
+        assert!(!screen.view().groups[0].hits[0].archived);
+
+        // Off again: archived hits from an earlier answer are not shown.
+        screen.update(Event::Results {
+            query: "quasar".to_owned(),
+            results: results(
+                SearchMode::Hybrid,
+                vec![SearchHit {
+                    archived: true,
+                    ..hit(SearchSource::Chat, "Another old one", None)
+                }],
+            ),
+        });
+        assert_eq!(
+            screen.update(Event::IncludeArchivedChanged(false)),
+            [Effect::Search {
+                query: "quasar".to_owned(),
+                include_archived: false,
+            }]
+        );
+        assert!(screen.view().groups.is_empty());
     }
 }

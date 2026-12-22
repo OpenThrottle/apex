@@ -1798,15 +1798,18 @@ async fn embed(
         let Some(text) = store.search_text(source, id).await? else {
             continue;
         };
-        let entity = Entity::from_markdown(
-            source,
-            id.to_owned(),
-            text.plan_id,
-            text.task_id,
-            text.project_id,
-            text.title,
-            &text.body,
-        );
+        let entity = Entity {
+            archived: text.archived,
+            ..Entity::from_markdown(
+                source,
+                id.to_owned(),
+                text.plan_id,
+                text.task_id,
+                text.project_id,
+                text.title,
+                &text.body,
+            )
+        };
         let chunks = &chunks[id];
         index
             .upsert(&entity, Some(chunks))

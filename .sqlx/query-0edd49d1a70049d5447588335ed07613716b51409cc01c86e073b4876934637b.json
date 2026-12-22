@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT title, archived_at IS NOT NULL AS \"archived!: bool\" FROM chats\n               WHERE id = ?1 AND deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "title",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "archived!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0edd49d1a70049d5447588335ed07613716b51409cc01c86e073b4876934637b"
+}

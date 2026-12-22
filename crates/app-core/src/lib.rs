@@ -70,6 +70,7 @@
 
 pub mod actions;
 pub mod add_repository;
+pub mod add_to_chat;
 pub mod agent_clients_settings;
 pub mod agent_models_settings;
 pub mod agent_preview;
@@ -132,6 +133,7 @@ pub mod loops;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
+pub mod missing_thread;
 pub mod model_fetch;
 pub mod model_picker;
 pub mod needs_you;
@@ -181,6 +183,7 @@ pub mod session_commands;
 pub mod settings;
 mod settings_scope;
 pub mod settings_search;
+pub mod side_chat;
 pub mod sidebar;
 pub mod sign_in_import;
 pub mod skill_library;
@@ -204,10 +207,13 @@ pub mod text_menu;
 pub mod text_scale;
 pub mod textgen_settings;
 pub mod thread_chrome;
+pub mod thread_details;
 pub mod thread_repositories;
+pub mod thread_settings;
 pub mod toasts;
 pub mod tooltip;
 pub mod usage;
+pub mod usage_limit;
 pub mod window_group;
 pub mod window_tabs_file;
 pub mod window_title;
@@ -223,6 +229,7 @@ pub use add_repository::{
     AlreadyClonedView, CloneProgressView, CloneView, FolderBrowserView, FolderEntryView,
     InitialiseView, NewProjectView, RemoteRepositoryRowView,
 };
+pub use add_to_chat::AddToChatView;
 pub use agent_clients_settings::{
     AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
     AgentSetupView, AgentTestView, IssuedTokenView,
@@ -519,6 +526,7 @@ pub use settings::{
     SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
 pub use settings_search::{SettingsSearchHit, no_settings_match, search_settings, setting_key};
+pub use side_chat::SideChatOfView;
 pub use sidebar::{LIVE_PLANS_SHOWN, LIVE_THREADS_SHOWN, LivePlanView, LiveThreadView};
 pub use sign_in_import::{
     BrowserAccessView, BrowserImportSiteView, BrowserImportSourceView, BrowserImportView,
@@ -575,6 +583,9 @@ pub use thread_chrome::{
     AllowedRuleView, BranchRowView, CHANGED_FILES_SHOWN, ChangedFileRowView, PlanLink,
     ThreadPropertiesView, ThreadStatus, ThreadStatusView,
 };
+pub use thread_details::{
+    ThreadDetail, ThreadDetailOptionView, ThreadDetails, ThreadDetailsMenuView,
+};
 pub use thread_repositories::{
     ThreadRepositoriesInput, ThreadRepositoriesView, ThreadRepositoryChipView,
     ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
@@ -589,6 +600,7 @@ pub use usage::{
     UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
     UsageTooltipRowView,
 };
+pub use usage_limit::{UsageLimitAction, UsageLimitView};
 pub use worktree_settings::{
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
     WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeCommandRowView,

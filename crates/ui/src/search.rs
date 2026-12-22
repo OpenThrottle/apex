@@ -1,9 +1,10 @@
-//! Search: a query box, grouped hits, the lexical notice.
+//! Search: a query box with its Include archived switch, grouped hits (an archived thread's
+//! marked, with Unarchive beside it), the lexical notice.
 
 use dioxus::prelude::*;
 use ot_app_core::{Intent, SearchView, Tone};
 
-use crate::common::{Banner, Empty, send};
+use crate::common::{Banner, Empty, Switch, send};
 use crate::model_download::ModelDownloadNotice;
 use crate::open_in_tab::tab_attr;
 use crate::shell::ScreenBanner;
@@ -32,6 +33,16 @@ pub fn SearchScreen(view: SearchView) -> Element {
                 }
                 if view.searching {
                     span { class: "spinner", "Searching…" }
+                }
+                div { class: "switch-row search-archived",
+                    Switch {
+                        label: "Include archived threads",
+                        on: view.include_archived,
+                        enabled: true,
+                        reason: None,
+                        onchange: move |include| send(Intent::SetSearchIncludeArchived { include }),
+                    }
+                    span { class: "caption", "Include archived" }
                 }
             }
             if let Some(reason) = &view.offline_reason {
@@ -66,8 +77,9 @@ pub fn SearchScreen(view: SearchView) -> Element {
                                     String::new()
                                 };
                                 let class = if open { "row" } else { "row static" };
+                                let unarchive = hit.chat_id.clone().filter(|_| hit.archived);
                                 rsx! {
-                                    li { key: "{hit.id}",
+                                    li { key: "{hit.id}", class: "search-hit",
                                         button {
                                             class: "{class}",
                                             disabled: !open,
@@ -85,11 +97,21 @@ pub fn SearchScreen(view: SearchView) -> Element {
                                                 div { class: "row-title",
                                                     "{hit.title}"
                                                     span { class: "tag", "{hit.source_label}" }
+                                                    if hit.archived {
+                                                        span { class: "tag", "Archived" }
+                                                    }
                                                 }
                                                 div { class: "row-sub clamp", "{hit.snippet}" }
                                             }
                                             if open {
                                                 div { class: "row-trailing", "›" }
+                                            }
+                                        }
+                                        if let Some(chat_id) = unarchive {
+                                            button {
+                                                class: "btn search-unarchive",
+                                                onclick: move |_| send(Intent::UnarchiveChat { chat_id: chat_id.clone() }),
+                                                "Unarchive"
                                             }
                                         }
                                     }

@@ -566,6 +566,18 @@ const INDEX: &[Indexed] = &[
         "Scheduled runs",
         "The worktrees scheduled runs left behind, and pruning their branches.",
     ),
+    // Threads
+    card(
+        P::Threads,
+        "Usage limits",
+        "What a thread does after an agent's usage limit stops it.",
+    ),
+    row(
+        P::Threads,
+        "Usage limits",
+        "Resume threads automatically when a usage limit resets",
+        "Carry on a stopped thread a minute after the limit resets, without asking.",
+    ),
     // Devices
     card(
         P::Devices,

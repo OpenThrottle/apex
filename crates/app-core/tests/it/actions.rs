@@ -661,6 +661,88 @@ async fn the_drawer_shows_each_action_in_the_threads_checkout_and_runs_there() -
 }
 
 #[tokio::test]
+async fn a_dev_servers_stop_ends_its_terminal_and_a_refused_one_leaves_the_rows()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    daemon.add_action(apex(), "Dev", "npm run dev", None)?;
+    let (controller, frames) = start(&daemon);
+    open_thread(&controller, &frames, "Fix the flaky run screen test").await?;
+    let dev_servers = |v: &AppView| {
+        chat(v)
+            .and_then(|c| c.drawer.as_ref())
+            .and_then(|d| d.properties.as_ref())
+            .map(|p| p.dev_servers.clone())
+            .unwrap_or_default()
+    };
+    let view = frames
+        .until("the actions section", |v| {
+            chat(v)
+                .and_then(|c| c.drawer.as_ref())
+                .is_some_and(|d| d.actions.is_some())
+        })
+        .await?;
+    let action_id = chat(&view)
+        .and_then(|c| c.drawer.as_ref())
+        .and_then(|d| d.actions.as_ref())
+        .and_then(|a| a.first())
+        .map(|a| a.action_id.clone())
+        .ok_or_else(|| anyhow::anyhow!("no action"))?;
+    controller.intent(Intent::RunAction { action_id });
+    frames
+        .until("the run", |v| v.terminal_panel.tabs.len() == 1)
+        .await?;
+    let terminal = daemon.terminals_now()[0].id.clone();
+    daemon.terminal_urls(
+        &terminal,
+        &["http://localhost:5173/", "http://localhost:9229"],
+    );
+    let view = frames
+        .until("the dev servers", |v| dev_servers(v).len() == 2)
+        .await?;
+    let rows = dev_servers(&view);
+    assert_eq!(rows[0].stop.label, "Stop");
+    assert_eq!(rows[0].stop.tooltip.as_deref(), Some("Stop Dev"));
+    assert_eq!(rows[0].stop.intent, rows[1].stop.intent, "one terminal");
+
+    // Refused: the toast carries the daemon's error, and both rows stay with Stop back on.
+    daemon.refuse_terminal_stop(Some("the process would not die"));
+    controller.intent(rows[1].stop.intent.clone());
+    let view = frames
+        .until("the toast", |v| {
+            v.toasts
+                .iter()
+                .any(|t| format!("{t:?}").contains("the process would not die"))
+        })
+        .await?;
+    let rows = dev_servers(&view);
+    assert_eq!(rows.len(), 2);
+    let view = frames
+        .until("stop back on", |v| {
+            dev_servers(v).first().is_some_and(|r| r.stop.enabled())
+        })
+        .await?;
+    let rows = dev_servers(&view);
+
+    // Stopped: off while it is on its way, then both rows go with the terminal.
+    daemon.refuse_terminal_stop(None);
+    daemon.set_stop_delay(std::time::Duration::from_millis(300));
+    controller.intent(rows[1].stop.intent.clone());
+    frames
+        .until("stop off while stopping", |v| {
+            dev_servers(v)
+                .first()
+                .is_some_and(|r| r.stop.disabled_reason.as_deref() == Some("Stopping…"))
+        })
+        .await?;
+    frames
+        .until("no dev servers", |v| {
+            chat(v).is_some_and(|_| dev_servers(v).is_empty())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_threads_running_dev_servers_are_listed_and_open_in_its_browser_pane()
 -> anyhow::Result<()> {
     let daemon = quick();

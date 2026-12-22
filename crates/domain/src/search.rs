@@ -95,6 +95,14 @@ pub struct SearchHit {
     pub title: String,
     /// The best-matching chunk of text, cut to a few hundred characters.
     pub snippet: String,
+    /// For a chat hit found by its branch, a pull request or its project rather than its title:
+    /// that field as the hit's detail line names it (the branch, `#123`, the project's name).
+    /// None for every other hit (OT plan 01a29ab9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<String>,
+    /// An archived chat, which only a search with `includeArchived` finds (OT plan 01a29ab9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// The fused score: the sum of `1 / (60 + rank)` over the rankings that found the entity.
     pub score: f64,
     /// Cosine similarity of the best chunk to the query; None when only the full-text ranking

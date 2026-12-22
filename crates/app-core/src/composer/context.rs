@@ -96,7 +96,7 @@ impl ComposerScreen {
     }
 
     /// Write `token` into the draft at the caret, a space apart from the words around it.
-    fn insert_token(&mut self, token: &str) {
+    pub(super) fn insert_token(&mut self, token: &str) {
         let end = composer_editor::utf16_len(&self.draft);
         let caret = self.caret.unwrap_or(end).min(end);
         let (head, _) = composer_editor::splice(&self.draft, caret, end, "");

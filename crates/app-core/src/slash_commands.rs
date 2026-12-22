@@ -174,6 +174,20 @@ impl SlashEntry {
         }
     }
 
+    /// `/side` or `/btw` (plan 01a29ab9): they take words after them, so picking one writes
+    /// `/side `, as `/goal` does.
+    #[must_use]
+    pub fn side(name: &str) -> Self {
+        Self {
+            slug: name.to_owned(),
+            description: crate::side_chat::description(name).to_owned(),
+            command: None,
+            action: None,
+            section: SlashSection::Commands,
+            highlights: Vec::new(),
+        }
+    }
+
     /// One of the agent CLI's own commands: picked, it is written as `/name ` like a skill.
     #[must_use]
     pub fn agent(command: &AgentCommand) -> Self {

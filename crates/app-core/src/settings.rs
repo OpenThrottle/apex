@@ -54,6 +54,7 @@ use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesVie
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
+use crate::thread_settings::{self, ThreadSettings, ThreadSettingsInput, ThreadSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in:
@@ -90,6 +91,8 @@ pub enum SettingsPage {
     Issues,
     /// The default permission mode of new threads (plan 01a29438).
     Permissions,
+    /// What threads do by themselves: resume after a usage limit (plan 01a29ab9).
+    Threads,
     /// Waking the Mac, notifying about runs and the worktrees scheduled runs left behind. Was
     /// split over "General" and "Worktrees".
     ScheduledRuns,
@@ -108,7 +111,7 @@ pub enum SettingsGroup {
     Agents,
     /// Per repository, with defaults: worktrees, source control and issues.
     Repositories,
-    /// Runs that start on their own.
+    /// Runs that start on their own: scheduled runs, and threads that resume by themselves.
     Automation,
     /// Who else reaches this daemon: phones.
     Access,
@@ -148,7 +151,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -163,6 +166,7 @@ impl SettingsPage {
         Self::Issues,
         Self::Permissions,
         Self::ScheduledRuns,
+        Self::Threads,
         Self::Devices,
     ];
 
@@ -179,7 +183,7 @@ impl SettingsPage {
             Self::Worktrees | Self::SourceControl | Self::Issues | Self::Permissions => {
                 SettingsGroup::Repositories
             }
-            Self::ScheduledRuns => SettingsGroup::Automation,
+            Self::ScheduledRuns | Self::Threads => SettingsGroup::Automation,
             Self::Devices => SettingsGroup::Access,
         }
     }
@@ -189,6 +193,7 @@ impl SettingsPage {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Threads => "Threads",
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Dictation => "Dictation",
@@ -211,6 +216,9 @@ impl SettingsPage {
     pub const fn description(self) -> &'static str {
         match self {
             Self::General => "The daemon connection, search, the offline cache and the composer.",
+            Self::Threads => {
+                "What threads do on their own, such as carrying on after a usage limit."
+            }
             Self::Appearance => {
                 "Colour scheme, palette, accent, fonts, text size and accessibility."
             }
@@ -252,6 +260,7 @@ impl SettingsPage {
     pub const fn id(self) -> &'static str {
         match self {
             Self::General => "general",
+            Self::Threads => "threads",
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
             Self::Dictation => "dictation",
@@ -484,6 +493,8 @@ pub enum Event {
     Issues(issue_settings::Event),
     /// Something on the Permissions page (plan 01a29438).
     Permissions(permission_settings::Event),
+    /// Something on the Threads page (plan 01a29ab9).
+    Threads(thread_settings::Event),
     /// Something in the shell rows (General page).
     Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
@@ -746,6 +757,8 @@ pub struct SettingsView {
     /// Which tracker issues come from, and the Linear and Jira logins and bindings.
     pub issues: IssueSettingsView,
     pub thread_permissions: PermissionSettingsView,
+    /// Settings › Threads: automatic resume after a usage limit.
+    pub threads: ThreadSettingsView,
     /// The shell terminals run and its arguments (Terminal page). The terminal's font, size and
     /// theme rows sit on the same page, from the device's prefs:
     /// [`crate::AppearancePrefs::terminal_page`].
@@ -846,6 +859,7 @@ pub struct SettingsScreen {
     source_control: SourceControl,
     issues: IssueSettings,
     thread_permissions: PermissionSettings,
+    threads: ThreadSettings,
     terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
@@ -915,6 +929,7 @@ impl SettingsScreen {
             source_control: SourceControl::new(),
             issues: IssueSettings::new(),
             thread_permissions: PermissionSettings::new(),
+            threads: ThreadSettings::new(),
             terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
@@ -1012,6 +1027,7 @@ impl SettingsScreen {
         self.source_control.set_read_only(reason.clone());
         self.issues.set_read_only(reason.clone());
         self.thread_permissions.set_read_only(reason.is_some());
+        self.threads.set_read_only(reason.is_some());
         self.agent_clients.set_read_only(reason.clone());
         self.terminal.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
@@ -1110,6 +1126,7 @@ impl SettingsScreen {
         self.source_control.set_online(online);
         self.issues.set_online(online);
         self.thread_permissions.set_online(online);
+        self.threads.set_online(online);
         self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
@@ -1423,6 +1440,7 @@ impl SettingsScreen {
                 }
                 effects
             }
+            Event::Threads(event) => self.threads.update(event),
             Event::OverridesLoaded(overrides) => {
                 self.thread_permissions.set_overrides(&overrides);
                 self.worktrees.set_overrides(&overrides);
@@ -1530,6 +1548,9 @@ impl SettingsScreen {
                 }
                 effects
             }
+            SettingsPage::Threads => self
+                .threads
+                .update(thread_settings::Event::Input(ThreadSettingsInput::Open)),
             // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
             // The shell is the daemon's; the font, size and theme are held on the device.
@@ -1927,6 +1948,7 @@ impl SettingsScreen {
             source_control: self.source_control.view(),
             issues: self.issues.view(),
             thread_permissions: self.thread_permissions.view(),
+            threads: self.threads.view(),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
@@ -2369,7 +2391,7 @@ mod tests {
     }
 
     #[test]
-    fn fifteen_pages_are_listed_in_five_groups_in_order() {
+    fn sixteen_pages_are_listed_in_five_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -2400,7 +2422,7 @@ mod tests {
                     "Repositories",
                     vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
-                ("Automation", vec!["Scheduled runs"]),
+                ("Automation", vec!["Scheduled runs", "Threads"]),
                 ("Access", vec!["Devices"]),
             ]
         );

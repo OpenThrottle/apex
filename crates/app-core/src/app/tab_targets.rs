@@ -108,9 +108,11 @@ impl Intent {
             Self::OpenChat { chat_id } => TabTarget::Thread {
                 chat_id: chat_id.clone(),
             },
-            Self::OpenChatBeside { chat_id, .. } => TabTarget::Thread {
-                chat_id: Some(chat_id.clone()),
-            },
+            Self::OpenChatBeside { chat_id, .. } | Self::OpenParentChat { chat_id } => {
+                TabTarget::Thread {
+                    chat_id: Some(chat_id.clone()),
+                }
+            }
             Self::OpenSchedule { schedule_id } => TabTarget::Schedule {
                 schedule_id: schedule_id.clone(),
             },

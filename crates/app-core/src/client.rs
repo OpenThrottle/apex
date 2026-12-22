@@ -700,17 +700,20 @@ pub trait AppClient: Send + Sync + 'static {
         status: WorkStatus,
     ) -> impl Future<Output = Fallible<Task>> + Send;
     /// `search.query`. Without `wait_for_model`, an embedding model that is not loaded yet means
-    /// a keyword-only answer at once, with `model_loading` set.
+    /// a keyword-only answer at once, with `model_loading` set. Archived chats are left out
+    /// unless `include_archived`.
     fn search_query(
         &self,
         query: String,
         wait_for_model: bool,
+        include_archived: bool,
     ) -> impl Future<Output = Fallible<SearchResults>> + Send;
     /// [`Self::search_query`] over chats only (the sidebar's filter).
     fn search_chats(
         &self,
         query: String,
         wait_for_model: bool,
+        include_archived: bool,
     ) -> impl Future<Output = Fallible<SearchResults>> + Send;
     /// Plans and tasks whose id matches `query` (a full or partial id), plans first. A query
     /// that is not an id gives an empty list. `limit` defaults to 8 (at most 50).
@@ -1589,6 +1592,10 @@ pub trait AppClient: Send + Sync + 'static {
         id: ChatId,
         if_not_active_since: Option<UnixMillis>,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Resume a usage-limited chat a minute after its limit resets (`chat.resumeAtReset`).
+    fn chat_resume_at_reset(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Drop a chat's pending resume (`chat.cancelResume`).
+    fn chat_cancel_resume(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Opt a chat in or out of settling by itself (`chat.setAutoSettle`).
     fn chat_set_auto_settle(
         &self,
@@ -2836,19 +2843,37 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn search_query(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
-        OtApiClient::search_query(self, query, None, None, Some(wait_for_model))
-            .await
-            .map_err(failure)
+    async fn search_query(
+        &self,
+        query: String,
+        wait_for_model: bool,
+        include_archived: bool,
+    ) -> Fallible<SearchResults> {
+        OtApiClient::search_query(
+            self,
+            query,
+            None,
+            None,
+            Some(wait_for_model),
+            Some(include_archived),
+        )
+        .await
+        .map_err(failure)
     }
 
-    async fn search_chats(&self, query: String, wait_for_model: bool) -> Fallible<SearchResults> {
+    async fn search_chats(
+        &self,
+        query: String,
+        wait_for_model: bool,
+        include_archived: bool,
+    ) -> Fallible<SearchResults> {
         OtApiClient::search_query(
             self,
             query,
             Some(50),
             Some(vec![SearchSource::Chat]),
             Some(wait_for_model),
+            Some(include_archived),
         )
         .await
         .map_err(failure)
@@ -4383,6 +4408,18 @@ impl AppClient for ot_client::Client {
 
     async fn chat_wake(&self, id: ChatId, since: Option<UnixMillis>) -> Fallible<Chat> {
         OtApiClient::chat_wake(self, id, since)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_resume_at_reset(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_resume_at_reset(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_cancel_resume(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_cancel_resume(self, id)
             .await
             .map_err(failure)
     }

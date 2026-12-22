@@ -1,26 +1,26 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT title FROM chats WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL",
+  "query": "SELECT id AS \"id!\" FROM chats\n                       WHERE deleted_at IS NULL AND native_subagent = 0",
   "describe": {
     "columns": [
       {
-        "name": "title",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "chats",
-            "name": "title"
+            "name": "id"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 0
     },
     "nullable": [
       false
     ]
   },
-  "hash": "2a8eb2acda5f348a079e2435546451dccf1ec71211eb3c27a843f5e74e67b341"
+  "hash": "e5d9f939c6d8719581801f83321943cff5c5769358af808f153b47a3e7f7a7bf"
 }

@@ -11,6 +11,7 @@ mod chat_issue_links;
 mod chat_live;
 mod chat_permissions;
 mod chat_pull_requests;
+mod chat_resume;
 mod chat_rules;
 mod chat_settle;
 mod chat_snooze;

@@ -496,6 +496,11 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .btn:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }
 
 .searchbox { display: flex; align-items: center; gap: var(--ot-space-md); }
+.search-archived { flex: none; }
+/* A hit with Unarchive beside its row (an archived thread, OT plan 01a29ab9). */
+.search-hit { display: flex; align-items: center; }
+.search-hit > .row { flex: 1; min-width: 0; }
+.search-unarchive { flex: none; margin-right: var(--ot-space-md); }
 /* The one text-field style: every input and textarea (the Swift counterpart is otField in Components.swift). */
 .field { flex: 1; min-width: 0; border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-input-background); color: inherit; padding: var(--ot-space-xs) var(--ot-space-sm); font: inherit; outline: none; }
 .field:focus { border-color: var(--ot-color-input-border-focus); }
@@ -1464,6 +1469,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .thread-strip .issue-chips, .thread-strip .thread-repos { padding: 0; }
 .thread-repos { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-xs); }
 .strip-label { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+/* A fork's "Side chat of <parent>" line, above the strip (plan 01a29ab9). */
+.side-chat-of { display: flex; align-items: baseline; gap: var(--ot-space-xs); width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; padding: var(--ot-space-xs) var(--ot-space-lg); flex: none; min-width: 0; }
+.side-chat-of .side-chat-parent { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-branch { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .toolbar-btn .diff-add, .toolbar-btn .diff-del, .toolbar-btn .term-badge { margin-left: var(--ot-space-xs); }
 .header .pill { flex: none; }
@@ -1490,6 +1498,11 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .props-branch .drawer-branch { min-width: 0; }
 .props-branch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-props { gap: var(--ot-space-xs); }
+.props-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); }
+.props-head .props-title { margin: 0; }
+.props-menu-btn { border: 0; background: none; color: var(--ot-color-text-muted); padding: 0; width: calc(20px * var(--ot-text-scale)); height: calc(20px * var(--ot-text-scale)); border-radius: var(--ot-radius-sm); }
+.props-menu-btn:hover, .props-menu-btn.active { color: var(--ot-color-text); }
+.props-menu .menu { top: calc(100% + var(--ot-space-xs)); right: 0; }
 .changed-file { display: flex; align-items: baseline; gap: var(--ot-space-sm); width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: var(--ot-space-xxs) 0; }
 .changed-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ot-font-size-mono); }
 .changed-file:hover .changed-file-path { text-decoration: underline; }
@@ -1502,6 +1515,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .dev-server-url, .dev-server-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dev-server-url { font-size: var(--ot-font-size-mono); }
 .dev-server .link { flex: none; }
+.dev-server-stop { color: var(--ot-color-text-muted); }
 .ws-error { font-size: var(--ot-font-size-caption); color: var(--ot-color-tone-danger); }
 .ws-row-control { flex: none; display: flex; align-items: center; justify-content: flex-end; }
 /* Selects and text boxes are one fixed width, right-aligned, so they line up down the page. */
@@ -2240,6 +2254,9 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .msg-footer { display: flex; align-items: center; justify-content: flex-end; gap: var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); opacity: 0; }
 .msg:hover .msg-footer, .msg:focus-within .msg-footer { opacity: 1; }
 @media (hover: none) { .msg-footer { opacity: 1; } }
+/* Add to chat under a side chat's reply: quiet until the turn is hovered, but on the latest. */
+.reply-footer { justify-content: flex-start; }
+.turn:hover .reply-footer, article.turn:last-of-type .reply-footer { opacity: 1; }
 .msg-action { border: 0; background: none; padding: 0; color: inherit; font: inherit; }
 .msg-action:hover:not(:disabled) { color: var(--ot-color-text); }
 .msg-action:disabled { opacity: var(--ot-opacity-disabled); cursor: not-allowed; }

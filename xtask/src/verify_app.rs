@@ -233,6 +233,55 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,shot:threads-list",
     },
     Scenario {
+        name: "threads-find",
+        about: "a thread found by more than its title (`{findchat}`, on a branch of its own with a pull request): the Threads filter by part of its branch, by #42, by the pull request's URL and by the project's name; then the Search tab and ⌘K by its branch and #42, each hit's detail line naming the field",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "{threads}{findchat}tab:chats,sleep:8000,shot:threads,threadfiltertype:quasar,sleep:1500,shot:filter-branch,\
+                 threadfiltertype:#42,sleep:1500,shot:filter-pull-number,\
+                 threadfiltertype:github.com/acme/fixture/pull/42,sleep:1500,shot:filter-pull-url,\
+                 threadfiltertype:verification,sleep:1500,shot:filter-project,\
+                 threadfiltertype:draft the,sleep:1500,shot:filter-title,\
+                 tab:search,sleep:1000,query:quasar,sleep:3000,shot:search-branch,query:#42,sleep:3000,shot:search-pull,\
+                 palettetype:quasar,sleep:3000,shot:palette-branch,palettetype:#42,sleep:3000,shot:palette-pull",
+    },
+    Scenario {
+        name: "search-archived",
+        about: "an archived thread found by what its reply says (`{archivedchat}`, archived from the Threads list): the Archived tab's Messages filter, the Search tab without it and with Include archived on (marked Archived, with Unarchive), ⌘K without it, then Unarchive from the hit",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "{archivedchat}tab:chats,sleep:6000,archivechat:scripted-reply lexer,sleep:2000,shot:archived-from-list,\
+                 chattab:archived,sleep:2000,threadsearch:buffering the whole input,sleep:3000,shot:archived-tab-filter,\
+                 tab:search,sleep:1000,query:buffering the whole input,sleep:3000,shot:search-without-archived,\
+                 searcharchived,sleep:3000,shot:search-include-archived,\
+                 palettetype:buffering the whole,sleep:3000,shot:palette-without-archived,palettekey:escape,sleep:500,\
+                 searchunarchive:1,sleep:3000,shot:search-unarchived",
+    },
+    Scenario {
+        name: "usage-limit",
+        about: "two threads whose (scripted) turn stopped on a usage limit: one resetting in 90 minutes (`{limitchat}`) with Resume now, Resume at and Snooze until its reset, Resume at picked (Resumes at, with Cancel, and the Threads row saying when), then cancelled; one with no reset time (`{unknownlimitchat}`) offering only Resume now and Snooze…, resumed now; Settings › Threads' switch turned on, and a new limited turn that gets its resume without a click",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:3000,chat:{limitchat},sleep:3000,shot:limit-card,\
+                 usagelimit:resumeat,sleep:2500,shot:resume-pending,\
+                 tab:chats,sleep:2500,shot:threads-row,\
+                 chat:{limitchat},sleep:2500,usagelimit:cancel,sleep:2500,shot:resume-cancelled,\
+                 chat:{unknownlimitchat},sleep:3000,shot:limit-unknown,\
+                 usagelimit:resumenow,sleep:5000,shot:resumed-now,\
+                 tab:settings,sleep:1500,settingspage:15,sleep:2500,shot:settings-threads,\
+                 autoresume,sleep:2000,shot:settings-threads-on,\
+                 chat:{unknownlimitchat},sleep:2500,send:scripted-limit 120,sleep:6000,shot:auto-resume",
+    },
+    Scenario {
         name: "threads-pin-order",
         about: "three pinned threads, the first dropped on the third so it takes that place, then one unpinned with the Unpinned toast",
         open_task: false,
@@ -780,6 +829,23 @@ const SCENARIOS: &[Scenario] = &[
                  openedlink:{page},sleep:4000,shot:opened-link",
     },
     Scenario {
+        name: "thread-links",
+        about: "thread links the system hands the app (`openedlink`, as `open openthrottle://chat/<id>` does): a thread opening in a new tab, the same link from another tab bringing that tab forward, an unknown id saying the thread is not here, and a linked machine's thread saying where it is, with Copy Link",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:1500,\
+                 openedlink:openthrottle://chat/{linkchat},sleep:4000,shot:thread-link-new-tab,\
+                 selecttab:1,sleep:1000,openedlink:openthrottle://chat/{linkchat},sleep:2000,\
+                 shot:thread-link-same-tab,\
+                 openedlink:openthrottle://chat/01a2344c-9c46-7d8e-8b63-3a266532109f,sleep:3000,\
+                 shot:thread-not-here,\
+                 openedlink:openthrottle://chat/01a2344c-9c46-7d8e-8b63-3a26653210a0?machine=studio,\
+                 sleep:3000,shot:thread-on-machine",
+    },
+    Scenario {
         name: "opened-link-target",
         about: "where a page opened from another app lands, in the dev-app bundle: Settings › Browser's Links opened from other apps row, set to the focused thread's pane; a link handed over as macOS does (`openedlink`) opening in the fixture thread's Browser pane; and that tab's right-click menu (`browsertabmenu:1`) with Open in the other browser",
         open_task: false,
@@ -1305,6 +1371,62 @@ const SCENARIOS: &[Scenario] = &[
                  shot:dev-servers,devserver:1,sleep:10000,shot:dev-server-open",
     },
     Scenario {
+        name: "dev-server-stop",
+        about: "two URLs printed by one terminal under Running dev servers, each with Stop; one Stop ends the terminal and both rows go",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:6000,panel:180,\
+                 termsend:echo debugger at http://localhost:47614/ && python3 -m http.server 47613 --bind 0.0.0.0\\n,\
+                 devservers:2,sleep:1000,shot:dev-server-stop,devserverstop:2,\
+                 devservers:0,sleep:1000,shot:dev-server-stopped",
+    },
+    Scenario {
+        name: "thread-details-rows",
+        about: "the details column's Show in details menu: Context and Started hidden, the same in a second window, every row hidden with the header left, then Reset to default",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:3500,shot:details-default,\
+                 detailsmenu,sleep:500,shot:show-in-details-menu,detailsitem:5,detailsitem:6,sleep:800,\
+                 shot:context-started-hidden,tab:chats,sleep:1000,newwindow,inwindow:2,sleep:2500,\
+                 window:1400x1000,tab:chats,sleep:2000,chat:Fixture thread,sleep:3000,shot:other-window,detailsmenu,sleep:500,\
+                 detailsitem:1,detailsitem:2,detailsitem:3,detailsitem:4,detailsitem:7,detailsitem:8,detailsitem:9,detailsitem:10,detailsitem:11,detailsitem:12,detailsitem:13,sleep:800,shot:every-row-hidden,detailsitem:14,sleep:800,shot:reset-to-default",
+    },
+    Scenario {
+        name: "side-chat",
+        about: "`/side` and `/btw` on a scripted thread (an agent that cannot fork itself) while its turn runs with a message queued: the `/` menu's entries, the fork beside its parent with the question as its first message and \"Side chat of\" naming the parent, the parent's pane back from that link with its turn and queue as they were, then `/btw` alone opening an empty fork beside",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-steer,sleep:3000,\
+                 send:scripted-reply queued while it works,sleep:1500,chatdrawer,sleep:1000,shot:parent-running,\
+                 type:/side,sleep:1500,shot:side-menu,type:/side what does this function return?,sleep:800,\
+                 enterkey,sleep:7000,shot:side-beside,sidechatparent,sleep:2500,shot:parent-back,\
+                 type:/btw,sleep:1000,enterkey,sleep:500,enterkey,sleep:5000,shot:btw-empty",
+    },
+    Scenario {
+        name: "add-to-chat",
+        about: "Add to chat on a side chat beside its parent: the side chat's reply with Add to chat, its quote and link chips at the end of the parent's draft with the parent focused, a selected part of the reply added on its own, the sent message, then the parent archived and Add to chat disabled in the side chat's menu",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,send:scripted-reply parser,sleep:5000,\
+                 chatdrawer,sleep:800,type:/side scripted-reply formatter,sleep:800,enterkey,sleep:9000,\
+                 shot:side-reply,addtochat:1,sleep:2500,shot:added-to-parent,focuspane,sleep:2500,\
+                 selectreply:2,sleep:1000,shot:part-selected,addtochat:1,sleep:2500,shot:part-added,\
+                 sendtap,sleep:6000,scroll:bottom,sleep:1000,shot:sent,tab:chats,sleep:2000,\
+                 archivechat:scripted-visual,sleep:3000,focuspane,sleep:2500,moremenu,sleep:1000,shot:parent-archived",
+    },
+    Scenario {
         name: "browser-find",
         about: "find on page in the Browser pane: matches in the page and its same-origin frame, stepped through",
         open_task: false,
@@ -1644,10 +1766,81 @@ fn more_threads(root: &Path, sandbox: &Sandbox) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `{findchat}`: a thread found by more than its title (OT plan 01a29ab9): it works in a copy of
+/// the fixture repository on [`FIND_BRANCH`], and its scripted reply names [`FIND_PULL`], which
+/// otd records as its pull request. Its id.
+fn find_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    // A copy of the fixture repository (a git worktree would resolve to the registered primary),
+    // on its own branch, added to the fixture's project.
+    let repo = sandbox.dir.join("fixture/repo");
+    let worktree = sandbox.dir.join("fixture/quasar");
+    let run = |command: &mut Command, what: &str| -> anyhow::Result<()> {
+        let output = command
+            .output()
+            .with_context(|| format!("running {what}"))?;
+        if !output.status.success() {
+            bail!(
+                "{what} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    };
+    run(
+        Command::new("cp").arg("-R").arg(&repo).arg(&worktree),
+        "cp -R",
+    )?;
+    run(
+        Command::new("git").arg("-C").arg(&worktree).args([
+            "checkout",
+            "--quiet",
+            "-b",
+            FIND_BRANCH,
+        ]),
+        "git checkout -b",
+    )?;
+    let worktree = worktree.canonicalize()?;
+    let binaries = verify_sandbox::binaries(root, false)?;
+    run(
+        Command::new(&binaries.ot)
+            .args(["project", "folders", "add", "--socket"])
+            .arg(&sandbox.socket)
+            .arg(&sandbox.seeded.project)
+            .arg(&worktree),
+        "ot project folders add",
+    )?;
+    scripted_chat_in(
+        root,
+        sandbox,
+        &worktree,
+        false,
+        &format!("scripted-reply {FIND_PULL}"),
+    )
+}
+
+/// The branch of `{findchat}`'s worktree.
+const FIND_BRANCH: &str = "feat/quasar-filter";
+
+/// The pull request `{findchat}`'s reply names.
+const FIND_PULL: &str = "https://github.com/acme/fixture/pull/42";
+
 /// Start a thread on the scripted driver in the fixture repository with `prompt`; its id.
 fn scripted_chat(
     root: &Path,
     sandbox: &Sandbox,
+    browser: bool,
+    prompt: &str,
+) -> anyhow::Result<String> {
+    // As registered: `/tmp` is `/private/tmp` on macOS.
+    let repo = sandbox.dir.join("fixture/repo").canonicalize()?;
+    scripted_chat_in(root, sandbox, &repo, browser, prompt)
+}
+
+/// [`scripted_chat`] in the registered checkout at `path`.
+fn scripted_chat_in(
+    root: &Path,
+    sandbox: &Sandbox,
+    path: &Path,
     browser: bool,
     prompt: &str,
 ) -> anyhow::Result<String> {
@@ -1661,8 +1854,7 @@ fn scripted_chat(
         .arg("--socket")
         .arg(&sandbox.socket)
         .arg("--path")
-        // As registered: `/tmp` is `/private/tmp` on macOS.
-        .arg(sandbox.dir.join("fixture/repo").canonicalize()?)
+        .arg(path)
         .arg(prompt)
         .output()
         .with_context(|| format!("running {}", binaries.ot.display()))?;
@@ -1782,6 +1974,23 @@ fn drive(
     if script.contains("{editschat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-edits")?;
         script = script.replace("{editschat}", &chat);
+    }
+    if script.contains("{limitchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-limit 90")?;
+        script = script.replace("{limitchat}", &chat);
+    }
+    if script.contains("{unknownlimitchat}") {
+        let chat = scripted_chat(root, sandbox, false, "scripted-limit unknown")?;
+        script = script.replace("{unknownlimitchat}", &chat);
+    }
+    if script.contains("{archivedchat}") {
+        // Its reply says "buffering the whole input", which its title does not.
+        scripted_chat(root, sandbox, false, "scripted-reply lexer")?;
+        script = script.replace("{archivedchat}", "");
+    }
+    if script.contains("{findchat}") {
+        find_chat(root, sandbox)?;
+        script = script.replace("{findchat}", "");
     }
     if script.contains("{linkchat}") {
         let chat = scripted_chat(

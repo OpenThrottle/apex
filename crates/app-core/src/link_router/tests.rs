@@ -62,6 +62,18 @@ fn every_link_kind_is_classified() {
         // OT thread links, as Copy Link writes them, in any case and with a trailing slash.
         (format!("openthrottle://chat/{CHAT}"), thread.clone()),
         (format!(" OpenThrottle://Chat/{CHAT}/ "), thread),
+        // A linked machine's thread, as the `@` menu writes it; an empty machine is no link.
+        (
+            format!("openthrottle://chat/{CHAT}?machine=studio"),
+            LinkKind::ThreadElsewhere {
+                chat_id: CHAT.parse().expect("chat id"),
+                machine: "studio".to_owned(),
+            },
+        ),
+        (
+            format!("openthrottle://chat/{CHAT}?machine="),
+            LinkKind::Unknown,
+        ),
         // GitHub: a known repository (any case), a page of the PR, a query and a fragment.
         (
             "https://github.com/OpenThrottle/apex/pull/245".to_owned(),
@@ -205,6 +217,7 @@ fn tab(url: &str, engine: BrowserEngine) -> LinkDestination {
 fn every_link_kind_goes_to_its_destination_in_this_build() {
     let here = EngineHost::local(Some("studio".to_owned()));
     let chat_link = format!("openthrottle://chat/{CHAT}");
+    let elsewhere_link = format!("{chat_link}?machine=studio");
     let cases: Vec<(&str, LinkDestination)> = vec![
         (
             &chat_link,
@@ -231,6 +244,13 @@ fn every_link_kind_goes_to_its_destination_in_this_build() {
         ),
         // No prompt links yet: a browser tab cannot open one, so it opens nothing.
         ("openthrottle://prompt?text=hi", LinkDestination::Nothing),
+        (
+            &elsewhere_link,
+            LinkDestination::ThreadElsewhere {
+                chat_id: CHAT.parse().expect("chat id"),
+                machine: "studio".to_owned(),
+            },
+        ),
         // Pages, drawn by the engine rule.
         (
             "http://localhost:3000/",

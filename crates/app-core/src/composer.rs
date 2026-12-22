@@ -48,6 +48,7 @@ pub use skill_text::SkillInsertView;
 use skill_text::SkillText;
 use stash::Stashes;
 
+mod add_to_chat;
 mod answer_files;
 mod context;
 mod drafts;
@@ -59,6 +60,7 @@ pub(crate) mod markup;
 mod mentions;
 mod pull_requests;
 mod recall;
+mod side_chat;
 mod skill_text;
 mod stash;
 mod suggest;
@@ -1420,6 +1422,23 @@ impl ComposerScreen {
         }]
     }
 
+    /// The rows the thread details column shows on this device.
+    pub(crate) fn thread_details(&self) -> crate::thread_details::ThreadDetails {
+        self.prefs.thread_details()
+    }
+
+    /// Remember the rows the thread details column shows; the effect saves the file.
+    pub(crate) fn remember_thread_details(
+        &mut self,
+        details: crate::thread_details::ThreadDetails,
+    ) -> Vec<Effect> {
+        let saved = (details != crate::thread_details::ThreadDetails::default()).then_some(details);
+        self.prefs.set_thread_details(saved);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
     /// How much of a turn's work threads show.
     pub(crate) fn activity_visibility(&self) -> ActivityVisibility {
         self.prefs.activity_visibility
@@ -2106,6 +2125,8 @@ impl ComposerScreen {
         let mut candidates = Vec::new();
         if self.chat_id.is_some() && slash_commands::whole_draft_word(&self.draft).is_some() {
             candidates.extend(SessionCommand::ALL.into_iter().map(SlashEntry::session));
+            // A side chat forks this thread, so it needs one that has started.
+            candidates.extend(crate::side_chat::NAMES.into_iter().map(SlashEntry::side));
         }
         // A new thread can start with a goal.
         if slash_commands::whole_draft_word(&self.draft).is_some() {
@@ -2133,8 +2154,10 @@ impl ComposerScreen {
         let mut taken: HashSet<String> = SessionCommand::ALL
             .iter()
             .map(|command| command.slash_name().to_owned())
-            // The app's `/goal` works on every agent, so it takes the name over.
+            // The app's `/goal`, `/side` and `/btw` work on every agent, so they take the name
+            // over.
             .chain(["goal".to_owned()])
+            .chain(crate::side_chat::NAMES.map(str::to_owned))
             .collect();
         if let Some(SkillsState::Loaded(skills)) = self.skills.get(&key) {
             taken.extend(skills.iter().map(|skill| skill.slug.to_lowercase()));
@@ -6671,18 +6694,19 @@ mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/goal", "/review", "/probe"
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/review",
+                "/probe"
             ]
         );
         let view = screen.view(false);
         assert_eq!(
-            view.slash_commands[6].heading.as_deref(),
+            view.slash_commands[8].heading.as_deref(),
             Some("Claude Code")
         );
-        assert_eq!(view.slash_commands[6].description, "The probe command");
+        assert_eq!(view.slash_commands[8].description, "The probe command");
 
         // Picked, it is written to be sent.
-        screen.update(Event::SlashPicked(6));
+        screen.update(Event::SlashPicked(8));
         assert_eq!(screen.view(false).draft, "/probe ");
 
         // Mid-message a CLI would not run it, so it is not offered; a new opening reads again.
@@ -6719,7 +6743,9 @@ mod tests {
         );
         assert_eq!(
             slash_names(&screen),
-            ["/clear", "/compact", "/restart", "/fork", "/goal"]
+            [
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal"
+            ]
         );
         assert!(screen.view(false).slash_commands[0].selected);
         assert_eq!(screen.view(false).popover_anchor, Some(0));
@@ -6734,13 +6760,14 @@ mod tests {
         assert_eq!(
             slash_names(&screen),
             [
-                "/clear", "/compact", "/restart", "/fork", "/goal", "/review", "/ship"
+                "/clear", "/compact", "/restart", "/fork", "/side", "/btw", "/goal", "/review",
+                "/ship"
             ]
         );
         let view = screen.view(false);
-        assert_eq!(view.slash_commands[5].description, "Review the diff");
+        assert_eq!(view.slash_commands[7].description, "Review the diff");
         assert_eq!(view.slash_commands[0].command, Some(SessionCommand::Clear));
-        assert_eq!(view.slash_commands[5].command, None);
+        assert_eq!(view.slash_commands[7].command, None);
 
         // Typing on ranks again; the skills are not asked for again.
         assert_eq!(screen.update(Event::DraftChanged("/rev".to_owned())), []);
@@ -7593,7 +7620,7 @@ mod tests {
     }
 
     /// A composer on a driver that takes images, with a target and a draft.
-    fn imaging() -> ComposerScreen {
+    pub(super) fn imaging() -> ComposerScreen {
         let mut screen = ComposerScreen::new(ChatPrefs::default());
         screen.set_online(true);
         let apex = repository("apex", None, false);

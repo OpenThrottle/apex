@@ -816,8 +816,11 @@ pub(crate) async fn perform<C: AppClient>(
                 }));
             }
         }
-        Effect::Search { query } => {
-            let search = |wait| client.search_query(query.clone(), wait);
+        Effect::Search {
+            query,
+            include_archived,
+        } => {
+            let search = |wait| client.search_query(query.clone(), wait, include_archived);
             search_then_refine(search, out, |answer| {
                 let query = query.clone();
                 Event::Search(match answer {
@@ -864,7 +867,8 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Commander(event));
         }
         Effect::CommanderSearch { query, generation } => {
-            let search = |wait| client.search_query(query.clone(), wait);
+            // ⌘K never shows an archived thread.
+            let search = |wait| client.search_query(query.clone(), wait, false);
             search_then_refine(search, out, |answer| {
                 Event::Commander(match answer {
                     Ok(results) => commander::Event::SearchAnswered {
@@ -876,8 +880,12 @@ pub(crate) async fn perform<C: AppClient>(
             })
             .await;
         }
-        Effect::SearchChats { query, generation } => {
-            let search = |wait| client.search_chats(query.clone(), wait);
+        Effect::SearchChats {
+            query,
+            generation,
+            archived,
+        } => {
+            let search = |wait| client.search_chats(query.clone(), wait, archived);
             search_then_refine(search, out, |answer| {
                 let query = query.clone();
                 Event::ChatList(match answer {
@@ -923,6 +931,32 @@ pub(crate) async fn perform<C: AppClient>(
             }
             Err(failure) => out.send(conversation_failed(out, &failure)),
         },
+        Effect::ForkSideChat {
+            chat_id,
+            typed,
+            message,
+        } => match client.chat_fork(chat_id).await {
+            Ok(chat) => out.send(Event::SideChatForked {
+                chat: Box::new(chat),
+                typed,
+                message,
+            }),
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::SideChatRefused {
+                    chat_id,
+                    message: failure.message,
+                });
+            }
+        },
+        Effect::LoadParentChat { chat_id } => {
+            if let Ok(item) = client.chat_get(chat_id).await {
+                out.send(Event::ParentChatLoaded {
+                    chat_id,
+                    chat: item.map(|item| Box::new(item.chat)),
+                });
+            }
+        }
         Effect::LoadSlashSkills {
             checkout_ids,
             driver,
@@ -1518,6 +1552,36 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
+        }
+        Effect::LoadThreadSettings => {
+            let event = match client
+                .get_setting(SettingsScope::Global, crate::thread_settings::KEY)
+                .await
+            {
+                Ok(entry) => crate::thread_settings::Event::Loaded(entry),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::thread_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Threads(event)));
+        }
+        Effect::WriteThreadSetting { auto_resume } => {
+            let event = match client
+                .set_setting(
+                    SettingsScope::Global,
+                    crate::thread_settings::KEY,
+                    serde_json::Value::Bool(auto_resume),
+                )
+                .await
+            {
+                Ok(entry) => crate::thread_settings::Event::Loaded(entry),
+                Err(failure) => {
+                    out.failed(&failure);
+                    crate::thread_settings::Event::WriteFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::Threads(event)));
         }
         Effect::WritePermissionSetting { scope, value } => {
             let key = ot_client::domain::SettingKey::ChatDefaultAccess;
@@ -2337,6 +2401,18 @@ pub(crate) async fn perform<C: AppClient>(
             let result = client.chat_wake(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatWoken { chat }
+            })));
+        }
+        Effect::ResumeChatAtReset { chat_id } => {
+            let result = client.chat_resume_at_reset(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::CancelChatResume { chat_id } => {
+            let result = client.chat_cancel_resume(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
             })));
         }
         Effect::SetAutoSettle {

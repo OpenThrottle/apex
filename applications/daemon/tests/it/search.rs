@@ -22,7 +22,7 @@ async fn search(
     sources: Option<Vec<SearchSource>>,
 ) -> anyhow::Result<SearchResults> {
     Ok(client
-        .search_query(query.to_owned(), None, sources, None)
+        .search_query(query.to_owned(), None, sources, None, None)
         .await?)
 }
 
@@ -160,7 +160,7 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
     }
     search_until(&client, "pelican", "found three", |r| r.hits.len() == 3).await?;
     let two = client
-        .search_query("pelican".to_owned(), Some(2), None, None)
+        .search_query("pelican".to_owned(), Some(2), None, None, None)
         .await?;
     assert_eq!(two.hits.len(), 2);
 
@@ -218,7 +218,9 @@ async fn plans_tasks_and_notes_are_found_and_follow_their_changes() -> anyhow::R
     gone(&client, "pelican").await?;
 
     assert!(is_code(
-        &client.search_query("  ".to_owned(), None, None, None).await,
+        &client
+            .search_query("  ".to_owned(), None, None, None, None)
+            .await,
         codes::INVALID
     ));
     Ok(())
