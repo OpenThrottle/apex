@@ -476,6 +476,25 @@ const SCENARIOS: &[Scenario] = &[
                  closetab:3,sleep:600,shot:closed-one",
     },
     Scenario {
+        name: "tabs-select-maximize",
+        about: "five tabs over the seeded plan: one shown beside it, maximized with ⌥⌘E and back, promoted, then brought back maximized by ⌥⌘E with no split; then tabs picked with ⌘-click and ⇧-click, the menu's Close Selected Tabs closing exactly those, and ⌘W on a selection of every tab keeping the last one",
+        open_task: false,
+        open_plan: true,
+        window: Some("1300x800"),
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,sleep:800,tab:usage,sleep:800,newtab,sleep:800,tab:repositories,sleep:800,\
+                 newtab,sleep:800,tab:skills,sleep:800,newtab,sleep:800,tab:search,sleep:800,\
+                 selecttab:1,sleep:1200,tabmenu:2,sleep:600,menuitem:2,sleep:1500,shot:split,\
+                 maximizekey,sleep:1200,shot:maximized,maximizekey,sleep:1200,shot:split-again,\
+                 panepromote,sleep:1000,selecttab:1,sleep:1200,shot:no-split,\
+                 maximizekey,sleep:1500,shot:brought-back-maximized,maximizekey,sleep:1200,shot:brought-back-split,\
+                 panepromote,sleep:1000,selecttab:1,sleep:1000,\
+                 picktab:3,sleep:600,shot:picked,picktabrange:5,sleep:600,shot:range,\
+                 tabmenu:4,sleep:600,shot:menu,menuitem:5,sleep:1200,shot:closed-selected,\
+                 picktab:2,sleep:600,shot:all-picked,closekey,sleep:1200,shot:close-key",
+    },
+    Scenario {
         name: "tabs-plan-tab",
         about: "two window tabs on a plan, one on Tasks and one on Loop, each keeping its own across switches",
         open_task: false,
@@ -636,6 +655,23 @@ const SCENARIOS: &[Scenario] = &[
         bundled: false,
         script: "tab:chats,sleep:1500,chat:{visualchat},sleep:6000,shot:before,agent:scripted-b,\
                  sleep:800,shot:picked,send:What did we do in the first turn?,sleep:6000,shot:switched",
+    },
+    Scenario {
+        name: "subagents-beside",
+        about: "a thread whose agent started two subagents (the scripted driver): a card clicked shows the subagent's read-only thread beside the parent, the parent focused with Promote and Close on the beside pane, Promote showing it alone and its Back, the other card's pane closed leaving the parent alone, then a ⌘-click opening a new tab instead",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x860"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{subagentchat},sleep:6000,shot:parent,\
+                 subagentcard:1,sleep:2500,chatdrawer,sleep:800,shot:beside,\
+                 focuspane,sleep:2000,shot:parent-focused,\
+                 panepromote,sleep:2000,shot:promoted,\
+                 paneback,sleep:1500,shot:back,\
+                 chat:{subagentchat},sleep:2500,subagentcard:2,sleep:2500,shot:second-beside,\
+                 paneclose,sleep:2000,shot:closed,\
+                 subagentcardtab:1,sleep:2000,shot:new-tab",
     },
     Scenario {
         name: "subagents",

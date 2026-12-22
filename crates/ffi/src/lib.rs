@@ -613,6 +613,7 @@ pub struct OpenTabView {
     pub state: OpenTabState,
     pub active: bool,
     pub pinned: bool,
+    pub selected: bool,
 }
 
 /// The window's open tabs: see `ot_app_core::OpenTabsView`.
@@ -630,6 +631,7 @@ pub struct SplitView {
     pub first: String,
     pub second: String,
     pub focused: String,
+    pub maximized: bool,
 }
 
 /// One live plan under Plans in the sidebar: see `ot_app_core::LivePlanView`.
@@ -1800,6 +1802,10 @@ pub enum Intent {
     },
     OpenChat {
         chat_id: Option<String>,
+    },
+    OpenChatBeside {
+        chat_id: String,
+        parent_chat_id: Option<String>,
     },
     NewThreadIn {
         repository_id: Option<String>,
@@ -3462,6 +3468,7 @@ pub struct NeedsYouView {
     pub next_key: String,
     pub badge_label: String,
     pub chat_id: String,
+    pub parent_chat_id: Option<String>,
     pub thread_title: String,
     pub project: Option<String>,
     pub agent: String,
@@ -6792,6 +6799,12 @@ pub enum WindowTabInput {
     FocusPane { id: String },
     FocusOtherPane,
     EndSplit,
+    Promote { id: String },
+    SelectMore { id: String },
+    SelectRange { id: String },
+    CloseSelected,
+    CloseOthers { id: String },
+    ToggleMaximize,
 }
 
 /// Something a tab can be opened on: see `ot_app_core::TabTarget`.

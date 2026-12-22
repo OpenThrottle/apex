@@ -11,8 +11,8 @@ use ot_app_core::{
     ActionRunRowView, ActionRunState, CopyActionView, Intent, ThreadPropertiesView, Tone,
 };
 
-use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Icon, send};
+use crate::open_in_tab::tab_attr;
 use crate::properties::Properties;
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
@@ -200,7 +200,7 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
     }
 }
 
-/// The chats this chat's agent delegated (plan 01a2344c), each opening its thread.
+/// The chats this chat's agent delegated (plan 01a2344c), each shown beside this thread.
 #[component]
 fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
     rsx! {
@@ -209,8 +209,9 @@ fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
                 button {
                     key: "{row.chat_id}",
                     class: "drawer-agent",
-                    "data-tip": "Open {row.title}",
-                    onclick: move |_| open_chat(Some(row.chat_id.clone())),
+                    "data-tip": "Show {row.title} beside this thread",
+                    "data-tab": tab_attr(&crate::chat::beside_intent(&row.chat_id)),
+                    onclick: move |_| send(crate::chat::beside_intent(&row.chat_id)),
                     div { class: "drawer-row",
                         span { class: "drawer-label strong drawer-agent-title", "{row.title}" }
                         span { class: "drawer-value drawer-call",

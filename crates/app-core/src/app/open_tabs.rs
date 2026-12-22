@@ -64,6 +64,9 @@ pub struct OpenTabView {
     pub active: bool,
     /// Pinned tabs sit first in the strip, as an icon only.
     pub pinned: bool,
+    /// One of two or more selected tabs (⌘- and ⇧-click, plan 01a29ab9): Close Selected Tabs and
+    /// ⌘W close them.
+    pub selected: bool,
 }
 
 /// The window's tabs, in order, for the strip and the narrow window's tabs button.
@@ -87,6 +90,8 @@ pub struct SplitView {
     pub second: String,
     /// The pane last clicked: `first` or `second`. The sidebar and the keys follow it.
     pub focused: String,
+    /// ⌥⌘E shows the focused pane alone (plan 01a29ab9), the split kept: pressed again, both show.
+    pub maximized: bool,
 }
 
 /// What a tab's page is about: what its title and state follow.
@@ -390,6 +395,7 @@ impl App {
             state,
             active,
             pinned: tab.pinned,
+            selected: self.window_tabs.is_selected(tab.id),
         }
     }
 
@@ -416,6 +422,7 @@ impl App {
                 first,
                 second,
                 focused: active.to_string(),
+                maximized: self.window_tabs.maximized() == Some(active),
             })
         });
         OpenTabsView {

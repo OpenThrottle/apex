@@ -447,7 +447,17 @@ fn ChatsLayout(list: Option<ChatListView>, chat: Option<ChatView>, online: bool)
 /// One page: its header and its screen. A split draws two (plan 01a2785b); each is built from
 /// its own tab's view, with the window's tabs from the focused one's.
 #[component]
-fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
+fn Pane(
+    view: AppView,
+    open_tabs: ot_app_core::OpenTabsView,
+    /// The split's beside pane (its right one, plan 01a29ab9): its tab's id, for the header's
+    /// Promote and Close.
+    #[props(default)]
+    pane_actions: Option<String>,
+    /// The pane is maximized (⌥⌘E, plan 01a29ab9): its actions offer the split back.
+    #[props(default)]
+    pane_maximized: bool,
+) -> Element {
     let on_schedules = matches!(
         view.screen,
         ScreenView::Scheduled { .. }
@@ -559,6 +569,8 @@ fn Pane(view: AppView, open_tabs: ot_app_core::OpenTabsView) -> Element {
             toolbar,
             toolbar_extra,
             open_tabs,
+            pane_actions,
+            pane_maximized,
         }
         ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
         div { class: "{content_class}", "data-pan": "",
@@ -656,19 +668,32 @@ fn SplitPanes(view: AppView, split: ot_app_core::SplitView) -> Element {
         .find(|tab| tab.id == other_id)
         .map(|tab| tab.title.clone())
         .unwrap_or_default();
+    // The right pane is the one shown beside: a subagent or side chat opens there.
+    let actions_on = |id: &String| (*id == split.second).then(|| id.clone());
+    let focused_actions = actions_on(&split.focused);
+    let other_actions = actions_on(&other_id);
     let focused = rsx! {
         div { class: "pane focused", "data-pane": "{split.focused}",
-            Pane { view: view.clone(), open_tabs: view.open_tabs.clone() }
+            Pane { view: view.clone(), open_tabs: view.open_tabs.clone(), pane_actions: focused_actions }
         }
     };
     let focus_id = other_id.clone();
     let other = rsx! {
         div { class: "pane", "data-pane": "{other_id}",
             if let Some(beside) = view.beside.clone() {
-                Pane { view: beside_view(&view, *beside), open_tabs: view.open_tabs.clone() }
+                Pane {
+                    view: beside_view(&view, *beside),
+                    open_tabs: view.open_tabs.clone(),
+                    pane_actions: other_actions,
+                }
             } else {
                 div { class: "pane-card",
-                    h1 { class: "title", "{other_title}" }
+                    div { class: "pane-card-head",
+                        h1 { class: "title", "{other_title}" }
+                        if let Some(id) = other_actions {
+                            crate::window_tabs::PaneActions { id }
+                        }
+                    }
                     p { class: "muted", "Click to show this thread." }
                 }
             }
@@ -829,7 +854,21 @@ pub fn Shell(view: AppView) -> Element {
             div { class: "main",
                 crate::window_tabs::WindowTabStrip { view: view.open_tabs.clone() }
                 if let (true, Some(split)) = (wide(), view.open_tabs.split.clone()) {
-                    SplitPanes { view: view.clone(), split }
+                    if split.maximized {
+                        // ⌥⌘E: the beside pane alone, the split kept (plan 01a29ab9).
+                        div { class: "split maximized",
+                            div { class: "pane focused", "data-pane": "{split.focused}",
+                                Pane {
+                                    view: view.clone(),
+                                    open_tabs: view.open_tabs.clone(),
+                                    pane_actions: Some(split.focused.clone()),
+                                    pane_maximized: true,
+                                }
+                            }
+                        }
+                    } else {
+                        SplitPanes { view: view.clone(), split }
+                    }
                 } else {
                     Pane { view: view.clone(), open_tabs: view.open_tabs.clone() }
                 }
@@ -883,6 +922,11 @@ fn Header(
     toolbar_extra: Option<Element>,
     /// The window's tabs: a narrow window, which draws no strip, shows their count here.
     open_tabs: ot_app_core::OpenTabsView,
+    /// The split's beside pane: its tab's id, for Promote and Close (plan 01a29ab9).
+    pane_actions: Option<String>,
+    /// That pane is maximized (⌥⌘E): its actions offer the split back.
+    #[props(default)]
+    pane_maximized: bool,
 ) -> Element {
     let Wide(wide) = use_context::<Wide>();
     let sidebar = if sidebar_hidden {
@@ -999,6 +1043,9 @@ fn Header(
                     .join(", "),
                 span { class: "conn-label", aria_hidden: "true", "{connection.label}" }
                 Dot { tone: connection.tone, active: false }
+            }
+            if let Some(id) = pane_actions {
+                crate::window_tabs::PaneActions { id, maximized: pane_maximized }
             }
         }
     }

@@ -121,6 +121,7 @@ mod context_wiring;
 mod dock;
 mod issues_wiring;
 mod loop_wiring;
+mod open_beside;
 mod open_tabs;
 mod saved_tabs;
 mod schedules;
@@ -772,6 +773,15 @@ pub enum Intent {
     /// chat. From a conversation it replaces that one instead of stacking another.
     OpenChat {
         chat_id: Option<String>,
+    },
+    /// A subagent's or delegated chat's card, the Agents rows of the details column, or the
+    /// Needs-you item of a delegated chat (plan 01a29ab9): the chat shows beside the current one,
+    /// reusing a tab that already shows it. With `parent_chat_id`, this tab first shows the
+    /// parent (bringing forward a tab that already does), so the chat opens beside it. ⌘-click
+    /// opens it in a new tab instead, as for every link (`tab_target` is the thread).
+    OpenChatBeside {
+        chat_id: String,
+        parent_chat_id: Option<String>,
     },
     /// Open a new thread, focused, with a workspace preselected: the repository's primary
     /// checkout, else the project's only active repository's (ADR-25). A default, not a choice:
@@ -5640,6 +5650,10 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::OpenChat { chat_id } => self.open_chat_focused(chat_id, true),
+            Intent::OpenChatBeside {
+                chat_id,
+                parent_chat_id,
+            } => self.open_chat_beside(&chat_id, parent_chat_id),
             Intent::NewThreadIn {
                 repository_id,
                 project_id,

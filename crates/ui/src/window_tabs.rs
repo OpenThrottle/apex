@@ -253,6 +253,8 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
     let overflowing = !hidden.is_empty();
     let lone = tabs.len() <= 1;
     let ids: Vec<String> = drawn.iter().map(|at| tabs[*at].id.clone()).collect();
+    let selected_count = tabs.iter().filter(|tab| tab.selected).count();
+    let any_selected = selected_count > 1;
     let menu_open = menu();
     rsx! {
         div {
@@ -292,6 +294,9 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                         if tab.pinned {
                             class.push_str(" pinned");
                         }
+                        if tab.selected {
+                            class.push_str(" selected");
+                        }
                         // The split's other tab is drawn as active too; the focused one is `active`.
                         let beside = !tab.active
                             && split.as_ref().is_some_and(|s| s.first == tab.id || s.second == tab.id);
@@ -317,8 +322,13 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                                 draggable: "true",
                                 onclick: {
                                     let id = id.clone();
-                                    move |_| {
-                                        if !tab.active {
+                                    move |event: MouseEvent| {
+                                        let modifiers = event.modifiers();
+                                        if command_held(modifiers) {
+                                            window_tab(WindowTabInput::SelectMore { id: id.clone() });
+                                        } else if modifiers.shift() {
+                                            window_tab(WindowTabInput::SelectRange { id: id.clone() });
+                                        } else if !tab.active || any_selected {
                                             select(&id);
                                         }
                                     }
@@ -483,6 +493,8 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
                         pinned: tabs.iter().any(|tab| tab.id == id && tab.pinned),
                         active: tabs.iter().any(|tab| tab.id == id && tab.active),
                         split: split.is_some(),
+                        maximized: split.as_ref().is_some_and(|s| s.maximized),
+                        selected: selected_count,
                         id,
                         windows,
                         closable: !lone,
@@ -500,18 +512,25 @@ pub(crate) fn WindowTabStrip(view: OpenTabsView) -> Element {
     }
 }
 
-/// A tab's right-click menu: Pin Tab or Unpin Tab, Move Tab to New Window (with several windows) and Close Tab.
+/// A tab's right-click menu: Pin Tab or Unpin Tab, the split's items, Move Tab to New Window (with
+/// several windows), Close Tab, Close Selected Tabs (with two or more selected) and Close Other
+/// Tabs.
 #[component]
 fn TabMenuItems(
     id: String,
     pinned: bool,
     active: bool,
     split: bool,
+    /// The split's beside pane shows alone (⌥⌘E).
+    maximized: bool,
+    /// How many tabs are selected (⌘- and ⇧-click); under two is none.
+    selected: usize,
     windows: bool,
     closable: bool,
     on_done: EventHandler<()>,
 ) -> Element {
     let close_id = id.clone();
+    let others_id = id.clone();
     let beside_id = id.clone();
     let pin_id = id.clone();
     let this = use_this_window();
@@ -556,6 +575,17 @@ fn TabMenuItems(
                 },
                 span { class: "menu-label", "End Split View" }
             }
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    window_tab(WindowTabInput::ToggleMaximize);
+                },
+                span { class: "menu-label",
+                    if maximized { "Show Both Panes" } else { "Maximize Beside Pane" }
+                }
+                span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"\u{2325}E\")}" }
+            }
         }
         if windows {
             button {
@@ -575,8 +605,39 @@ fn TabMenuItems(
                 close(&close_id);
             },
             span { class: "menu-label", "Close Tab" }
-            span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"W\")}" }
+            if selected < 2 {
+                span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"W\")}" }
+            }
         }
+        if selected > 1 {
+            button {
+                role: "menuitem",
+                onclick: move |_| {
+                    on_done.call(());
+                    window_tab(WindowTabInput::CloseSelected);
+                },
+                span { class: "menu-label", "Close Selected Tabs" }
+                span { class: "menu-shortcut", "{crate::shortcuts::tab_key_hint(\"W\")}" }
+            }
+        }
+        button {
+            role: "menuitem",
+            disabled: !closable,
+            onclick: move |_| {
+                on_done.call(());
+                window_tab(WindowTabInput::CloseOthers { id: others_id.clone() });
+            },
+            span { class: "menu-label", "Close Other Tabs" }
+        }
+    }
+}
+
+/// Whether a click adds to the tab selection: ⌘ on macOS, Ctrl elsewhere.
+fn command_held(modifiers: Modifiers) -> bool {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        modifiers.meta()
+    } else {
+        modifiers.ctrl()
     }
 }
 
@@ -725,6 +786,43 @@ fn TabRows(rows: Vec<OpenTabView>, closable: bool, onpick: EventHandler<()>) -> 
     }
 }
 
+/// The beside pane's Promote and Close (plan 01a29ab9), at the end of its header: Promote shows
+/// its tab alone, with its own back and forward; Close closes it and leaves the other pane alone.
+/// They sit over the shield of a pane that is not focused, so they act without focusing it first.
+///
+/// Maximized (⌥⌘E) it also has Show Split, which brings the other pane back.
+#[component]
+pub(crate) fn PaneActions(id: String, #[props(default)] maximized: bool) -> Element {
+    let close_id = id.clone();
+    rsx! {
+        div { class: "pane-actions", role: "group", aria_label: "This pane",
+            if maximized {
+                button {
+                    r#type: "button",
+                    class: "btn pane-restore",
+                    "data-tip": "Show both panes ({crate::shortcuts::tab_key_hint(\"\u{2325}E\")})",
+                    onclick: move |_| window_tab(WindowTabInput::ToggleMaximize),
+                    "Show Split"
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn pane-promote",
+                "data-tip": "Show this tab alone",
+                onclick: move |_| window_tab(WindowTabInput::Promote { id: id.clone() }),
+                "Promote"
+            }
+            button {
+                r#type: "button",
+                class: "btn pane-close",
+                "data-tip": "Close this tab",
+                onclick: move |_| window_tab(WindowTabInput::Close { id: Some(close_id.clone()) }),
+                "Close"
+            }
+        }
+    }
+}
+
 /// A narrow window's switch between the two tabs of a split (plan 01a2785b): the split is not
 /// drawn there, one page is, and this picks which. The focused tab's segment is pressed.
 #[component]
@@ -844,6 +942,7 @@ mod tests {
                 state: OpenTabState::None,
                 active: at == active,
                 pinned: false,
+                selected: false,
             })
             .collect()
     }

@@ -25,8 +25,17 @@ const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 /// `onhide` collapses the column or closes the sheet.
 #[component]
 pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandler<()>) -> Element {
-    let chat_id = panel.chat_id.clone();
-    let open_title = chat_id.clone();
+    // A delegated chat's request opens it beside its parent (plan 01a29ab9).
+    let open_thread = match panel.parent_chat_id.clone() {
+        Some(parent) => Intent::OpenChatBeside {
+            chat_id: panel.chat_id.clone(),
+            parent_chat_id: Some(parent),
+        },
+        None => Intent::OpenChat {
+            chat_id: Some(panel.chat_id.clone()),
+        },
+    };
+    let open_title = open_thread.clone();
     rsx! {
         div { class: "ny-panel", aria_label: "{panel.title}",
             div { class: "ny-head",
@@ -68,8 +77,8 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                     button {
                         class: "link ny-title",
                         "data-tip": "Open this thread",
-                        "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(open_title.clone()) }),
-                        onclick: move |_| send(Intent::OpenChat { chat_id: Some(open_title.clone()) }),
+                        "data-tab": tab_attr(&open_title),
+                        onclick: move |_| send(open_title.clone()),
                         "{panel.thread_title}"
                     }
                     span { class: "caption",
@@ -118,8 +127,8 @@ pub(crate) fn NeedsYouPanel(panel: NeedsYouView, sheet: bool, onhide: EventHandl
                 div { class: "ny-actions",
                     button {
                         class: "btn",
-                        "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(chat_id.clone()) }),
-                        onclick: move |_| send(Intent::OpenChat { chat_id: Some(chat_id.clone()) }),
+                        "data-tab": tab_attr(&open_thread),
+                        onclick: move |_| send(open_thread.clone()),
                         "{panel.open_label}"
                     }
                 }

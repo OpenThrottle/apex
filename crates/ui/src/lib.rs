@@ -156,7 +156,7 @@ pub use shortcuts::{
     close_browser_tab, close_focused_terminal, close_window_tab, new_browser_tab, new_terminal,
     new_window_tab, next_window_tab, previous_window_tab, reopen_window_tab,
     terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
-    toggle_session_details, toggle_sidebar, toggle_terminal,
+    toggle_maximized_pane, toggle_session_details, toggle_sidebar, toggle_terminal,
 };
 pub use table_copy::{CopyPng, ImageClipboard};
 pub use terminal::head as terminal_head;
