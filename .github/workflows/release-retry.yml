@@ -1,0 +1,158 @@
+# Release retry: start a release again when GitHub had no macOS runner for it. Setup: docs/release.md.
+#
+# GitHub cancels a job that no hosted runner picks up within 15 minutes ("The job was not acquired
+# by Runner of type hosted even after multiple attempts"), and macOS arm64 runners are often short.
+# When a Release run on main ends that way, this workflow dispatches release.yml on main again, after
+# a pause so the retry does not land on the same shortage. The retries alternate images, starting
+# with the fallback: macos-15, macos-26, macos-15. It stops after three retries for one commit and
+# ends red, naming the commit.
+#
+# It retries only that case: a build that ran and failed (its job has a runner) is not retried, nor a
+# run whose commit is no longer main's head or already has a v* tag (the newer run releases).
+#
+# Once a day it also checks main for a release that was lost some other way (a watcher that failed,
+# a run dropped by concurrency, a cap reached): when main's head is unreleased, changed more than the
+# docs-only paths release.yml ignores, and no Release run is queued or running, it dispatches one
+# release on the fallback image. That run is watched like any other.
+#
+# Why it dispatches instead of `gh run rerun`: a rerun reuses the old run's `version` output, which
+# a newer release may already have taken. A dispatch resolves the version again. Dispatches made with
+# GITHUB_TOKEN do start workflows, and each retry's own `workflow_run` brings it back here, so the
+# cap of three is what ends the chain.
+
+name: Release retry
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  schedule:
+    - cron: "0 6 * * *"
+
+# One watcher per commit, so two completions cannot both dispatch the same retry (the daily check
+# has a group of its own).
+concurrency:
+  group: release-retry-${{ github.event.workflow_run.head_sha || 'daily' }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.head_branch == 'main'
+      && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+      && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      MAX_RETRIES: "3"
+      PAUSE_SECONDS: "300"
+    steps:
+      - name: Dispatch a retry if no runner picked up the macos job
+        run: |
+          set -euo pipefail
+          # The macos job's last attempt: cancelled with no runner, and GitHub's "not acquired" note.
+          job="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[] | select(.name == "macos")] | last // empty')"
+          if [[ -z "$job" ]]; then
+            echo "Run $RUN_ID has no macos job; nothing to retry."
+            exit 0
+          fi
+          conclusion="$(jq -r '.conclusion' <<<"$job")"
+          runner="$(jq -r '.runner_name // ""' <<<"$job")"
+          if [[ "$conclusion" != "cancelled" || -n "$runner" ]]; then
+            echo "The macos job ended $conclusion on runner '${runner}'; only a job no runner picked up is retried."
+            exit 0
+          fi
+          job_id="$(jq -r '.id' <<<"$job")"
+          if ! gh api "repos/$GH_REPO/check-runs/$job_id/annotations" --jq '.[].message' \
+            | grep -q 'not acquired by Runner'; then
+            echo "The macos job was cancelled before a runner took it, but not for lack of one (a person or a newer run cancelled it); not retried."
+            exit 0
+          fi
+
+          # Retry only while this commit is still main's head and unreleased.
+          head="$(gh api "repos/$GH_REPO/commits/main" --jq '.sha')"
+          if [[ "$head" != "$SHA" ]]; then
+            echo "main is at $head now, past $SHA; the newer commit's run releases."
+            exit 0
+          fi
+          if gh api "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].object.sha' | grep -Fxq "$SHA"; then
+            echo "$SHA already has a v* tag; nothing to retry."
+            exit 0
+          fi
+
+          # Count the retries already made for this commit from their run names (release.yml's run-name).
+          made="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
+            --limit 50 --json displayTitle --jq '[.[] | select(.displayTitle | startswith("Release retry "))] | length')"
+          if (( made >= MAX_RETRIES )); then
+            echo "::error::No macOS runner picked up the release of $SHA in $((made + 1)) runs (the push and $made retries). Start one by hand: gh workflow run release.yml --ref main -f runner=macos-15"
+            exit 1
+          fi
+          attempt=$((made + 1))
+          if (( attempt % 2 == 1 )); then image=macos-15; else image=macos-26; fi
+
+          echo "No runner picked up run $RUN_ID; retry $attempt of $MAX_RETRIES on $image in $PAUSE_SECONDS s."
+          sleep "$PAUSE_SECONDS"
+          # Check again after the pause: a merge during it makes this retry stale.
+          head="$(gh api "repos/$GH_REPO/commits/main" --jq '.sha')"
+          if [[ "$head" != "$SHA" ]]; then
+            echo "main moved to $head during the pause; the newer commit's run releases."
+            exit 0
+          fi
+          gh workflow run release.yml --ref main \
+            -f runner="$image" -f retry_of="$SHA" -f attempt="$attempt"
+          echo "::notice::Dispatched Release retry $attempt ($image) for $SHA."
+
+  daily:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Dispatch a release if main's head never got one
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          if [[ -n "$(git tag --points-at "$head" 'v*')" ]]; then
+            echo "main's head $head is released."
+            exit 0
+          fi
+          # The same rule as release.yml's version job: only vX.Y.Z tags count.
+          latest="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+          if [[ -n "$latest" ]]; then
+            # The paths release.yml's push trigger ignores (paths-ignore): docs-only changes do not release.
+            changed="$(git diff --name-only "$latest" "$head" \
+              | grep -vE '^docs/|\.md$|^\.github/ISSUE_TEMPLATE/' || true)"
+            if [[ -z "$changed" ]]; then
+              echo "Only docs-only paths changed since $latest; nothing to release."
+              exit 0
+            fi
+          fi
+          busy=0
+          for status in queued in_progress waiting pending requested; do
+            n="$(gh run list --workflow release.yml --status "$status" --limit 20 --json databaseId --jq 'length')"
+            busy=$((busy + n))
+          done
+          if (( busy > 0 )); then
+            echo "A Release run is queued or running; it releases main."
+            exit 0
+          fi
+          gh workflow run release.yml --ref main -f runner=macos-15
+          echo "::warning::main's head $head had no release (last: ${latest:-none}); dispatched one on macos-15."

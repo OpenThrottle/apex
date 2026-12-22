@@ -138,7 +138,39 @@ v1 shares stay.
 - **Manual run:** the Actions tab can start the workflow (`workflow_dispatch`); it releases only
   from `main` or a `v*` tag. A run on `main` behaves like a main push and one on a tag like a pushed
   tag. On any other branch the `version` job prints a notice naming the ref and sets no version, so
-  the `macos` and `homebrew` jobs are skipped and the run ends green with nothing published.
+  the `macos` and `homebrew` jobs are skipped and the run ends green with nothing published. The
+  `runner` input picks the image (`macos-26` by default, or `macos-15`):
+
+  ```bash
+  gh workflow run release.yml --ref main -f runner=macos-15
+  ```
+
+### When no macOS runner is free
+
+GitHub cancels a job that no hosted runner picks up within 15 minutes ("The job was not acquired by
+Runner of type hosted even after multiple attempts"), and macOS arm64 runners are often short.
+Rerunning the same run seldom helps: one commit's run failed this way four times in a row.
+`.github/workflows/release-retry.yml` handles it without anyone stepping in:
+
+- **Retry.** When a Release run on main ends with its `macos` job cancelled for want of a runner,
+  the watcher waits five minutes and dispatches `release.yml` on main again. Retries alternate
+  images, starting with the fallback: `macos-15`, `macos-26`, `macos-15`. Each is named
+  `Release retry <n> (<image>)` in the Actions list, which is also how the watcher counts them.
+- **Only that case.** A build that ran and failed is not retried, nor a job a person cancelled. A
+  commit main has moved past, or one already tagged, is left to the newer run, and a retry that
+  starts after main moved on publishes nothing, so an older commit is never released after a
+  newer one.
+- **Cap.** After three retries for one commit the watcher stops and its run ends red, naming the
+  commit. A red **Release retry** run means that commit got no release: start one by hand with
+  the command above.
+- **Daily check.** At 06:00 UTC the same workflow checks main. If its head has no `v*` tag, changed
+  more than the docs-only paths since the last release, and no Release run is queued or running, it
+  dispatches one release on `macos-15` and leaves a warning. This catches a release lost any other
+  way.
+- **The fallback image.** `macos-15` arm64 ships Xcode 26 beside its default Xcode 16.4. The
+  release's "Select an Xcode with the macOS 26 SDK" step switches to the newest Xcode 26 there, and
+  fails when no Xcode with the macOS and iOS 26 SDKs is installed. Intel images are no fallback: the
+  DMG is built for the runner's architecture. Each image keeps its own build cache.
 
 A release made by the workflow does not push a tag: a tag or release made with `GITHUB_TOKEN`
 starts no other workflow. It builds first, then `gh release create vX.Y.Z --target $GITHUB_SHA`
