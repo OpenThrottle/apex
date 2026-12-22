@@ -157,6 +157,7 @@ pub mod project_editor;
 pub mod project_folders;
 pub mod project_picker;
 pub mod projects;
+pub mod prompt_link_resolve;
 pub mod properties;
 pub mod publish;
 pub mod race_view;
@@ -289,10 +290,10 @@ pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{
     AccessChoiceView, AccessShieldView, BrowserProfileChoiceView, BrowserProfilePickerView,
     BrowserToggleView, ChoiceView, ComposerStyle, ComposerView, FileMentionKind, FileMentionView,
-    LinkedThreads, MarkColorView, MarkPointer, MarkTextView, MarkTool, MarkupInput, MarkupView,
-    MentionKey, MentionSection, MentionThread, ModelChipView, PromptLengthView, RecallSource,
-    RecalledPromptView, SkillInsertView, StashRowView, TargetChoiceView, TargetGroupView,
-    WorktreePickerView, WorktreeRepositoryView,
+    LinkPullTone, LinkPullView, LinkedThreads, MarkColorView, MarkPointer, MarkTextView, MarkTool,
+    MarkupInput, MarkupView, MentionKey, MentionSection, MentionThread, ModelChipView,
+    PromptLengthView, RecallSource, RecalledPromptView, SkillInsertView, StashRowView,
+    TargetChoiceView, TargetGroupView, WorktreePickerView, WorktreeRepositoryView,
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,

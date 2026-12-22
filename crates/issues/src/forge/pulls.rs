@@ -14,7 +14,7 @@ use super::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::{BoxFuture, IssueError};
 
 /// The fields `gh` is asked for.
-const GH_FIELDS: &str = "number,title,state,author,headRefName,url,createdAt";
+const GH_FIELDS: &str = "number,title,state,author,headRefName,url,createdAt,isCrossRepository";
 
 /// Gitea's and Forgejo's default cap on a page, and how many pages a search reads.
 const TEA_PAGE: usize = 50;
@@ -142,6 +142,8 @@ struct GhPull {
     #[serde(default)]
     url: String,
     created_at: Option<String>,
+    #[serde(default)]
+    is_cross_repository: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,6 +165,7 @@ impl From<GhPull> for RepositoryPullRequest {
             branch: raw.head_ref_name,
             url: raw.url,
             created_at: raw.created_at,
+            from_fork: raw.is_cross_repository,
         }
     }
 }
@@ -222,6 +225,8 @@ struct GlabPull {
     #[serde(default)]
     web_url: String,
     created_at: Option<String>,
+    source_project_id: Option<u64>,
+    target_project_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,6 +248,10 @@ impl From<GlabPull> for RepositoryPullRequest {
             branch: raw.source_branch,
             url: raw.web_url,
             created_at: raw.created_at,
+            from_fork: matches!(
+                (raw.source_project_id, raw.target_project_id),
+                (Some(source), Some(target)) if source != target
+            ),
         }
     }
 }
@@ -299,6 +308,7 @@ struct TeaPull {
     merged: bool,
     user: Option<Login>,
     head: Option<TeaHead>,
+    base: Option<TeaHead>,
     #[serde(default)]
     html_url: String,
     created_at: Option<String>,
@@ -310,10 +320,15 @@ struct TeaHead {
     name: String,
     #[serde(default)]
     label: String,
+    repo_id: Option<u64>,
 }
 
 impl From<TeaPull> for RepositoryPullRequest {
     fn from(raw: TeaPull) -> Self {
+        let from_fork = matches!(
+            (raw.head.as_ref().and_then(|h| h.repo_id), raw.base.as_ref().and_then(|b| b.repo_id)),
+            (Some(head), Some(base)) if head != base
+        );
         // Once the branch is deleted the ref is the forge's own (`refs/pull/9/head`); the label
         // still names the branch.
         let branch = raw.head.map_or_else(String::new, |head| {
@@ -337,6 +352,7 @@ impl From<TeaPull> for RepositoryPullRequest {
             branch,
             url: raw.html_url,
             created_at: raw.created_at,
+            from_fork,
         }
     }
 }
@@ -416,6 +432,8 @@ struct AzPull {
     source_ref_name: String,
     creation_date: Option<String>,
     repository: Option<AzRepository>,
+    /// Set when the source branch is in a fork.
+    fork_source: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -451,6 +469,7 @@ impl AzureTracker {
                 .to_owned(),
             url: format!("{}/pullrequest/{}", self.web_url, raw.pull_request_id),
             created_at: raw.creation_date,
+            from_fork: raw.fork_source.is_some_and(|fork| !fork.is_null()),
         }
     }
 
@@ -564,6 +583,10 @@ mod tests {
         assert_eq!(open[0].author.as_deref(), Some("visormatt"));
         assert_eq!(open[0].url, "https://github.com/OpenThrottle/apex/pull/293");
         assert_eq!(
+            open.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(
             bin.calls("gh")[0],
             argv(&[
                 "pr", "list", "--state", "open", "--limit", "100", "--json", GH_FIELDS, "--repo",
@@ -628,6 +651,11 @@ mod tests {
         assert_eq!(found[0].state, RepositoryPullRequestState::Merged);
         assert_eq!(found[0].branch, "jmc-env-oauth-switch-arm");
         assert_eq!(found[0].author.as_deref(), Some("jay_mccure"));
+        // A source project other than the target is a fork.
+        assert_eq!(
+            found.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
+            [false, true]
+        );
         // Nothing asked lists open ones only.
         assert_eq!(numbers(&tracker.pull_requests("", &cancel).await?), [4817]);
         let calls = bin.calls("glab");
@@ -673,6 +701,7 @@ mod tests {
         let open = tracker.pull_requests("", &cancel).await?;
         assert_eq!(numbers(&open), [15737]);
         assert_eq!(open[0].branch, "fix-mariadb-testing");
+        assert!(open[0].from_fork && !found[0].from_fork);
         Ok(())
     }
 
@@ -693,6 +722,10 @@ mod tests {
         assert_eq!(found[0].author.as_deref(), Some("Alice"));
         assert_eq!(found[1].state, RepositoryPullRequestState::Merged);
         assert_eq!(found[2].state, RepositoryPullRequestState::Closed);
+        assert_eq!(
+            found.iter().map(|p| p.from_fork).collect::<Vec<_>>(),
+            [false, true, false]
+        );
         assert_eq!(
             found[0].url,
             "https://dev.azure.com/acme/proj/_git/app/pullrequest/22"

@@ -15,6 +15,7 @@ fn pull(number: u64, title: &str, state: RepositoryPullRequestState) -> Reposito
         branch: format!("b-{number}"),
         url: format!("https://github.com/OpenThrottle/apex/pull/{number}"),
         created_at: Some(format!("2026-12-{number:02}")),
+        from_fork: false,
     }
 }
 

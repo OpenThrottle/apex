@@ -43,7 +43,10 @@ use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::{SessionCommand, driver_label};
 use crate::slash_commands::{self, SlashCommandView, SlashEntry, SlashSection, SlashToken};
-use drafts::{DraftContent, DraftSync};
+use drafts::{DraftContent, DraftSync, NewSlot};
+pub(crate) use prompt_link::{LinkAppended, LinkChoice, LinkDraft};
+use prompt_link::{LinkPull, NoticeKey};
+pub use prompt_link::{LinkPullTone, LinkPullView};
 pub use skill_text::SkillInsertView;
 use skill_text::SkillText;
 use stash::Stashes;
@@ -58,6 +61,7 @@ pub(crate) mod goal;
 mod long_prompt;
 pub(crate) mod markup;
 mod mentions;
+mod prompt_link;
 mod pull_requests;
 mod recall;
 mod side_chat;
@@ -759,6 +763,17 @@ pub struct ComposerView {
     /// Changes when app-core edits the draft itself (a chip's token put in or taken out): the
     /// text field then takes the draft and `draft_caret`.
     pub draft_revision: u64,
+    /// A prompt link opened this draft (plan 01a29e9e): "Opened from a link: check it before
+    /// sending", then the hidden characters removed and the parameters ignored, one per line.
+    /// Shown above the composer until `Intent::DismissLinkNotice`, a send or a discard; empty
+    /// without one.
+    pub link_notice: Vec<String>,
+    /// The pull request a prompt link's `pr` named, as a chip above the composer: its head
+    /// branch, which the thread starts on, or why it starts on the default target. Removed with
+    /// `Intent::RemoveLinkPullRequest`.
+    pub link_pull: Option<LinkPullView>,
+    /// Changes when app-core opens the target picker (a link's `repo` matched several).
+    pub targets_open: u64,
     /// A skill's text picked with `:`, for the field to type in (so its undo takes it out).
     pub skill_insert: Option<SkillInsertView>,
     pub draft_caret: u32,
@@ -1096,7 +1111,7 @@ pub struct ComposerScreen {
     /// The default permission modes, as `chat.accessDefaults` last said.
     access_defaults: AccessDefaults,
     /// The mode the user picked for a thread not started yet, kept like `new_drafts`.
-    new_access: HashMap<Option<PlanId>, ChatAccess>,
+    new_access: HashMap<NewSlot, ChatAccess>,
     /// The setting that chose `access` for a new thread; `None` when the user or memory did.
     access_from: Option<AccessDefaultSource>,
     /// A new thread's wanted mode that the agent offers neither itself nor anything below: the
@@ -1120,7 +1135,23 @@ pub struct ComposerScreen {
     draft: String,
     drafts: HashMap<ChatId, String>,
     /// The draft of a chat not started yet, per plan whose dock it is in (`None`: the Chats tab).
-    new_drafts: HashMap<Option<PlanId>, String>,
+    new_drafts: HashMap<NewSlot, String>,
+    /// The prompt link draft on show (`NewSlot::Link`), for a new thread on the Chats tab.
+    link: Option<u32>,
+    /// The link draft the next `Event::Opened` of a new thread opens ([`Self::open_link_slot`]).
+    next_link: Option<u32>,
+    /// What each link draft's link set (plan 01a29e9e), applied whenever it opens.
+    link_choices: HashMap<u32, LinkChoice>,
+    /// The notices of drafts prompt links opened, until dismissed, sent or discarded.
+    link_notices: HashMap<NoticeKey, Vec<String>>,
+    /// Each link draft's pull request, until removed, sent or discarded.
+    link_pulls: HashMap<u32, LinkPull>,
+    /// A thread link's prompt waiting for that thread's draft to be read, with its notice.
+    link_append: Option<(ChatId, String, Vec<String>)>,
+    /// A link draft whose `repo` matched several: open the target picker on it, with this query.
+    pick_targets: Option<(u32, String)>,
+    /// Bumped to open the target picker (`ComposerView::targets_open`).
+    targets_open: u64,
     /// The plan whose chat dock the conversation is in: a new chat is created as its chat.
     plan_id: Option<PlanId>,
     /// What the next turn is about (the plan dock's chip); set by the app before each send.
@@ -1182,7 +1213,7 @@ pub struct ComposerScreen {
     /// The images of other chats' drafts, kept like `drafts`.
     stored_attachments: HashMap<ChatId, Vec<DraftAttachment>>,
     /// The images of drafts of chats not started yet, kept like `new_drafts`.
-    new_attachments: HashMap<Option<PlanId>, Vec<DraftAttachment>>,
+    new_attachments: HashMap<NewSlot, Vec<DraftAttachment>>,
     /// The last chip id handed out.
     attachment_seq: u64,
     /// The percent sent of each chip uploading in chunks, by chip id.
@@ -1338,6 +1369,14 @@ impl ComposerScreen {
             draft: String::new(),
             drafts: HashMap::new(),
             new_drafts: HashMap::new(),
+            link: None,
+            next_link: None,
+            link_choices: HashMap::new(),
+            link_notices: HashMap::new(),
+            link_pulls: HashMap::new(),
+            link_append: None,
+            pick_targets: None,
+            targets_open: 0,
             plan_id: None,
             subject: None,
             plan_checkout: None,
@@ -1556,6 +1595,16 @@ impl ComposerScreen {
         &self.targets
     }
 
+    /// The driver a new thread opened by hand starts on.
+    pub(crate) fn new_thread_driver(&self) -> String {
+        self.default_driver()
+    }
+
+    /// The setup was read, or reading it failed: what a prompt link is matched against is known.
+    pub(crate) const fn setup_settled(&self) -> bool {
+        self.setup_loaded || self.setup_error.is_some()
+    }
+
     pub(crate) fn capabilities(&self) -> &[DriverCapabilities] {
         &self.capabilities
     }
@@ -1730,7 +1779,7 @@ impl ComposerScreen {
             .prefs
             .driver(&caps.id)
             .map_or(ChatAccess::Supervised, |p| p.access);
-        let picked = self.new_access.get(&self.plan_id).copied();
+        let picked = self.new_access.get(&self.new_slot()).copied();
         let (wanted, from) = match self.access_defaults.resolve(&self.thread_repositories()) {
             Some((default, source)) => {
                 picked.map_or((default, Some(source)), |picked| (picked, None))
@@ -1984,10 +2033,10 @@ impl ComposerScreen {
                 self.stored_attachments.insert(id, attachments);
             }
             None if attachments.is_empty() => {
-                self.new_attachments.remove(&self.plan_id);
+                self.new_attachments.remove(&self.new_slot());
             }
             None => {
-                self.new_attachments.insert(self.plan_id, attachments);
+                self.new_attachments.insert(self.new_slot(), attachments);
             }
         }
         match self.chat_id {
@@ -2000,9 +2049,9 @@ impl ComposerScreen {
             }
             None => {
                 if self.draft.is_empty() {
-                    self.new_drafts.remove(&self.plan_id);
+                    self.new_drafts.remove(&self.new_slot());
                 } else {
-                    self.new_drafts.insert(self.plan_id, self.draft.clone());
+                    self.new_drafts.insert(self.new_slot(), self.draft.clone());
                 }
             }
         }
@@ -2363,6 +2412,7 @@ impl ComposerScreen {
                 query,
                 result,
             } => {
+                self.link_pulls_found(repository_id, &query, &result);
                 self.pulls_found(repository_id, query, result);
                 Vec::new()
             }
@@ -2528,12 +2578,17 @@ impl ComposerScreen {
                 }
                 self.note_draft();
                 self.draft_sync.opened = true;
+                self.keep_link_choice();
                 self.store_draft();
                 if self.chat_id != chat_id {
                     self.worktree_repositories.clear();
                 }
                 self.chat_id = chat_id;
                 self.plan_id = plan_id;
+                // A link draft is a new thread of the Chats tab's; anything else drops the slot.
+                let next_link = self.next_link.take();
+                self.link = next_link.filter(|_| chat_id.is_none() && plan_id.is_none());
+                let slot = self.new_slot();
                 self.model_picker = ModelPickerState::default();
                 self.stashes.close();
                 self.markup = None;
@@ -2543,11 +2598,11 @@ impl ComposerScreen {
                 self.sending = None;
                 self.draft = match chat_id {
                     Some(id) => self.drafts.get(&id).cloned().unwrap_or_default(),
-                    None => self.new_drafts.get(&plan_id).cloned().unwrap_or_default(),
+                    None => self.new_drafts.get(&slot).cloned().unwrap_or_default(),
                 };
                 self.attachments = match chat_id {
                     Some(id) => self.stored_attachments.remove(&id),
-                    None => self.new_attachments.remove(&plan_id),
+                    None => self.new_attachments.remove(&slot),
                 }
                 .unwrap_or_default();
                 self.attachment_error = None;
@@ -2560,6 +2615,7 @@ impl ComposerScreen {
                     None => {
                         self.driver = self.default_driver();
                         self.apply_prefs();
+                        self.apply_link_choice();
                         self.synced = chat_id.is_none();
                         // Never remembered: each new thread starts without the browser, on
                         // the default profile.
@@ -2697,7 +2753,7 @@ impl ComposerScreen {
                 if offered && self.online {
                     self.access = access;
                     if self.chat_id.is_none() {
-                        self.new_access.insert(self.plan_id, access);
+                        self.new_access.insert(self.new_slot(), access);
                         self.access_from = None;
                         self.access_unmet = None;
                     }
@@ -2926,11 +2982,17 @@ impl ComposerScreen {
                     self.draft_sync.sent(self.draft_target());
                     self.draft.clear();
                     self.caret = None;
-                    self.new_drafts.remove(&self.plan_id);
-                    self.new_access.remove(&self.plan_id);
+                    let slot = self.new_slot();
+                    self.new_drafts.remove(&slot);
+                    self.new_access.remove(&slot);
                     self.drafts.remove(&chat.id);
                     self.attachments.clear();
-                    self.new_attachments.remove(&self.plan_id);
+                    self.new_attachments.remove(&slot);
+                    // The draft a link opened is sent: its notice, its pull request and its slot
+                    // go with it.
+                    self.link_notices.remove(&self.notice_key());
+                    self.remove_link_pull();
+                    self.link = None;
                     self.stored_attachments.remove(&chat.id);
                     self.chat_id = Some(chat.id);
                     self.synced = true;
@@ -3575,6 +3637,17 @@ impl ComposerScreen {
     /// folder. "Move to a worktree" is offered on a primary checkout; only a chat not started can
     /// take it, as the worktree picker's own toggle.
     fn access_place(&self) -> AccessPlace {
+        if let Some(pull) = self.link_pull_worktree() {
+            let repository = self.repository_name(pull.repository_id).unwrap_or_default();
+            return AccessPlace {
+                place: format!(
+                    "New worktree of {repository} · {}",
+                    pull.branch.unwrap_or_default()
+                ),
+                kind: Some("Worktree"),
+                ..AccessPlace::default()
+            };
+        }
         if self.new_worktree().is_some() {
             return AccessPlace {
                 place: self.worktree_picker(None).summary,
@@ -3926,6 +3999,9 @@ impl ComposerScreen {
                 .or_else(|| self.mention.get().map(Popover::anchor))
                 .or_else(|| self.pulls_anchor()),
             draft_revision: self.draft_revision,
+            link_notice: self.link_notice(),
+            link_pull: self.link_pull_view(),
+            targets_open: self.targets_open,
             skill_insert: self.skill_insert_view(),
             draft_caret: self
                 .caret
@@ -4065,6 +4141,10 @@ impl ComposerScreen {
         if self.chat_id.is_some() {
             return None;
         }
+        // A prompt link's pull request, read and not from a fork, starts its own worktree.
+        if let Some(worktree) = self.link_pull_worktree() {
+            return Some(worktree);
+        }
         let missing = self.missing();
         let mut chosen = self
             .worktree_repositories
@@ -4142,6 +4222,32 @@ impl ComposerScreen {
         options.sort_by(|a, b| {
             (!a.in_project, a.name.to_lowercase()).cmp(&(!b.in_project, b.name.to_lowercase()))
         });
+        // A prompt link's pull request starts the thread on its branch, whatever is picked here.
+        if let Some(pull) = self.link_pull_worktree() {
+            let id = pull.repository_id.to_string();
+            for option in &mut options {
+                let chosen = option.id == id;
+                option.selected = chosen;
+                option.is_primary = chosen;
+                option.role_label = chosen.then(|| "Primary".to_owned());
+            }
+            let selected: Vec<WorktreeRepositoryView> =
+                options.iter().filter(|o| o.selected).cloned().collect();
+            let name = selected.first().map(|o| o.name.clone()).unwrap_or_default();
+            return WorktreePickerView {
+                visible: !options.is_empty(),
+                can_edit: false,
+                disabled_reason: Some(
+                    "The pull request's branch is used: remove its chip to pick".to_owned(),
+                ),
+                summary: format!(
+                    "New worktree of {name} · {}",
+                    pull.branch.unwrap_or_default()
+                ),
+                selected,
+                options,
+            };
+        }
         let selected: Vec<WorktreeRepositoryView> = self
             .worktree_repositories
             .iter()
@@ -4202,9 +4308,13 @@ impl ComposerScreen {
             .into_iter()
             .filter(|a| !matches!(a.upload, Upload::InFlight))
             .collect();
+        // A discarded link draft's notice and pull request go with it; the undo does not bring
+        // them back.
+        self.link_notices.remove(&self.notice_key());
+        self.remove_link_pull();
         let discarded = DiscardedDraft {
             chat_id: self.chat_id,
-            plan_id: self.plan_id,
+            slot: self.new_slot(),
             text: std::mem::take(&mut self.draft),
             attachments,
         };
@@ -4223,11 +4333,11 @@ impl ComposerScreen {
     pub(crate) fn restore_draft(&mut self, discarded: DiscardedDraft) -> bool {
         let DiscardedDraft {
             chat_id,
-            plan_id,
+            slot,
             text,
             attachments,
         } = discarded;
-        let open = self.chat_id == chat_id && (chat_id.is_some() || self.plan_id == plan_id);
+        let open = self.chat_id == chat_id && (chat_id.is_some() || self.new_slot() == slot);
         let mut restored = false;
         if open {
             if self.draft.is_empty() && !text.is_empty() {
@@ -4244,12 +4354,12 @@ impl ComposerScreen {
         if !text.is_empty() {
             let free = match chat_id {
                 Some(id) => !self.drafts.contains_key(&id),
-                None => !self.new_drafts.contains_key(&plan_id),
+                None => !self.new_drafts.contains_key(&slot),
             };
             if free {
                 match chat_id {
                     Some(id) => self.drafts.insert(id, text),
-                    None => self.new_drafts.insert(plan_id, text),
+                    None => self.new_drafts.insert(slot, text),
                 };
                 restored = true;
             }
@@ -4257,12 +4367,12 @@ impl ComposerScreen {
         if !attachments.is_empty() {
             let free = match chat_id {
                 Some(id) => !self.stored_attachments.contains_key(&id),
-                None => !self.new_attachments.contains_key(&plan_id),
+                None => !self.new_attachments.contains_key(&slot),
             };
             if free {
                 match chat_id {
                     Some(id) => self.stored_attachments.insert(id, attachments),
-                    None => self.new_attachments.insert(plan_id, attachments),
+                    None => self.new_attachments.insert(slot, attachments),
                 };
                 restored = true;
             }
@@ -4270,7 +4380,7 @@ impl ComposerScreen {
         if restored {
             self.note_target(match chat_id {
                 Some(chat_id) => ComposerDraftTarget::Chat { chat_id },
-                None => ComposerDraftTarget::New { plan_id },
+                None => slot.target(),
             });
         }
         restored
@@ -4282,8 +4392,8 @@ impl ComposerScreen {
 pub(crate) struct DiscardedDraft {
     /// The thread it was written in; `None` for a new thread's.
     chat_id: Option<ChatId>,
-    /// The plan whose dock a new thread's draft was in.
-    plan_id: Option<PlanId>,
+    /// Which new thread's draft it was: a plan dock's, the Chats tab's or a link's.
+    slot: NewSlot,
     text: String,
     attachments: Vec<DraftAttachment>,
 }

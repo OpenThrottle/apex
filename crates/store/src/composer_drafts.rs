@@ -62,6 +62,7 @@ fn key(target: ComposerDraftTarget) -> String {
             plan_id: Some(plan_id),
         } => format!("plan:{plan_id}"),
         ComposerDraftTarget::New { plan_id: None } => "new".to_owned(),
+        ComposerDraftTarget::Link { slot } => format!("link:{slot}"),
     }
 }
 
@@ -104,6 +105,7 @@ impl Store {
         let (chat_id, plan_id) = match target {
             ComposerDraftTarget::Chat { chat_id } => (Some(chat_id.to_string()), None),
             ComposerDraftTarget::New { plan_id } => (None, plan_id.map(|id| id.to_string())),
+            ComposerDraftTarget::Link { .. } => (None, None),
         };
         let missing = if chat_id.is_some() { "chat" } else { "plan" };
         let items = serde_json::to_string(items).map_err(StoreError::corrupt)?;

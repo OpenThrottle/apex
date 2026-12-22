@@ -35,6 +35,10 @@ pub struct RepositoryPullRequest {
     /// When it was opened, as the forge writes it (RFC 3339).
     #[serde(default)]
     pub created_at: Option<String>,
+    /// Its branch is in another repository (a fork), so this one's remote does not have it.
+    /// False when the forge does not say.
+    #[serde(default)]
+    pub from_fork: bool,
 }
 
 /// What a listing is asked for.

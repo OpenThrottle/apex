@@ -223,9 +223,8 @@ impl App {
             LinkDestination::PreviousBrowser { url } if crate::markdown::is_safe_link(&url) => {
                 vec![Effect::OpenInPreviousBrowser { url }]
             }
-            // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
-            LinkDestination::Draft { .. }
-            | LinkDestination::SystemBrowser { .. }
+            LinkDestination::Draft(link) => self.open_prompt_link(link, true),
+            LinkDestination::SystemBrowser { .. }
             | LinkDestination::PreviousBrowser { .. }
             | LinkDestination::Nothing => Vec::new(),
         }
@@ -236,7 +235,8 @@ impl App {
     /// its thread in the tab that shows it, else a new tab; a page (and, until the PR page exists, a pull request) lands
     /// where Settings › Browser says (`browser.openedLinkTarget`): a Browser page (the one on
     /// screen, else a new one), or the focused thread's Browser pane, a Browser page when no
-    /// thread is on screen. It never goes to the system browser, which is this app; another
+    /// thread is on screen. A prompt link opens its draft (`open_prompt_link`). It never goes to
+    /// the system browser, which is this app; another
     /// scheme goes to the browser before OpenThrottle. Before otd answers, and before the page
     /// defaults are read, it waits ([`Self::open_waiting_links`]).
     pub(super) fn open_opened_link(&mut self, url: String) -> Vec<Effect> {
@@ -247,6 +247,12 @@ impl App {
         // A thread opens wherever pages land: it need not wait for the page defaults.
         if let Some((chat_id, machine)) = crate::chat_ref::parse_linked_chat_link(&url) {
             return self.open_thread_link(chat_id, machine);
+        }
+        // So does a prompt link: it opens a draft, never a page.
+        if LinkFeatures::SHIPPED.prompt_links
+            && let Some(link) = link_router::parse_prompt_link(&url)
+        {
+            return self.open_prompt_link(link, false);
         }
         let Some(target) = self
             .settings
@@ -261,7 +267,11 @@ impl App {
     }
 
     /// Open a link macOS opened, a page landing where `target` says.
-    fn route_opened_link(&mut self, url: String, target: OpenedLinkTarget) -> Vec<Effect> {
+    pub(super) fn route_opened_link(
+        &mut self,
+        url: String,
+        target: OpenedLinkTarget,
+    ) -> Vec<Effect> {
         let destination = link_router::route(
             &url,
             &LinkContext {
@@ -292,10 +302,9 @@ impl App {
             LinkDestination::PreviousBrowser { url } if crate::markdown::is_safe_link(&url) => {
                 vec![Effect::OpenInPreviousBrowser { url }]
             }
-            // No draft destination exists while prompt links are off (`LinkFeatures::SHIPPED`).
+            LinkDestination::Draft(link) => self.open_prompt_link(link, false),
             // Never with `OpenLinksIn::OpenThrottle`.
             LinkDestination::SystemBrowser { .. }
-            | LinkDestination::Draft { .. }
             | LinkDestination::PreviousBrowser { .. }
             | LinkDestination::Nothing => Vec::new(),
         }

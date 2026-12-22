@@ -149,6 +149,15 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   the thread opening in a new tab, the same link from another tab bringing that tab forward, an
   unknown id's "This thread is not here", and a `?machine=` link's "This thread is on studio" with
   Copy Link. `{linkchat}` gives the thread's id.
+- `prompt-links`: prompt links handed over as the system does (as `open 'openthrottle://new?prompt=hi'`
+  would): an `openthrottle://new?…` link with a repository, a driver, an unknown model and two
+  zero-width characters opening an unsent draft in a new tab with its notice (2 hidden characters
+  removed, the model ignored), then `openthrottle://chat/<id>?prompt=…` adding its prompt to that
+  thread's draft with the Undo toast. Nothing is sent.
+- `prompt-link-pr`: prompt links with `pr` on the fake forge: a new draft's chip naming pull
+  request 15's head branch (the branch a send would start the thread's worktree on), then 11,
+  from a fork, and 99, not found, each saying the draft starts on the default branch. Nothing is
+  sent: the fixture's remote is never contacted.
 - `opened-link-target`: from the `dev-app` bundle too: Settings › Browser's Links opened from
   other apps row, set to the focused thread's pane (`pagedefault:openedlinks:threadPane`); a link
   handed over landing in the fixture thread's Browser pane; and that tab's right-click menu

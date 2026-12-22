@@ -289,10 +289,13 @@ impl ComposerScreen {
                     self.drafts.remove(&chat_id),
                     self.stored_attachments.remove(&chat_id),
                 ),
-                ComposerDraftTarget::New { plan_id } => (
-                    self.new_drafts.remove(&plan_id),
-                    self.new_attachments.remove(&plan_id),
-                ),
+                ComposerDraftTarget::New { .. } | ComposerDraftTarget::Link { .. } => {
+                    let slot = super::NewSlot::of(target);
+                    (
+                        self.new_drafts.remove(&slot),
+                        self.new_attachments.remove(&slot),
+                    )
+                }
             };
             (draft.unwrap_or_default(), held.unwrap_or_default())
         };
@@ -324,12 +327,13 @@ impl ComposerScreen {
                         self.stored_attachments.insert(chat_id, held);
                     }
                 }
-                ComposerDraftTarget::New { plan_id } => {
+                ComposerDraftTarget::New { .. } | ComposerDraftTarget::Link { .. } => {
+                    let slot = super::NewSlot::of(target);
                     if !draft.is_empty() {
-                        self.new_drafts.insert(plan_id, draft);
+                        self.new_drafts.insert(slot, draft);
                     }
                     if !held.is_empty() {
-                        self.new_attachments.insert(plan_id, held);
+                        self.new_attachments.insert(slot, held);
                     }
                 }
             }

@@ -1225,9 +1225,19 @@ impl IssueTracker for FakeTracker {
     }
 }
 
-/// The fake's pull requests: two open, a merged and a closed one.
+/// The fake's pull requests: two open, a merged and a closed one, then an open one from a fork.
 fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
     use RepositoryPullRequestState::{Closed, Merged, Open};
+    let fork = RepositoryPullRequest {
+        number: 11,
+        title: "Translate the README".to_owned(),
+        state: Open,
+        author: Some("bob".to_owned()),
+        branch: "patch-1".to_owned(),
+        url: "https://github.com/acme/fixture/pull/11".to_owned(),
+        created_at: Some("2026-12-11T09:00:00Z".to_owned()),
+        from_fork: true,
+    };
     [
         (15, "Fix the crash on launch", Open, "fix/launch-crash"),
         (
@@ -1248,7 +1258,9 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         branch: branch.to_owned(),
         url: format!("https://github.com/acme/fixture/pull/{number}"),
         created_at: Some(format!("2026-12-{number:02}T09:00:00Z")),
+        from_fork: false,
     })
+    .chain([fork])
     .collect()
 }
 

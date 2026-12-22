@@ -1,6 +1,7 @@
 //! A scheduled chat turn in a new worktree, and the cleanup of a schedule's old ones, on
 //! temporary git repositories (plan 9be2c046, D5).
 
+use std::ops::Not;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -245,6 +246,48 @@ async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> an
         .context("run")?;
     assert_eq!(run.checkout_id, Some(checkout.id));
     assert_eq!(run.checkout_path.as_deref(), Some(checkout.path.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_branch_base_is_fetched_first_and_the_worktree_tracks_it() -> anyhow::Result<()> {
+    // A pull request's head branch (plan 01a29e9e): pushed by someone else, never fetched here.
+    let w = World::new(true).await?;
+    let other = w.dir.path().canonicalize()?.join("other");
+    git(
+        w.dir.path(),
+        &[
+            "clone",
+            "-q",
+            w.origin.to_str().context("path")?,
+            other.to_str().context("path")?,
+        ],
+    )?;
+    git(&other, &["checkout", "-q", "-b", "feat/pr-head"])?;
+    commit(&other, "pr.txt", "the pull request's work")?;
+    git(&other, &["push", "-q", "origin", "feat/pr-head"])?;
+    let head = git(&other, &["rev-parse", "HEAD"])?;
+    ensure!(
+        git(&w.primary, &["branch", "-r"])?
+            .contains("feat/pr-head")
+            .not()
+    );
+
+    let schedule = w.schedule(None).await?;
+    let (turn, mut request) = w.fire(&schedule, 0).await?;
+    request.base = Some("origin/feat/pr-head".to_owned());
+    request.branch = "feat/pr-head".to_owned();
+    let checkout = w.make_worktree(&turn, &request).await?;
+
+    assert_eq!(checkout.branch.as_deref(), Some("feat/pr-head"));
+    let path = Path::new(&checkout.path);
+    assert_eq!(git(path, &["rev-parse", "HEAD"])?, head);
+    assert_eq!(
+        git(path, &["rev-parse", "--abbrev-ref", "@{upstream}"])?,
+        "origin/feat/pr-head"
+    );
+    // The primary checkout stays on its branch.
+    assert_eq!(git(&w.primary, &["branch", "--show-current"])?, "main");
     Ok(())
 }
 

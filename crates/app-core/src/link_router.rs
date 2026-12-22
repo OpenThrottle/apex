@@ -10,9 +10,10 @@
 //! - a pull request (GitHub, GitLab, Bitbucket or Azure DevOps shaped) of a repository OT knows
 //!   opens the PR view, once [`LinkFeatures::pull_request_page`] says it exists, and a browser
 //!   tab until then; a pull request of a repository OT does not know is a page;
-//! - a prompt link (`openthrottle://prompt?text=<percent-encoded prompt>`) opens as a draft, once
-//!   [`LinkFeatures::prompt_links`] says they exist, and a browser tab until then (where an
-//!   `openthrottle:` address opens nothing, so the link is dropped);
+//! - a prompt link opens as an unsent draft, once [`LinkFeatures::prompt_links`] says they exist,
+//!   and a browser tab until then (where an `openthrottle:` address opens nothing, so the link is
+//!   dropped): `openthrottle://new?prompt=…&repo=…&provider=…&model=…&pr=…` a new thread's, and
+//!   `openthrottle://chat/<uuid>?prompt=…` an existing thread's (see [`PromptLink`]);
 //! - an `http` or `https` page opens in a browser tab, drawn by the engine
 //!   [`EngineHost::engine_for`] picks (a page on this machine natively, any other streamed). With
 //!   Settings › Browser's **Open links in** on the system browser ([`OpenLinksIn`]), a page (a
@@ -29,8 +30,36 @@ use crate::chat_ref::parse_linked_chat_link;
 use crate::default_browser::{DefaultBrowserStatus, other_browser};
 use crate::link_prefs::OpenLinksIn;
 
-/// What a prompt link starts with: `openthrottle://prompt?text=<percent-encoded prompt>`.
-pub const PROMPT_LINK_PREFIX: &str = "openthrottle://prompt";
+/// What a new thread's prompt link starts with: `openthrottle://new?prompt=…`.
+pub const NEW_PROMPT_LINK_PREFIX: &str = "openthrottle://new";
+
+/// A prompt link: a draft to open, never sent (plan 01a29e9e). It holds the link's parameters as
+/// written; matching them to repositories, drivers and models is the draft's job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptLink {
+    pub target: PromptTarget,
+    /// The `prompt` parameter, percent-decoded, with hidden characters removed ([`strip_hidden`]).
+    /// Empty when a new thread's link has none.
+    pub prompt: String,
+    /// How many hidden characters were removed from the prompt.
+    pub stripped: usize,
+}
+
+/// Where a prompt link's draft opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptTarget {
+    /// A new thread (`openthrottle://new?…`), with the raw `repo`, `provider`, `model` and `pr`
+    /// values, each `None` when absent, empty or malformed. `pr` is kept without `repo`, to be
+    /// named as ignored.
+    New {
+        repo: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        pr: Option<String>,
+    },
+    /// An existing thread's composer (`openthrottle://chat/<uuid>?prompt=…`).
+    Thread(ChatId),
+}
 
 /// The in-app destinations that exist. A kind whose destination does not exist yet opens as a
 /// browser tab instead; its plan turns it on here.
@@ -43,13 +72,13 @@ pub struct LinkFeatures {
 }
 
 impl LinkFeatures {
-    /// What this build has. Neither the PR page nor prompt links have shipped (plan 01a27bad,
-    /// "Planned now, gated"; checked 2026-12-16): a PR link opens as a browser tab and a prompt
-    /// link opens nothing. Turning either on, and its destination in `open_link` and
-    /// `route_opened_link`, is follow-up plan 01a27eaf.
+    /// What this build has. Prompt links have shipped (plan 01a29e9e): one opens an unsent
+    /// draft, through `open_link` and `route_opened_link`. The PR page has not (plan 01a27bad,
+    /// "Planned now, gated"; checked 2026-12-16), so a PR link opens as a browser tab until plan
+    /// 01a27eaf turns it on.
     pub const SHIPPED: Self = Self {
         pull_request_page: false,
-        prompt_links: false,
+        prompt_links: true,
     };
 }
 
@@ -94,8 +123,8 @@ pub enum LinkKind {
         repository_id: Option<RepositoryId>,
         number: u64,
     },
-    /// A prompt link and the prompt it carries.
-    Prompt { text: String },
+    /// A prompt link and the draft it carries.
+    Prompt(PromptLink),
     /// An http or https page on this machine (`localhost`, a loopback address, its own name).
     LocalPage,
     /// Any other http or https page.
@@ -119,8 +148,8 @@ pub enum LinkDestination {
         number: u64,
         url: String,
     },
-    /// A new draft holding the prompt.
-    Draft { text: String },
+    /// A draft holding the link's prompt: a new thread's, or an existing thread's composer.
+    Draft(PromptLink),
     /// An in-app browser tab, drawn by `engine`.
     BrowserTab { url: String, engine: BrowserEngine },
     /// The system's default browser, which is not OpenThrottle.
@@ -145,8 +174,8 @@ pub fn classify(url: &str, repositories: &[Repository], own_name: Option<&str>) 
             Some(machine) => LinkKind::ThreadElsewhere { chat_id, machine },
         };
     }
-    if starts_with_ignore_case(url, PROMPT_LINK_PREFIX) {
-        return prompt_text(url).map_or(LinkKind::Unknown, |text| LinkKind::Prompt { text });
+    if let Some(link) = parse_prompt_link(url) {
+        return LinkKind::Prompt(link);
     }
     if starts_with_ignore_case(url, "openthrottle:") {
         return LinkKind::Unknown;
@@ -208,12 +237,10 @@ pub fn route(url: &str, context: &LinkContext<'_>) -> LinkDestination {
             url: url.to_owned(),
         },
         LinkKind::PullRequest { .. } | LinkKind::LocalPage | LinkKind::PublicPage => page(),
-        LinkKind::Prompt { text } if context.features.prompt_links => {
-            LinkDestination::Draft { text }
-        }
+        LinkKind::Prompt(link) if context.features.prompt_links => LinkDestination::Draft(link),
         // A browser tab cannot open an `openthrottle:` address: until prompt links exist, one
         // opens nothing.
-        LinkKind::Prompt { .. } | LinkKind::Unknown => LinkDestination::Nothing,
+        LinkKind::Prompt(_) | LinkKind::Unknown => LinkDestination::Nothing,
         LinkKind::OtherScheme => LinkDestination::PreviousBrowser {
             url: url.to_owned(),
         },
@@ -306,17 +333,93 @@ fn pr_shape(segments: &[&str]) -> Option<(Forge, usize, u64)> {
     }
 }
 
-/// The prompt of a prompt link: its `text` query parameter, percent-decoded (`+` is a space).
-/// `None` when it has none, or only white space.
-fn prompt_text(url: &str) -> Option<String> {
-    let rest = &url[PROMPT_LINK_PREFIX.len()..];
-    let query = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('?')?;
-    let query = query.split('#').next().unwrap_or_default();
-    let value = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("text="))?;
-    let text = percent_decode(value)?;
-    (!text.trim().is_empty()).then_some(text)
+/// The prompt link `url` (trimmed) is: a new thread's (`openthrottle://new`, optionally with a
+/// `/`, then a query) or a thread's (`openthrottle://chat/<uuid>?prompt=…`, with a prompt that is
+/// not blank). `None` for anything else, a thread link with `machine=` (a linked machine's
+/// thread opens no draft here) or a prompt that is not valid percent-encoded UTF-8.
+#[must_use]
+pub fn parse_prompt_link(url: &str) -> Option<PromptLink> {
+    let url = url.trim();
+    let url = url.split_once('#').map_or(url, |(before, _)| before);
+    let (head, query) = url.split_once('?').unwrap_or((url, ""));
+    let target = if starts_with_ignore_case(head, NEW_PROMPT_LINK_PREFIX) {
+        let rest = &head[NEW_PROMPT_LINK_PREFIX.len()..];
+        if !rest.is_empty() && rest != "/" {
+            return None;
+        }
+        PromptTarget::New {
+            repo: decoded_param(query, "repo"),
+            provider: decoded_param(query, "provider"),
+            model: decoded_param(query, "model"),
+            pr: decoded_param(query, "pr"),
+        }
+    } else {
+        let chat_id = crate::chat_ref::parse_chat_link(head)?;
+        if raw_param(query, "machine").is_some() {
+            return None;
+        }
+        PromptTarget::Thread(chat_id)
+    };
+    let prompt = match raw_param(query, "prompt") {
+        Some(raw) => percent_decode(raw)?,
+        None => String::new(),
+    };
+    let (prompt, stripped) = strip_hidden(&prompt);
+    if matches!(target, PromptTarget::Thread(_)) && prompt.trim().is_empty() {
+        return None;
+    }
+    Some(PromptLink {
+        target,
+        prompt,
+        stripped,
+    })
+}
+
+/// The first `name=` value in `query`, as written; unknown parameters are skipped.
+fn raw_param<'q>(query: &'q str, name: &str) -> Option<&'q str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == name).then_some(value)
+    })
+}
+
+/// The first `name=` value in `query`, percent-decoded and trimmed; `None` when it is absent,
+/// empty or malformed. A link never fails over one of these.
+fn decoded_param(query: &str, name: &str) -> Option<String> {
+    let value = percent_decode(raw_param(query, name)?)?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Whether `c` is a character a link may hide in a prompt: zero-width (U+200B–U+200D, U+2060,
+/// U+FEFF), a bidi control (U+202A–U+202E, U+2066–U+2069) or a Unicode tag (U+E0000–U+E007F).
+#[must_use]
+pub fn is_hidden_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200D}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// `text` without its hidden characters ([`is_hidden_char`]), and how many there were. For a
+/// prompt link's prompt only: typed and pasted text are left as they are.
+#[must_use]
+pub fn strip_hidden(text: &str) -> (String, usize) {
+    let mut stripped = 0;
+    let kept = text
+        .chars()
+        .filter(|&c| {
+            let hidden = is_hidden_char(c);
+            stripped += usize::from(hidden);
+            !hidden
+        })
+        .collect();
+    (kept, stripped)
 }
 
 /// `text` with `%XX` escapes decoded and `+` as a space; `None` when an escape is malformed or

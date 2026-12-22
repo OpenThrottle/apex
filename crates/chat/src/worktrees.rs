@@ -4,7 +4,8 @@
 //!
 //! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree per
 //! selected repository when it starts, before the agent runs: from `origin/<default branch>`
-//! after a fetch, or from a named local branch. Each is registered as a `worktree` checkout and
+//! after a fetch, from a named branch of `origin` (`origin/<branch>`, also fetched first: a
+//! prompt link's pull request, plan 01a29e9e), or from a named local branch. Each is registered as a `worktree` checkout and
 //! written into the turn's (and its chat's) targets, in selection order.
 //!
 //! **One repository** keeps its layout: `<root>/<repo>-<branch slug>`, the agent's working
@@ -549,6 +550,15 @@ async fn resolve_base(
     cancel: &CancellationToken,
 ) -> Result<String, WorktreeError> {
     if let Some(named) = base.map(str::trim).filter(|b| !b.is_empty()) {
+        // A branch of the remote (`origin/<branch>`, a pull request's head) is fetched first,
+        // as the default branch is, so a branch this clone has never seen can be started from.
+        if let Some(branch) = named
+            .strip_prefix(REMOTE)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|b| !b.is_empty() && !b.starts_with('-'))
+        {
+            fetch_remote_branch(git, repository, primary, branch, cancel).await?;
+        }
         return Ok(base_ref(git, primary, Some(named), REMOTE, false, cancel).await?);
     }
     let default = match repository.default_branch.as_deref().map(str::trim) {
@@ -564,20 +574,38 @@ async fn resolve_base(
             "{default:?} is not a branch name"
         )));
     }
-    match git.run(primary, &["fetch", REMOTE, &default], cancel).await {
-        Ok(_) => {}
-        Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
-        Err(err) => tracing::warn!(
-            %err,
-            repository = %repository.name,
-            "could not fetch {REMOTE}/{default}; using the last-fetched ref"
-        ),
-    }
+    fetch_remote_branch(git, repository, primary, &default, cancel).await?;
     let remote_ref = format!("{REMOTE}/{default}");
     if resolves(git, primary, &remote_ref, cancel).await {
         Ok(remote_ref)
     } else {
         Ok(base_ref(git, primary, Some(&default), REMOTE, false, cancel).await?)
+    }
+}
+
+/// `git fetch origin <branch>`, updating `origin/<branch>`. A failure is a warning: the
+/// last-fetched ref is used. Only a cancel is an error.
+async fn fetch_remote_branch(
+    git: &Git,
+    repository: &Repository,
+    primary: &Path,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<(), WorktreeError> {
+    // The explicit refspec writes `origin/<branch>` even in a clone whose fetch refspec is
+    // narrower (a single-branch clone).
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{REMOTE}/{branch}");
+    match git.run(primary, &["fetch", REMOTE, &refspec], cancel).await {
+        Ok(_) => Ok(()),
+        Err(GitError::Cancelled) => Err(WorktreeError::Cancelled),
+        Err(err) => {
+            tracing::warn!(
+                %err,
+                repository = %repository.name,
+                "could not fetch {REMOTE}/{branch}; using the last-fetched ref"
+            );
+            Ok(())
+        }
     }
 }
 

@@ -124,6 +124,7 @@ mod issues_wiring;
 mod loop_wiring;
 mod open_beside;
 mod open_tabs;
+mod prompt_links;
 mod saved_tabs;
 mod schedules;
 mod side_chat;
@@ -900,6 +901,11 @@ pub enum Intent {
     /// Throw away the open draft, text and attachments both; a toast offers to put it back for
     /// five seconds.
     DiscardDraft,
+    /// The close button of the notice over a draft a prompt link opened (plan 01a29e9e).
+    DismissLinkNotice,
+    /// The remove button of the pull request chip on a draft a prompt link opened: the thread
+    /// starts on the draft's default target instead of the pull request's branch.
+    RemoveLinkPullRequest,
     /// Cmd+S in the composer: stash the draft, or open the list of stashes when it is empty.
     StashChatDraft,
     /// Mark up an unsent image (see [`crate::composer::markup`]).
@@ -2613,6 +2619,13 @@ pub struct App {
     /// The draft last discarded, with the token its toast's Undo carries.
     discarded_draft: Option<(u64, crate::composer::DiscardedDraft)>,
     discard_token: u64,
+    /// Prompt links (plan 01a29e9e) waiting for the composer's setup, which their parameters
+    /// are matched against, in the order they came.
+    prompt_links: Vec<crate::link_router::PromptLink>,
+    /// The last link draft slot handed out (`ComposerDraftTarget::Link`).
+    link_slot: u32,
+    /// A thread link's prompt put under its draft, with the token its toast's Undo carries.
+    link_undo: Option<(u64, crate::composer::LinkAppended)>,
     /// The plan chat dock of the plan on screen, or last on screen (see [`crate::dock`]).
     dock: Option<Dock>,
     /// The plan whose dock the conversation and composer belong to now; `None` while they are
@@ -2817,6 +2830,9 @@ impl App {
             composer,
             discarded_draft: None,
             discard_token: 0,
+            prompt_links: Vec::new(),
+            link_slot: 0,
+            link_undo: None,
             dock: None,
             conversation_plan: None,
             parked_chat: ParkedChat::Nothing,
@@ -3055,6 +3071,7 @@ impl App {
         self.tab.history.moved = false;
         self.tab.history.restored_scroll = None;
         let mut effects = self.apply(event);
+        effects.extend(self.prompt_links_due());
         let (gone, left) = self.leave_gone_stacks();
         effects.extend(left);
         let (fell_back, left) = self.leave_missing_restored();
@@ -3092,6 +3109,7 @@ impl App {
             self.composer
                 .sync_drafts(switched || self.tab.stack != before),
         );
+        effects.extend(self.link_append_sync());
         if switched || self.tab.stack != before {
             // Another page: where it was left when the history went back to it, else its top.
             if !switched {
@@ -4208,11 +4226,15 @@ impl App {
         plan: Option<PlanId>,
         found: Option<ot_client::domain::ChatListItem>,
     ) -> Vec<Effect> {
+        // A new thread shows only in the slot asked for: a link's draft is a new thread of its own.
         let showing = self.conversation.as_ref().is_some_and(|c| {
-            c.chat_id() == chat_id && (chat_id.is_some() || self.conversation_plan == plan)
+            c.chat_id() == chat_id
+                && (chat_id.is_some()
+                    || (self.conversation_plan == plan && self.composer.shows_link_slot()))
         });
         self.conversation_plan = plan;
         if showing {
+            self.composer.open_link_slot(None);
             return Vec::new();
         }
         self.remember();
@@ -5842,6 +5864,14 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::DiscardDraft => self.discard_draft(),
+            Intent::DismissLinkNotice => {
+                self.composer.dismiss_link_notice();
+                Vec::new()
+            }
+            Intent::RemoveLinkPullRequest => {
+                self.composer.remove_link_pull();
+                Vec::new()
+            }
             Intent::PreviewAttachment { attachment_id } => match attachment_id.parse() {
                 Ok(id) => self.preview.update(attachment_preview::Event::Open(id)),
                 Err(_) => Vec::new(),
@@ -9165,7 +9195,7 @@ mod tests {
                 "{url}"
             );
         }
-        // Nowhere to open these yet, or never.
+        // Never opened: a prompt link opens a draft instead (`app/prompt_links`).
         for url in [
             "openthrottle://prompt?text=hi",
             "file:///etc/passwd",

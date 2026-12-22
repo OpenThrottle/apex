@@ -1284,6 +1284,17 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .composer-error { color: var(--ot-color-tone-danger); font-size: var(--ot-font-size-caption); }
 /* The character count near the prompt limit, and what a long paste became. */
 .composer-length { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); text-align: right; }
+/* A draft a prompt link opened (plan 01a29e9e): a quiet note over the composer, dismissible. */
+.link-notice { display: flex; align-items: flex-start; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-sm); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
+.link-notice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.link-notice-head { color: var(--ot-color-text); }
+.link-notice-close { border: 0; background: none; padding: 0; color: inherit; cursor: pointer; display: inline-flex; }
+/* A prompt link's pull request: the branch the thread starts on, or why it does not. */
+.link-pull { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-sm); border-radius: var(--ot-radius-sm); border: 1px solid var(--ot-color-border); color: var(--ot-color-text); font-size: var(--ot-font-size-caption); }
+.link-pull.loading { color: var(--ot-color-text-muted); }
+.link-pull.warning { color: var(--ot-color-tone-warning); }
+.link-pull-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.link-pull-text code { font-family: var(--ot-font-mono); }
 .composer-pasted { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .composer-pasted button { border: 0; background: none; padding: 0; font: inherit; color: var(--ot-color-tone-active); cursor: pointer; }
 .dictate { border: 0; background: none; color: inherit; padding: var(--ot-space-xs); border-radius: var(--ot-radius-sm); display: inline-flex; }

@@ -111,6 +111,39 @@ async fn a_marked_up_chips_original_is_kept_with_the_draft() -> anyhow::Result<(
 }
 
 #[tokio::test]
+async fn a_prompt_links_draft_is_kept_apart_from_the_new_threads_and_from_other_links()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let service = open(dir.path()).await?;
+    let new = ComposerDraftTarget::New { plan_id: None };
+    let first = ComposerDraftTarget::Link { slot: 1 };
+    let second = ComposerDraftTarget::Link { slot: 2 };
+    for (target, text) in [(new, "typed"), (first, "from a link"), (second, "another")] {
+        service
+            .composer_draft_save(target, text.to_owned(), Vec::new())
+            .await?;
+    }
+    let text = |draft: Option<ComposerDraft>| draft.map(|d| d.text);
+    assert_eq!(
+        text(service.composer_draft_get(new).await?).as_deref(),
+        Some("typed")
+    );
+    assert_eq!(
+        text(service.composer_draft_get(first).await?).as_deref(),
+        Some("from a link")
+    );
+    service
+        .composer_draft_save(second, String::new(), Vec::new())
+        .await?;
+    assert_eq!(service.composer_draft_get(second).await?, None);
+    assert_eq!(
+        text(service.composer_draft_get(first).await?).as_deref(),
+        Some("from a link")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_draft_of_a_chat_that_does_not_exist_is_refused() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let service = open(dir.path()).await?;
