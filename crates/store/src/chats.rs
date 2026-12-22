@@ -2356,7 +2356,24 @@ impl Store {
     /// decision and the write are one transaction, so two sends cannot both run now. `new.enqueue`
     /// is ignored.
     pub async fn send_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
-        self.send_turn(new, None, false, None).await
+        self.send_turn(new, None, false, None, None).await
+    }
+
+    /// `chat.send` to an existing chat: record `update` (the composer's settings, and a switch to
+    /// another agent when it names one) and send `new`, all in one transaction, so a send that is
+    /// refused or fails leaves the chat as it was. A switch is refused (`Invalid`) while a turn of
+    /// the chat is in flight, before anything is written; it ends the open session as `switched`
+    /// and begins one under the new driver, as [`Store::switch_agent_session`] does. With
+    /// `app_sent` the prompt is an agent's; with `goal` it begins a `/goal` of that many turns.
+    pub async fn send_chat_turn_with_settings(
+        &self,
+        new: NewChatTurn,
+        update: &ChatSettingsUpdate<'_>,
+        app_sent: bool,
+        goal: Option<u32>,
+    ) -> Result<ChatTurn, StoreError> {
+        self.send_turn(new, None, app_sent, goal, Some(update))
+            .await
     }
 
     /// [`Self::send_chat_turn`] for a `/goal`: the prompt is the criteria of the chat's new goal,
@@ -2371,13 +2388,13 @@ impl Store {
         let json = worktree
             .map(|worktree| serde_json::to_string(worktree).map_err(StoreError::corrupt))
             .transpose()?;
-        self.send_turn(new, json.as_deref(), false, Some(limit))
+        self.send_turn(new, json.as_deref(), false, Some(limit), None)
             .await
     }
 
     /// [`Self::send_chat_turn`] for a prompt an agent wrote (a delegation, an agent's send).
     pub async fn send_app_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
-        self.send_turn(new, None, true, None).await
+        self.send_turn(new, None, true, None, None).await
     }
 
     /// [`Self::send_chat_turn`] for a turn that runs in a new worktree (plan 01a2344c): the runner
@@ -2388,7 +2405,7 @@ impl Store {
         worktree: &WorktreeRequest,
     ) -> Result<ChatTurn, StoreError> {
         let json = serde_json::to_string(worktree).map_err(StoreError::corrupt)?;
-        self.send_turn(new, Some(&json), false, None).await
+        self.send_turn(new, Some(&json), false, None, None).await
     }
 
     /// [`Self::send_app_chat_turn`] for a turn that runs in a new worktree.
@@ -2398,7 +2415,7 @@ impl Store {
         worktree: &WorktreeRequest,
     ) -> Result<ChatTurn, StoreError> {
         let json = serde_json::to_string(worktree).map_err(StoreError::corrupt)?;
-        self.send_turn(new, Some(&json), true, None).await
+        self.send_turn(new, Some(&json), true, None, None).await
     }
 
     /// The prompts the user sent most recently in any thread, newest first. A deleted thread's are
@@ -2431,12 +2448,62 @@ impl Store {
         worktree: Option<&str>,
         app_sent: bool,
         goal: Option<u32>,
+        update: Option<&ChatSettingsUpdate<'_>>,
     ) -> Result<ChatTurn, StoreError> {
         let chat_id = new.chat_id.to_string();
         let mut tx = self.begin().await?;
         refuse_archived_in(&mut tx, &chat_id).await?;
         let now = UnixMillis::now().0;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
+        let mut session_event = None;
+        if let Some(update) = update {
+            if let Some(driver) = update.switch_to {
+                if busy {
+                    return Err(StoreError::Invalid(
+                        "a turn is in flight; wait for it or cancel it first".to_owned(),
+                    ));
+                }
+                // A session begun since an edit is one an undo could not put back.
+                crate::chat_edit::end_edit_undo_in(&mut tx, &chat_id).await?;
+                let (_, _, event) = crate::agent_sessions::next_agent_session_in(
+                    &mut tx,
+                    &chat_id,
+                    AgentSessionEnd::Switched,
+                    false,
+                    None,
+                    Some(driver),
+                    None,
+                )
+                .await?;
+                session_event = Some(event);
+            }
+            if update.browser_off {
+                let browser = false;
+                sqlx::query!(
+                    "UPDATE chats SET browser = ?2 WHERE id = ?1",
+                    chat_id,
+                    browser
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+            let access = update.access.as_str();
+            let targets = targets_json(update.targets)?;
+            let changed = sqlx::query!(
+                "UPDATE chats SET model = ?2, effort = ?3, access = ?4, targets = ?5 WHERE id = ?1",
+                chat_id,
+                update.model,
+                update.effort,
+                access,
+                targets,
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if changed == 0 {
+                return Err(StoreError::NotFound("chat"));
+            }
+        }
         let mut turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
         if app_sent {
             mark_app_sent_in(&mut tx, &mut turn).await?;
@@ -2463,7 +2530,7 @@ impl Store {
         tx.commit().await?;
         self.wake_jobs();
         // In the order of their ids: a subscriber drops an event older than one it has had.
-        for event in goal_events.into_iter().chain([event]) {
+        for event in session_event.into_iter().chain(goal_events).chain([event]) {
             self.chat_hub.publish_event(event);
         }
         self.publish_turn_changed(turn.chat_id).await;
@@ -3361,6 +3428,19 @@ impl Store {
             Err(err) => tracing::warn!(%err, chat = %id, "could not publish a chat change"),
         }
     }
+}
+
+/// The settings [`Store::send_chat_turn_with_settings`] records on the chat with its turn.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatSettingsUpdate<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub access: ChatAccess,
+    pub targets: &'a [CheckoutId],
+    /// Switch the chat to this driver: its open session ends and one begins under it.
+    pub switch_to: Option<&'a str>,
+    /// Turn the chat's browser off (the new agent takes no MCP servers).
+    pub browser_off: bool,
 }
 
 /// What [`Store::rest_chat_since`] does to a chat.

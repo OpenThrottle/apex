@@ -212,7 +212,8 @@ struct StubDriver {
     /// The CLI reads nothing outside its working directory.
     no_extra_dirs: bool,
     /// What the next runs print, one entry each, `{session}` standing for the session id; a run
-    /// past the end prints a reply.
+    /// past the end prints a reply. An entry whose last line is `hang` prints the rest and then
+    /// keeps running, as a CLI busy on a long turn does.
     outputs: Mutex<VecDeque<String>>,
 }
 
@@ -279,9 +280,13 @@ impl AgentDriver for StubDriver {
             .pop_front()
             .unwrap_or_else(|| "session {session}\ntext stub reply\ndone".to_owned())
             .replace("{session}", &session);
+        let (output, script) = match output.strip_suffix("\nhang") {
+            Some(output) => (output.to_owned(), "printf '%s\\n' \"$0\"; exec sleep 60"),
+            None => (output, "printf '%s\\n' \"$0\""),
+        };
         Ok(CommandSpec {
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), "printf '%s\\n' \"$0\"".into(), output.into()],
+            args: vec!["-c".into(), script.into(), output.into()],
             cwd: None,
             env: Vec::new(),
         })
@@ -1342,6 +1347,41 @@ async fn a_turn_that_changed_something_is_not_sent_again() -> anyhow::Result<()>
         "{:?}",
         requests[2].append_system_prompt
     );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_retry_stops_it_and_the_turn_ends_cancelled() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = thread_with_one_turn(&h).await?;
+    h.stub.then_print("session {session}\noverflow 0.5");
+    h.stub.then_print("session {session}\ntext retrying\nhang");
+    let two = h.send(&chat, "second question").await?;
+
+    // The retry is running in its fresh session.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.stub.requests.lock().expect("requests").len() < 3 {
+        ensure!(Instant::now() < deadline, "the turn was never retried");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(matches!(
+        h.stub.requests.lock().expect("requests")[2].session,
+        Session::New(_)
+    ));
+
+    h.store
+        .request_chat_cancel(chat.id)
+        .await?
+        .context("a turn in flight")?;
+    let done = h.wait_status(two.id, TurnStatus::Cancelled).await?;
+    assert!(done.finished_at.is_some());
+    // Cancelled, not failed: no overflow text, and the first attempt is still billed.
+    assert_eq!(done.outcome, None);
+    assert_eq!(done.cost_usd, Some(0.5));
+    // Nothing was tried a third time.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.stub.requests.lock().expect("requests").len(), 3);
     h.stop(worker).await
 }
 

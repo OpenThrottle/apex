@@ -403,22 +403,49 @@ pub enum Outcome {
 
 /// Whether `text` is a provider's or CLI's own "the conversation does not fit the context window"
 /// error. Narrow on purpose: a usage limit, an output-token limit and a network error are worded
-/// differently and never match. Every phrase is one a CLI or provider prints for exactly this:
+/// differently and never match. Every phrase is one a CLI or provider prints for exactly this, read
+/// from the CLI's installed source or bundled binary (no overflowing run has been recorded yet):
 ///
-/// - Claude Code: `Prompt is too long`; the API's "input length and max_tokens exceed context limit";
-/// - Codex: `Codex ran out of room in the model's context window` (and `context_window_exceeded`);
-/// - OpenAI and OpenCode: `context_length_exceeded`, `ContextOverflowError`, `exceeds the context window`,
-///   `maximum context length`.
+/// - Claude Code (2.1.353): `Prompt is too long`; the API's "input length and max_tokens exceed
+///   context limit";
+/// - Codex (0.177.3): `Codex ran out of room in the model's context window`, `context_window_exceeded`;
+/// - OpenAI and OpenCode (2.4.1): `context_length_exceeded`, `ContextOverflowError`, `exceeds the
+///   context window`, `maximum context length`;
+/// - Copilot (1.0.129, `runtime.node`), once its own compact-and-retry gave up: "The request still
+///   exceeds the model's context limit after automatic recovery", "Automatic compaction has not
+///   reduced the request below the model's context limit", "The provider rejected the prompt as too
+///   long…", "Request exceeds the model's prompt budget after reserving output"; and the provider
+///   texts it classifies: "input length exceeds context limit", "exceeded max context length",
+///   "context size has been exceeded";
+/// - Grok (1.0.116): xAI's "This model's maximum prompt length is …", its `exceed_context_size_error`
+///   code, and Grok's own "This conversation is too large for the model's context window";
+/// - Pi (1.10.0): its own "Context overflow recovery failed…", and provider texts from pi-ai's
+///   `OVERFLOW_PATTERNS`: Bedrock's "Input is too long for requested model", LiteLLM's "context
+///   window exceeded", MiniMax's "context window exceeds limit", Kimi's "exceeded model token
+///   limit", Groq's "reduce the length of the messages", the generic "context length exceeded";
+/// - Gemini (Antigravity 1.6.1 holds it literally, and pi-ai lists it): "The input token count (N)
+///   exceeds the maximum number of tokens allowed (M)";
+/// - Cline (3.0.77): "The conversation (still) exceeds the model's context window…";
+/// - Hermes (1.0.6, `agent/turn_failure_copy.py`): "This conversation has grown too long for
+///   {model} to read…", "This conversation is too long for {model} and automatic shrinking is
+///   turned off…";
+/// - Goose (1.64.0): "The conversation is too long for the model's context window.", "Context
+///   length exceeded: …", "Failed to compact: context limit exceeded even after removing all tool
+///   responses", "… exceeds the model's effective context window …";
+/// - local servers behind OpenCode: llama.cpp's "request (N tokens) exceeds the available context
+///   size" (`exceed_context_size_error`), Ollama 0.40's "the input length exceeds the context
+///   length" and "input exceeds maximum context length…", LM Studio's "… greater than the context
+///   length" (as OpenCode's and pi-ai's lists have it; LM Studio was not installed to check).
 ///
-/// Checked on 2026-12-20 against the installed CLIs: `Prompt is too long` is in Claude Code
-/// 2.1.353, `context_window_exceeded` in Codex 0.177.3, and `ContextOverflowError` and
-/// `context_length_exceeded` in OpenCode 2.4.1. No overflowing run has been recorded yet.
+/// Left out because they also name something else: Grok's bare "prompt too long" (its composer's
+/// own size limit), "too many tokens" (Bedrock's throttle), a bare 413 or "request too large".
 #[must_use]
 pub fn is_context_overflow(text: &str) -> bool {
     let text = text.replace('\u{2019}', "'").to_lowercase();
     [
         "prompt is too long",
         "exceed context limit",
+        "exceeds context limit",
         "ran out of room in the model's context window",
         "context_window_exceeded",
         "context_length_exceeded",
@@ -426,9 +453,55 @@ pub fn is_context_overflow(text: &str) -> bool {
         "exceeds the context window",
         "exceeds context window",
         "maximum context length",
+        // Copilot.
+        "still exceeds the model's context limit",
+        "below the model's context limit",
+        "rejected the prompt as too long",
+        "prompt budget after reserving output",
+        "exceeded max context length",
+        "context size has been exceeded",
+        // Grok and xAI.
+        "maximum prompt length",
+        "exceed_context_size_error",
+        "conversation is too large for the model's context window",
+        // Pi and the providers it lists.
+        "context overflow recovery failed",
+        "input is too long for requested model",
+        "context window exceeded",
+        "context window exceeds limit",
+        "exceeded model token limit",
+        "reduce the length of the messages",
+        "context length exceeded",
+        // Gemini.
+        "exceeds the maximum number of tokens allowed",
+        // Cline.
+        "exceeds the model's context window",
+        // Hermes.
+        "has grown too long for",
+        "conversation is too long for",
+        // Goose.
+        "too long for the model's context window",
+        "context limit exceeded even after",
+        "exceeds the model's effective context window",
+        // llama.cpp, Ollama and LM Studio.
+        "exceeds the available context size",
+        "exceeds the context length",
+        "greater than the context length",
     ]
     .iter()
     .any(|phrase| text.contains(phrase))
+}
+
+/// How a run that failed with `message` ended: [`Outcome::ContextOverflow`] when the text is a
+/// full context window ([`is_context_overflow`]), otherwise [`Outcome::Error`]. A caller checks
+/// for a usage limit first.
+#[must_use]
+pub(crate) fn error_outcome(message: String) -> Outcome {
+    if is_context_overflow(&message) {
+        Outcome::ContextOverflow { message }
+    } else {
+        Outcome::Error { message }
+    }
 }
 
 /// What happened in a run, in terms every CLI shares. The loop and the UI see only these.
@@ -915,6 +988,87 @@ mod tests {
             cwd: Some(PathBuf::from("/work")),
             add_dirs: vec![PathBuf::from("/extra")],
             ..RunRequest::new("hi", Uuid::nil())
+        }
+    }
+
+    /// Each agent's own overflow text, as its installed CLI holds it.
+    #[test]
+    fn every_agent_s_overflow_text_is_one() {
+        for text in [
+            "Prompt is too long",
+            "Codex ran out of room in the model\u{2019}s context window. Start a new thread.",
+            "The request still exceeds the model's context limit after automatic recovery",
+            "Automatic compaction has not reduced the request below the model's context limit",
+            "Request exceeds the model's prompt budget after reserving output",
+            "This model's maximum prompt length is 131072 but the request contains 537812 tokens",
+            "This conversation is too large for the model's context window. Use /new to start a new session.",
+            "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.",
+            "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).",
+            "The conversation still exceeds the model's context window after compacting it. Start a new session or switch to a model with a larger context window.",
+            "This conversation has grown too long for gpt-5 to read, and Hermes couldn't shrink it enough automatically.",
+            "This conversation is too long for gpt-5 and automatic shrinking is turned off in your settings (compression.enabled).",
+            "The conversation is too long for the model's context window. Please resend your message to try again.",
+            "Context length exceeded: prompt too long",
+            "request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it",
+            "the input length (9000 tokens) exceeds the context length (8192)",
+            "input exceeds maximum context length and cannot be truncated further",
+        ] {
+            assert!(is_context_overflow(text), "{text}");
+        }
+    }
+
+    /// Usage limits, rate limits, output-token limits, network errors and the notices a CLI prints
+    /// while it compacts by itself, from every agent: none is a full context.
+    #[test]
+    fn a_usage_limit_or_a_network_error_is_never_an_overflow() {
+        for text in [
+            // Claude Code and Codex.
+            "Claude AI usage limit reached|1767225600",
+            "You've hit your usage limit. Upgrade to Pro or try again in 2 hours.",
+            "stream disconnected before completion: error sending request",
+            // Copilot.
+            "You've hit your weekly rate limit. Your limit resets in 3 days.",
+            "Rate limit hit. Switch to the auto model?",
+            "Connection to the API or proxy was refused (ECONNREFUSED). Retrying...",
+            "Request failed due to a transient API error. Retrying...",
+            "The conversation exceeded the model's context limit. Compacting history and retrying...",
+            "Your previous response reached the output token limit",
+            // Cursor.
+            "You've hit your usage limit for fast requests",
+            "Cannot use this model: not-a-real-model",
+            // Grok.
+            "You\u{2019}ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
+            "rate_limit_exceeded",
+            "Prompt too long (70000 chars / 70000 bytes; max ~64 KiB)",
+            "this store's memory is too large for the model's context window",
+            "grok stopped: max_tokens",
+            // Pi.
+            "Monthly usage limit reached",
+            "insufficient_quota",
+            "ThrottlingException: Too many tokens, please wait before trying again.",
+            "Truncated response recovery failed after one compact-and-retry attempt.",
+            "fetch failed",
+            "503 Service Unavailable: overloaded",
+            // Antigravity.
+            "You have exhausted your quota on this model.",
+            "RESOURCE_EXHAUSTED",
+            "response exceeded the output token limit",
+            // Goose.
+            "Rate limited \u{2014} wait a moment and try again.",
+            "Credits exhausted.",
+            "Network error \u{2014} check your internet connection.",
+            "Response reached the model's output-token limit and may be incomplete.",
+            "gpt-4o-mini has a smaller context window (8192 tokens) than the current session",
+            // Cline.
+            "Rate limit exceeded",
+            "Model reached the maximum output token limit before completing the turn",
+            // Hermes.
+            "gpt-5 didn't answer after 3 attempts \u{2014} it looks temporarily unavailable.",
+            // OpenCode and local servers.
+            "connect ECONNREFUSED 127.0.0.1:11434",
+            "the model reached its output token limit",
+        ] {
+            assert!(!is_context_overflow(text), "{text}");
         }
     }
 

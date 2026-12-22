@@ -329,6 +329,59 @@ impl From<&UsageRecord> for TokenUsage {
     }
 }
 
+/// What a session's `events.jsonl` says of subagent `agent`: the `task` call of its
+/// `subagent.started` (its `agentId` a top-level key, as in the `-p` stream), and its
+/// `subagent.completed` or `.failed` once it has ended. Copilot writes the start before the
+/// subagent's first step and the end before the call returns (measured on 1.0.129, plan
+/// 01a29b70), so a run over ACP, whose stream tags each step but never names the call, reads
+/// the link from here while it runs.
+#[must_use]
+pub fn subagent_record(events_jsonl: &str, agent: &str) -> Option<crate::acp::SubagentRecord> {
+    let mut record: Option<crate::acp::SubagentRecord> = None;
+    for line in events_jsonl.lines() {
+        if !line.contains(agent) {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if raw.get("agentId").and_then(Value::as_str) != Some(agent) {
+            continue;
+        }
+        let text = |key: &str| {
+            raw.pointer(&format!("/data/{key}"))
+                .and_then(Value::as_str)
+                .filter(|t| !t.trim().is_empty())
+                .map(str::to_owned)
+        };
+        match raw.get("type").and_then(Value::as_str) {
+            Some("subagent.started") => {
+                if let Some(call_id) = text("toolCallId") {
+                    record = Some(crate::acp::SubagentRecord {
+                        call_id,
+                        title: text("agentDescription").or_else(|| text("agentDisplayName")),
+                        ended: None,
+                    });
+                }
+            }
+            Some("subagent.completed") => {
+                if let Some(record) = &mut record {
+                    record.ended = Some(crate::SubagentOutcome::Completed);
+                }
+            }
+            Some("subagent.failed") => {
+                if let Some(record) = &mut record {
+                    record.ended = Some(crate::SubagentOutcome::Failed {
+                        message: text("error"),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    record
+}
+
 /// The usage records of the last run in a session's `events.jsonl`: every `session.usage_record`
 /// after its last `session.start` or `session.resume`.
 #[must_use]
@@ -352,4 +405,38 @@ pub fn last_run_usage(events_jsonl: &str) -> Vec<UsageRecord> {
         }
     }
     records
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagent_record_links_its_call_and_says_how_it_ended() {
+        let log = [
+            r#"{"type":"subagent.started","data":{"toolCallId":"call_a","agentDisplayName":"a-agent","agentDescription":"Do A"},"agentId":"a"}"#,
+            r#"{"type":"subagent.started","data":{"toolCallId":"call_b","agentDisplayName":"b-agent"},"agentId":"b"}"#,
+            r#"{"type":"tool.execution_start","data":{"toolCallId":"call_x"},"agentId":"a"}"#,
+            r#"{"type":"subagent.failed","data":{"toolCallId":"call_b","error":"no model"},"agentId":"b"}"#,
+        ]
+        .join("\n");
+        let a = subagent_record(&log, "a");
+        assert_eq!(
+            a,
+            Some(crate::acp::SubagentRecord {
+                call_id: "call_a".to_owned(),
+                title: Some("Do A".to_owned()),
+                ended: None,
+            })
+        );
+        let b = subagent_record(&log, "b");
+        assert_eq!(b.as_ref().and_then(|b| b.title.as_deref()), Some("b-agent"));
+        assert_eq!(
+            b.and_then(|b| b.ended),
+            Some(crate::SubagentOutcome::Failed {
+                message: Some("no model".to_owned())
+            })
+        );
+        assert_eq!(subagent_record(&log, "c"), None);
+    }
 }

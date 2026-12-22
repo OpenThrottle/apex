@@ -60,6 +60,7 @@
 //! - There is no `--dir` (OpenCode 2 refuses it): the project folder is the process's working
 //!   directory, which OpenCode 2 reads from `PWD`, so the command sets that too ([`OpencodeDriver::env`]).
 
+pub mod children;
 pub mod events;
 
 use std::collections::{BTreeMap, HashSet};
@@ -503,7 +504,7 @@ impl OpencodeDriver {
             no_tools: true,
             mcp: true,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -639,7 +640,7 @@ impl AgentDriver for OpencodeDriver {
             // OpenCode 2.4.1 lists commands and runs none sent as a prompt, over ACP or `run`
             // (tried 2026-12-21 with a custom command), so none are offered.
             run.commands = false;
-            return Box::new(AcpDecoder::new(run));
+            return Box::new(AcpDecoder::new(run).with_subagents(Box::new(children::AcpChildren)));
         }
         self.decoder_for(spec)
     }
@@ -648,6 +649,18 @@ impl AgentDriver for OpencodeDriver {
 
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(OpencodeDecoder::default())
+    }
+
+    /// A headless run's decoder reads OpenCode's own subagents with the run's program, folder
+    /// and variables ([`children`]).
+    fn decoder_for(&self, spec: &CommandSpec) -> Box<dyn Decoder> {
+        Box::new(OpencodeDecoder::with_children(Box::new(
+            children::Exports {
+                program: spec.program.clone(),
+                cwd: spec.cwd.clone(),
+                env: spec.env.clone(),
+            },
+        )))
     }
 }
 
@@ -669,6 +682,14 @@ pub struct OpencodeDecoder {
     last_call_usage: Option<TokenUsage>,
     cost: Option<f64>,
     turns: u32,
+    /// OpenCode's own subagents ([`children`]).
+    children: crate::subagents::Children,
+    /// The run started a subagent in the background (its call's metadata says `running`, or a
+    /// `background_wait` came). OpenCode then runs another model call each time one reports
+    /// back, after a `stop` (2.4.1), so no `stop` ends the run: the end of its output does.
+    background: bool,
+    /// A `stop` came after [`Self::background`] was set.
+    held: bool,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -722,6 +743,17 @@ fn add(a: TokenUsage, b: TokenUsage) -> TokenUsage {
 }
 
 impl OpencodeDecoder {
+    /// A decoder that reports OpenCode's own subagents from `source` ([`children`]).
+    #[must_use]
+    pub fn with_children(source: Box<dyn crate::subagents::ChildSource>) -> Self {
+        Self {
+            // Each read runs `opencode session export`.
+            children: crate::subagents::Children::new(Some(source))
+                .every(std::time::Duration::from_secs(3)),
+            ..Self::default()
+        }
+    }
+
     /// A text snapshot: the new piece as a `TextDelta`.
     fn text(&mut self, id: String, text: String) -> Vec<AgentEvent> {
         let at = match self.parts.iter().position(|(part, _)| *part == id) {
@@ -771,6 +803,33 @@ impl OpencodeDecoder {
     fn tool(&mut self, part: ToolPart) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         let call = part.call();
+        if part.tool == "subagent"
+            && part
+                .state
+                .metadata
+                .pointer("/metadata/status")
+                .and_then(Value::as_str)
+                == Some("running")
+        {
+            self.background = true;
+        }
+        if part.tool == "subagent"
+            && let Some(child) = part.state.subagent_session()
+        {
+            let input = |key: &str| {
+                part.state
+                    .input
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            self.children.want(
+                child,
+                Some(call.clone()),
+                input("description"),
+                input("prompt"),
+            );
+        }
         if self.opened.insert(call.clone()) {
             events.push(AgentEvent::ToolCall {
                 id: call.clone(),
@@ -822,6 +881,12 @@ impl OpencodeDecoder {
         if let Some(cost) = step.cost {
             self.cost = Some(self.cost.unwrap_or(0.0) + cost);
         }
+        if matches!(step.reason.as_deref(), Some("stop") | None) && self.background {
+            self.children.poll(&mut events);
+            self.held = true;
+            events.push(other("step_finish/held", raw));
+            return events;
+        }
         events.push(match step.reason.as_deref() {
             Some("tool-calls") => other("step_finish", raw),
             Some("stop") | None => self.finished(Outcome::Success),
@@ -871,6 +936,14 @@ impl OpencodeDecoder {
             }
             Event::ToolUse(tool) => events.extend(self.tool(tool.part)),
             Event::StepFinish(step) => events.extend(self.step_finish(step.part, raw)),
+            Event::BackgroundWait(wait) => {
+                self.background = true;
+                for job in wait.jobs.iter().filter(|job| job.kind == "subagent") {
+                    self.children.want(&job.id, None, job.title.clone(), None);
+                }
+                self.children.poll(&mut events);
+                events.push(other("background_wait", raw));
+            }
             Event::Error(error) => events.extend(self.error(&error, raw)),
         }
         events
@@ -879,6 +952,29 @@ impl OpencodeDecoder {
 
 impl Decoder for OpencodeDecoder {
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if !self.finished {
+            self.children.poll_due(&mut events);
+        }
+        events.extend(self.decode_line(line));
+        events
+    }
+
+    /// A run held open for its subagents ([`Self::held`]) ends with its output.
+    fn at_end(&mut self) -> Vec<AgentEvent> {
+        if !self.held || self.finished {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        self.children.poll(&mut events);
+        self.flush_text(&mut events);
+        events.push(self.finished(Outcome::Success));
+        events
+    }
+}
+
+impl OpencodeDecoder {
+    fn decode_line(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),
             Some(Line::Noise(text)) => vec![other("noise", text)],

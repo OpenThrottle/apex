@@ -677,6 +677,8 @@ pub struct PiDecoder {
     answer: Option<String>,
     /// How the latest model call ended, when badly: a retry that works clears it.
     failure: Option<Outcome>,
+    /// Pi's own word that its compact-and-retry after a full context gave up: its message.
+    overflow: Option<String>,
     /// Tokens and cost summed over the run's model calls, and the latest call's.
     usage: Option<TokenUsage>,
     last_call_usage: Option<TokenUsage>,
@@ -791,7 +793,7 @@ impl PiDecoder {
                         resets_at: None,
                     })
                 } else {
-                    Outcome::Error { message }
+                    crate::driver::error_outcome(message)
                 })
             }
             Some("aborted") => Some(Outcome::Error {
@@ -824,6 +826,11 @@ impl PiDecoder {
     fn settled(&mut self, aborted: bool) -> AgentEvent {
         self.finished = true;
         let outcome = match self.failure.take() {
+            // Pi judged the context full with its own list of every provider's wording, and its
+            // one compact-and-retry did not help: the provider's text stays the message.
+            Some(Outcome::Error { message }) if self.overflow.is_some() => {
+                Outcome::ContextOverflow { message }
+            }
             Some(failure) => failure,
             None if aborted => Outcome::Error {
                 message: "pi stopped the turn".to_owned(),
@@ -886,7 +893,12 @@ impl PiDecoder {
             Event::AgentSettled(_) if self.finished => raw("agent_settled/after_finished"),
             Event::AgentSettled(settled) => vec![self.settled(settled.aborted)],
             Event::CompactionStart => raw("compaction_start"),
-            Event::CompactionEnd => raw("compaction_end"),
+            Event::CompactionEnd(end) => {
+                if end.reason.as_deref() == Some("overflow") && !end.will_retry {
+                    self.overflow = end.error_message.filter(|text| !text.trim().is_empty());
+                }
+                raw("compaction_end")
+            }
             Event::AutoRetryStart => raw("auto_retry_start"),
             Event::AutoRetryEnd => raw("auto_retry_end"),
             // The rest only repeat what the events above carry, or mark where one starts; they are

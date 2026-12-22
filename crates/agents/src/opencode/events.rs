@@ -22,8 +22,14 @@ use crate::claude::events::Tagged;
 
 impl Tagged for Event {
     const FIELD: &'static str = "type";
-    const TAGS: &'static [&'static str] =
-        &["step_start", "text", "tool_use", "step_finish", "error"];
+    const TAGS: &'static [&'static str] = &[
+        "step_start",
+        "text",
+        "tool_use",
+        "step_finish",
+        "background_wait",
+        "error",
+    ];
 }
 
 /// One stdout line.
@@ -58,7 +64,29 @@ pub enum Event {
     Text(Envelope<TextPart>),
     ToolUse(Envelope<ToolPart>),
     StepFinish(Envelope<StepFinish>),
+    /// The run waits on background jobs, its own subagents among them (2.4.1): sent after a
+    /// `step_finish` of `stop`, so that `stop` did not end the run.
+    BackgroundWait(BackgroundWait),
     Error(ErrorEvent),
+}
+
+/// `background_wait`: the jobs still running.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundWait {
+    #[serde(default, rename = "sessionID")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub jobs: Vec<BackgroundJob>,
+}
+
+/// One job of a [`BackgroundWait`]: a subagent's is its session (`kind: "subagent"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundJob {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 impl Event {
@@ -70,6 +98,7 @@ impl Event {
             Self::Text(e) => e.session_id.as_deref(),
             Self::ToolUse(e) => e.session_id.as_deref(),
             Self::StepFinish(e) => e.session_id.as_deref(),
+            Self::BackgroundWait(e) => e.session_id.as_deref(),
             Self::Error(e) => e.session_id.as_deref(),
         }
     }
@@ -125,6 +154,21 @@ pub struct ToolState {
     pub output: Option<String>,
     #[serde(default)]
     pub error: Option<Value>,
+    /// The tool's own details: a `subagent` call's `metadata.sessionID` is its child's session.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub metadata: Value,
+}
+
+impl ToolState {
+    /// The child session of a `subagent` call, as its metadata names it.
+    #[must_use]
+    pub fn subagent_session(&self) -> Option<&str> {
+        ["/metadata/sessionID", "/sessionID"]
+            .iter()
+            .find_map(|at| self.metadata.pointer(at))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    }
 }
 
 /// `step_finish`: one model call ended.

@@ -33,6 +33,7 @@ impl Tagged for Step {
         "tool",
         "system_message",
         "error_message",
+        "subagent",
     ];
 }
 
@@ -139,6 +140,49 @@ pub enum Step {
     /// A transient problem the CLI recovered from, or the start of a failure; the turn's end is
     /// the `result`.
     ErrorMessage(ErrorMessage),
+    /// `invoke_subagent` (1.6.1): the subagents it started. Each runs on its own once the step
+    /// is `DONE` (within seconds), and the `DONE` step names its conversation; the `ACTIVE` one
+    /// may not ([`super::children`]).
+    Subagent(SubagentStep),
+}
+
+/// A `subagent` step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubagentStep {
+    #[serde(default)]
+    pub conversation_id: String,
+    pub step_index: u64,
+    pub state: Open<State>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub subagent_info: SubagentInfo,
+    #[serde(default)]
+    pub duration_seconds: Option<f64>,
+}
+
+/// `subagent_info`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubagentInfo {
+    #[serde(default)]
+    pub subagents: Vec<SubagentEntry>,
+}
+
+/// One subagent a `subagent` step started.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubagentEntry {
+    #[serde(default)]
+    pub type_name: Option<String>,
+    /// The name the parent gave it ("Subagent A").
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub initial_prompt: Option<String>,
+    /// Its own conversation, once it has one.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub log_uri: Option<String>,
 }
 
 impl Step {
@@ -150,6 +194,7 @@ impl Step {
             Self::AgentResponse(s) => s.step_index,
             Self::Tool(s) => s.step_index,
             Self::ErrorMessage(s) => s.step_index,
+            Self::Subagent(s) => s.step_index,
         }
     }
 }

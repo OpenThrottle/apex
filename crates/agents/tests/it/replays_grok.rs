@@ -143,7 +143,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" | "slow-command" => RunRequest {
+            "multi-tool" | "full-access" | "slow-command" | "subagents" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
@@ -317,5 +317,135 @@ fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()>
     for colour in ["orange", "green", "blue"] {
         assert!(answer.contains(colour), "{answer}");
     }
+    Ok(())
+}
+
+/// Plan 01a29b70: a full-access turn that starts two subagents at once (grok 1.0.116). The
+/// stream carries the children's thoughts, calls, usage and tool lists inline with nothing to
+/// say whose they are; each child is read from its `updates.jsonl` and the parent's
+/// `subagents/<id>/meta.json` (the fixture's `subagents-home`).
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_out_of_its_own() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let decode_with = |mut decoder: ot_agents::grok::GrokDecoder| -> Vec<AgentEvent> {
+        recording
+            .stdout
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect()
+    };
+    let sessions =
+        ot_agents::grok::children::GrokSessions::new(&fixtures().join("subagents-home"), FIRST);
+    let events = decode_with(ot_agents::grok::GrokDecoder::with_children(sessions));
+    let alpha = "01a29ba8-283b-7392-953d-cc4c78676bb0";
+    let beta = "01a29ba8-283c-7482-a0d1-bb9efeafc065";
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    let mut own_thinking = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                title,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(!ended.contains(&id.as_str()), "{id}: a step after its end");
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            AgentEvent::ToolCall { name, .. } => own_calls.push(name.as_str()),
+            AgentEvent::Thinking(text) => own_thinking.push(text.as_str()),
+            _ => {}
+        }
+    }
+    // Each is linked to its own spawn call by its prompt, while the calls still run.
+    let spawn = |n: u8| Some(format!("call-438faa6b-9ce9-4e77-8cde-5291184905a1-{n}"));
+    let mut sorted = started.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [
+            (alpha, spawn(0), "Subagent A echo alpha"),
+            (beta, spawn(1), "Subagent B echo beta"),
+        ]
+    );
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    // The run's own calls are the two spawns; the children's commands are theirs.
+    assert_eq!(own_calls, ["spawn_subagent", "spawn_subagent"]);
+    assert!(
+        own_thinking
+            .iter()
+            .all(|t| !t.contains("run a shell command")),
+        "a child's thinking in the run's timeline: {own_thinking:?}"
+    );
+    for (id, word) in [(alpha, "alpha-from-A"), (beta, "beta-from-B")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCall { name, input, .. }
+                    if name == "run_terminal_command"
+                        && input["command"].as_str().is_some_and(|c| c.contains(word))
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.trim() == word
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            matches!(timeline.last(), Some(AgentEvent::Text(t)) if t == word),
+            "{id}: {timeline:?}"
+        );
+    }
+    // The run's cost and tokens are what a decoder without children reports: `end` counts the
+    // children's calls in, as before.
+    let end = |events: &[AgentEvent]| {
+        events.iter().find_map(|e| match e {
+            AgentEvent::Finished {
+                outcome,
+                result,
+                cost_usd,
+                usage,
+                turns,
+                ..
+            } => Some(((outcome.clone(), *cost_usd, *usage, *turns), result.clone())),
+            _ => None,
+        })
+    };
+    let plain = decode_with(ot_agents::grok::GrokDecoder::default());
+    let (own, result) = end(&events).ok_or_else(|| anyhow::anyhow!("no end"))?;
+    let (plain_own, plain_result) = end(&plain).ok_or_else(|| anyhow::anyhow!("no end"))?;
+    assert_eq!(own, plain_own);
+    // The answer is the run's own: without children, the children's replies ran into it.
+    assert_eq!(
+        result.as_deref(),
+        Some("Subagent A printed `alpha-from-A`.\n\nSubagent B printed `beta-from-B`.")
+    );
+    assert!(plain_result.is_some_and(|r| r.starts_with("beta-from-B")));
+    // The children's tool lists do not replace the run's.
+    let last_commands = events.iter().rev().find_map(|e| match e {
+        AgentEvent::Commands(commands) => Some(commands.clone()),
+        _ => None,
+    });
+    let plain_first = plain.iter().find_map(|e| match e {
+        AgentEvent::Commands(commands) => Some(commands.clone()),
+        _ => None,
+    });
+    assert_eq!(last_commands, plain_first);
     Ok(())
 }

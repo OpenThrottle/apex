@@ -139,7 +139,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" | "slow-command" => RunRequest {
+            "multi-tool" | "full-access" | "slow-command" | "subagents" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
@@ -470,5 +470,194 @@ fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()>
     for colour in ["orange", "green", "blue"] {
         assert!(answer.contains(colour), "{answer}");
     }
+    Ok(())
+}
+
+/// Plan 01a29b70: a full-access turn that starts two subagents (agy 1.6.1). The stream shows
+/// each `invoke_subagent` step and the child's conversation; its steps come from the child's
+/// `transcript.jsonl` (the fixture's `subagents-home`, a Gemini home).
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_its_own_cost() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let decode_with = |mut decoder: ot_agents::antigravity::AntigravityDecoder| {
+        recording
+            .stdout
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect::<Vec<AgentEvent>>()
+    };
+    let events = decode_with(ot_agents::antigravity::AntigravityDecoder::with_children(
+        Some(fixtures().join("subagents-home")),
+    ));
+    let alpha = "a6459954-e859-4c03-8c3e-42512e8bb2df";
+    let beta = "f8fecc08-d26e-4384-b8e1-e23572d7e0d1";
+    let mut started = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                title,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(
+                    started.iter().any(|(s, _, _)| s == id),
+                    "{id}: a step before its start"
+                );
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::ToolCall { id, name, .. } => own_calls.push((id.as_str(), name.as_str())),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        started,
+        [
+            (alpha, Some("2".to_owned()), "Subagent A"),
+            (beta, Some("3".to_owned()), "Subagent B"),
+        ]
+    );
+    // Each starts under its `invoke_subagent` call, which is in the run's timeline.
+    assert_eq!(
+        own_calls,
+        [("2", "invoke_subagent"), ("3", "invoke_subagent")]
+    );
+    // The transcript records no end: the turn's end ends them.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SubagentEnded { .. }))
+    );
+    for (id, word) in [(alpha, "alpha-from-A"), (beta, "beta-from-B")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCall { name, input, .. }
+                    if name == "run_command"
+                        && input["CommandLine"].as_str().is_some_and(|c| c.contains(word))
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.contains(word)
+            )),
+            "{id}: {timeline:?}"
+        );
+        let other = if id == alpha {
+            "beta-from"
+        } else {
+            "alpha-from"
+        };
+        assert!(
+            !format!("{timeline:?}").contains(other),
+            "{id} holds the other's steps"
+        );
+    }
+    // The run's end, its tokens among them, is what a decoder without children reports.
+    let end = |events: &[AgentEvent]| {
+        events
+            .iter()
+            .find(|e| matches!(e, AgentEvent::Finished { .. }))
+            .cloned()
+    };
+    let plain = decode_with(ot_agents::antigravity::AntigravityDecoder::with_children(
+        None,
+    ));
+    assert_eq!(end(&events), end(&plain));
+    assert!(end(&events).is_some());
+    Ok(())
+}
+
+/// Plan 01a29b70: a supervised run over ACP that starts two subagents (agy 1.6.1, recorded with
+/// a small client of `agy acp`). Nothing is tagged: each child's calls carry ids of
+/// `<its conversation>:call_…`, and its `invoke_subagent` call is the one whose prompt is the one
+/// in the child's transcript (the fixture's `acp/subagents-home`).
+#[test]
+fn an_acp_run_keeps_each_subagents_calls_apart() -> anyhow::Result<()> {
+    let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
+    let request = RunRequest {
+        permission_prompts: true,
+        cwd: Some(PathBuf::from("/tmp/w")),
+        ..RunRequest::new("start two subagents", Uuid::nil())
+    };
+    let run = ot_agents::acp::AcpRun::from_request(&request).map_err(anyhow::Error::msg)?;
+    let mut decoder = ot_agents::antigravity::AntigravityDriver::acp_decoder(
+        run,
+        Some(fixtures().join("acp/subagents-home")),
+    );
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let alpha = "4b4132dc-8c24-4184-b1f8-c3e1371f99b0";
+    let beta = "e5ce2699-9eff-451f-bc70-4084e9e586e2";
+    let mut started = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                title,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => steps.entry(id.as_str()).or_default().push(event),
+            AgentEvent::ToolCall { id, .. } => own_calls.push(id.as_str()),
+            _ => {}
+        }
+    }
+    let mut sorted = started.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [
+            (
+                alpha,
+                Some("call_12377456733713467511".to_owned()),
+                "Subagent A Runner"
+            ),
+            (
+                beta,
+                Some("call_12377456733713466954".to_owned()),
+                "Subagent B Runner"
+            ),
+        ]
+    );
+    assert_eq!(
+        own_calls,
+        ["call_12377456733713467511", "call_12377456733713466954"]
+    );
+    for (id, word) in [(alpha, "alpha-from-A"), (beta, "beta-from-B")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.contains(word)
+            )),
+            "{id}: {timeline:?}"
+        );
+    }
+    // Their permission requests still reach the app.
+    let asked = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::PermissionRequested { .. }))
+        .count();
+    assert_eq!(asked, 2);
     Ok(())
 }

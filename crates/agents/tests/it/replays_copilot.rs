@@ -380,3 +380,164 @@ fn an_acp_session_reports_its_commands() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Plan 01a29b70: a supervised run over ACP that starts two subagents (copilot 1.0.129). The
+/// stream tags each subagent's steps with `_meta."github.com/copilot".agentId`; which `task` call
+/// started each, and its end, come from the session's `events.jsonl` (the fixture's
+/// `subagents-home`, the recorded file's `subagent.*` lines).
+#[test]
+fn an_acp_run_keeps_each_subagents_steps_apart() -> anyhow::Result<()> {
+    let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
+    let request = RunRequest {
+        permission_prompts: true,
+        cwd: Some(PathBuf::from("/tmp")),
+        ..RunRequest::new("start two subagents", Uuid::nil())
+    };
+    let run = ot_agents::acp::AcpRun::from_request(&request).map_err(anyhow::Error::msg)?;
+    let mut decoder = CopilotDriver::acp_decoder(run, Some(fixtures().join("acp/subagents-home")));
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                parent,
+                call_id,
+                title,
+                prompt,
+            } => {
+                assert!(parent.is_none(), "{title}");
+                assert!(
+                    prompt.as_deref().is_some_and(|p| p.contains("echo")),
+                    "{title}: {prompt:?}"
+                );
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(
+                    matches!(
+                        **event,
+                        AgentEvent::Text(_)
+                            | AgentEvent::Thinking(_)
+                            | AgentEvent::ToolCall { .. }
+                            | AgentEvent::ToolOutput { .. }
+                            | AgentEvent::ToolResult { .. }
+                    ),
+                    "{event:?}"
+                );
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::ToolCall { id, .. } => own_calls.push(id.as_str()),
+            _ => {}
+        }
+    }
+    assert_eq!(started.len(), 2, "{started:?}");
+    // Beta thought first, so it starts first.
+    let titles: Vec<&str> = started.iter().map(|(_, _, t)| *t).collect();
+    assert_eq!(titles, ["Write and read beta", "Write and read alpha"]);
+    // Each starts under its own task call, which stays in the run's timeline.
+    for (_, call, title) in &started {
+        let call = call
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("{title}: no call"))?;
+        assert!(
+            own_calls.contains(&call),
+            "{title}: {call} not the run's own"
+        );
+    }
+    assert_eq!(
+        own_calls.len(),
+        2,
+        "only the two task calls are the run's: {own_calls:?}"
+    );
+    // Both end, as the session recorded, before the run does.
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    // Alpha ran one command, beta two (`echo beta > b.txt`, then `cat b.txt`).
+    let commands = |id: &str| {
+        steps
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| match e {
+                AgentEvent::ToolCall { input, .. } => input
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (beta, alpha) = (started[0].0, started[1].0);
+    assert_eq!(commands(alpha), ["echo alpha > a.txt && cat a.txt"]);
+    assert_eq!(commands(beta), ["echo beta > b.txt", "cat b.txt"]);
+    // Beta's thinking is its own, not the run's.
+    assert!(
+        steps[beta]
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Thinking(t) if t.contains("echo beta")))
+    );
+    // Its permission requests still reach the app, naming the subagent's call.
+    let asked: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::PermissionRequested { tool_use_id, .. } => tool_use_id.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    // The run's answer is the parent's text only.
+    let Some((Outcome::Success, Some(result))) = finished(&events) else {
+        anyhow::bail!("not a success: {:?}", finished(&events));
+    };
+    assert!(
+        result.contains("alpha") && result.contains("beta"),
+        "{result}"
+    );
+    assert!(!result.contains("Executing commands"), "{result}");
+    Ok(())
+}
+
+/// Without the session's record the steps are still each subagent's, under no call.
+#[test]
+fn an_acp_run_without_the_session_record_still_keeps_steps_apart() -> anyhow::Result<()> {
+    let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
+    let request = RunRequest {
+        permission_prompts: true,
+        cwd: Some(PathBuf::from("/tmp")),
+        ..RunRequest::new("start two subagents", Uuid::nil())
+    };
+    let run = ot_agents::acp::AcpRun::from_request(&request).map_err(anyhow::Error::msg)?;
+    let missing = fixtures().join("acp/no-such-home");
+    let mut decoder = CopilotDriver::acp_decoder(run, Some(missing));
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::SubagentStarted { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, [None, None]);
+    // No end was recorded: the turn's end ends them.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::SubagentEnded { .. }))
+    );
+    Ok(())
+}

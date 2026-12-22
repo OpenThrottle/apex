@@ -20,6 +20,7 @@ mod chat_settle;
 mod chat_snooze;
 mod chat_steer;
 mod chat_stream;
+mod chat_switch;
 mod chat_unregistered_driver;
 mod composer_drafts;
 mod context_summary;

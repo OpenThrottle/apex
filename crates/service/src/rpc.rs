@@ -74,9 +74,9 @@ use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError};
 use ot_store::{
-    ChatPageKey, ChatPageQuery, ChatRest, ChatStreamItem, FeedFilter, LiveOutput, NewChain,
-    PlanKey, PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard,
-    StoreError,
+    ChatPageKey, ChatPageQuery, ChatRest, ChatSettingsUpdate, ChatStreamItem, FeedFilter,
+    LiveOutput, NewChain, PlanKey, PlanPageQuery, ProjectActionRefusal, Refusal as StoreRefusal,
+    ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -4271,41 +4271,23 @@ impl OtApiServer for Service {
             ));
         }
 
-        // Validated: now write. A chat made for this send is dropped again if the send fails.
+        // Validated: now write. A chat made for this send is dropped again if the send fails. An
+        // existing chat's settings, and a switch of its agent, are written with the send in one
+        // transaction (below): the store refuses a switch while a turn is in flight before it
+        // writes anything, and a send that fails leaves the chat as it was.
         let created = existing.is_none();
-        // A switch ends the agent session and begins one under the new driver; the store refuses
-        // it while a turn is in flight, before anything else is written.
         let previous_driver = existing.as_ref().map(|chat| chat.driver.clone());
-        if let Some(chat) = existing.as_ref().filter(|_| switching) {
-            self.store
-                .switch_agent_session(chat.id, &driver)
-                .await
-                .map_err(store_error)?;
-            if chat.browser && !caps.mcp {
-                self.store
-                    .set_chat_browser(chat.id, false)
-                    .await
-                    .map_err(store_error)?;
-            }
-        }
-        let chat = match existing {
-            Some(chat) => self
-                .store
-                .update_chat_settings(
-                    chat.id,
-                    settings.model.as_deref(),
-                    settings.effort.as_deref(),
-                    settings.access,
-                    &settings.targets,
-                )
-                .await
-                .map_err(store_error)?,
+        let browser_off = existing
+            .as_ref()
+            .is_some_and(|chat| switching && chat.browser && !caps.mcp);
+        let chat_key = match &existing {
+            Some(chat) => chat.id,
             None => {
                 let new = NewChat {
                     id: None,
                     title: title.clone(),
                     title_set_by_user: false,
-                    driver,
+                    driver: driver.clone(),
                     model: settings.model.clone(),
                     effort: settings.effort.clone(),
                     access: settings.access,
@@ -4316,22 +4298,19 @@ impl OtApiServer for Service {
                     None => self.store.create_chat(new).await,
                 }
                 .map_err(store_error)?;
-                let chat = if given_browser == Some(true) {
+                if given_browser == Some(true) {
                     self.store
                         .set_chat_browser(chat.id, true)
                         .await
-                        .map_err(store_error)?
-                } else {
-                    chat
-                };
+                        .map_err(store_error)?;
+                }
                 if given_profile.is_some() {
                     self.store
                         .set_chat_browser_profile(chat.id, given_profile)
                         .await
-                        .map_err(store_error)?
-                } else {
-                    chat
+                        .map_err(store_error)?;
                 }
+                chat.id
             }
         };
         let replaced = settings
@@ -4345,26 +4324,40 @@ impl OtApiServer for Service {
                 )
             });
         let new_turn = NewChatTurn {
-            chat_id: chat.id,
+            chat_id: chat_key,
             prompt,
-            model: settings.model,
-            effort: settings.effort,
+            model: settings.model.clone(),
+            effort: settings.effort.clone(),
             access: settings.access,
-            targets: settings.targets,
+            targets: settings.targets.clone(),
             enqueue: false,
             subject,
             attachments,
         };
+        let update = ChatSettingsUpdate {
+            model: settings.model.as_deref(),
+            effort: settings.effort.as_deref(),
+            access: settings.access,
+            targets: &settings.targets,
+            switch_to: switching.then_some(driver.as_str()),
+            browser_off,
+        };
         let sent = match worktree {
+            // Only a new chat starts in a new worktree (checked above).
+            None if !created => {
+                self.store
+                    .send_chat_turn_with_settings(new_turn, &update, self.caller.is_agent(), goal)
+                    .await
+            }
             worktree if goal.is_some() => {
-                let request = worktree.map(|request| request.for_chat(chat.id));
+                let request = worktree.map(|request| request.for_chat(chat_key));
                 let limit = goal.unwrap_or(DEFAULT_GOAL_TURNS);
                 self.store
                     .send_goal_turn(new_turn, request.as_ref(), limit)
                     .await
             }
             Some(request) => {
-                let request = request.for_chat(chat.id);
+                let request = request.for_chat(chat_key);
                 if self.caller.is_agent() {
                     self.store
                         .send_app_chat_turn_in_worktree(new_turn, &request)
@@ -4382,8 +4375,8 @@ impl OtApiServer for Service {
             Ok(turn) => turn,
             Err(err) => {
                 if created {
-                    match self.store.delete_chat(chat.id).await {
-                        Ok(_) => self.discard_chat_snapshots(chat.id).await,
+                    match self.store.delete_chat(chat_key).await {
+                        Ok(_) => self.discard_chat_snapshots(chat_key).await,
                         Err(err) => {
                             tracing::warn!(%err, "could not drop the chat of a failed send");
                         }
@@ -4403,12 +4396,12 @@ impl OtApiServer for Service {
         // The first prompt names a chat that is still called by its default title.
         let chat = if turn.seq == 1 {
             self.store
-                .set_derived_title(chat.id, &title)
+                .set_derived_title(chat_key, &title)
                 .await
                 .map_err(store_error)?
         } else {
             // The send also unarchived the chat and marked it read: return it as it stands now.
-            self.require_chat(chat.id).await?
+            self.require_chat(chat_key).await?
         };
         Ok(ChatSent {
             queued: turn.job_id.is_none(),

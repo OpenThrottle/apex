@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::assert_usage_limited;
+use crate::testing::{assert_context_overflow, assert_not_context_overflow, assert_usage_limited};
 
 fn request() -> RunRequest {
     RunRequest {
@@ -416,6 +416,56 @@ fn a_failed_tool_says_why() {
         end(r#""output":{"result":"","success":true}"#),
         (String::new(), false)
     );
+}
+
+/// Cline 3.0.77 compacts and retries once by itself; when that fails, an error step classed
+/// `context_window_exceeded` comes before the `run_result` holding its own text (its bundle; no
+/// overflowing run has been recorded).
+#[test]
+fn a_full_context_is_an_overflow() {
+    let text = "The conversation still exceeds the model's context window after compacting it. Start a new session or switch to a model with a larger context window.";
+    let step = |class: &str, message: &str| {
+        json!({"type": "agent_event", "event": {"type": "error", "error": {"message": message, "name": "Error"}, "errorClass": class, "recoverable": false}})
+            .to_string()
+    };
+    let result = |message: &str| {
+        json!({"type": "run_result", "finishReason": "error", "iterations": 1, "text": message})
+            .to_string()
+    };
+    let message = assert_context_overflow(
+        &mut ClineDecoder::default(),
+        &[&step("context_window_exceeded", text), &result(text)],
+    );
+    assert_eq!(message, text);
+    // The class alone: a provider's raw error passed through.
+    assert_context_overflow(
+        &mut ClineDecoder::default(),
+        &[
+            &step(
+                "context_window_exceeded",
+                "400 input tokens exceed the limit",
+            ),
+            &result("400 input tokens exceed the limit"),
+        ],
+    );
+    // The text alone, with no step before it.
+    assert_context_overflow(&mut ClineDecoder::default(), &[&result(text)]);
+    let bare = "The request exceeds the model's context window and there is no conversation history to compact \u{2014} the system prompt, tools, and current input alone are too large.";
+    assert_context_overflow(&mut ClineDecoder::default(), &[&result(bare)]);
+}
+
+#[test]
+fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+    for text in [
+        "Rate limit exceeded",
+        "free model limit reached",
+        "fetch failed: connect ECONNREFUSED 127.0.0.1:11434",
+        "Model reached the maximum output token limit before completing the turn",
+    ] {
+        let step = json!({"type": "agent_event", "event": {"type": "error", "error": {"message": text}, "errorClass": "unknown", "recoverable": false}}).to_string();
+        let line = json!({"type": "run_result", "finishReason": "error", "text": text}).to_string();
+        assert_not_context_overflow(&mut ClineDecoder::default(), &[&step, &line]);
+    }
 }
 
 #[test]

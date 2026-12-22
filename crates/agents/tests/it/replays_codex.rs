@@ -121,7 +121,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
             },
-            "multi-tool" | "full-access" | "slow-command" => RunRequest {
+            "multi-tool" | "full-access" | "slow-command" | "subagents" => RunRequest {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
@@ -435,6 +435,111 @@ fn codex_cannot_compact_natively_and_reports_the_answer_to_reseed_from() -> anyh
     let turn = decode(&recording("resume.turn-1")?);
     assert!(
         matches!(finished(&turn), Some((Outcome::Success, Some(answer))) if !answer.trim().is_empty())
+    );
+    Ok(())
+}
+
+/// Plan 01a29b70: a full-access turn that starts two subagents at once (codex-cli 0.177.3). The
+/// stream shows only `spawn_agent` and `wait`; each child's steps and end come from its own
+/// rollout, the fixture's `subagents-home/sessions/…`, cut to the lines the reader needs.
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_its_own_cost() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let mut decoder =
+        ot_agents::codex::CodexDecoder::with_children(Some(fixtures().join("subagents-home")));
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+        .collect();
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id, call_id, title, ..
+            } => {
+                assert!(!ended.contains(&id.as_str()), "{id} started after it ended");
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(
+                    started.iter().any(|(s, _, _)| s == id),
+                    "{id}: a step before its start"
+                );
+                assert!(!ended.contains(&id.as_str()), "{id}: a step after its end");
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            _ => {}
+        }
+    }
+    let alpha = "01a29bb1-73e8-7573-888b-e3dfb7e78e24";
+    let beta = "01a29bb1-7cc0-7fe0-98db-565422eb6895";
+    assert_eq!(
+        started,
+        [
+            (alpha, Some("item_1".to_owned()), "subagent a"),
+            (beta, Some("item_2".to_owned()), "subagent b"),
+        ]
+    );
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    // Each child's own command and answer, and nothing of the parent's copied history.
+    for (id, word) in [(alpha, "alpha-from-A"), (beta, "beta-from-B")] {
+        let timeline = &steps[id];
+        let command = timeline.iter().find_map(|e| match e {
+            AgentEvent::ToolCall { input, .. } => {
+                input.get("command").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        });
+        assert!(
+            command.is_some_and(|c| c.contains(word) && c.starts_with("/bin/zsh -lc '")),
+            "{id}: {command:?}"
+        );
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolResult { output, is_error: false, .. } if output.trim() == word
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            matches!(timeline.last(), Some(AgentEvent::Text(t)) if t == word),
+            "{id}: {timeline:?}"
+        );
+        let other = if id == alpha { "beta" } else { "alpha" };
+        assert!(
+            !format!("{timeline:?}").contains(other),
+            "{id} holds the other's steps"
+        );
+    }
+    // The run's own events, its cost among them, are what a decoder without children reports.
+    let own: Vec<&AgentEvent> = events
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e,
+                AgentEvent::SubagentStarted { .. }
+                    | AgentEvent::Subagent { .. }
+                    | AgentEvent::SubagentEnded { .. }
+            )
+        })
+        .collect();
+    let mut plain = ot_agents::codex::CodexDecoder::with_children(None);
+    let without: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| ot_agents::Decoder::decode(&mut plain, line))
+        .collect();
+    assert_eq!(own, without.iter().collect::<Vec<_>>());
+    assert_eq!(
+        finished(&events).and_then(|f| f.1),
+        Some("alpha-from-A\nbeta-from-B")
     );
     Ok(())
 }

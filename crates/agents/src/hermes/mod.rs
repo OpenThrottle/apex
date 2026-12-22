@@ -755,7 +755,7 @@ fn failure(message: String) -> Outcome {
             resets_at: None,
         })
     } else {
-        Outcome::Error { message }
+        crate::driver::error_outcome(message)
     }
 }
 

@@ -499,6 +499,9 @@ pub struct ClineDecoder {
     submits: HashSet<String>,
     /// The tokens of the latest model call.
     last_call: Option<TokenUsage>,
+    /// The run's last error was one Cline classed `context_window_exceeded` and could not recover
+    /// from (it compacts and retries once by itself first).
+    context_full: bool,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -537,7 +540,7 @@ fn failure(message: String) -> Outcome {
             resets_at: None,
         })
     } else {
-        Outcome::Error { message }
+        crate::driver::error_outcome(message)
     }
 }
 
@@ -649,7 +652,19 @@ impl ClineDecoder {
                 self.answered = self.answer.is_some();
                 vec![other("step", &step)]
             }
-            step @ (Step::ContentUpdate(_) | Step::Notice | Step::Done | Step::Error { .. }) => {
+            Step::Error {
+                recoverable,
+                error_class,
+            } => {
+                self.context_full =
+                    !recoverable && error_class.as_deref() == Some("context_window_exceeded");
+                let step = Step::Error {
+                    recoverable,
+                    error_class,
+                };
+                vec![other("step", &step)]
+            }
+            step @ (Step::ContentUpdate(_) | Step::Notice | Step::Done) => {
                 vec![other("step", &step)]
             }
         }
@@ -678,7 +693,12 @@ impl ClineDecoder {
                 },
                 None,
             ),
-            _ => (failure(result.text.trim().to_owned()), None),
+            _ => match failure(result.text.trim().to_owned()) {
+                Outcome::Error { message } if self.context_full => {
+                    (Outcome::ContextOverflow { message }, None)
+                }
+                outcome => (outcome, None),
+            },
         };
         events.push(AgentEvent::Finished {
             outcome,

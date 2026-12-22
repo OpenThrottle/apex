@@ -96,7 +96,7 @@ pub enum Event {
     SessionInfoChanged,
     ThinkingLevelChanged,
     CompactionStart,
-    CompactionEnd,
+    CompactionEnd(CompactionEnd),
     AutoRetryStart,
     AutoRetryEnd,
     SummarizationRetryScheduled,
@@ -108,6 +108,20 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionHeader {
     pub id: String,
+}
+
+/// `compaction_end`: Pi compacted the session, for `reason` (`overflow` after the provider
+/// refused a full context, `length` after a cut-off reply, or ahead of time). `will_retry` false
+/// with an `error_message` means it gave up (pi 1.10.0, `agent-session.js` `_checkCompaction`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionEnd {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub will_retry: bool,
+    #[serde(default)]
+    pub error_message: Option<String>,
 }
 
 /// `agent_settled`: nothing more will happen.

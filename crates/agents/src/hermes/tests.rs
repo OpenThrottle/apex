@@ -1,7 +1,7 @@
 use ot_api::domain::McpResolvedValue;
 
 use super::*;
-use crate::testing::assert_usage_limited;
+use crate::testing::{assert_context_overflow, assert_not_context_overflow, assert_usage_limited};
 
 fn request() -> RunRequest {
     RunRequest {
@@ -827,6 +827,34 @@ fn a_spent_allowance_is_a_usage_limit() {
     ] {
         let line = json!({"type": "result", "exit_code": 1, "error": error}).to_string();
         assert_usage_limited(&mut HermesDecoder::default(), &[&line]);
+    }
+}
+
+/// Hermes 1.0.6 compresses by itself; once it cannot shrink the conversation enough it fails the
+/// turn with its own copy (`agent/turn_failure_copy.py`), which `emit_result` writes as the
+/// result's `error`. No overflowing run has been recorded.
+#[test]
+fn a_full_context_is_an_overflow() {
+    for error in [
+        "This conversation has grown too long for gpt-5 to read, and Hermes couldn't shrink it enough automatically. Start a new session with /new (your history is kept), or try /compress once more. Switching to a model with a bigger context window also works.",
+        "This conversation is too long for gpt-5 and automatic shrinking is turned off in your settings (compression.enabled).",
+    ] {
+        let line =
+            json!({"type": "result", "exit_code": 1, "text": error, "error": error}).to_string();
+        let message = assert_context_overflow(&mut HermesDecoder::default(), &[&line]);
+        assert_eq!(message, error);
+    }
+}
+
+#[test]
+fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+    for error in [
+        "Insufficient credits",
+        "gpt-5 didn't answer after 3 attempts \u{2014} it looks temporarily unavailable. Provider said: Connection error.",
+        "This conversation (including attachments) has grown too large to send to gpt-5",
+    ] {
+        let line = json!({"type": "result", "exit_code": 1, "error": error}).to_string();
+        assert_not_context_overflow(&mut HermesDecoder::default(), &[&line]);
     }
 }
 
