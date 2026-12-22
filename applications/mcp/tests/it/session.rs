@@ -1079,6 +1079,32 @@ async fn every_tool() -> anyhow::Result<()> {
         .await?;
     assert!(moved.contains("another plan"), "{moved}");
 
+    // Caveats: an object replaces them, omitting them keeps them, null clears them.
+    let caveats = json!({
+        "notVerified": { "state": "items", "items": ["a live run"] },
+        "decided": { "state": "items", "items": [{ "text": "kept the name", "trust": true }] },
+        "obstacles": { "state": "nothing" },
+    });
+    let set = s
+        .ok("update_task", json!({ "id": t2, "caveats": caveats }))
+        .await?;
+    assert_eq!(set["task"]["caveats"], caveats);
+    s.ok("update_task", json!({ "id": t2, "title": "Second" }))
+        .await?;
+    let kept = s.ok("get_task", json!({ "id": t2 })).await?;
+    assert_eq!(kept["task"]["caveats"], caveats);
+    let malformed = s
+        .err(
+            "update_task",
+            json!({ "id": t2, "caveats": { "notVerified": "a live run" } }),
+        )
+        .await?;
+    assert!(malformed.contains("caveats"), "{malformed}");
+    s.ok("update_task", json!({ "id": t2, "caveats": null }))
+        .await?;
+    let cleared = s.ok("get_task", json!({ "id": t2 })).await?;
+    assert!(cleared["task"].get("caveats").is_none(), "{cleared}");
+
     // Listed tasks swap among their own positions; the unlisted one stays put.
     let reordered = s
         .ok(

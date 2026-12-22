@@ -468,6 +468,11 @@ impl Store {
         let parent = parent.map(|id| id.to_string());
         let (set_skill, skill) = patch.skill_slug.into_parts();
         let (set_category, category) = patch.category.into_parts();
+        let (set_caveats, caveats) = patch.caveats.into_parts();
+        let caveats = caveats
+            .map(|caveats| serde_json::to_string(&caveats))
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         let requirements = patch
             .requirements
             .map(|list| serde_json::to_string(&list))
@@ -494,6 +499,7 @@ impl Store {
                    parent_task_id = CASE WHEN ?15 THEN ?16 ELSE parent_task_id END,
                    skill_slug = CASE WHEN ?17 THEN ?18 ELSE skill_slug END,
                    category = CASE WHEN ?19 THEN ?20 ELSE category END,
+                   caveats = CASE WHEN ?21 THEN ?22 ELSE caveats END,
                    updated_at = ?9,
                    completed_at = CASE
                        WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)
@@ -520,6 +526,8 @@ impl Store {
             skill,
             set_category,
             category,
+            set_caveats,
+            caveats,
         )
         .execute(&mut *tx)
         .await?;
