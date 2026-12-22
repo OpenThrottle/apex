@@ -45,6 +45,7 @@ const SIDEBAR: &str = "ot-toggle-sidebar";
 const DETAILS: &str = "ot-toggle-session-details";
 const TERMINAL: &str = "ot-toggle-terminal";
 const NEW_TERMINAL: &str = "ot-new-terminal";
+const MAXIMIZE_PANE: &str = "ot-maximize-pane";
 const CLOSE: &str = "ot-close-window";
 const CLOSE_TAB: &str = "ot-close-tab";
 const NEW_TAB: &str = "ot-new-tab";
@@ -188,7 +189,7 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
 }
 
 /// The menu bar: Window, File (New Window), Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, New
-/// Terminal, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
+/// Terminal, Maximize Beside Pane, Increase / Decrease / Actual Size), Go (Back / Forward / Open Commander…), and Help
 /// in debug builds.
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
@@ -202,12 +203,20 @@ pub(crate) fn menu_bar() -> Menu {
     let details = item(DETAILS, "Toggle Session Details", "CmdOrCtrl+KeyI");
     let terminal = item(TERMINAL, "Toggle Terminal", "CmdOrCtrl+KeyJ");
     let new_terminal = item(NEW_TERMINAL, "New Terminal", "Ctrl+Shift+Backquote");
+    // On macOS only, like the tab items: off macOS the page's key handler takes Ctrl+Alt+E.
+    let maximize = optional_item(
+        MAXIMIZE_PANE,
+        "Maximize Beside Pane",
+        mac_only("CmdOrCtrl+Alt+KeyE"),
+    );
     let view = Submenu::new("View", true);
     if let Err(err) = view.append_items(&[
         &sidebar,
         &details,
         &terminal,
         &new_terminal,
+        &PredefinedMenuItem::separator(),
+        &maximize,
         &PredefinedMenuItem::separator(),
         &increase,
         &decrease,
@@ -329,7 +338,7 @@ pub(crate) fn is_close_tab(event: &MenuEvent) -> bool {
     event.id().as_ref() == CLOSE_TAB
 }
 
-/// The window-tab action a Window menu event asks for, if it is one (Close Tab aside).
+/// The window-tab action a Window or View menu event asks for, if it is one (Close Tab aside).
 pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
     match event.id().as_ref() {
         NEW_TAB => Some(new_tab),
@@ -337,6 +346,7 @@ pub(crate) fn tab_action(event: &MenuEvent) -> Option<fn()> {
         NEXT_TAB => Some(ot_ui::next_window_tab),
         PREVIOUS_TAB => Some(ot_ui::previous_window_tab),
         MOVE_TAB => Some(move_tab_to_new_window),
+        MAXIMIZE_PANE => Some(ot_ui::toggle_maximized_pane),
         _ => None,
     }
 }
@@ -416,6 +426,7 @@ mod tests {
             "Ctrl+Tab",
             "Ctrl+Shift+Tab",
             "Ctrl+Shift+Backquote",
+            "CmdOrCtrl+Alt+KeyE",
         ]
         .into_iter()
         .chain(COMMANDER_ACCELERATOR)

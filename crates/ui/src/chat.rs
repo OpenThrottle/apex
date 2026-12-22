@@ -1275,14 +1275,24 @@ fn StepDiff(file: StepFileView, text: String) -> Element {
     }
 }
 
-/// A chat the agent delegated (plan 01a2344c): a card that opens it.
+/// What a subagent's card sends (plan 01a29ab9): the chat beside this thread.
+pub(crate) fn beside_intent(chat_id: &str) -> Intent {
+    Intent::OpenChatBeside {
+        chat_id: chat_id.to_owned(),
+        parent_chat_id: None,
+    }
+}
+
+/// A chat the agent delegated (plan 01a2344c): a card that shows it beside this thread.
 #[component]
 fn ChildCard(chat_id: String, title: String, detail: String) -> Element {
     rsx! {
         button {
             class: "child-card",
             aria_label: "Open delegated thread {title}",
-            onclick: move |_| open_chat(Some(chat_id.clone())),
+            "data-tip": "Show beside this thread (\u{2318}-click: a new tab)",
+            "data-tab": tab_attr(&beside_intent(&chat_id)),
+            onclick: move |_| send(beside_intent(&chat_id)),
             Icon { d: ICON_AGENT, class: "tool-icon" }
             span { class: "child-card-text",
                 span { class: "child-card-title", "{title}" }
@@ -1293,14 +1303,16 @@ fn ChildCard(chat_id: String, title: String, detail: String) -> Element {
     }
 }
 
-/// A subagent the agent started itself (OT plan 95d8cd91): a card that opens its read-only thread.
+/// A subagent the agent started itself (OT plan 95d8cd91): a card that shows its read-only thread beside this one.
 #[component]
 fn SubagentCard(chat_id: String, title: String, detail: String) -> Element {
     rsx! {
         button {
             class: "child-card",
             aria_label: "Open subagent thread {title}",
-            onclick: move |_| open_chat(Some(chat_id.clone())),
+            "data-tip": "Show beside this thread (\u{2318}-click: a new tab)",
+            "data-tab": tab_attr(&beside_intent(&chat_id)),
+            onclick: move |_| send(beside_intent(&chat_id)),
             Icon { d: ICON_AGENT, class: "tool-icon" }
             span { class: "child-card-text",
                 span { class: "child-card-title", "{title}" }

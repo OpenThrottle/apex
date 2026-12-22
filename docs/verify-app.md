@@ -96,6 +96,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `tabs`: the tab strip over the seeded plan: one tab, a new tab (`newtab`) on a new thread, moved to Threads, the
   first thread opened behind it (`opentab:1`), back on the plan (`selecttab:1`), and the thread's
   tab closed (`closetab:3`).
+- `tabs-select-maximize`: five tabs over the seeded plan: one shown beside it, maximized with
+  ⌥⌘E (`maximizekey`) and back, promoted, then brought back maximized by ⌥⌘E with no split; then
+  tabs picked with ⌘-click (`picktab:<n>`) and ⇧-click (`picktabrange:<n>`), the tab menu's Close
+  Selected Tabs closing exactly those, and ⌘W (`closekey`) on a selection of every tab keeping the
+  last one.
 - `tabs-plan-tab`: two window tabs on the seeded plan, one on Tasks and one on Loop, each
   keeping its own sub-tab across switches.
 - `tabs-move`: two tabs over the seeded plan, the second moved through Threads to Usage; its
@@ -230,6 +235,11 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   without Also restore files (`editfrom:<n>`, `restorefiles`), confirmed (`editconfirm`) so two
   turns are left and the message and its files are back in the composer, Undo (`editundo`), then
   the edit again and the message sent.
+- `subagents-beside`: a thread whose (scripted) agent started two subagents: a card clicked
+  (`subagentcard:<n>`) showing the subagent's read-only thread beside the parent, the parent
+  focused with Promote and Close on the beside pane, Promote (`panepromote`) showing it alone and
+  its Back (`paneback`), the other card's pane closed (`paneclose`) leaving the parent alone, then
+  a ⌘-click (`subagentcardtab:<n>`) opening a new tab instead.
 - `review-round-trip`: comments on a diff line, sends it, waits for the scripted fix turn (a driver that
   appends one line and commits, no agent CLI), and approves, with a shot at each stage.
 
@@ -261,10 +271,10 @@ screen),
 `pickclick:<x>x<y>` (point at or click the streamed page there while the picker is on), `browserannotate` (the pane's region annotations on, or off as Done does), `annotatedrag:<x>x<y>-<x>x<y>`, `annotatenote:<text>` and `annotateadd` (drag a region out over the streamed page, type its note, no commas, and Add it), `devserver:<n>` (Open on the nth row
 of the thread's Running dev servers), `termdrag:<x>x<y>-<x>x<y>`, `termadd` and `askline:<text>` (select in the
 shown terminal, Add to chat, and ask about an added line of the thread's diff), `docksend:<text>` (send from the plan
-chat dock), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
+chat dock), `subagentcard:<n>` and `subagentcardtab:<n>` (click or ⌘-click the nth subagent or delegated chat's card in the open thread), `panepromote`, `paneclose` and `paneback` (the beside pane's Promote and Close, and the focused pane's Back), `chatdrawer` (open or close the thread's details column), `tabsbutton`, `tabsrow:<n>` and `tabsclose:<n>` (a narrow window's tabs button, and its
 list's nth row and cross), `newtab` (a tab on a new thread, as ⌘T), `selecttab:<n>` and
 `closetab:<n>` (the window's nth tab), `tabmenu:<n>` (right-click the strip's nth tab: Move Tab
-to New Window, Close Tab), `opentab:<n>` (the nth row of the Plans or Threads list on
+to New Window, Close Tab), `picktab:<n>` and `picktabrange:<n>` (⌘-click and ⇧-click the strip's nth tab: the tab selection), `closekey` and `maximizekey` (⌘W and ⌥⌘E on the page), `opentab:<n>` (the nth row of the Plans or Threads list on
 screen, in a background tab), `window:<w>x<h>` (resize the window the script runs in, in points), `newwindow` (open another
 window, as New Window does; the script goes on in the one it was in), `inwindow:<n>` (once the nth
 window is open, counted in the order they opened from 1, bring it to the front and run the rest of

@@ -376,6 +376,15 @@ fn page_code(step: &PageStep) -> String {
                 Gesture::NewTabClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, metaKey: mac, ctrlKey: !mac }));"
                 }
+                Gesture::ShiftClick => {
+                    "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, shiftKey: true }));"
+                }
+                Gesture::CloseKey => {
+                    "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'w', code: 'KeyW', metaKey: mac, ctrlKey: !mac }));"
+                }
+                Gesture::MaximizeKey => {
+                    "document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'e', code: 'KeyE', altKey: true, metaKey: mac, ctrlKey: !mac }));"
+                }
                 Gesture::NewWindowClick => {
                     "el.dispatchEvent(new MouseEvent('click', { ...at, button: 0, shiftKey: true, metaKey: mac, ctrlKey: !mac }));"
                 }

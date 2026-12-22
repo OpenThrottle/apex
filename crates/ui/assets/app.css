@@ -3749,6 +3749,14 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .pane-shield:hover { background: color-mix(in srgb, var(--ot-color-text) calc(var(--ot-opacity-wash) * 100%), transparent); }
 .pane-shield:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: -2px; }
 .pane-card { padding: var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.pane-card-head { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.pane-card-head .title { flex: 1; min-width: 0; }
+/* The beside pane's Promote and Close act from over the shield of a pane that is not focused. */
+.pane-actions { position: relative; z-index: 3; flex: none; display: flex; align-items: center; gap: var(--ot-space-xs); }
+/* The header is a container, so a stacking context: in a pane that is not focused it rises over the
+   shield and lets every click but Promote's and Close's through to it. */
+.pane:not(.focused) > .header:has(.pane-actions) { position: relative; z-index: 3; pointer-events: none; }
+.pane:not(.focused) > .header .pane-actions { pointer-events: auto; }
 /* The split's other tab in the strip: drawn as active, the focused one carries the accent. */
 .wtab.beside {
   height: calc(var(--ot-layout-window-tab) + 1px);
@@ -3759,6 +3767,14 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 }
 .wtab.active { box-shadow: inset 0 2px 0 var(--ot-color-tone-active); }
 .wtab.beside { box-shadow: inset 0 2px 0 var(--ot-color-border); }
+/* Tabs picked with ⌘- or ⇧-click (plan 01a29ab9): Close Selected Tabs and ⌘W close them. */
+.wtab.selected:not(.active) {
+  background: color-mix(in srgb, var(--ot-color-tone-active) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ot-color-tone-active) 40%, transparent);
+  color: var(--ot-color-text);
+}
+/* ⌥⌘E: the beside pane alone, so no focus mark against a pane that is not drawn. */
+.split.maximized > .pane.focused > .header { box-shadow: none; }
 /* A narrow window's switch between the split's two tabs. */
 .split-switch { flex: 0 1 auto; min-width: 0; display: flex; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); overflow: hidden; }
 .split-switch-seg { min-width: 0; max-width: 8em; padding: var(--ot-space-xxs) var(--ot-space-sm); border: 0; background: transparent; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

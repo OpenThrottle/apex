@@ -67,6 +67,27 @@ pub enum WindowTabInput {
     FocusOtherPane,
     /// End the split: both tabs stay open and the focused one shows alone.
     EndSplit,
+    /// Promote a pane of the split (its header's Promote, plan 01a29ab9): that tab is focused and
+    /// the split ends, so it shows alone with its own back and forward. The other tab stays open.
+    /// An id that names neither pane does nothing.
+    Promote { id: String },
+    /// Add a tab to the selection, or take it out (⌘-click, plan 01a29ab9). The first one adds the
+    /// active tab too. A selection of fewer than two tabs is none. The active tab stays active.
+    SelectMore { id: String },
+    /// Select the tabs from the anchor (the tab last ⌘-clicked, else the active one) to this one
+    /// (⇧-click), in strip order, in place of the selection.
+    SelectRange { id: String },
+    /// Close every selected tab (a tab menu's Close Selected Tabs), pinned ones included. All of
+    /// them selected leaves the active one open, as the last tab cannot close. Each joins the
+    /// closed tabs, so Reopen brings them back one at a time.
+    CloseSelected,
+    /// Close every tab but `id` and the pinned ones (Close Other Tabs), and select it.
+    CloseOthers { id: String },
+    /// ⌥⌘E (plan 01a29ab9). With a split: show the beside pane (the right one) alone and focused,
+    /// the split kept, and back to the split when pressed again. With no split: bring back the tab
+    /// last shown beside, beside the current one and maximized; nothing when there is none or it
+    /// was closed.
+    ToggleMaximize,
 }
 
 /// One tab: a navigation stack with its own history and scroll.
@@ -166,6 +187,14 @@ pub(super) struct WindowTabs {
     split: Option<u64>,
     /// Closed tabs, the newest last, with the position each had.
     closed: Vec<(usize, WindowTab)>,
+    /// The selected tabs (⌘- and ⇧-click), in no order; fewer than two is no selection.
+    selected: Vec<u64>,
+    /// Where a ⇧-click's range starts: the tab last ⌘-clicked.
+    anchor: Option<u64>,
+    /// The split's tab shown alone (⌥⌘E): always the active one; `None` shows both panes.
+    maximized: Option<u64>,
+    /// The last split's beside (right) tab and its partner, for ⌥⌘E with no split.
+    last_beside: Option<(u64, u64)>,
 }
 
 impl Default for WindowTabs {
@@ -177,6 +206,10 @@ impl Default for WindowTabs {
             next_id: 2,
             split: None,
             closed: Vec::new(),
+            selected: Vec::new(),
+            anchor: None,
+            maximized: None,
+            last_beside: None,
         }
     }
 }
@@ -188,8 +221,7 @@ impl WindowTabs {
             active: active.min(others.len()),
             others,
             next_id,
-            split: None,
-            closed: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -200,6 +232,16 @@ impl WindowTabs {
 
     pub(super) const fn set_split(&mut self, beside: Option<u64>) {
         self.split = beside;
+    }
+
+    /// The split's tab shown alone (⌥⌘E), if one is.
+    pub(super) const fn maximized(&self) -> Option<u64> {
+        self.maximized
+    }
+
+    /// Whether `id` is among the selected tabs, when two or more are.
+    pub(super) fn is_selected(&self, id: u64) -> bool {
+        self.selected.len() > 1 && self.selected.contains(&id)
     }
 
     /// How many tabs are open, the active one included.
@@ -258,14 +300,41 @@ fn with_all<R>(
     out
 }
 
+/// Whether `input` leaves the tab selection as it is: picking more, moving, pinning, closing one
+/// tab by its id and opening one in the background do; anything else that selects ends it.
+const fn keeps_selection(input: &WindowTabInput) -> bool {
+    matches!(
+        input,
+        WindowTabInput::SelectMore { .. }
+            | WindowTabInput::SelectRange { .. }
+            | WindowTabInput::Move { .. }
+            | WindowTabInput::Pin { .. }
+            | WindowTabInput::Unpin { .. }
+            | WindowTabInput::Close { .. }
+            | WindowTabInput::CloseSelected
+            | WindowTabInput::Open {
+                background: true,
+                ..
+            }
+    )
+}
+
 impl App {
     pub(super) fn window_tab_intent(&mut self, input: WindowTabInput) -> Vec<Effect> {
         let before = self.tab.id;
         self.tab.thread = self.thread_on_show();
         let pending = self.keep_plan_tab();
         let mut effects = Vec::new();
+        if !keeps_selection(&input) {
+            self.window_tabs.selected.clear();
+            self.window_tabs.anchor = None;
+        }
         match input {
             WindowTabInput::New => effects = self.new_window_tab(),
+            // ⌘W with a selection closes the selection, skipping pinned tabs as ⌘W does.
+            WindowTabInput::Close { id: None } if self.window_tabs.selected.len() > 1 => {
+                effects = self.close_selected(false);
+            }
             WindowTabInput::Close { id } => {
                 let id = match id {
                     None if self.tab.pinned => None,
@@ -276,6 +345,55 @@ impl App {
                     effects = self.close_window_tab(id);
                 }
             }
+            WindowTabInput::CloseSelected => effects = self.close_selected(true),
+            WindowTabInput::CloseOthers { id } => {
+                if let (Some(at), Some(keep)) =
+                    (self.window_tab_index(&id), self.window_tab_id(&id))
+                {
+                    self.select_window_tab(at);
+                    let ids = self.window_tabs.ids(self.tab.id);
+                    let pinned = self.pinned_tabs();
+                    for other in ids
+                        .into_iter()
+                        .filter(|t| *t != keep && !pinned.contains(t))
+                    {
+                        effects.extend(self.close_window_tab(other));
+                    }
+                }
+            }
+            WindowTabInput::SelectMore { id } => {
+                if let Some(id) = self.window_tab_id(&id) {
+                    let tabs = &mut self.window_tabs;
+                    if tabs.selected.is_empty() {
+                        tabs.selected.push(self.tab.id);
+                    }
+                    if let Some(at) = tabs.selected.iter().position(|t| *t == id) {
+                        tabs.selected.remove(at);
+                    } else {
+                        tabs.selected.push(id);
+                    }
+                    tabs.anchor = Some(id);
+                    if tabs.selected.len() < 2 {
+                        tabs.selected.clear();
+                    }
+                }
+            }
+            WindowTabInput::SelectRange { id } => {
+                if let Some(to) = self.window_tab_index(&id) {
+                    let ids = self.window_tabs.ids(self.tab.id);
+                    let from = self
+                        .window_tabs
+                        .anchor
+                        .and_then(|a| ids.iter().position(|t| *t == a))
+                        .unwrap_or(self.window_tabs.active);
+                    let (low, high) = (from.min(to), from.max(to));
+                    self.window_tabs.selected = ids[low..=high].to_vec();
+                    if self.window_tabs.selected.len() < 2 {
+                        self.window_tabs.selected.clear();
+                    }
+                }
+            }
+            WindowTabInput::ToggleMaximize => self.toggle_maximize(),
             WindowTabInput::Select { id } => {
                 if let Some(at) = self.window_tab_index(&id) {
                     self.select_window_tab(at);
@@ -330,6 +448,14 @@ impl App {
                 }
             }
             WindowTabInput::EndSplit => self.window_tabs.split = None,
+            WindowTabInput::Promote { id } => {
+                if let (Some(at), Some(id)) = (self.window_tab_index(&id), self.window_tab_id(&id))
+                    && (id == self.tab.id || self.window_tabs.split == Some(id))
+                {
+                    self.select_window_tab(at);
+                    self.window_tabs.split = None;
+                }
+            }
             WindowTabInput::Pin { id } => self.set_window_tab_pinned(&id, true),
             WindowTabInput::Unpin { id } => self.set_window_tab_pinned(&id, false),
             WindowTabInput::Move { id, to } => {
@@ -346,6 +472,77 @@ impl App {
         }
         self.reconcile_split(before);
         self.entered_if_switched(before, pending, effects)
+    }
+
+    /// The ids of the pinned tabs.
+    fn pinned_tabs(&self) -> Vec<u64> {
+        let others = self.window_tabs.others().filter(|t| t.pinned).map(|t| t.id);
+        let active = self.tab.pinned.then_some(self.tab.id);
+        others.chain(active).collect()
+    }
+
+    /// Close the selected tabs in strip order (so Reopen puts each back where it was), skipping
+    /// pinned ones unless `pinned`. All of them selected keeps the active tab.
+    fn close_selected(&mut self, pinned: bool) -> Vec<Effect> {
+        let selected = std::mem::take(&mut self.window_tabs.selected);
+        self.window_tabs.anchor = None;
+        let skip = if pinned {
+            Vec::new()
+        } else {
+            self.pinned_tabs()
+        };
+        let ids = self.window_tabs.ids(self.tab.id);
+        let mut closing: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|t| selected.contains(t) && !skip.contains(t))
+            .collect();
+        if closing.len() == ids.len() {
+            closing.retain(|t| *t != self.tab.id);
+        }
+        let mut effects = Vec::new();
+        for id in closing {
+            effects.extend(self.close_window_tab(id));
+        }
+        effects
+    }
+
+    /// ⌥⌘E: see [`WindowTabInput::ToggleMaximize`].
+    fn toggle_maximize(&mut self) {
+        if self.window_tabs.maximized.take().is_some() {
+            return;
+        }
+        let ids = self.window_tabs.ids(self.tab.id);
+        if let Some(beside) = self.window_tabs.split {
+            // The right pane is the beside one.
+            let active_at = self.window_tabs.active;
+            let right = match ids.iter().position(|t| *t == beside) {
+                Some(at) if at > active_at => beside,
+                _ => self.tab.id,
+            };
+            if let Some(at) = ids.iter().position(|t| *t == right) {
+                self.select_window_tab(at);
+            }
+            self.window_tabs.maximized = Some(right);
+            return;
+        }
+        let Some((beside, partner)) = self.window_tabs.last_beside else {
+            return;
+        };
+        let partner = if beside == self.tab.id {
+            partner
+        } else {
+            self.tab.id
+        };
+        let (Some(at), true) = (
+            ids.iter().position(|t| *t == beside),
+            ids.contains(&partner) && partner != beside,
+        ) else {
+            return;
+        };
+        self.window_tabs.split = Some(partner);
+        self.select_window_tab(at);
+        self.window_tabs.maximized = Some(beside);
     }
 
     /// The active tab may be left: note the plan sub-tab on it. Returns what it was waiting to
@@ -374,15 +571,38 @@ impl App {
     /// with a tab gone ends. The active tab is the focused pane: when it is the other pane, the
     /// panes swap; when it is neither (a tab chosen from outside), it takes the focused pane's
     /// place and the other pane stays.
+    ///
+    /// Then the rest that follows the tabs: a maximized pane stays so only while it is the focused
+    /// tab of a split, the selection drops tabs that are gone, and a split notes its right pane
+    /// for ⌥⌘E to bring back.
     fn reconcile_split(&mut self, before: u64) {
-        let Some(beside) = self.window_tabs.split else {
-            return;
-        };
         let ids = self.window_tabs.ids(self.tab.id);
-        if !ids.contains(&beside) || beside == self.tab.id && !ids.contains(&before) {
-            self.window_tabs.split = None;
-        } else if beside == self.tab.id {
-            self.window_tabs.split = Some(before);
+        if let Some(beside) = self.window_tabs.split {
+            if !ids.contains(&beside) || beside == self.tab.id && !ids.contains(&before) {
+                self.window_tabs.split = None;
+            } else if beside == self.tab.id {
+                self.window_tabs.split = Some(before);
+            }
+        }
+        let tabs = &mut self.window_tabs;
+        if tabs.split.is_none() || tabs.maximized != Some(self.tab.id) {
+            tabs.maximized = None;
+        }
+        tabs.selected.retain(|t| ids.contains(t));
+        if tabs.selected.len() < 2 {
+            tabs.selected.clear();
+        }
+        if tabs.anchor.is_some_and(|a| !ids.contains(&a)) {
+            tabs.anchor = None;
+        }
+        if let Some(beside) = tabs.split {
+            let at = |id: u64| ids.iter().position(|t| *t == id);
+            let active = self.tab.id;
+            tabs.last_beside = Some(if at(beside) > at(active) {
+                (beside, active)
+            } else {
+                (active, beside)
+            });
         }
     }
 
@@ -418,6 +638,10 @@ impl App {
 
     fn beside_view(&mut self) -> Option<super::BesidePaneView> {
         let beside = self.window_tabs.split?;
+        // A maximized pane hides the other one: nothing to draw there.
+        if self.window_tabs.maximized.is_some() {
+            return None;
+        }
         let at = self
             .window_tabs
             .others
@@ -542,6 +766,20 @@ impl App {
         // list, as when a thread is opened from another section.
         self.open_window_tab(Place::on(Vec::new()), false);
         self.open_chat_focused(None, true)
+    }
+
+    /// Open the thread `chat_id` in a new tab and show it beside the current one, focused: a side
+    /// chat beside its parent (plan 01a29ab9).
+    pub(super) fn show_thread_beside(&mut self, chat_id: ChatId) -> Vec<Effect> {
+        let id = self.window_tabs.next_id;
+        let mut effects = self.window_tab_intent(WindowTabInput::Open {
+            target: TabTarget::Thread {
+                chat_id: Some(chat_id.to_string()),
+            },
+            background: true,
+        });
+        effects.extend(self.window_tab_intent(WindowTabInput::ShowBeside { id: id.to_string() }));
+        effects
     }
 
     /// A tab on `place`, right after the active one; selected unless in the `background`.
@@ -1506,5 +1744,143 @@ mod tests {
         assert_eq!(order(&app), (vec![1, 2], 1));
         let effects = move_out(&mut app, Some(9), TabDestination::NewWindow { at: None });
         assert!(effects.is_empty(), "no such tab");
+    }
+
+    fn more(app: &mut App, id: u64) {
+        tabs(app, Input::SelectMore { id: id.to_string() });
+    }
+
+    fn range(app: &mut App, id: u64) {
+        tabs(app, Input::SelectRange { id: id.to_string() });
+    }
+
+    fn selected(app: &App) -> Vec<u64> {
+        let view = app.view().open_tabs;
+        view.tabs
+            .iter()
+            .filter(|t| t.selected)
+            .filter_map(|t| t.id.parse().ok())
+            .collect()
+    }
+
+    fn maximized(app: &App) -> Option<bool> {
+        app.view().open_tabs.split.map(|s| s.maximized)
+    }
+
+    #[test]
+    fn command_click_adds_and_removes_tabs_and_shift_click_takes_a_range() {
+        let mut app = four_tabs();
+        more(&mut app, 3);
+        assert_eq!(selected(&app), [1, 3], "the active tab joins");
+        assert_eq!(app.tab.id, 1, "the active tab stays");
+        more(&mut app, 3);
+        assert!(selected(&app).is_empty(), "one tab is no selection");
+        more(&mut app, 2);
+        range(&mut app, 4);
+        assert_eq!(selected(&app), [2, 3, 4], "from the tab last ⌘-clicked");
+        select(&mut app, 3);
+        assert!(selected(&app).is_empty(), "a plain click ends it");
+        range(&mut app, 1);
+        assert_eq!(selected(&app), [1, 2, 3], "from the active tab");
+        assert_eq!(app.tab.id, 3);
+    }
+
+    #[test]
+    fn close_selected_closes_exactly_those_and_reopen_brings_each_back() {
+        let mut app = four_tabs();
+        more(&mut app, 2);
+        more(&mut app, 4);
+        assert_eq!(selected(&app), [1, 2, 4]);
+        tabs(&mut app, Input::CloseSelected);
+        assert_eq!(order(&app).0, vec![3]);
+        assert!(selected(&app).is_empty());
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(order(&app).0, vec![3, 4]);
+        tabs(&mut app, Input::Reopen);
+        tabs(&mut app, Input::Reopen);
+        assert_eq!(order(&app).0, vec![1, 2, 3, 4], "each back where it was");
+    }
+
+    #[test]
+    fn the_close_key_closes_the_selection_but_never_the_last_tab() {
+        let mut app = four_tabs();
+        select(&mut app, 2);
+        more(&mut app, 3);
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(
+            order(&app).0,
+            vec![1, 4],
+            "the selection, not just the active tab"
+        );
+
+        let active = app.tab.id;
+        range(&mut app, if active == 4 { 1 } else { 4 });
+        assert_eq!(selected(&app), [1, 4], "every tab");
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(order(&app).0, vec![active], "the active one stays");
+        tabs(&mut app, Input::CloseSelected);
+        assert_eq!(app.window_tabs.len(), 1);
+    }
+
+    #[test]
+    fn close_other_tabs_keeps_that_one_and_the_pinned_ones() {
+        let mut app = four_tabs();
+        pin(&mut app, 4);
+        tabs(&mut app, Input::CloseOthers { id: "2".to_owned() });
+        assert_eq!(order(&app), (vec![4, 2], 1), "that tab is selected");
+    }
+
+    #[test]
+    fn the_maximize_key_shows_the_beside_pane_alone_and_back() {
+        let mut app = four_tabs();
+        show_beside(&mut app, 3);
+        focus(&mut app, 1);
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), pair(1, 3, 3), "the beside pane, focused");
+        assert_eq!(maximized(&app), Some(true));
+        assert!(
+            app.view_split().beside.is_none(),
+            "the other pane is hidden"
+        );
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), pair(1, 3, 3));
+        assert_eq!(maximized(&app), Some(false), "the split is back");
+
+        tabs(&mut app, Input::ToggleMaximize);
+        tabs(&mut app, Input::FocusOtherPane);
+        assert_eq!(
+            maximized(&app),
+            Some(false),
+            "focusing the hidden pane shows both"
+        );
+        tabs(&mut app, Input::ToggleMaximize);
+        tabs(&mut app, Input::EndSplit);
+        assert_eq!(split(&app), None);
+    }
+
+    #[test]
+    fn the_maximize_key_with_no_split_brings_back_the_last_beside_tab() {
+        let mut app = four_tabs();
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), None, "none shown beside yet");
+
+        show_beside(&mut app, 3);
+        tabs(&mut app, Input::EndSplit);
+        select(&mut app, 2);
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), pair(2, 3, 3), "beside the current tab");
+        assert_eq!(maximized(&app), Some(true));
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(maximized(&app), Some(false));
+
+        tabs(&mut app, Input::Promote { id: "3".to_owned() });
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), pair(2, 3, 3), "its partner comes back for it");
+        assert_eq!(maximized(&app), Some(true));
+
+        tabs(&mut app, Input::Close { id: None });
+        assert_eq!(split(&app), None);
+        tabs(&mut app, Input::ToggleMaximize);
+        assert_eq!(split(&app), None, "it was closed: nothing");
     }
 }

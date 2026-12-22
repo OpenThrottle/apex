@@ -36,7 +36,9 @@
 //!
 //! The window's tabs (plan 01a2785b): Cmd+T opens a tab on a new thread, Cmd+W closes it
 //! (anywhere but a terminal, a text field included, typing nothing), Shift+Cmd+T reopens the last
-//! one closed, Cmd+Option+O moves focus to a split view's other pane, Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
+//! one closed, Cmd+Option+O moves focus to a split view's other pane, Cmd+Option+E maximizes the
+//! split's beside pane and back (with no split it brings back the tab last shown beside,
+//! maximized; plan 01a29ab9), Cmd+1…Cmd+9 select by position (9 is the last), and Ctrl+Tab / Ctrl+Shift+Tab and
 //! Cmd+Option+Left / Right step to the next and previous. Off macOS Ctrl stands for Cmd, and a
 //! focused terminal keeps those Ctrl keys for its shell, as it keeps Ctrl+K.
 //!
@@ -161,6 +163,12 @@ window.addEventListener('keydown', (event) => {
   // Cmd+Option+O moves focus to the split view's other pane (plan 01a2785b); nothing without a split.
   if (cmd && !ctrl && event.altKey && !event.shiftKey && event.code === 'KeyO' && !shellKeys) {
     if (!event.repeat) claim(event, 'pane-other');
+    else event.preventDefault();
+    return;
+  }
+  // Cmd+Option+E maximizes the split's beside pane, and back (plan 01a29ab9).
+  if (cmd && !ctrl && event.altKey && !event.shiftKey && event.code === 'KeyE' && !shellKeys) {
+    if (!event.repeat) claim(event, 'pane-maximize');
     else event.preventDefault();
     return;
   }
@@ -429,6 +437,13 @@ fn focus_other_pane() {
     window_tab("pane-other", WindowTabInput::FocusOtherPane);
 }
 
+/// Maximizes the split's beside pane, or shows both again (Cmd+Option+E, View › Maximize Beside
+/// Pane). With no split it brings back the tab last shown beside, maximized. Safe to call twice
+/// for one press.
+pub fn toggle_maximized_pane() {
+    window_tab("pane-maximize", WindowTabInput::ToggleMaximize);
+}
+
 /// Selects the tab at `position`, 1 to 9 (Cmd+1…Cmd+9; 9 is the last).
 fn select_window_tab_at(position: u32) {
     const KEYS: [&str; 9] = [
@@ -543,6 +558,7 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "tab-next" => next_window_tab(),
                 "tab-previous" => previous_window_tab(),
                 "pane-other" => focus_other_pane(),
+                "pane-maximize" => toggle_maximized_pane(),
                 "terminal-find" => send_outside(Intent::OpenTerminalSearch),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,

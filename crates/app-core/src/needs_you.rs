@@ -593,6 +593,7 @@ impl NeedsYou {
                 format!("{count} need you")
             },
             chat_id: item.chat.id.to_string(),
+            parent_chat_id: item.chat.parent_chat_id.map(|id| id.to_string()),
             thread_title: if item.chat.title.trim().is_empty() {
                 "New thread".to_owned()
             } else {
@@ -966,6 +967,9 @@ pub struct NeedsYouView {
     pub badge_label: String,
     /// The thread shown; `Intent::OpenChat` opens it.
     pub chat_id: String,
+    /// The chat that delegated this one, when an agent did (plan 01a29ab9): its Open thread
+    /// shows it beside that parent (`Intent::OpenChatBeside`) instead.
+    pub parent_chat_id: Option<String>,
     pub thread_title: String,
     pub project: Option<String>,
     /// The agent's name ("Claude Code").

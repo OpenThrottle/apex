@@ -58,6 +58,10 @@
 //! `placerow:<n>:<m>` drops the nth on the mth (a pinned one takes its place, plan 01a29439).
 //! `rowdetails` opens the Row details checklist and `rowdetailitem:<n>` toggles its nth line (the
 //! tenth is Reset to default),
+//! `subagentcard:<n>` clicks the nth subagent or delegated chat's card in the open thread (it
+//! opens beside), `subagentcardtab:<n>` ⌘-clicks it (a new tab), `panepromote` and `paneclose`
+//! press the beside pane's Promote and Close, `paneback` the focused pane's Back, and
+//! `chatdrawer` opens or closes the open thread's details column (plan 01a29ab9),
 //! `dropfiles:<n>` drops a .md, a .rs and a PNG on the threads list's nth drawn row (plan 01a29439).
 //! `newgroup:<name>` makes a thread group, `rowgroup:<n>:<g>` puts the nth drawn row into the gth
 //! group, `pingroup:<g>` pins or unpins it, `groupmenu:<g>` opens its header menu,
@@ -120,7 +124,9 @@
 //! the Plans or Threads list on screen in a new background tab (what ⌘-click on it sends);
 //! `tabmenu:<n>` right-clicks the strip's nth tab, for its menu (Move Tab to New Window, Close
 //! Tab, Show Beside Current Tab), whose items `menuitem:<n>` clicks, and `focuspane` clicks the
-//! split view's other pane to focus it. `browsertabmenu:<n>` right-clicks the nth tab of the
+//! split view's other pane to focus it. `picktab:<n>` ⌘-clicks the strip's nth tab (adds it to the
+//! selection) and `picktabrange:<n>` ⇧-clicks it (a range); `closekey` presses ⌘W and
+//! `maximizekey` ⌥⌘E on the page, as the keys do (plan 01a29ab9). `browsertabmenu:<n>` right-clicks the nth tab of the
 //! Browser pane or page on screen, for its menu (Open in the other browser, Copy Address, Close
 //! Tab). `settingspage:<n>` opens the nth page of Settings
 //! (7 is MCP & Skills).
@@ -247,6 +253,10 @@ pub enum Edge {
     Bottom,
 }
 
+/// The Back button of the focused split pane, or the window's when it is not split.
+const PANE_BACK: &str = ".pane.focused > .header button.back[aria-label='Back'], \
+     body:not(:has(.split)) .header button.back[aria-label='Back']";
+
 /// A step only the page can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageStep {
@@ -349,6 +359,12 @@ pub enum Gesture {
     SelectRightClick,
     /// Select the element's text, then press ⇧F10 (`selectmenukey:<n>`).
     SelectMenuKey,
+    /// ⇧-click: a range of the tab strip (`picktabrange:<n>`).
+    ShiftClick,
+    /// ⌘W (Ctrl+W off macOS) on the page (`closekey`): the window's Close Tab.
+    CloseKey,
+    /// ⌥⌘E (Ctrl+Alt+E off macOS) on the page (`maximizekey`): maximize the beside pane.
+    MaximizeKey,
 }
 
 /// What a UI does next.
@@ -532,6 +548,8 @@ enum Step {
     SidebarWidth(Option<u32>),
     /// Hide or show the sidebar (`sidebar:hide`, `sidebar:show`).
     SidebarHidden(bool),
+    /// Open or close the open thread's details column, as its toolbar button does (`chatdrawer`).
+    ChatDrawer,
     /// Group the threads list by `key` (`yourGroups`, `status` or `project`).
     Grouping(crate::chat_list::ChatGrouping),
     /// Show as much of each turn's work as this (`activity:<show-all|hide-successful|hide-all|zen>`).
@@ -1548,6 +1566,23 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
         // The split view's other pane, which a click only focuses (plan 01a2785b).
         "focuspane" => one(Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)),
+        // A subagent's or delegated chat's card in the transcript, clicked (beside) or ⌘-clicked
+        // (a new tab); the beside pane's Promote and Close; the focused pane's Back (plan 01a29ab9).
+        "subagentcard" | "subagentcardtab" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let gesture = if verb == "subagentcard" {
+                    Gesture::Click
+                } else {
+                    Gesture::NewTabClick
+                };
+                one(Step::Gesture(".child-card".to_owned(), n, gesture))
+            }
+            _ => Err(format!("`{raw}`: give a number from 1")),
+        },
+        "chatdrawer" => one(Step::ChatDrawer),
+        "panepromote" => one(Step::Gesture(".pane-promote".to_owned(), 1, Gesture::Click)),
+        "paneclose" => one(Step::Gesture(".pane-close".to_owned(), 1, Gesture::Click)),
+        "paneback" => one(Step::Gesture(PANE_BACK.to_owned(), 1, Gesture::Click)),
         "tabsbutton" => one(Step::Gesture(".wtab-count".to_owned(), 1, Gesture::Click)),
         "settingspage" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(SETTINGS_PAGE.to_owned(), n, Gesture::Click)),
@@ -1565,10 +1600,19 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 "`{raw}`: pick a browser tab by its position, from 1"
             )),
         },
-        "tabmenu" => match arg.parse::<usize>() {
-            Ok(n) if n > 0 => one(Step::Gesture(STRIP_TAB.to_owned(), n, Gesture::RightClick)),
+        "tabmenu" | "picktab" | "picktabrange" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => {
+                let gesture = match verb {
+                    "tabmenu" => Gesture::RightClick,
+                    "picktab" => Gesture::NewTabClick,
+                    _ => Gesture::ShiftClick,
+                };
+                one(Step::Gesture(STRIP_TAB.to_owned(), n, gesture))
+            }
             _ => Err(format!("`{raw}`: pick a tab by its position, from 1")),
         },
+        "closekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::CloseKey)),
+        "maximizekey" => one(Step::Gesture("body".to_owned(), 1, Gesture::MaximizeKey)),
         "tabsrow" | "tabsclose" => {
             let selector = if verb == "tabsrow" {
                 NARROW_TAB_ROW
@@ -2483,6 +2527,7 @@ impl Step {
                 Act::Send(vec![Intent::OpenCommander], Some(Check::CommanderOpen))
             }
             Self::ModelPicker => Act::Send(vec![Intent::OpenModelPicker], None),
+            Self::ChatDrawer => Act::Send(vec![Intent::ToggleChatDrawer], None),
             Self::Model(intents) => Act::Send(intents.clone(), None),
             Self::ShipAll => match open_thread(view) {
                 Some(chat) if chat.changes.can_ship_all => Act::Send(
@@ -4291,7 +4336,7 @@ mod tests {
     #[test]
     fn the_tab_steps_take_a_position_from_one() {
         let script =
-            Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2,browsertabmenu:1")
+            Script::parse("newtab,selecttab:2,closetab:1,opentab:3,tabmenu:2,browsertabmenu:1,picktab:3,picktabrange:4,closekey,maximizekey")
                 .unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
             steps_of(&script),
@@ -4302,9 +4347,15 @@ mod tests {
                 &Step::OpenRowInTab(3),
                 &Step::Gesture(STRIP_TAB.to_owned(), 2, Gesture::RightClick),
                 &Step::Gesture(".bp-tabs .bp-tab".to_owned(), 1, Gesture::RightClick),
+                &Step::Gesture(STRIP_TAB.to_owned(), 3, Gesture::NewTabClick),
+                &Step::Gesture(STRIP_TAB.to_owned(), 4, Gesture::ShiftClick),
+                &Step::Gesture("body".to_owned(), 1, Gesture::CloseKey),
+                &Step::Gesture("body".to_owned(), 1, Gesture::MaximizeKey),
             ]
         );
         for bad in [
+            "picktab:0",
+            "picktabrange",
             "selecttab:0",
             "closetab",
             "opentab:x",
@@ -4363,6 +4414,28 @@ mod tests {
             }
         }
         panic!("the script never finished");
+    }
+
+    #[test]
+    fn subagent_cards_and_the_beside_panes_buttons_are_clicked() {
+        let script =
+            Script::parse("subagentcard:2,subagentcardtab:1,panepromote,paneclose,paneback")
+                .unwrap_or_else(|err| panic!("{err}"));
+        let steps: Vec<Step> = script.steps.into_iter().map(|(_, step)| step).collect();
+        assert_eq!(
+            steps[..4],
+            [
+                Step::Gesture(".child-card".to_owned(), 2, Gesture::Click),
+                Step::Gesture(".child-card".to_owned(), 1, Gesture::NewTabClick),
+                Step::Gesture(".pane-promote".to_owned(), 1, Gesture::Click),
+                Step::Gesture(".pane-close".to_owned(), 1, Gesture::Click),
+            ]
+        );
+        assert_eq!(
+            steps[4],
+            Step::Gesture(PANE_BACK.to_owned(), 1, Gesture::Click)
+        );
+        assert!(Script::parse("subagentcard:0").is_err());
     }
 
     #[test]

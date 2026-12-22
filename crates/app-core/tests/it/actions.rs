@@ -213,6 +213,21 @@ async fn the_editor_lists_validates_and_saves_with_the_count_against_the_cap() -
             .is_some_and(|m| m.contains("already has an action named")),
         "a name taken ignoring case: {form:?}"
     );
+    // ⌥⌘E is the app's (plan 01a29ab9): the refusal says what it does.
+    input(
+        &controller,
+        ActionsInput::SetShortcut {
+            text: "cmd+alt+e".into(),
+        },
+    );
+    frames
+        .until("the app's chord", |v| {
+            editor(v)
+                .and_then(|e| e.form.as_ref())
+                .and_then(|f| f.shortcut_error.as_deref())
+                .is_some_and(|m| m.contains("the app uses cmd+alt+e") && m.contains("beside pane"))
+        })
+        .await?;
     input(
         &controller,
         ActionsInput::SetName {

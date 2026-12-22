@@ -128,7 +128,17 @@ pub enum ShortcutError {
     NeedsSecondModifier,
     #[error("{0} is reserved by the app or the system")]
     Reserved(String),
+    /// A chord the app itself answers ([`APP_SHORTCUTS`]), with what it does.
+    #[error("the app uses {0}: it {1}")]
+    UsedByApp(String, &'static str),
 }
+
+/// Chords the app's own keys answer, in canonical form, with what each does: refused for an action
+/// with a message that says so (plan 01a29ab9). They are in [`RESERVED_SHORTCUTS`] too.
+pub const APP_SHORTCUTS: &[(&str, &str)] = &[
+    ("cmd+alt+e", "maximizes the split view's beside pane"),
+    ("cmd+alt+o", "focuses the split view's other pane"),
+];
 
 /// Chords the app's menus, text fields and the system already use, in canonical form. A chord here
 /// cannot be assigned to an action. The bare ⌘ ones are also refused for lacking a second
@@ -164,6 +174,9 @@ pub const RESERVED_SHORTCUTS: &[&str] = &[
     "cmd+shift+w",
     "cmd+alt+left",
     "cmd+alt+right",
+    // The split view: maximize the beside pane, focus the other pane (plan 01a29ab9).
+    "cmd+alt+e",
+    "cmd+alt+o",
     // The Window and Edit menus.
     "cmd+q",
     "cmd+w",
@@ -328,7 +341,11 @@ impl FromStr for ActionShortcut {
         let (cmd, shortcut) = Self::parse_parts(text)?;
         // Reserved first: "cmd+b" is more helpfully "reserved" than "needs a second modifier".
         if cmd && shortcut.is_reserved() {
-            return Err(ShortcutError::Reserved(shortcut.to_string()));
+            let text = shortcut.to_string();
+            if let Some((_, what)) = APP_SHORTCUTS.iter().find(|(chord, _)| *chord == text) {
+                return Err(ShortcutError::UsedByApp(text, what));
+            }
+            return Err(ShortcutError::Reserved(text));
         }
         if !cmd {
             return Err(ShortcutError::NeedsCommand);
@@ -448,6 +465,25 @@ mod tests {
             );
         }
         assert!("cmd+alt+b".parse::<ActionShortcut>().is_ok());
+    }
+
+    #[test]
+    fn the_maximize_chord_is_refused_saying_the_app_uses_it() {
+        let refused = "cmd+option+e".parse::<ActionShortcut>();
+        assert_eq!(
+            refused,
+            Err(ShortcutError::UsedByApp(
+                "cmd+alt+e".to_owned(),
+                "maximizes the split view's beside pane"
+            ))
+        );
+        assert_eq!(
+            refused.map_err(|e| e.to_string()),
+            Err("the app uses cmd+alt+e: it maximizes the split view's beside pane".to_owned())
+        );
+        for (chord, _) in APP_SHORTCUTS {
+            assert!(RESERVED_SHORTCUTS.contains(chord), "{chord}");
+        }
     }
 
     #[test]
