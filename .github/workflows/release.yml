@@ -91,15 +91,36 @@ jobs:
       # strips with) on first use; the iOS target is added to that toolchain, not to stable.
       - name: Add the iOS target
         run: rustup target add aarch64-apple-ios
+      # Builds go to `target.noindex/` (.cargo/config.toml), not the action's default `target/`, so
+      # name it: without this the cache held only the registry. `shared-key` keeps one key family, so
+      # a release after a Cargo.lock change restores the last one and rebuilds only what changed.
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target.noindex"
+          shared-key: release
 
-      - name: Install dx at the dioxus version in Cargo.lock
-        # The cache restores ~/.cargo/bin, so this is a no-op when that version is already there.
+      - name: Resolve the dioxus version in Cargo.lock
+        id: dx
         run: |
           set -euo pipefail
           version="$(awk '/^name = "dioxus"$/ { getline; gsub(/[^0-9.]/, ""); print; exit }' Cargo.lock)"
-          cargo install dioxus-cli --version "$version" --locked
-          dx --version
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # rust-cache deletes binaries installed during the job from ~/.cargo/bin before it saves, so
+      # `dx` is never in its cache and every run compiled dioxus-cli. Cache the binary on its own.
+      - name: Restore dx
+        id: dx-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ steps.dx.outputs.version }}
+
+      - name: Install dx at the dioxus version in Cargo.lock
+        if: ${{ steps.dx-cache.outputs.cache-hit != 'true' }}
+        run: cargo install dioxus-cli --version "${{ steps.dx.outputs.version }}" --locked
+
+      - name: Show the dx version
+        run: dx --version
 
       - name: Import the Developer ID certificate into a temporary keychain
         env:
@@ -178,6 +199,11 @@ jobs:
             exit 1
           fi
           gh release edit "$VERSION" --draft=false --latest
+
+      # rust-cache saves all of target.noindex/ after the last step; keep the DMGs and app bundles out.
+      - name: Drop packaging output from the build cache
+        if: ${{ always() }}
+        run: rm -rf target.noindex/package target.noindex/dx/*/bundle
 
   homebrew:
     needs: [version, macos]

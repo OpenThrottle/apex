@@ -282,16 +282,30 @@ pub(crate) fn add_daemon(
     let mut cargo = workspace::cargo();
     // The same deployment floor every other macOS build here uses. Without it two release builds
     // disagree on ring's C flags and each rebuilds what the other just built: minutes per package.
+    //
+    // `dx bundle` builds the app with profile `desktop-release` (inheriting `release`) for an
+    // explicit target, in its own directory, and with the app's feature set (`proc-macro2` gets
+    // `span-locations`). Plain `cargo build --release` shares none of that, so it rebuilt all ~500
+    // units (30 min in CI). Build with the same profile, target and `ot-app` in the package set (so
+    // features unify as dx's did) and cargo reuses dx's third-party units; only the helpers compile.
+    let triple = format!("{}-apple-darwin", std::env::consts::ARCH);
     cargo
         .current_dir(root)
         .env("MACOSX_DEPLOYMENT_TARGET", apple::MACOS_MIN)
-        .args(["build", "--release"]);
+        .env("OT_APP_SOURCE", "daemon")
+        .args([
+            "build",
+            "--config",
+            "profile.desktop-release.inherits=\"release\"",
+        ])
+        .args(["--profile", "desktop-release", "--target", &triple])
+        .args(["--package", "ot-app"]);
     for helper in HELPERS {
         cargo.args(["--package", helper]);
     }
     workspace::run(&mut cargo)?;
 
-    let target = target_dir(root)?.join("release");
+    let target = target_dir(root)?.join(&triple).join("desktop-release");
     let macos_dir = app.join("Contents/MacOS");
     for helper in HELPERS {
         fs::copy(target.join(helper), macos_dir.join(helper))
