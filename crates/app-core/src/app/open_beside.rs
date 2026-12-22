@@ -33,7 +33,7 @@ impl App {
         let target = TabTarget::Thread {
             chat_id: Some(chat_id.to_owned()),
         };
-        self.tab.thread = self.thread_on_show();
+        self.leave_tab_thread();
         let input = match self.tab_showing(&target) {
             Some((_, tab)) if self.window_tabs.split() == Some(tab) => WindowTabInput::FocusPane {
                 id: tab.to_string(),

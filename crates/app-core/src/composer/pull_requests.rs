@@ -252,7 +252,7 @@ impl ComposerScreen {
         self.pulls.menu.get().map(Popover::anchor)
     }
 
-    fn repository_name(&self, id: RepositoryId) -> Option<String> {
+    pub(super) fn repository_name(&self, id: RepositoryId) -> Option<String> {
         self.repositories
             .iter()
             .find(|r| r.id == id)

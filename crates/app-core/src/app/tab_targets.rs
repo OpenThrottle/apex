@@ -315,7 +315,7 @@ impl App {
     /// the other. `None` when no tab shows it.
     pub(super) fn go_to_shown(&mut self, target: &TabTarget) -> Option<Vec<Effect>> {
         let place = self.place_of(target)?;
-        self.tab.thread = self.thread_on_show();
+        self.leave_tab_thread();
         if place.shown_by(&self.tab) {
             return Some(Vec::new());
         }

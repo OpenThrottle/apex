@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use ot_client::domain::PlanId;
 use ot_client::{
     ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget, DraftMarkup,
 };
@@ -17,6 +18,32 @@ use super::ComposerScreen;
 use crate::attachments::{DraftAttachment, Markup, Upload};
 use crate::context_chips::ContextChip;
 use crate::effect::Effect;
+
+/// A thread not started yet whose draft the composer keeps: in a plan's dock (or on the Chats
+/// tab, `None`), or one a prompt link opened in a tab of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum NewSlot {
+    Plan(Option<PlanId>),
+    Link(u32),
+}
+
+impl NewSlot {
+    pub(super) const fn target(self) -> ComposerDraftTarget {
+        match self {
+            Self::Plan(plan_id) => ComposerDraftTarget::New { plan_id },
+            Self::Link(slot) => ComposerDraftTarget::Link { slot },
+        }
+    }
+
+    /// The slot of a new thread's `target`; a chat's has none, and counts as the Chats tab's.
+    pub(super) const fn of(target: ComposerDraftTarget) -> Self {
+        match target {
+            ComposerDraftTarget::New { plan_id } => Self::Plan(plan_id),
+            ComposerDraftTarget::Link { slot } => Self::Link(slot),
+            ComposerDraftTarget::Chat { .. } => Self::Plan(None),
+        }
+    }
+}
 
 /// How long a change waits before it is saved, so typing is not a request per keystroke.
 pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -89,6 +116,11 @@ pub(super) struct DraftSync {
 }
 
 impl DraftSync {
+    /// The shown draft has been asked of `otd` and the answer is in.
+    pub(super) const fn shown_read(&self) -> bool {
+        self.requested && self.loading.is_none()
+    }
+
     fn note(&mut self, target: ComposerDraftTarget, content: DraftContent) {
         let known = self
             .pending
@@ -169,9 +201,16 @@ impl ComposerScreen {
     pub(super) const fn draft_target(&self) -> ComposerDraftTarget {
         match self.chat_id {
             Some(chat_id) => ComposerDraftTarget::Chat { chat_id },
-            None => ComposerDraftTarget::New {
-                plan_id: self.plan_id,
-            },
+            None => self.new_slot().target(),
+        }
+    }
+
+    /// Which new thread the composer writes when it is on none: a link's, else the plan dock's
+    /// (or the Chats tab's).
+    pub(super) const fn new_slot(&self) -> NewSlot {
+        match self.link {
+            Some(slot) => NewSlot::Link(slot),
+            None => NewSlot::Plan(self.plan_id),
         }
     }
 
@@ -192,10 +231,10 @@ impl ComposerScreen {
                 self.drafts.get(&chat_id),
                 self.stored_attachments.get(&chat_id),
             ),
-            ComposerDraftTarget::New { plan_id } => (
-                self.new_drafts.get(&plan_id),
-                self.new_attachments.get(&plan_id),
-            ),
+            ComposerDraftTarget::New { .. } | ComposerDraftTarget::Link { .. } => {
+                let slot = NewSlot::of(target);
+                (self.new_drafts.get(&slot), self.new_attachments.get(&slot))
+            }
         };
         let content = DraftContent::of(
             text.map_or("", String::as_str),
@@ -216,7 +255,7 @@ impl ComposerScreen {
                 self.new_attachments
                     .iter()
                     .find(|(_, list)| holds(list))
-                    .map(|(plan_id, _)| ComposerDraftTarget::New { plan_id: *plan_id })
+                    .map(|(slot, _)| slot.target())
             });
         if let Some(target) = target {
             self.note_target(target);

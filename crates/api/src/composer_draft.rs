@@ -23,6 +23,12 @@ pub enum ComposerDraftTarget {
         #[serde(default)]
         plan_id: Option<PlanId>,
     },
+    /// A thread not started yet that a prompt link opened (plan 01a29e9e), in a tab of its own
+    /// beside the Chats tab's. `slot` is the app's, numbered from 1 within its run, so a later
+    /// run's link draft replaces an old one of the same number.
+    Link {
+        slot: u32,
+    },
 }
 
 /// What a context chip says: a page element or region, a line of a diff with its comment, an

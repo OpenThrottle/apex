@@ -153,7 +153,8 @@ mod tests {
                 .collect()
         };
         let open = call(&module, "pullRequests.list", json!({ "repositoryId": id })).await?;
-        assert_eq!(numbers(&open), [15, 14]);
+        assert_eq!(numbers(&open), [15, 14, 11]);
+        assert_eq!(open[2]["fromFork"], json!(true));
         let merged = call(
             &module,
             "pullRequests.list",

@@ -846,6 +846,36 @@ const SCENARIOS: &[Scenario] = &[
                  sleep:3000,shot:thread-on-machine",
     },
     Scenario {
+        name: "prompt-links",
+        about: "prompt links the system hands the app (`openedlink`, as `open 'openthrottle://new?prompt=hi'` does, plan 01a29e9e): a new-thread link with a repository, driver, an unknown model and two zero-width characters opening an unsent draft with its notice, then a thread link (`openthrottle://chat/<id>?prompt=…`) appending its prompt to that thread's draft with Undo; nothing is sent",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:1500,\
+                 openedlink:openthrottle://new?prompt=Fix+the+%E2%80%8Bflaky+test%E2%80%8D+in+ot-loop&repo=ot-verify/fixture&provider=scripted&model=gpt-unknown,\
+                 sleep:9000,shot:new-thread-draft,\
+                 openedlink:openthrottle://chat/{linkchat}?prompt=Also+check+the+second+link,\
+                 sleep:3000,shot:thread-draft-appended",
+    },
+    Scenario {
+        name: "prompt-link-pr",
+        about: "prompt links with `pr` on the fake forge (plan 01a29e9e): a new draft's chip naming pull request 15's head branch, which the thread would start on, then pull request 11 from a fork and 99 the forge does not have, each keeping the default target; nothing is sent",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:1500,\
+                 openedlink:openthrottle://new?prompt=Review+this+pull+request&repo=ot-verify/fixture&pr=15,\
+                 sleep:4000,shot:pr-branch,\
+                 openedlink:openthrottle://new?prompt=Review+this+pull+request&repo=ot-verify/fixture&pr=11,\
+                 sleep:4000,shot:pr-fork,\
+                 openedlink:openthrottle://new?prompt=Review+this+pull+request&repo=ot-verify/fixture&pr=99,\
+                 sleep:4000,shot:pr-not-found",
+    },
+    Scenario {
         name: "opened-link-target",
         about: "where a page opened from another app lands, in the dev-app bundle: Settings › Browser's Links opened from other apps row, set to the focused thread's pane; a link handed over as macOS does (`openedlink`) opening in the fixture thread's Browser pane; and that tab's right-click menu (`browsertabmenu:1`) with Open in the other browser",
         open_task: false,

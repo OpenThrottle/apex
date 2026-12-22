@@ -205,6 +205,7 @@ impl App {
             }
             ToastAction::Navigate(link) => self.intent(link.intent()),
             ToastAction::RestoreDraft { token } => self.restore_discarded_draft(token),
+            ToastAction::UndoLinkPrompt { token } => self.undo_link_prompt(token),
             ToastAction::Retry { intent, target } => {
                 if self.retry_target_open(&target) {
                     self.intent(*intent)

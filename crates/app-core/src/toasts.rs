@@ -166,6 +166,8 @@ pub enum ToastAction {
     },
     /// Put back the draft that was discarded with this token ([`Intent::DiscardDraft`]).
     RestoreDraft { token: u64 },
+    /// Take back the prompt a thread link put under the draft with this token (plan 01a29e9e).
+    UndoLinkPrompt { token: u64 },
 }
 
 /// A toast to show: build it, return it as `Effect::Toast`.

@@ -4,6 +4,8 @@
 //! popover is open and which row the keyboard highlights. The popover and its rows are the shared
 //! picker (`picker.rs`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use dioxus::prelude::*;
 use ot_app_core::{ComposerView, Intent, TargetChoiceView, TargetGroupView};
 
@@ -12,6 +14,11 @@ use crate::picker::{PickerRow, PickerShell};
 
 const ICON_FOLDER: &str =
     "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+
+/// The last `ComposerView::targets_open` a picker answered: app-core opening the picker (a
+/// prompt link's `repo` matched several) opens it once, whichever picker is mounted then, and
+/// not again when one mounts later.
+static TARGETS_OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// The targets button and its popover.
 #[component]
@@ -25,6 +32,12 @@ pub fn Targets(
 ) -> Element {
     let shown = summary.unwrap_or_else(|| composer.target_summary.clone());
     let mut open = use_signal(|| false);
+    let asked = composer.targets_open;
+    use_effect(use_reactive!(|asked| {
+        if TARGETS_OPENED.fetch_max(asked, Ordering::Relaxed) < asked {
+            open.set(true);
+        }
+    }));
     // The highlighted row (a checkout id); none until an arrow key moves it, and typing clears it.
     let mut highlight = use_signal(|| None::<String>);
     let missing = composer.target_summary.is_empty() || composer.target_summary == "Choose folders";

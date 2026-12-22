@@ -19,9 +19,9 @@ use ot_app_core::{
     AttachmentKind, AttachmentState, BrowserProfilePickerView, BrowserToggleView, ChoiceView,
     ComposerAttachmentView, ComposerStyle, ComposerView, ContextChipKind, ContextChipView,
     DictationModelStatus, DictationPhase, DictationView, EffortSliderView, FileIconKind,
-    FileMentionView, Intent, MentionKey, MentionSection, ModelPickerAgentView, ModelPickerView,
-    ModelRowView, PasteAllows, PopoverItem, QueuedTurnView, SetupCellView, SkillInsertView,
-    SlashCommandView,
+    FileMentionView, Intent, LinkPullTone, LinkPullView, MentionKey, MentionSection,
+    ModelPickerAgentView, ModelPickerView, ModelRowView, PasteAllows, PopoverItem, QueuedTurnView,
+    SetupCellView, SkillInsertView, SlashCommandView,
 };
 
 use crate::attachment::{image_url, pasted_images};
@@ -36,6 +36,7 @@ const ICON_SEND: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_STEER: &str = "M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12";
 const ICON_QUEUE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
+const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_MIC: &str =
     "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3";
 /// The mic with a plus: dictation needs its speech model first.
@@ -1022,6 +1023,10 @@ pub fn Composer(
     let in_strip = !setup.is_empty();
     rsx! {
         div { class: if compact { "composer compact" } else { "composer" },
+            LinkNotice { lines: composer.link_notice.clone() }
+            if let Some(pull) = composer.link_pull.clone() {
+                LinkPullChip { pull }
+            }
             if let Some(error) = composer.setup_error.as_ref().or(composer.error.as_ref()) {
                 div { class: "composer-error", "{error}" }
             }
@@ -1207,6 +1212,74 @@ pub fn Composer(
                     Icon { d: ICON_WARN }
                     "{hint}"
                 }
+            }
+        }
+    }
+}
+
+/// The quiet notice over a draft a prompt link opened: its first line, then what the link lost
+/// (hidden characters removed, parameters ignored), with a close button. Nothing without lines.
+#[component]
+fn LinkNotice(lines: Vec<String>) -> Element {
+    let Some((head, rest)) = lines.split_first() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "link-notice", role: "status",
+            div { class: "link-notice-text",
+                span { class: "link-notice-head", "{head}" }
+                for line in rest.iter() {
+                    span { key: "{line}", class: "link-notice-line", "{line}" }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "link-notice-close",
+                aria_label: "Dismiss",
+                "data-tip": "Dismiss",
+                onclick: move |_| send(Intent::DismissLinkNotice),
+                Icon { d: ICON_CLOSE }
+            }
+        }
+    }
+}
+
+/// The chip of the pull request a prompt link named: the branch the thread will start on, or
+/// why it starts on the default target, with a button that drops it. A branch name in backticks
+/// is drawn as code.
+#[component]
+fn LinkPullChip(pull: LinkPullView) -> Element {
+    let tone = match pull.tone {
+        LinkPullTone::Loading => "link-pull loading",
+        LinkPullTone::Ready => "link-pull",
+        LinkPullTone::Warning => "link-pull warning",
+    };
+    let parts: Vec<(usize, String)> = pull
+        .label
+        .split('`')
+        .map(str::to_owned)
+        .enumerate()
+        .collect();
+    let remove = pull.remove_label.clone();
+    rsx! {
+        div { class: "{tone}", role: "status",
+            Icon { d: ICON_PULL_REQUEST }
+            span { class: "link-pull-text",
+                for (at, part) in parts {
+                    if at % 2 == 1 {
+                        code { key: "{at}", "{part}" }
+                    } else {
+                        span { key: "{at}", "{part}" }
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "link-notice-close",
+                aria_label: "{remove}",
+                "data-tip": "{remove}",
+                onclick: move |_| send(Intent::RemoveLinkPullRequest),
+                Icon { d: ICON_CLOSE }
             }
         }
     }

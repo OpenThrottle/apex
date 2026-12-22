@@ -84,7 +84,8 @@ pub struct TurnSettings {
 #[serde(rename_all = "camelCase")]
 pub struct NewWorktree {
     pub repository_id: RepositoryId,
-    /// The branch or ref to start from; absent is `origin/<default branch>`, fetched first.
+    /// The branch or ref to start from; absent is `origin/<default branch>`, fetched first. A
+    /// branch of the remote, `origin/<branch>`, is fetched first too.
     #[serde(default)]
     pub base: Option<String>,
     /// The new branch's name; absent is `chat/<first 8 characters of the chat id>`. A taken name

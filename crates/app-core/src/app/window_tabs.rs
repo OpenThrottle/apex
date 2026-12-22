@@ -107,6 +107,9 @@ pub(super) struct WindowTab {
     /// new thread, `None` when it showed no thread. The app has one conversation, so selecting
     /// the tab again puts this one back (its draft is kept per thread by the composer).
     pub(super) thread: Option<Option<ChatId>>,
+    /// The prompt link draft (plan 01a29e9e) the tab's new thread is, when `thread` is
+    /// `Some(None)`: selecting the tab again opens that draft, not the Chats tab's.
+    pub(super) link: Option<u32>,
     /// The sub-tab this tab had on the plan its stack is on, when it was left. The app has one
     /// plan screen, so it gets this back when it next shows that plan, and this is then cleared.
     pub(super) plan_tab: Option<(PlanId, PlanTab)>,
@@ -322,7 +325,7 @@ const fn keeps_selection(input: &WindowTabInput) -> bool {
 impl App {
     pub(super) fn window_tab_intent(&mut self, input: WindowTabInput) -> Vec<Effect> {
         let before = self.tab.id;
-        self.tab.thread = self.thread_on_show();
+        self.leave_tab_thread();
         let pending = self.keep_plan_tab();
         let mut effects = Vec::new();
         if !keeps_selection(&input) {
@@ -620,6 +623,9 @@ impl App {
         }
         effects.extend(match self.tab.thread {
             Some(thread) if matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat)) => {
+                if thread.is_none() {
+                    self.composer.open_link_slot(self.tab.link);
+                }
                 self.show_conversation(thread)
             }
             _ => Vec::new(),
@@ -683,7 +689,7 @@ impl App {
     /// forward, at position `to` (past the end is last), and select it.
     pub(super) fn take_window_tab(&mut self, saved: &SavedTab, to: u32) -> Vec<Effect> {
         let before = self.tab.id;
-        self.tab.thread = self.thread_on_show();
+        self.leave_tab_thread();
         let pending = self.keep_plan_tab();
         let id = self.window_tabs.next_id;
         self.window_tabs.next_id += 1;
@@ -707,7 +713,7 @@ impl App {
             return Vec::new();
         }
         let before = self.tab.id;
-        self.tab.thread = self.thread_on_show();
+        self.leave_tab_thread();
         let pending = self.keep_plan_tab();
         let effects = self.give_up_tab(id, to);
         self.reconcile_split(before);
@@ -751,6 +757,15 @@ impl App {
 
     /// The thread on show on the Threads section, if it is on show: the one a tab left there
     /// comes back with the tab.
+    /// Note on the active tab, as it is left, the thread it shows and which link draft that is.
+    pub(super) fn leave_tab_thread(&mut self) {
+        self.tab.thread = self.thread_on_show();
+        self.tab.link = self
+            .composer
+            .link_slot()
+            .filter(|_| self.tab.thread == Some(None));
+    }
+
     pub(super) fn thread_on_show(&self) -> Option<Option<ChatId>> {
         let on_threads = matches!(self.tab.stack.last(), Some(Route::Chats | Route::Chat));
         if !on_threads || self.conversation_plan.is_some() {

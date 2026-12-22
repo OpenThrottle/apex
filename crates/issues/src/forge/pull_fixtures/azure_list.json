@@ -1,3 +1,3 @@
 [{"pullRequestId":22,"status":"active","title":"Guard the launch","sourceRefName":"refs/heads/fix/launch","creationDate":"2026-12-02T10:00:00.1234567+00:00","createdBy":{"displayName":"Alice","uniqueName":"alice@example.com"},"repository":{"name":"app"}},
-{"pullRequestId":17,"status":"completed","title":"Fix the crash","sourceRefName":"refs/heads/fix/crash","creationDate":"2026-11-30T09:00:00+00:00","createdBy":{"displayName":"Bob"},"repository":{"name":"app"}},
+{"pullRequestId":17,"forkSource":{"name":"refs/heads/fix/crash","repository":{"name":"app-fork"}},"status":"completed","title":"Fix the crash","sourceRefName":"refs/heads/fix/crash","creationDate":"2026-11-30T09:00:00+00:00","createdBy":{"displayName":"Bob"},"repository":{"name":"app"}},
 {"pullRequestId":9,"status":"abandoned","title":"Try another fix","sourceRefName":"refs/heads/spike","creationDate":"2026-11-01T09:00:00+00:00","createdBy":null,"repository":{"name":"app"}}]
