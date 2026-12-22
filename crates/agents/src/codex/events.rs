@@ -39,6 +39,7 @@ impl Tagged for Item {
         "mcp_tool_call",
         "web_search",
         "todo_list",
+        "collab_tool_call",
         "error",
     ];
 }
@@ -160,6 +161,9 @@ pub enum Item {
     McpToolCall(McpToolCall),
     WebSearch(WebSearch),
     TodoList(TodoList),
+    /// A call of Codex's own subagent tools (`spawn_agent`, `wait`, …): see
+    /// [`super::children`].
+    CollabToolCall(CollabToolCall),
     /// A non-fatal warning (an unknown model's metadata, say), not the end of the run.
     Error(ItemError),
 }
@@ -175,6 +179,7 @@ impl Item {
             Self::McpToolCall(i) => &i.id,
             Self::WebSearch(i) => &i.id,
             Self::TodoList(i) => &i.id,
+            Self::CollabToolCall(i) => &i.id,
             Self::Error(i) => &i.id,
         }
     }
@@ -245,6 +250,19 @@ pub struct WebSearch {
     pub id: String,
     #[serde(default)]
     pub query: String,
+}
+
+/// `collab_tool_call` (0.177.3): `spawn_agent` names the threads it started in
+/// `receiver_thread_ids`; its `prompt` is `null` there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollabToolCall {
+    pub id: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub receiver_thread_ids: Vec<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

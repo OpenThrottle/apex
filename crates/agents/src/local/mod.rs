@@ -283,6 +283,44 @@ mod tests {
     use crate::record::sanitize::{PathToken, Sanitizer};
     use crate::{PermissionMode, Session, child_env};
 
+    /// What a local server says when the prompt does not fit, as OpenCode 2.4.1 passes it on
+    /// (`provider.invalid-request` with the server's message): llama-server 9620's and Ollama
+    /// 0.40.22's texts, from their binaries. No overflowing run has been recorded.
+    #[test]
+    fn a_local_server_s_full_context_is_an_overflow() {
+        for text in [
+            "request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it",
+            "the input length (9000 tokens) exceeds the context length (8192)",
+            "input exceeds maximum context length and cannot be truncated further",
+        ] {
+            let line = serde_json::json!({"type": "error", "sessionID": "ses_1",
+                "error": {"type": "provider.invalid-request", "message": text, "status": 400}})
+            .to_string();
+            let message =
+                crate::testing::assert_context_overflow(&mut OpencodeDecoder::default(), &[&line]);
+            assert_eq!(message, text);
+        }
+        // llama.cpp's error type, when the body is passed on whole.
+        let line = serde_json::json!({"type": "error", "sessionID": "ses_1",
+            "error": {"type": "provider.invalid-request", "message": "Bad Request", "status": 400,
+                "response": {"body": "{\"error\":{\"code\":400,\"type\":\"exceed_context_size_error\"}}"}}})
+        .to_string();
+        crate::testing::assert_context_overflow(&mut OpencodeDecoder::default(), &[&line]);
+    }
+
+    #[test]
+    fn a_local_server_that_is_down_is_not_an_overflow() {
+        for text in [
+            "Cannot connect to API: connect ECONNREFUSED 127.0.0.1:11434",
+            "model 'qwen3:8b' not found",
+        ] {
+            let line = serde_json::json!({"type": "error", "sessionID": "ses_1",
+                "error": {"type": "unknown", "message": text}})
+            .to_string();
+            crate::testing::assert_not_context_overflow(&mut OpencodeDecoder::default(), &[&line]);
+        }
+    }
+
     const KEY: &str = "local-key-0123456789";
 
     fn endpoint(key: Option<&str>) -> LocalEndpoint {

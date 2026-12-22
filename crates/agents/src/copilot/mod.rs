@@ -25,6 +25,10 @@
 //! with `--resume`, so a thread may move between the two. ACP assigns the session's id, so a
 //! new ACP session is not the `--session-id` OT would have named.
 //!
+//! Copilot's own subagents are reported over ACP too ([`SessionSubagents`]): each step a subagent
+//! makes carries `_meta."github.com/copilot".agentId`, and the session's `events.jsonl` names the
+//! `task` call that started it and says when it ended (1.0.129, plan 01a29b70).
+//!
 //! ## Allowed commands
 //!
 //! A schedule's allowed commands are enforced by the app over ACP (above), not passed natively: a
@@ -477,9 +481,57 @@ impl AgentDriver for CopilotDriver {
             && let Ok(mut run) = AcpRun::from_request(request)
         {
             run.hidden_commands = HIDDEN_COMMANDS;
-            return Box::new(AcpDecoder::new(run));
+            let home = copilot_home(|name| std::env::var_os(name));
+            return Box::new(Self::acp_decoder(run, home));
         }
         self.decoder_for(spec)
+    }
+}
+
+impl CopilotDriver {
+    /// The decoder of a run over ACP, which reports Copilot's own subagents from
+    /// `$COPILOT_HOME` (`home`): see [`SessionSubagents`].
+    #[must_use]
+    pub fn acp_decoder(run: AcpRun, home: Option<PathBuf>) -> AcpDecoder {
+        let decoder = AcpDecoder::new(run);
+        match home {
+            Some(home) => decoder.with_subagents(Box::new(SessionSubagents { home })),
+            None => decoder,
+        }
+    }
+}
+
+/// Copilot's subagents over ACP (plan 01a29b70). Each step a subagent makes carries
+/// `_meta."github.com/copilot".agentId`, but nothing in the stream says which `task` call
+/// started it or when it ended; the session's own `events.jsonl` does
+/// ([`events::subagent_record`]).
+#[derive(Debug)]
+pub struct SessionSubagents {
+    /// `$COPILOT_HOME`.
+    pub home: PathBuf,
+}
+
+impl acp::SubagentRecords for SessionSubagents {
+    fn meta_key(&self) -> &'static str {
+        "github.com/copilot"
+    }
+
+    fn record(&self, session: &str, agent: &str) -> Option<acp::SubagentRecord> {
+        // The id names a folder: nothing that could leave `session-state`.
+        if session.is_empty()
+            || !session
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return None;
+        }
+        let path = self
+            .home
+            .join("session-state")
+            .join(session)
+            .join("events.jsonl");
+        let text = std::fs::read_to_string(path).ok()?;
+        events::subagent_record(&text, agent)
     }
 }
 
@@ -498,6 +550,9 @@ pub struct CopilotDecoder {
     outputs: HashMap<String, OutputTail>,
     /// The latest `session.error`.
     error: Option<String>,
+    /// That error's `errorType` was `context_limit`: Copilot's own category for a context its
+    /// compact-and-retry could not shrink (1.0.129's `session-events.schema.json`).
+    context_limit: bool,
     aborted: bool,
     /// `assistant.turn_start`s: model calls.
     calls: u32,
@@ -625,9 +680,10 @@ impl CopilotDecoder {
                 window: None,
                 resets_at: None,
             }),
-            (Some(message), _) => Outcome::Error {
+            (Some(message), _) if self.context_limit => Outcome::ContextOverflow {
                 message: message.clone(),
             },
+            (Some(message), _) => crate::driver::error_outcome(message.clone()),
             (None, Some(0)) if !self.aborted => Outcome::Success,
             (None, _) if self.aborted => Outcome::Error {
                 message: "copilot run cancelled".to_owned(),
@@ -715,6 +771,7 @@ impl CopilotDecoder {
             Event::ToolComplete(done) => self.tool_complete(done.data),
             Event::SessionError(error) => {
                 self.error = Some(error.data.message.clone());
+                self.context_limit = error.data.error_type.as_deref() == Some("context_limit");
                 vec![other("session.error", raw)]
             }
             Event::Abort(_) => {
@@ -873,7 +930,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::testing::assert_usage_limited;
+    use crate::testing::{
+        assert_context_overflow, assert_not_context_overflow, assert_usage_limited,
+    };
 
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
@@ -1198,6 +1257,58 @@ mod tests {
         let error = r#"{"type":"session.error","data":{"errorType":"rate_limit","message":"You've hit your weekly rate limit. Your limit resets in 3 days."}}"#;
         let end = r#"{"type":"result","sessionId":"s","exitCode":1}"#;
         assert_usage_limited(&mut CopilotDecoder::default(), &[error, end]);
+    }
+
+    /// Copilot 1.0.129 compacts and retries by itself; once that gives up, `session.error` says so,
+    /// in the texts its `runtime.node` holds, and may be categorised `context_limit`.
+    #[test]
+    fn a_context_copilot_could_not_shrink_is_an_overflow() {
+        let end = r#"{"type":"result","sessionId":"s","exitCode":1}"#;
+        for (kind, text) in [
+            (
+                "context_limit",
+                "The request still exceeds the model's context limit after automatic recovery",
+            ),
+            (
+                "query",
+                "Execution failed: Automatic compaction has not reduced the request below the model's context limit",
+            ),
+            (
+                "query",
+                "Execution failed: Request exceeds the model's prompt budget after reserving output",
+            ),
+            // The category alone is enough, whatever the wording.
+            ("context_limit", "Execution failed: something new"),
+        ] {
+            let error = serde_json::json!({"type": "session.error", "data": {"errorType": kind, "message": text}})
+                .to_string();
+            let message = assert_context_overflow(&mut CopilotDecoder::default(), &[&error, end]);
+            assert_eq!(message, text);
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+        let end = r#"{"type":"result","sessionId":"s","exitCode":1}"#;
+        for (kind, text) in [
+            (
+                "rate_limit",
+                "You've hit your weekly rate limit. Your limit resets in 3 days.",
+            ),
+            ("rate_limit", "Rate limit hit. Switch to the auto model?"),
+            (
+                "query",
+                "Execution failed: Connection to the API or proxy was refused (ECONNREFUSED).",
+            ),
+            (
+                "query",
+                "Execution failed: Model \"not-a-real-model\" is not available.",
+            ),
+        ] {
+            let error = serde_json::json!({"type": "session.error", "data": {"errorType": kind, "message": text}})
+                .to_string();
+            assert_not_context_overflow(&mut CopilotDecoder::default(), &[&error, end]);
+        }
     }
 
     #[test]

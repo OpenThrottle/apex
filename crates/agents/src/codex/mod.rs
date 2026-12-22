@@ -49,6 +49,7 @@
 //! `item/commandExecution/requestApproval` for a command, which the app can answer from the
 //! schedule's list (plan 01a2804e, PR3).
 
+pub mod children;
 pub mod events;
 
 use std::collections::{BTreeMap, HashSet};
@@ -91,8 +92,9 @@ const DEFAULT_MODEL: &str = "gpt-6-luna";
 /// The working directory plus three `--add-dir`s, as for Claude.
 const MAX_TARGETS: u32 = 4;
 
-/// The first release line known to have `codex exec fork` (seen in 0.177.3).
-const FORK_SINCE: (u32, u32) = (0, 177);
+/// The first release line known to have `codex exec fork`: 0.172.0 forks with the same arguments
+/// as 0.177.3, and 0.146.0 has no `exec fork` (checked 2026-12-21; nothing between was at hand).
+const FORK_SINCE: (u32, u32) = (0, 172);
 /// `context_window` of the visible models in `codex debug models`.
 const CONTEXT_WINDOW: u64 = 272_000;
 
@@ -341,8 +343,9 @@ impl AgentDriver for CodexDriver {
         true
     }
 
-    /// `exec fork` is in 0.177.3 and was not looked for in earlier releases, so an older (or
-    /// unreadable) CLI is taken not to have it: the chat forks through the handoff instead.
+    /// `exec fork` is in 0.172.0 and 0.177.3 and not in 0.146.0; releases between were not at
+    /// hand, so an older (or unreadable) CLI is taken not to have it: the chat forks through the
+    /// handoff instead.
     fn fork_unsupported(&self, version: &str) -> Option<String> {
         let found = version.split_whitespace().find_map(|word| {
             let mut parts = word.split('.').map(|p| p.parse::<u32>().ok());
@@ -379,7 +382,7 @@ impl AgentDriver for CodexDriver {
             access_modes: ChatAccess::ALL.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
-            // `codex exec fork <id>` (0.177.3), on a CLI new enough: see `fork_unsupported`.
+            // `codex exec fork <id>` (0.172.0 and 0.177.3), on a CLI new enough: see `fork_unsupported`.
             fork: true,
             permission_prompts: false,
             steer: false,
@@ -389,7 +392,7 @@ impl AgentDriver for CodexDriver {
             no_tools: false,
             mcp: true,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -460,13 +463,38 @@ impl AgentDriver for CodexDriver {
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
-        Box::new(CodexDecoder::default())
+        Box::new(CodexDecoder::with_children(codex_home(|name| {
+            std::env::var_os(name)
+        })))
     }
+
+    fn decoder_for(&self, spec: &CommandSpec) -> Box<dyn Decoder> {
+        let home = codex_home(|name| {
+            spec.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var_os(name))
+        });
+        Box::new(CodexDecoder::with_children(home))
+    }
+}
+
+/// `$CODEX_HOME`, or `~/.codex` (`var` reads the environment).
+pub fn codex_home(var: impl Fn(&str) -> Option<OsString>) -> Option<std::path::PathBuf> {
+    let set = |name: &str| {
+        var(name)
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    set("CODEX_HOME").or_else(|| set("HOME").map(|home| home.join(".codex")))
 }
 
 /// Decodes one Codex run.
 #[derive(Debug, Default)]
 pub struct CodexDecoder {
+    /// Codex's own subagents, read from their rollouts ([`children`]).
+    children: crate::subagents::Children,
     /// A `Finished` was already sent: an `error` and the `turn.failed` after it are one failure.
     finished: bool,
     /// Tool items whose `ToolCall` was sent, so a completion without a start still gets one.
@@ -536,6 +564,19 @@ fn text_of(content: &Value) -> String {
 }
 
 impl CodexDecoder {
+    /// A decoder that reports Codex's own subagents from the rollouts under `codex_home`
+    /// ([`children`]); with `None`, none.
+    #[must_use]
+    pub fn with_children(codex_home: Option<std::path::PathBuf>) -> Self {
+        let source = codex_home.map(|home| {
+            Box::new(children::Rollouts::new(&home)) as Box<dyn crate::subagents::ChildSource>
+        });
+        Self {
+            children: crate::subagents::Children::new(source),
+            ..Self::default()
+        }
+    }
+
     /// A terminal error (`error`, `turn.failed`): one `Finished`, once.
     fn failure(&mut self, message: &str, raw: &Value) -> Vec<AgentEvent> {
         if self.finished {
@@ -709,6 +750,33 @@ impl CodexDecoder {
                 let done = completed.then_some((list, Status::Completed));
                 self.tool(&id, "todo_list", json!({ "items": items }), done)
             }
+            // Codex's own subagents: `spawn_agent` names their threads, and a `wait` that
+            // completed is when they have news ([`children`]).
+            Item::CollabToolCall(call) => {
+                let mut events = Vec::new();
+                match call.tool.as_str() {
+                    "spawn_agent" => {
+                        for thread in &call.receiver_thread_ids {
+                            self.children.want(
+                                thread,
+                                Some(call.id.clone()),
+                                None,
+                                call.prompt.clone(),
+                            );
+                        }
+                        self.children.poll(&mut events);
+                    }
+                    "wait" if completed => self.children.poll(&mut events),
+                    _ => {}
+                }
+                let kind = if completed {
+                    "item.completed/collab_tool_call"
+                } else {
+                    "item.started/collab_tool_call"
+                };
+                events.push(other(kind, call));
+                events
+            }
             Item::Error(error) => vec![other("item/error", error)],
         }
     }
@@ -772,6 +840,23 @@ impl CodexDecoder {
 
 impl Decoder for CodexDecoder {
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.children.poll_due(&mut events);
+        let decoded = self.decode_line(line);
+        if decoded
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Finished { .. }))
+        {
+            // Whatever the children recorded before the run ended goes before its end.
+            self.children.poll(&mut events);
+        }
+        events.extend(decoded);
+        events
+    }
+}
+
+impl CodexDecoder {
+    fn decode_line(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),
             Some(Line::Noise(text)) => vec![other("noise", text)],
@@ -1050,7 +1135,13 @@ mod tests {
     fn only_a_cli_with_exec_fork_forks() {
         let driver = CodexDriver::default();
         assert!(driver.fork_unsupported("codex-cli 0.177.3").is_none());
-        assert!(driver.fork_unsupported("codex-cli 0.172.0").is_some());
+        assert!(driver.fork_unsupported("codex-cli 0.172.0").is_none());
+        assert!(driver.fork_unsupported("codex-cli 0.171.9").is_some());
+        assert!(
+            driver
+                .fork_unsupported("codex-cli 0.146.0-alpha.3.1")
+                .is_some()
+        );
         assert!(driver.fork_unsupported("codex-cli 1.0.0").is_none());
         assert!(driver.fork_unsupported("unreadable").is_some());
     }
@@ -1397,7 +1488,7 @@ mod tests {
     fn what_the_model_does_not_know_is_kept() {
         let events = decode_all(&[
             r#"{"type":"turn.rewound","n":1}"#,
-            r#"{"type":"item.completed","item":{"id":"c","type":"collab_tool_call","tool":"spawn"}}"#,
+            r#"{"type":"item.completed","item":{"id":"c","type":"image_generation","tool":"spawn"}}"#,
             r#"{"type":"item.completed","item":{"id":"x","type":"command_execution","command":5,"status":"completed"}}"#,
             "WARNING: noise",
         ]);

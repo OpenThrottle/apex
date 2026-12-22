@@ -111,6 +111,14 @@ pub enum Step {
     Error {
         #[serde(default)]
         recoverable: bool,
+        /// Cline's own judgement of the error: `context_window_exceeded` for a full context
+        /// (3.0.77's classifier), `unknown` for the rest.
+        #[serde(
+            default,
+            rename = "errorClass",
+            skip_serializing_if = "Option::is_none"
+        )]
+        error_class: Option<String>,
     },
 }
 

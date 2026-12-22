@@ -2,7 +2,7 @@ use anyhow::Context as _;
 use uuid::Uuid;
 
 use super::*;
-use crate::testing::assert_usage_limited;
+use crate::testing::{assert_context_overflow, assert_not_context_overflow, assert_usage_limited};
 
 fn request(permission: PermissionMode) -> RunRequest {
     RunRequest {
@@ -463,6 +463,57 @@ fn a_spent_plan_is_a_usage_limit() {
         assert_usage_limited(&mut PiDecoder::default(), &[&line, SETTLED]);
     }
     assert!(!is_usage_limit("429 rate limit exceeded, retry in 2s"));
+}
+
+/// A provider's overflow text, passed through in `errorMessage` (pi-ai 1.10.0's
+/// `OVERFLOW_PATTERNS` and their comments), ends the run as a full context.
+#[test]
+fn a_provider_s_full_context_is_an_overflow() {
+    for text in [
+        "This model's maximum prompt length is 131072 but the request contains 537812 tokens",
+        "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).",
+        "Input is too long for requested model.",
+        "request (40000 tokens) exceeds the available context size (32768 tokens), try increasing it",
+    ] {
+        let line = assistant("error", text);
+        let message = assert_context_overflow(&mut PiDecoder::default(), &[&line, SETTLED]);
+        assert_eq!(message, text);
+    }
+}
+
+/// Pi compacts and retries once by itself; when that gives up (`compaction_end`, `overflow`,
+/// `willRetry` false, pi 1.10.0's own text), the run is a full context whatever the provider said.
+#[test]
+fn pi_giving_up_on_its_compaction_is_an_overflow() {
+    let failed = assistant(
+        "error",
+        "400 Bad Request: some provider wording no list knows",
+    );
+    let gave_up = r#"{"type":"compaction_end","reason":"overflow","aborted":false,"willRetry":false,"errorMessage":"Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."}"#;
+    let message = assert_context_overflow(&mut PiDecoder::default(), &[&failed, gave_up, SETTLED]);
+    assert!(message.contains("some provider wording"), "{message}");
+
+    // A compaction that will retry, or one after a cut-off reply, is not.
+    for end in [
+        r#"{"type":"compaction_end","reason":"overflow","willRetry":true}"#,
+        r#"{"type":"compaction_end","reason":"length","willRetry":false,"errorMessage":"Truncated response recovery failed after one compact-and-retry attempt."}"#,
+        r#"{"type":"compaction_end","reason":"overflow","aborted":true,"willRetry":false}"#,
+    ] {
+        assert_not_context_overflow(&mut PiDecoder::default(), &[&failed, end, SETTLED]);
+    }
+}
+
+#[test]
+fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+    for text in [
+        "Monthly usage limit reached",
+        "429 rate limit exceeded, retry in 2s",
+        "fetch failed",
+        "ThrottlingException: Too many tokens, please wait before trying again.",
+    ] {
+        let line = assistant("error", text);
+        assert_not_context_overflow(&mut PiDecoder::default(), &[&line, SETTLED]);
+    }
 }
 
 #[test]

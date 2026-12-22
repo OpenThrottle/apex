@@ -300,3 +300,17 @@ recorded on 2026-12-21 by the recorder's `subagents` scenario: a turn that start
 (OT plan 95d8cd91). The Claude recording carries `--forward-subagent-text`. The Copilot one holds a first try whose two
 subagents failed (`subagent.failed`: its default sub-agent model was refused on the free plan) and a second that completed;
 its streamed reasoning and tool-input deltas were cut to keep the file small.
+
+`codex/subagents.ndjson` (codex-cli 0.177.3), `opencode/subagents.ndjson` (OpenCode 2.4.1), `grok/subagents.ndjson`
+(grok 1.0.116) and `antigravity/subagents.ndjson` (agy 1.6.1) are plan 01a29b70's survey runs of 2026-12-21, not the
+recorder's: each CLI, run by hand with full access in an empty folder, was asked to start two subagents at once that each
+run one `echo`. Their stdout is as recorded; the argv frame was written afterwards in the driver's form, so the prompt is
+a paraphrase of the one sent. These CLIs keep the children's steps outside the stream, so beside each recording is what the
+decoder reads, cut to what it uses: `codex/subagents-home/sessions/…` (each child's rollout: its `session_meta`, a
+copied-in parent `task_started` and `turn_aborted` it must skip, and its own events), `opencode/subagents-exports/<id>.json`
+(each child's `opencode session export` after the run), `grok/subagents-home/sessions/%3CCWD%3E/…` (each child's
+`updates.jsonl` and the parent's `subagents/<id>/meta.json`) and `antigravity/subagents-home/antigravity-cli/brain/…`
+(each child's `transcript.jsonl`). `opencode/acp/subagents.ndjson` and `antigravity/acp/subagents.ndjson` are supervised
+runs over ACP, recorded with a small client of `opencode acp` and `agy acp` (its permission answers are the `stdin`
+frames); the request ids were renumbered to the decoder's. Home paths are `<HOME>` and the parent session ids the usual
+`00000000-…-000000000001` where the tests need it.

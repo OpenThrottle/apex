@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use super::*;
-use crate::testing::assert_usage_limited;
+use crate::testing::{assert_context_overflow, assert_not_context_overflow, assert_usage_limited};
 
 fn request() -> RunRequest {
     RunRequest {
@@ -514,6 +514,48 @@ fn a_spent_plan_is_a_usage_limit() {
         assert_usage_limited(&mut GooseDecoder::default(), &[&failed(text)]);
     }
     assert!(!is_usage_limit("Rate limit exceeded: 429, retry in 2s"));
+}
+
+/// goose 1.64.0 compacts by itself; a conversation it cannot fit is an error block of kind
+/// `contextLengthExceeded` with its own text, then the final `error`. The texts are its binary's;
+/// no overflowing run has been recorded.
+#[test]
+fn a_full_context_is_an_overflow() {
+    let text = "The conversation is too long for the model's context window. Please resend your message to try again.";
+    let block = content(
+        "a",
+        "assistant",
+        json!({"type": "error", "kind": "contextLengthExceeded", "message": text}),
+    );
+    let message = assert_context_overflow(&mut GooseDecoder::default(), &[&block, &failed(text)]);
+    assert_eq!(message, text);
+    // The kind alone is enough.
+    let block = content(
+        "a",
+        "assistant",
+        json!({"type": "error", "kind": "contextLengthExceeded", "message": "too long"}),
+    );
+    assert_context_overflow(&mut GooseDecoder::default(), &[&block, &failed("too long")]);
+    // And the texts alone, for a compaction that failed and is reported as `other`.
+    for text in [
+        text,
+        "Ran into this error trying to compact: Failed to compact: context limit exceeded even after removing all tool responses. Please try again or create a new session",
+        "Ran into this error: Context length exceeded: prompt is too long: 210000 tokens > 200000 maximum",
+    ] {
+        assert_context_overflow(&mut GooseDecoder::default(), &[&failed(text)]);
+    }
+}
+
+#[test]
+fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+    for text in [
+        "Ran into this error: Credits exhausted: add credits",
+        "Rate limit exceeded: 429, retry in 2s",
+        "Ran into this error: Network error \u{2014} check your internet connection.",
+        "Ran into this error: Provider server error \u{2014} the service may be temporarily down.",
+    ] {
+        assert_not_context_overflow(&mut GooseDecoder::default(), &[&failed(text)]);
+    }
 }
 
 #[test]

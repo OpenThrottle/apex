@@ -1,0 +1,14 @@
+{
+  "subagent_id": "01a29ba8-283b-7392-953d-cc4c78676bb0",
+  "parent_session_id": "00000000-0000-4000-8000-000000000001",
+  "child_session_id": "01a29ba8-283b-7392-953d-cc4c78676bb0",
+  "subagent_type": "general-purpose",
+  "description": "Subagent A echo alpha",
+  "prompt": "Run the shell command `echo alpha-from-A > a.txt && cat a.txt` in the current workspace. Reply with exactly what that command printed, and nothing else. Do not add commentary.",
+  "status": "completed",
+  "started_at": "2026-12-22T02:50:18.562047Z",
+  "completed_at": "2026-12-22T02:50:26.012320Z",
+  "duration_ms": 7452,
+  "tool_calls": 1,
+  "turns": 1
+}

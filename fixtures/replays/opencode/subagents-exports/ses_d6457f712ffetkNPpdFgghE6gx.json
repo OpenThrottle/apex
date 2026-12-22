@@ -1,0 +1,147 @@
+{
+ "info": {
+  "id": "ses_d6457f712ffetkNPpdFgghE6gx",
+  "parentID": "ses_d6458011effeHoCpXWkM9wRDhJ",
+  "agent": "general",
+  "cost": 0,
+  "tokens": {
+   "input": 8106,
+   "output": 51,
+   "reasoning": 21,
+   "cache": {
+    "read": 11264,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1797907810543,
+   "updated": 1797907813837,
+   "busy": 1797907810558,
+   "idle": 1797907813844
+  },
+  "title": "Run echo alpha task",
+  "location": {
+   "directory": "/private/tmp/ot-subsurvey/opencode/w"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_29ba808ef003ykO4027csWQUUS",
+   "time": {
+    "created": 1797907810561
+   },
+   "text": "You are a subagent spawned by another session.\nRun this shell command in your working directory:\n\necho alpha-from-A > a.txt && cat a.txt\n\nThen reply with exactly what the command printed, nothing else.",
+   "type": "user"
+  },
+  {
+   "id": "msg_29ba80903001t6wlXIcsgOE3kw",
+   "time": {
+    "created": 1797907810565,
+    "firstToken": 1797907812789,
+    "streamed": 1797907812874,
+    "completed": 1797907812895
+   },
+   "type": "assistant",
+   "agent": "general",
+   "model": {
+    "id": "deepseek-v4.1-flash-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "reasoning",
+     "text": "The user asks to run a shell command and reply with exactly what it printed, nothing else.",
+     "native": {
+      "reasoningField": "reasoning_content"
+     },
+     "time": {
+      "created": 1797907812791,
+      "completed": 1797907812867
+     }
+    },
+    {
+     "type": "tool",
+     "id": "call_1531def82fe544aba329dcc6",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "echo alpha-from-A > a.txt && cat a.txt"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha-from-A\n"
+       }
+      ],
+      "metadata": {
+       "status": "completed",
+       "truncated": false,
+       "exit": 0
+      }
+     },
+     "time": {
+      "created": 1797907812798,
+      "ran": 1797907812872,
+      "completed": 1797907812893
+     }
+    }
+   ],
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0,
+   "tokens": {
+    "input": 7852,
+    "output": 47,
+    "reasoning": 20,
+    "cache": {
+     "read": 1792,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29ba812240010u6BSkyuZfl2eO",
+   "time": {
+    "created": 1797907812902,
+    "firstToken": 1797907813835,
+    "streamed": 1797907813837,
+    "completed": 1797907813837
+   },
+   "type": "assistant",
+   "agent": "general",
+   "model": {
+    "id": "deepseek-v4.1-flash-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "alpha-from-A"
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 254,
+    "output": 4,
+    "reasoning": 1,
+    "cache": {
+     "read": 9472,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29ba815d40011yQAKUtuLNUkG2",
+   "time": {
+    "created": 1797907813844
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

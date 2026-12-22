@@ -63,6 +63,7 @@
 //! an `mcp(<server>/<tool>)` allow rule pre-approves a tool in a supervised `-p` run, so a driver
 //! over ACP could support them.
 
+pub mod children;
 pub mod events;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -73,7 +74,8 @@ use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 use serde_json::{Value, json};
 
 use self::events::{
-    AgentResponse, ErrorMessage, Event, Line, ResultInfo, State, Status, Step, ToolStep, parse_line,
+    AgentResponse, ErrorMessage, Event, Line, ResultInfo, State, Status, Step, SubagentStep,
+    ToolStep, parse_line,
 };
 use crate::acp::{self, AcpDecoder, AcpRun};
 use crate::claude::events::{Tagged, shape_error};
@@ -285,7 +287,7 @@ impl AgentDriver for AntigravityDriver {
             no_tools: false,
             mcp: false,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -381,7 +383,7 @@ impl AgentDriver for AntigravityDriver {
             run.mode = Some(Self::acp_mode(request.permission).to_owned());
             run.model = Self::acp_model(request);
             run.steer = request.steerable;
-            return Box::new(AcpDecoder::new(run));
+            return Box::new(Self::acp_decoder(run, gemini_home()));
         }
         self.decoder_for(spec)
     }
@@ -403,8 +405,32 @@ impl AgentDriver for AntigravityDriver {
         }
     }
 
+    /// A headless run's decoder reads agy's own subagents from their transcripts under
+    /// `~/.gemini` ([`children`]).
     fn decoder(&self) -> Box<dyn Decoder> {
-        Box::new(AntigravityDecoder::default())
+        Box::new(AntigravityDecoder::with_children(gemini_home()))
+    }
+}
+
+/// `~/.gemini`, where agy keeps its conversations.
+fn gemini_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| std::path::PathBuf::from(home).join(".gemini"))
+}
+
+impl AntigravityDriver {
+    /// The decoder of a run over ACP, which reports agy's own subagents with the transcripts
+    /// under the Gemini home `gemini` ([`children::AcpChildren`]).
+    #[must_use]
+    pub fn acp_decoder(run: AcpRun, gemini: Option<std::path::PathBuf>) -> AcpDecoder {
+        let decoder = AcpDecoder::new(run);
+        match gemini {
+            Some(gemini) => decoder.with_subagents(Box::new(children::AcpChildren {
+                transcripts: children::Transcripts::new(&gemini),
+            })),
+            None => decoder,
+        }
     }
 }
 
@@ -427,6 +453,8 @@ pub struct AntigravityDecoder {
     sent_denial: bool,
     /// The latest `error_message` step's text, for a `result` that gives none.
     step_error: Option<String>,
+    /// agy's own subagents ([`children`]).
+    children: crate::subagents::Children,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -537,6 +565,72 @@ fn unix_now() -> i64 {
 }
 
 impl AntigravityDecoder {
+    /// A decoder that reports agy's own subagents from the transcripts under the Gemini home
+    /// `gemini` (`~/.gemini`, [`children`]); with `None`, none.
+    #[must_use]
+    pub fn with_children(gemini: Option<std::path::PathBuf>) -> Self {
+        let source = gemini.map(|gemini| {
+            Box::new(children::Transcripts::new(&gemini)) as Box<dyn crate::subagents::ChildSource>
+        });
+        Self {
+            children: crate::subagents::Children::new(source),
+            ..Self::default()
+        }
+    }
+
+    /// An `invoke_subagent` step: a call in the run's timeline, and each subagent it names.
+    fn subagent(&mut self, step: SubagentStep) -> Vec<AgentEvent> {
+        let index = step.step_index;
+        let id = index.to_string();
+        let mut events = Vec::new();
+        if self.opened.insert(index) {
+            let name = step
+                .tool_name
+                .clone()
+                .unwrap_or_else(|| "invoke_subagent".to_owned());
+            self.tool_names.insert(index, name.clone());
+            let subagents: Vec<Value> = step
+                .subagent_info
+                .subagents
+                .iter()
+                .map(|s| json!({ "role": s.role, "prompt": s.initial_prompt }))
+                .collect();
+            events.push(AgentEvent::ToolCall {
+                id: id.clone(),
+                name,
+                input: json!({ "subagents": subagents }),
+            });
+        }
+        for child in &step.subagent_info.subagents {
+            if let Some(conversation) = child.conversation_id.as_deref() {
+                self.children.want(
+                    conversation,
+                    Some(id.clone()),
+                    child.role.clone(),
+                    child.initial_prompt.clone(),
+                );
+            }
+        }
+        match step.state {
+            Open::Known(State::Active) => {}
+            state => {
+                self.children.poll(&mut events);
+                let roles: Vec<&str> = step
+                    .subagent_info
+                    .subagents
+                    .iter()
+                    .filter_map(|s| s.role.as_deref())
+                    .collect();
+                events.push(AgentEvent::ToolResult {
+                    id,
+                    output: format!("Started {}", roles.join(", ")),
+                    is_error: matches!(state, Open::Known(State::Error)),
+                });
+            }
+        }
+        events
+    }
+
     fn step(&mut self, step: Open<Step>) -> Vec<AgentEvent> {
         let step = match step {
             Open::Known(step) => step,
@@ -544,7 +638,14 @@ impl AntigravityDecoder {
         };
         match step {
             Step::UserInput(raw) => vec![other("step/user_input", raw)],
-            Step::SystemMessage(raw) => vec![other("step/system_message", raw)],
+            // A subagent's message back is one: it has news.
+            Step::SystemMessage(raw) => {
+                let mut events = Vec::new();
+                self.children.poll(&mut events);
+                events.push(other("step/system_message", raw));
+                events
+            }
+            Step::Subagent(step) => self.subagent(step),
             Step::ErrorMessage(error) => self.error_message(error),
             Step::AgentResponse(response) => self.agent_response(response),
             Step::Tool(tool) => self.tool(tool),
@@ -655,6 +756,8 @@ impl AntigravityDecoder {
         }
         self.finished = true;
         let mut events = Vec::new();
+        // What the children recorded before the run ended goes before its end.
+        self.children.poll(&mut events);
         // Text of a step the run ended inside of (an interrupt), or the whole answer when no step
         // streamed any (the non-streaming fallback): the result holds it.
         for text in std::mem::take(&mut self.text).into_values() {
@@ -697,14 +800,19 @@ impl AntigravityDecoder {
                     window: window_of(&message),
                     resets_at: reset_after_seconds(&message).map(|s| unix_now().saturating_add(s)),
                 })
-            } else {
+            } else if message.is_empty() {
                 Outcome::Error {
-                    message: if message.is_empty() {
-                        "antigravity reported an error".to_owned()
-                    } else {
-                        message
-                    },
+                    message: "antigravity reported an error".to_owned(),
                 }
+            } else if self
+                .step_error
+                .as_deref()
+                .is_some_and(crate::driver::is_context_overflow)
+            {
+                // The result's own error can be a bare summary of the step that failed.
+                Outcome::ContextOverflow { message }
+            } else {
+                crate::driver::error_outcome(message)
             }
         };
         events.push(AgentEvent::Finished {
@@ -726,6 +834,17 @@ impl AntigravityDecoder {
 
 impl Decoder for AntigravityDecoder {
     fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if !self.finished {
+            self.children.poll_due(&mut events);
+        }
+        events.extend(self.decode_line(line));
+        events
+    }
+}
+
+impl AntigravityDecoder {
+    fn decode_line(&mut self, line: &str) -> Vec<AgentEvent> {
         match parse_line(line) {
             None => Vec::new(),
             Some(Line::Noise(text)) => vec![other("noise", text)],
@@ -759,7 +878,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::testing::assert_usage_limited;
+    use crate::testing::{
+        assert_context_overflow, assert_not_context_overflow, assert_usage_limited,
+    };
 
     fn driver() -> AntigravityDriver {
         AntigravityDriver {
@@ -1333,6 +1454,40 @@ mod tests {
         }
     }
 
+    /// agy 1.6.1 compacts by itself, but one item too large to fit still fails the call with the
+    /// Gemini API's wording, which agy's binary holds literally; it arrives as the result's error or
+    /// in an error step. No overflowing run has been recorded.
+    #[test]
+    fn a_full_context_is_an_overflow() {
+        let text = "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575).";
+        let result =
+            json!({"event": "result", "result": {"status": "ERROR", "error": text}}).to_string();
+        let message = assert_context_overflow(&mut AntigravityDecoder::default(), &[&result]);
+        assert_eq!(message, text);
+
+        let step = json!({"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"error_message","message":text}}).to_string();
+        for result in [
+            r#"{"event":"result","result":{"status":"ERROR","response":""}}"#,
+            r#"{"event":"result","result":{"status":"ERROR","error":"error","finished_reason":"error"}}"#,
+        ] {
+            assert_context_overflow(&mut AntigravityDecoder::default(), &[&step, result]);
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+        for text in [
+            "You have exhausted your quota on this model.",
+            "RESOURCE_EXHAUSTED",
+            "dial tcp: lookup generativelanguage.googleapis.com: no such host",
+            "response exceeded the output token limit",
+        ] {
+            let result = json!({"event": "result", "result": {"status": "ERROR", "error": text}})
+                .to_string();
+            assert_not_context_overflow(&mut AntigravityDecoder::default(), &[&result]);
+        }
+    }
+
     #[test]
     fn reset_times_are_read_from_the_message() {
         assert_eq!(
@@ -1352,7 +1507,7 @@ mod tests {
     fn what_the_model_does_not_know_is_kept() {
         let events = decode_all(&[
             r#"{"event":"progress","progress":{"n":1}}"#,
-            r#"{"event":"step_update","step_update":{"step_index":9,"state":"ACTIVE","step_type":"subagent","name":"x"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":9,"state":"ACTIVE","step_type":"handoff","name":"x"}}"#,
             r#"{"event":"step_update","step_update":{"step_index":"nine","state":"ACTIVE","step_type":"tool"}}"#,
             r#"{"event":"result","result":{"status":"SUCCESS","usage":"none"}}"#,
             "Waiting for authentication (timeout 60s)...",

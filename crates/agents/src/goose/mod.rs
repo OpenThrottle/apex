@@ -707,6 +707,9 @@ pub struct GooseDecoder {
     cut_off: bool,
     /// The provider said its credits are spent.
     out_of_credits: bool,
+    /// An error block of kind `contextLengthExceeded`: goose 1.64.0's own category for a
+    /// conversation too long for the model's context window.
+    context_full: bool,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -849,6 +852,7 @@ impl GooseDecoder {
             }
             Block::Error { kind, .. } => {
                 self.out_of_credits |= kind == "creditsExhausted";
+                self.context_full |= kind == "contextLengthExceeded";
                 vec![other("error", &block)]
             }
             Block::SystemNotification {
@@ -918,8 +922,10 @@ impl GooseDecoder {
                 window: None,
                 resets_at: None,
             })
+        } else if self.context_full {
+            Outcome::ContextOverflow { message }
         } else {
-            Outcome::Error { message }
+            crate::driver::error_outcome(message)
         };
         self.finish(outcome, None)
     }

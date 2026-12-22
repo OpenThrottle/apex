@@ -39,6 +39,7 @@ pub mod replay;
 mod resolver;
 pub mod search_path;
 pub mod secrets;
+pub mod subagents;
 pub mod testing;
 
 pub use account::AccountSource;

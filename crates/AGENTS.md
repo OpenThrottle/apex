@@ -47,13 +47,30 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
   A run whose conversation no longer fits the model's context window ends as `Outcome::ContextOverflow`
   (`ChatRunOutcome::ContextOverflow`); `is_context_overflow` is the one narrow matcher, and a usage limit, an
-  output-token limit or a network error never match. Recognised: `claude` (an error result reading "Prompt is too long"),
-  `codex` (`turn.failed` or `error` with "ran out of room in the model's context window" or `context_window_exceeded`) and
-  `opencode` (`ContextOverflowError`, "exceeds the context window"). Every other agent is not recognised: its error stays
-  an `Outcome::Error`, and a thread on it fails until the user clears or compacts. Some CLIs compact on their own and never
-  report one. The chat runner answers an overflow of a resumed session once, in a fresh session (`contextFull`) with a
+  output-token limit or a network error never match. Each phrase was read from the CLI's installed source or binary (2026-12-21;
+  no overflowing run has been recorded), and each recognised driver has a decoder test with that text and one that a usage limit
+  and a network error stay errors. Most CLIs compact on their own first; what they report is the overflow they could not
+  compact away. By driver:
+
+  | Agent | Overflow |
+  | --- | --- |
+  | Claude Code | recognised: an error result reading "Prompt is too long" |
+  | Codex | recognised: `turn.failed` or `error` with "ran out of room in the model's context window" or `context_window_exceeded` |
+  | OpenCode | recognised: `ContextOverflowError`, "exceeds the context window", and the provider's text it passes on |
+  | Local models | recognised, through OpenCode: llama-server's "exceeds the available context size" (`exceed_context_size_error`), Ollama's "exceeds the context length" and "maximum context length", LM Studio's "greater than the context length" (not installed to check); Ollama often truncates silently instead |
+  | Copilot | compacts by itself; recognised when that gives up: `session.error` with `errorType` `context_limit`, or its texts ("still exceeds the model's context limit", …); over ACP from the prompt's JSON-RPC error text (not observed) |
+  | Grok | compacts by itself; recognised: its "This conversation is too large for the model's context window" and xAI's "maximum prompt length" (which of the two reaches headless `error` was not observed); an overflow mid-reply is a `max_tokens` stop and stays an error |
+  | Pi | compacts and retries once by itself; recognised: its `compaction_end` (`overflow`, `willRetry` false, an `errorMessage`), or the provider's text in pi-ai's own list |
+  | Antigravity | compacts by itself; recognised: the Gemini API's "exceeds the maximum number of tokens allowed", in the result's error or an error step, and over ACP (not observed) |
+  | Goose | compacts by itself; recognised: an error block of kind `contextLengthExceeded`, or "too long for the model's context window" and its compaction failures |
+  | Cline | compacts and retries once by itself; recognised: an error step classed `context_window_exceeded` before `run_result`, or "exceeds the model's context window" |
+  | Hermes | compresses by itself; recognised: its "has grown too long for {model}" and "is too long for {model}" copy (it emits no structured reason) |
+  | Cursor | unknown: Cursor's server writes the text (`CONVERSATION_TOO_LONG`, code 43, never on stderr) and nothing installed holds it; it compacts on the server |
+
+  An agent not recognised keeps its error as an `Outcome::Error`, and a thread on it fails until the user clears or compacts.
+  The chat runner answers an overflow of a resumed session once, in a fresh session (`contextFull`) with a
   half-size handoff history, unless the run already called a tool that may change something (every tool not known to only
-  read): then it starts the fresh session and fails the turn, and the user's next message runs in it. Loop runs keep their own rules.
+  read): then it starts the fresh session and fails the turn, and the user's next message runs in it. A delegated child's turns and a schedule's are `chat_turn` jobs on the same runner, so they get the same retry; a cancel during the retry ends the turn cancelled. The first turn of a new chat (every delegated child's, and a schedule's that starts a new thread) has no session to replace, so an overflow there fails the turn. Loop runs keep their own rules.
   A running command's output is carried as `AgentEvent::ToolOutput { id, output }`: the latest lines so far
   (`domain`'s `OutputTail`: at most 40 lines and 4 KB, colour codes dropped, a carriage return overwriting its line),
   whether the CLI sends the whole output or only what is new. It goes to `chat.subscribe` as a live `toolOutput`,
@@ -73,28 +90,57 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   A step on an agent that does not stream shows only that it is running, and for how long.
   A subagent the agent starts itself (OT plan 95d8cd91, P8) is carried as `AgentEvent::SubagentStarted { id, parent,
   call_id, title, prompt }`, `AgentEvent::Subagent { id, event }` (its text, thinking, tool calls and results, never
-  the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports only what its CLI's stream says.
-  Per agent, from the survey, which asked each CLI it checked to start two subagents at once (95d8cd91 § Decisions):
+  the run's own) and `AgentEvent::SubagentEnded { id, outcome }`. A driver reports what its CLI's stream says, or, where
+  the stream only names the child, what the CLI records of it in a file or a command of its own (plan 01a29b70:
+  `ot_agents::subagents`, whose `Children` starts a child once its record can be read, reports each step once, and
+  polls as the stream goes on and before the run's `Finished`). Nothing is inferred from a tool's name. A child's
+  tokens are never added to the run's cost. Per agent (95d8cd91 § Decisions, then plan 01a29b70's survey):
   - `claude`: reported. The `Agent` call's `task_started` and `task_notification`, and the messages with
     `parent_tool_use_id`, which carry text and thinking only with `--forward-subagent-text`; a subagent started by
     another goes under it.
   - `copilot`: reported. `subagent.started`, `.completed` and `.failed`, and every event with an `agentId`.
-  - `codex`: not reported. Only the spawn is in the stream: no steps, text or end.
-  - `grok`: not reported. The spawn is a tool call; the steps are inline with no parent field, so they cannot be told
-    from the parent's, and no end is in the stream (the parent polls).
-  - `antigravity`: not reported. The stream shows the start and the step going `DONE`, not the steps or text.
-  - `cursor`: not reported. The stream shows the task call and its completion, not the steps or text.
-  - `opencode`: not reported. The stream shows the call and `background_wait`, not the child's output.
+    Over ACP (a run that asks the app) each step a subagent makes carries `_meta."github.com/copilot".agentId`, but
+    the stream never names the `task` call that started it or its end; the decoder reads both from the session's
+    `$COPILOT_HOME/session-state/<id>/events.jsonl`, which Copilot writes before the subagent's first step and before
+    the call returns (1.0.129, plan 01a29b70, `fixtures/replays/copilot/acp/subagents.ndjson`). Without that file the
+    steps still go to their subagent's thread, under no call, and the turn's end ends it.
+  - `codex`: read from the child's rollout (`codex::children`, 0.177.3). `spawn_agent` names the child thread;
+    its `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-…-<id>.jsonl` holds its commands, MCP calls, text and
+    `task_complete`, after the parent history it copies in. Its prompt is encrypted, so the thread shows the task
+    name only (`codex/subagents.ndjson`).
+  - `opencode`: read with `opencode session export --standalone <id>` (`opencode::children`, 2.4.1), the id from
+    the `subagent` call's `metadata.sessionID` and the `background_wait` jobs; only complete messages are read, and
+    `info.outcome` ends it. A run that started a background subagent ends with its output, not at a `stop`: OpenCode
+    runs another call each time one reports back (before this, the run ended at the first `stop`, with the "still
+    running" text as its answer). Over ACP each child step is tagged `_meta."opencode/child-session".id` and the
+    call names its child in `rawOutput.metadata.sessionID`; there the prompt ended while the children ran, so they
+    end with the turn (`opencode/subagents.ndjson`, `opencode/acp/subagents.ndjson`).
+  - `grok`: read from `$GROK_HOME/sessions/<folder>/<child>/updates.jsonl` and the parent's
+    `subagents/<child>/meta.json` (`grok::children`, 1.0.116), linked to its `spawn_subagent` call by the prompt
+    while the call runs, and by `rawOutput.subagent_id` when it returns. The stream carries a running child's
+    thoughts, calls, usage and tool list inline with nothing to tell them apart, so while a spawn is pending they are
+    kept out of the run's timeline (before this, the children's replies ran into the run's answer). The run's cost
+    is `end`'s, which counts the children in, as it always did (`grok/subagents.ndjson`). A subagent started in the
+    background was not observed: its inline steps would stay in the run's timeline.
+  - `antigravity`: read from `~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs/transcript.jsonl`
+    (`antigravity::children`, 1.6.1), the conversation from the `invoke_subagent` step, which is now a call in the
+    run's timeline. The transcript records no end, so the turn's end ends it. Over ACP nothing is tagged: a child's
+    call ids are `<conversation>:call_…`, its call is the one whose `Prompt` is the transcript's, and its text is not
+    on the stream (`antigravity/subagents.ndjson`, `antigravity/acp/subagents.ndjson`).
+  - `cursor`: not reported. The stream shows the task call and its completion; its per-child transcript has the
+    calls but no results, which are only in an undocumented internal store.
   - `pi`: has no subagent feature.
-  - `cline`: not observed. It started none in the survey run; its events carry `agentId` and `parentAgentId`, so a run
-    that does start one may differ.
-  - `goose`: unchecked (no credits).
-  - `hermes`: unchecked (its gateway was not set up).
+  - `cline`: none. The driver runs it with `--yolo`, which turns its subagents and teams off.
+  - `goose`: not reported yet. Its children are `sub_agent` rows of its own sessions database, but when they are
+    written was never checked (no credits).
+  - `hermes`: unchecked (no provider set up).
 
-  `DriverCapabilities::native_subagents` is true for `claude` and `copilot` only, and Settings › Agents and the
-  composer's switch notice say so for the rest. A Copilot run that asks the app goes over ACP, whose decoder reports
-  no subagents either. The chat runner stores each as a read-only child thread (`chats.native_subagent`,
-  `parent_chat_id` its starter) with one turn and no job: its events are the subagent's own, the starter's transcript
+  `DriverCapabilities::native_subagents` is true for `claude`, `copilot`, `codex`, `opencode`, `grok` and
+  `antigravity`, and Settings › Agents and the composer's switch notice say so for the rest. An ACP decoder reports
+  subagents only with `AcpDecoder::with_subagents` (Copilot's, OpenCode's and Antigravity's `SubagentRecords`), so
+  another agent's ACP run reports none. The chat runner stores each as
+  a read-only child thread (`chats.native_subagent`, `parent_chat_id` its starter) with one turn and no job: its
+  events are the subagent's own, the starter's transcript
   gets a `subagentStarted` and a `subagentEnded` card event, and the thread ends with its starter's turn. otd refuses
   `chat.send`, `fork`, `clear`, `compact`, `restart`, `rewind` and `delegate` on it (`refuse_native`); the thread list,
   the counts, the unread flag, the archive guard, the settle sweeps and delegated-child lookups skip it, and archive and

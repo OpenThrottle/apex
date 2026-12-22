@@ -193,6 +193,54 @@ fn an_error_answer_ends_the_run_with_its_message() {
     ));
 }
 
+/// A prompt refused for a full context, in the agent's own text (Copilot 1.0.129's, from its
+/// `runtime.node`) or the provider's in `data`: no ACP run of it has been recorded.
+#[test]
+fn a_prompt_refused_for_a_full_context_is_an_overflow() {
+    for error in [
+        json!({"code":-32603,"message":"The request still exceeds the model's context limit after automatic recovery"}),
+        json!({"code":-32603,"message":"Internal error","data":{"message":"The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)."}}),
+    ] {
+        let mut decoder = prompting(Asking::App);
+        let (events, _) = feed(&mut decoder, &json!({"jsonrpc":"2.0","id":3,"error":error}));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Finished {
+                    outcome: Outcome::ContextOverflow { .. },
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_refused_for_a_usage_limit_or_the_network_is_not_an_overflow() {
+    for message in [
+        "You've hit your weekly rate limit. Your limit resets in 3 days.",
+        "You have exhausted your quota on this model.",
+        "Connection to the API or proxy was refused (ECONNREFUSED).",
+    ] {
+        let mut decoder = prompting(Asking::App);
+        let (events, _) = feed(
+            &mut decoder,
+            &json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":message}}),
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Finished {
+                    outcome: Outcome::Error { .. },
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+    }
+}
+
 #[test]
 fn a_permission_request_reaches_the_app_as_a_bash_request() {
     let mut decoder = prompting(Asking::App);

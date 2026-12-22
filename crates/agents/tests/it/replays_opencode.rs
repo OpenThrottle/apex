@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ot_agents::opencode::events::{Line, parse_line};
-use ot_agents::opencode::{CONFIG_ENV, OpencodeDriver};
+use ot_agents::opencode::{CONFIG_ENV, OpencodeDecoder, OpencodeDriver};
 use ot_agents::replay::Recording;
 use ot_agents::{
     AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
@@ -39,13 +39,16 @@ fn recording(scenario: &str) -> anyhow::Result<Recording> {
     )?)
 }
 
+/// As a run does: each line, then what the decoder held for the end of its output.
 fn decode(recording: &Recording) -> Vec<AgentEvent> {
     let mut decoder = OpencodeDriver::default().decoder();
-    recording
+    let mut events: Vec<AgentEvent> = recording
         .stdout
         .iter()
         .flat_map(|line| decoder.decode(line))
-        .collect()
+        .collect();
+    events.extend(decoder.at_end());
+    events
 }
 
 fn finished(events: &[AgentEvent]) -> Option<(&Outcome, Option<&str>)> {
@@ -132,6 +135,11 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
             },
             "multi-tool" | "full-access" | "slow-command" => RunRequest {
                 permission: PermissionMode::Bypass,
+                ..request(&prompt)
+            },
+            "subagents" => RunRequest {
+                permission: PermissionMode::Bypass,
+                model: recording.header.model.clone(),
                 ..request(&prompt)
             },
             "image" => RunRequest {
@@ -341,5 +349,206 @@ fn the_image_recording_answers_with_the_pictures_colours() -> anyhow::Result<()>
     for colour in ["orange", "green", "blue"] {
         assert!(answer.contains(colour), "{answer}");
     }
+    Ok(())
+}
+
+/// Each child as `opencode session export` printed it once the run was over: the fixture's
+/// `subagents-exports/<id>.json`.
+#[derive(Debug)]
+struct SavedExports;
+
+impl ot_agents::subagents::ChildSource for SavedExports {
+    fn read(&mut self, id: &str) -> Option<ot_agents::subagents::ChildLog> {
+        let path = fixtures().join(format!("subagents-exports/{id}.json"));
+        ot_agents::opencode::children::export_log(&std::fs::read_to_string(path).ok()?)
+    }
+}
+
+/// Plan 01a29b70: a full-access turn that starts two background subagents (OpenCode 2.4.1).
+/// The stream has each `subagent` call, naming its child session in its metadata, and the
+/// `background_wait` jobs; the children's steps come from `opencode session export`.
+#[test]
+fn a_run_keeps_each_subagents_steps_apart_and_waits_for_them() -> anyhow::Result<()> {
+    let recording = recording("subagents")?;
+    let decode_with = |mut decoder: OpencodeDecoder| -> Vec<AgentEvent> {
+        let mut events: Vec<AgentEvent> = recording
+            .stdout
+            .iter()
+            .flat_map(|line| ot_agents::Decoder::decode(&mut decoder, line))
+            .collect();
+        events.extend(ot_agents::Decoder::at_end(&mut decoder));
+        events
+    };
+    let events = decode_with(OpencodeDecoder::with_children(Box::new(SavedExports)));
+    let alpha = "ses_d6457f712ffetkNPpdFgghE6gx";
+    let beta = "ses_d6457f712ffdG2ZSsRh1ZfXgf0";
+    let mut started = Vec::new();
+    let mut ended = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                title,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.is_some(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                assert!(!ended.contains(&id.as_str()), "{id}: a step after its end");
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::SubagentEnded { id, outcome } => {
+                assert_eq!(*outcome, ot_agents::SubagentOutcome::Completed);
+                ended.push(id.as_str());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        started,
+        [
+            (alpha, true, "Run echo alpha task"),
+            (beta, true, "Run echo beta task")
+        ]
+    );
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    for (id, word) in [(alpha, "alpha-from-A"), (beta, "beta-from-B")] {
+        let timeline = &steps[id];
+        assert!(
+            timeline.iter().any(|e| matches!(
+                e,
+                AgentEvent::ToolCall { name, input, .. }
+                    if name == "shell" && input["command"].as_str().is_some_and(|c| c.contains(word))
+            )),
+            "{id}: {timeline:?}"
+        );
+        assert!(
+            matches!(timeline.last(), Some(AgentEvent::Text(t)) if t == word),
+            "{id}: {timeline:?}"
+        );
+    }
+    // The run ends once, at its last `stop`, with the answer that names both.
+    let finishes: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Finished { .. }))
+        .collect();
+    assert_eq!(finishes.len(), 1);
+    let Some(AgentEvent::Finished {
+        outcome: Outcome::Success,
+        result: Some(result),
+        cost_usd,
+        usage,
+        turns,
+        ..
+    }) = finishes.first()
+    else {
+        anyhow::bail!("not a success: {finishes:?}");
+    };
+    assert!(
+        result.contains("alpha-from-A") && result.contains("beta-from-B"),
+        "{result}"
+    );
+    assert_eq!(*turns, Some(4), "the run's own four model calls");
+    assert_eq!(*cost_usd, Some(0.0));
+    // The run's tokens are its own four calls', none of its children's.
+    let own = |field: fn(&serde_json::Value) -> u64| -> u64 {
+        recording
+            .stdout
+            .iter()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["type"] == "step_finish")
+            .map(|v| field(&v["part"]["tokens"]))
+            .sum()
+    };
+    let output = own(|t| t["output"].as_u64().unwrap_or_default());
+    assert_eq!(usage.map(|u| u.output), Some(output));
+    // Reading the children changes nothing of the run's own end.
+    let plain = decode(&recording);
+    let plain_finish: Vec<_> = plain
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Finished { .. }))
+        .collect();
+    assert_eq!(finishes, plain_finish);
+    Ok(())
+}
+
+/// Plan 01a29b70: a supervised run over ACP that starts two background subagents (OpenCode
+/// 2.4.1, recorded with a small client of `opencode acp`). Each child's steps come on the
+/// parent's session tagged `_meta."opencode/child-session"`, and each `subagent` call names its
+/// child in `rawOutput.metadata.sessionID`. The prompt ended while the children ran, so only the
+/// first child's command is in it, and no end: the turn's end ends both.
+#[test]
+fn an_acp_run_keeps_each_subagents_steps_apart() -> anyhow::Result<()> {
+    let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
+    let request = RunRequest {
+        permission_prompts: true,
+        cwd: Some(PathBuf::from("/tmp/w")),
+        ..RunRequest::new("start two subagents", Uuid::nil())
+    };
+    let driver = OpencodeDriver::default();
+    let spec = driver.command(&request).map_err(anyhow::Error::msg)?;
+    let mut decoder = driver.run_decoder(&request, &spec);
+    let events: Vec<AgentEvent> = recording
+        .stdout
+        .iter()
+        .flat_map(|line| decoder.decode(line))
+        .collect();
+    let mut started = Vec::new();
+    let mut steps: std::collections::BTreeMap<&str, Vec<&AgentEvent>> = Default::default();
+    let mut own_calls = Vec::new();
+    for event in &events {
+        match event {
+            AgentEvent::SubagentStarted {
+                id,
+                call_id,
+                title,
+                prompt,
+                ..
+            } => {
+                assert!(prompt.as_deref().is_some_and(|p| p.contains("echo")));
+                started.push((id.as_str(), call_id.clone(), title.as_str()));
+            }
+            AgentEvent::Subagent { id, event } => {
+                steps.entry(id.as_str()).or_default().push(event);
+            }
+            AgentEvent::ToolCall { id, .. } => own_calls.push(id.as_str()),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        started,
+        [(
+            "ses_d642e1e42ffeR2ZS0ilc26OXc8",
+            Some("call_00_ydev1ara0vhp671sxxojffwn".to_owned()),
+            "Subagent A echo alpha"
+        )]
+    );
+    // The run's own calls are the two `subagent` calls; the child's command is its own.
+    assert_eq!(
+        own_calls,
+        [
+            "call_00_ydev1ara0vhp671sxxojffwn",
+            "call_01_1rpnln0oqdl9pev6hebg4nle"
+        ]
+    );
+    let alpha = &steps["ses_d642e1e42ffeR2ZS0ilc26OXc8"];
+    assert!(
+        alpha.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolResult { output, is_error: false, .. } if output.trim() == "alpha-from-A"
+        )),
+        "{alpha:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Finished {
+            outcome: Outcome::Success,
+            ..
+        }
+    )));
     Ok(())
 }

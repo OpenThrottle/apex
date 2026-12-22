@@ -1,0 +1,136 @@
+{
+ "info": {
+  "id": "ses_d6457f712ffdG2ZSsRh1ZfXgf0",
+  "parentID": "ses_d6458011effeHoCpXWkM9wRDhJ",
+  "agent": "general",
+  "cost": 0,
+  "tokens": {
+   "input": 1477,
+   "output": 53,
+   "reasoning": 0,
+   "cache": {
+    "read": 17792,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1797907810546,
+   "updated": 1797907812448,
+   "busy": 1797907810566,
+   "idle": 1797907812450
+  },
+  "title": "Run echo beta task",
+  "location": {
+   "directory": "/private/tmp/ot-subsurvey/opencode/w"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_29ba808f300247Kqh7gejjseEk",
+   "time": {
+    "created": 1797907810570
+   },
+   "text": "You are a subagent spawned by another session.\nRun this shell command in your working directory:\n\necho beta-from-B > b.txt && cat b.txt\n\nThen reply with exactly what the command printed, nothing else.",
+   "type": "user"
+  },
+  {
+   "id": "msg_29ba8090c001BKfP6Noq3DZGtx",
+   "time": {
+    "created": 1797907810574,
+    "firstToken": 1797907811862,
+    "streamed": 1797907811879,
+    "completed": 1797907811929
+   },
+   "type": "assistant",
+   "agent": "general",
+   "model": {
+    "id": "deepseek-v4.1-flash-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call-f1701fc6-98cb-4b36-ab63-7e1620a9a4e3",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "echo beta-from-B > b.txt && cat b.txt"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "beta-from-B\n"
+       }
+      ],
+      "metadata": {
+       "status": "completed",
+       "truncated": false,
+       "exit": 0
+      }
+     },
+     "time": {
+      "created": 1797907811864,
+      "ran": 1797907811877,
+      "completed": 1797907811928
+     }
+    }
+   ],
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0,
+   "tokens": {
+    "input": 1411,
+    "output": 48,
+    "reasoning": 0,
+    "cache": {
+     "read": 8192,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29ba80e5f001lWA7QdD2WIxoyE",
+   "time": {
+    "created": 1797907811938,
+    "firstToken": 1797907812427,
+    "streamed": 1797907812447,
+    "completed": 1797907812448
+   },
+   "type": "assistant",
+   "agent": "general",
+   "model": {
+    "id": "deepseek-v4.1-flash-free",
+    "providerID": "opencode"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "beta-from-B"
+    }
+   ],
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 66,
+    "output": 5,
+    "reasoning": 0,
+    "cache": {
+     "read": 9600,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29ba81062001N0EhqjP80ksKMj",
+   "time": {
+    "created": 1797907812450
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

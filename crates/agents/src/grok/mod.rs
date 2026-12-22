@@ -39,9 +39,10 @@
 //! A session works only in its working directory: `--add-dir` is refused ("additionalDirectories
 //! is not supported"), so a turn takes one target. See [`events`] for the stream model.
 
+pub mod children;
 pub mod events;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 
 use ot_api::domain::{
@@ -203,7 +204,7 @@ impl AgentDriver for GrokDriver {
             no_tools: true,
             mcp: false,
             images: true,
-            native_subagents: false,
+            native_subagents: true,
         }
     }
 
@@ -275,6 +276,53 @@ impl AgentDriver for GrokDriver {
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(GrokDecoder::default())
     }
+
+    /// A run's decoder reads grok's own subagents from the sessions under `$GROK_HOME`, by the
+    /// session id the run's arguments give ([`children`]).
+    fn decoder_for(&self, spec: &CommandSpec) -> Box<dyn Decoder> {
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .and_then(|at| args.get(at + 1))
+                .cloned()
+        };
+        let session = after("--session-id").or_else(|| after("--resume"));
+        let home = grok_home(|name| {
+            spec.env
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var_os(name))
+        });
+        match (home, session) {
+            (Some(home), Some(session)) => Box::new(GrokDecoder::with_children(
+                children::GrokSessions::new(&home, &session),
+            )),
+            _ => self.decoder(),
+        }
+    }
+}
+
+/// `$GROK_HOME`, or `~/.grok` (`var` reads the environment).
+pub fn grok_home(var: impl Fn(&str) -> Option<OsString>) -> Option<std::path::PathBuf> {
+    let set = |name: &str| {
+        var(name)
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    set("GROK_HOME").or_else(|| set("HOME").map(|home| home.join(".grok")))
+}
+
+/// A `spawn_subagent` call that has not returned: what it asked for.
+#[derive(Clone, Debug, Default)]
+struct Spawn {
+    description: Option<String>,
+    prompt: Option<String>,
 }
 
 /// Decodes one grok run.
@@ -295,6 +343,17 @@ pub struct GrokDecoder {
     denial: Option<String>,
     /// The usage of the latest model call.
     last_call_usage: Option<TokenUsage>,
+    /// grok's own subagents ([`children`]).
+    children: crate::subagents::Children,
+    /// Where they are recorded, to link each to its call before the call returns.
+    sessions: Option<children::GrokSessions>,
+    /// The `spawn_subagent` calls still running, by call id. While there is one, every other
+    /// event of the stream is a child's.
+    spawns: BTreeMap<String, Spawn>,
+    /// The children's tool calls seen in the stream, kept out of the run's timeline.
+    foreign: HashSet<String>,
+    /// When the children's records were last listed.
+    listed: Option<std::time::Instant>,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -346,6 +405,52 @@ fn is_usage_limit(text: &str) -> bool {
 }
 
 impl GrokDecoder {
+    /// A decoder that reports grok's own subagents from `sessions` ([`children`]).
+    #[must_use]
+    pub fn with_children(sessions: children::GrokSessions) -> Self {
+        Self {
+            children: crate::subagents::Children::new(Some(Box::new(sessions.clone()))),
+            sessions: Some(sessions),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a child is running inside a `spawn_subagent` call, so the stream's other events
+    /// are its own.
+    fn spawning(&self) -> bool {
+        self.children.enabled() && !self.spawns.is_empty()
+    }
+
+    /// Name each child grok has recorded under the pending call whose prompt is its own; with
+    /// `all`, also those no pending call claims (the run's end).
+    fn link_children(&mut self, force: bool, all: bool) {
+        if !force
+            && self
+                .listed
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(750))
+        {
+            return;
+        }
+        let Some(sessions) = self.sessions.as_mut() else {
+            return;
+        };
+        self.listed = Some(std::time::Instant::now());
+        for meta in sessions.children() {
+            if self.children.knows(&meta.id) {
+                continue;
+            }
+            let call = self
+                .spawns
+                .iter()
+                .find(|(_, spawn)| spawn.prompt.is_some() && spawn.prompt == meta.prompt)
+                .map(|(id, _)| id.clone());
+            if call.is_some() || all {
+                self.children
+                    .want(&meta.id, call, meta.description, meta.prompt);
+            }
+        }
+    }
+
     /// The thinking so far, whole, if any.
     fn flush_thought(&mut self, events: &mut Vec<AgentEvent>) {
         let thought = std::mem::take(&mut self.thought);
@@ -377,6 +482,21 @@ impl GrokDecoder {
 
     fn update(&mut self, update: &ToolCallUpdate) -> Vec<AgentEvent> {
         let mut events = Vec::new();
+        if matches!(update.status.as_deref(), Some("completed" | "failed"))
+            && let Some(spawn) = self.spawns.remove(&update.tool_call_id)
+        {
+            // The call returns its child's id: whatever is left of the child, then its end.
+            if let Some(child) = update.raw_output.get("subagent_id").and_then(Value::as_str) {
+                self.children.want(
+                    child,
+                    Some(update.tool_call_id.clone()),
+                    spawn.description,
+                    spawn.prompt,
+                );
+            }
+            self.link_children(true, false);
+            self.children.poll(&mut events);
+        }
         let name = self
             .names
             .get(&update.tool_call_id)
@@ -461,8 +581,51 @@ impl GrokDecoder {
         events
     }
 
+    /// An event of a child's that the stream carried while a `spawn_subagent` call ran: kept
+    /// out of the run's timeline, its tool list and its last call's usage. `None` for the run's
+    /// own (the spawn calls' updates, the end, an error).
+    fn childs(&mut self, event: &Event, raw: &Value) -> Option<Vec<AgentEvent>> {
+        if !self.spawning() {
+            return None;
+        }
+        match event {
+            Event::AvailableCommands(_) => Some(vec![other("available_commands/subagent", raw)]),
+            Event::Thought(_) | Event::Text(_) => Some(Vec::new()),
+            Event::ToolCall(call)
+                if call.tool_name.as_deref() != Some("spawn_subagent")
+                    && !self.spawns.contains_key(&call.tool_call_id) =>
+            {
+                self.foreign.insert(call.tool_call_id.clone());
+                Some(Vec::new())
+            }
+            Event::ToolCallUpdate(update) if self.foreign.contains(&update.tool_call_id) => {
+                Some(Vec::new())
+            }
+            Event::Usage(_) => Some(vec![other("usage/subagent", raw)]),
+            _ => None,
+        }
+    }
+
     fn event(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
         let mut events = Vec::new();
+        if self.spawning() {
+            self.link_children(false, false);
+        }
+        self.children.poll_due(&mut events);
+        if let Some(childs) = self.childs(&event, raw) {
+            events.extend(childs);
+            return events;
+        }
+        if let Event::ToolCallUpdate(update) = &event
+            && self.foreign.contains(&update.tool_call_id)
+        {
+            // A child's call that ends after its spawn returned.
+            return events;
+        }
+        if matches!(event, Event::End(_)) {
+            self.link_children(true, true);
+            self.children.poll(&mut events);
+        }
         match event {
             Event::AvailableCommands(listed) => match commands(&listed) {
                 Some(commands) => events.push(AgentEvent::Commands(commands)),
@@ -484,6 +647,21 @@ impl GrokDecoder {
                     .clone()
                     .unwrap_or_else(|| "unknown".to_owned());
                 self.names.insert(call.tool_call_id.clone(), name.clone());
+                if name == "spawn_subagent" && self.children.enabled() {
+                    let input = |key: &str| {
+                        call.raw_input
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    };
+                    self.spawns.insert(
+                        call.tool_call_id.clone(),
+                        Spawn {
+                            description: input("description"),
+                            prompt: input("prompt"),
+                        },
+                    );
+                }
                 self.open(&call.tool_call_id, &name, call.raw_input, &mut events);
             }
             Event::ToolCallUpdate(update) => events.extend(self.update(&update)),
@@ -502,14 +680,12 @@ impl GrokDecoder {
                         window: None,
                         resets_at: None,
                     })
-                } else {
+                } else if error.message.trim().is_empty() {
                     Outcome::Error {
-                        message: if error.message.trim().is_empty() {
-                            "grok reported an error".to_owned()
-                        } else {
-                            error.message
-                        },
+                        message: "grok reported an error".to_owned(),
                     }
+                } else {
+                    crate::driver::error_outcome(error.message)
                 };
                 events.push(AgentEvent::Finished {
                     outcome,
@@ -584,7 +760,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::testing::assert_usage_limited;
+    use crate::testing::{
+        assert_context_overflow, assert_not_context_overflow, assert_usage_limited,
+    };
 
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
@@ -694,6 +872,32 @@ mod tests {
         let line = r#"{"type":"error","message":"You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build","cwd":"<CWD>"}"#;
         let limit = assert_usage_limited(&mut GrokDecoder::default(), &[line]);
         assert_eq!(limit.resets_at, None);
+    }
+
+    /// grok 1.0.116 holds two overflow texts (its binary's strings; no overflowing run recorded):
+    /// its own, and the xAI API's, passed through. A run that fails ends with `error`.
+    #[test]
+    fn a_full_context_is_an_overflow() {
+        for text in [
+            "This conversation is too large for the model's context window. Use /new to start a new session.",
+            "This model's maximum prompt length is 131072 but the request contains 537812 tokens.",
+        ] {
+            let line = serde_json::json!({"type": "error", "message": text}).to_string();
+            let message = assert_context_overflow(&mut GrokDecoder::default(), &[&line]);
+            assert_eq!(message, text);
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_or_a_network_error_is_not_an_overflow() {
+        for text in [
+            "You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
+            "error sending request for url (https://api.x.ai/v1/responses): connection refused",
+            "Prompt too long (70000 chars / 70000 bytes; max ~64 KiB)",
+        ] {
+            let line = serde_json::json!({"type": "error", "message": text}).to_string();
+            assert_not_context_overflow(&mut GrokDecoder::default(), &[&line]);
+        }
     }
 
     #[test]

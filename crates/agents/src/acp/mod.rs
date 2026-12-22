@@ -54,6 +54,7 @@ use serde_json::{Value, json};
 
 use crate::driver::{
     AgentEvent, Decoder, Outcome, PermissionDecision, PermissionMode, Session, Steer,
+    SubagentOutcome,
 };
 use ot_api::domain::AgentCommand;
 
@@ -149,6 +150,59 @@ impl AcpRun {
             hidden_commands: &[],
         })
     }
+}
+
+/// Where an agent whose ACP stream tags each step of its own subagents also records which call
+/// started each (Copilot: `_meta."github.com/copilot".agentId` on the step, the link in its
+/// session's `events.jsonl`). ACP has no field for either, so a driver without this reports no
+/// subagents over ACP: their steps stay in the run's timeline.
+pub trait SubagentRecords: std::fmt::Debug + Send {
+    /// The `_meta` key whose [`Self::id_key`] names the subagent a step belongs to.
+    fn meta_key(&self) -> &'static str;
+    /// The field under [`Self::meta_key`] that holds the subagent's id: `agentId` by default.
+    fn id_key(&self) -> &'static str {
+        "agentId"
+    }
+    /// What the CLI has recorded so far of subagent `agent` in session `session`.
+    fn record(&self, session: &str, agent: &str) -> Option<SubagentRecord>;
+    /// Whether a call of the run's (its merged fields) started subagent `agent`, when the call
+    /// or the CLI's own records say so (OpenCode's `subagent` call names it in
+    /// `rawOutput.metadata.sessionID`). Used when [`Self::record`] has no link.
+    fn started(&self, _call: &Value, _agent: &str) -> bool {
+        false
+    }
+    /// The subagent an update or a call's fields belong to: by default the `_meta` tag
+    /// ([`Self::meta_key`], [`Self::id_key`]). Antigravity tags none, and prefixes a subagent's
+    /// call ids with its conversation instead.
+    fn agent_of(&self, value: &Value) -> Option<String> {
+        value
+            .get("_meta")?
+            .get(self.meta_key())?
+            .get(self.id_key())?
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+/// What a CLI recorded of one of its subagents ([`SubagentRecords`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentRecord {
+    /// The tool call that started it.
+    pub call_id: String,
+    /// The CLI's name for its task, used when the call has none.
+    pub title: Option<String>,
+    /// How it ended, once it has.
+    pub ended: Option<SubagentOutcome>,
+}
+
+/// One subagent the stream tagged, and its streamed text and thinking not yet reported.
+#[derive(Clone, Debug, Default)]
+struct Child {
+    call_id: Option<String>,
+    text: String,
+    thinking: String,
+    ended: bool,
 }
 
 /// Whether `request` is a run a driver that speaks ACP only where it must (Antigravity, Copilot)
@@ -296,6 +350,10 @@ pub struct AcpDecoder {
     steering: Vec<(u64, String)>,
     /// The tokens of the prompts a steered one ended early.
     earlier_usage: Option<TokenUsage>,
+    /// Where the agent records its subagents, for a driver that reports them over ACP.
+    subagents: Option<Box<dyn SubagentRecords>>,
+    /// The subagents seen this run, by the agent's id for them.
+    children: BTreeMap<String, Child>,
 }
 
 impl AcpDecoder {
@@ -319,6 +377,149 @@ impl AcpDecoder {
             finished: false,
             steering: Vec::new(),
             earlier_usage: None,
+            subagents: None,
+            children: BTreeMap::new(),
+        }
+    }
+
+    /// Report the agent's own subagents ([`SubagentRecords`]): each step its stream tags goes to
+    /// the subagent's timeline, and each subagent starts under the call the CLI recorded for it.
+    #[must_use]
+    pub fn with_subagents(mut self, records: Box<dyn SubagentRecords>) -> Self {
+        self.subagents = Some(records);
+        self
+    }
+
+    /// The subagent `value` (an update or a call's fields) belongs to, when the agent tags it.
+    fn agent_of(&self, value: &Value) -> Option<String> {
+        self.subagents.as_ref()?.agent_of(value)
+    }
+
+    /// The subagent whose call `id` is.
+    fn owner_of(&self, id: &str) -> Option<String> {
+        let call = self.calls.get(id)?;
+        self.agent_of(&Value::Object(call.fields.clone()))
+    }
+
+    fn record(&self, agent: &str) -> Option<SubagentRecord> {
+        let session = self.session_id.as_deref()?;
+        self.subagents.as_ref()?.record(session, agent)
+    }
+
+    /// Report subagent `agent` the first time a step of it is seen: under the call the agent
+    /// recorded for it, named and prompted as that call was.
+    fn start_child(&mut self, agent: &str, events: &mut Vec<AgentEvent>) {
+        if self.children.contains_key(agent) {
+            return;
+        }
+        let record = self.record(agent);
+        let call_id = record
+            .as_ref()
+            .map(|r| r.call_id.clone())
+            .filter(|id| self.calls.contains_key(id))
+            .or_else(|| {
+                let records = self.subagents.as_ref()?;
+                self.calls
+                    .iter()
+                    .find(|(_, call)| records.started(&Value::Object(call.fields.clone()), agent))
+                    .map(|(id, _)| id.clone())
+            });
+        let call = call_id
+            .as_ref()
+            .and_then(|id| self.calls.get(id))
+            .map(|call| Value::Object(call.fields.clone()));
+        let input = |key: &str| {
+            call.as_ref()
+                .and_then(|c| c.pointer(&format!("/rawInput/{key}")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        // Antigravity names the task `Role` and the ask `Prompt`.
+        let title = input("description")
+            .or_else(|| input("Role"))
+            .or_else(|| {
+                call.as_ref()
+                    .and_then(|c| c.get("title"))
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.trim().is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| record.as_ref().and_then(|r| r.title.clone()))
+            .unwrap_or_else(|| "Subagent".to_owned());
+        let parent = call.as_ref().and_then(|c| self.agent_of(c));
+        events.push(AgentEvent::SubagentStarted {
+            id: agent.to_owned(),
+            parent,
+            call_id: call_id.clone(),
+            title,
+            prompt: input("prompt").or_else(|| input("Prompt")),
+        });
+        self.children.insert(
+            agent.to_owned(),
+            Child {
+                call_id,
+                ..Child::default()
+            },
+        );
+    }
+
+    /// `event`, as a step of subagent `owner` when it has one.
+    fn push(&mut self, owner: Option<&str>, event: AgentEvent, events: &mut Vec<AgentEvent>) {
+        match owner {
+            Some(agent) => {
+                self.start_child(agent, events);
+                events.push(AgentEvent::Subagent {
+                    id: agent.to_owned(),
+                    event: Box::new(event),
+                });
+            }
+            None => events.push(event),
+        }
+    }
+
+    /// Subagent `agent`'s streamed text and thinking so far, as its complete blocks.
+    fn flush_child(&mut self, agent: &str, events: &mut Vec<AgentEvent>) {
+        let Some(child) = self.children.get_mut(agent) else {
+            return;
+        };
+        let thinking = std::mem::take(&mut child.thinking);
+        let text = std::mem::take(&mut child.text);
+        for step in [
+            (!thinking.is_empty()).then_some(AgentEvent::Thinking(thinking)),
+            (!text.is_empty()).then_some(AgentEvent::Text(text)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            events.push(AgentEvent::Subagent {
+                id: agent.to_owned(),
+                event: Box::new(step),
+            });
+        }
+    }
+
+    /// End each subagent that `call` (now done) started, or every one still open at the end
+    /// of the run, once the agent has recorded its end. One it has not stays open: the turn's
+    /// end ends it.
+    fn end_children(&mut self, call: Option<&str>, events: &mut Vec<AgentEvent>) {
+        let open: Vec<String> = self
+            .children
+            .iter()
+            .filter(|(_, child)| !child.ended)
+            .filter(|(_, child)| call.is_none() || child.call_id.as_deref() == call)
+            .map(|(agent, _)| agent.clone())
+            .collect();
+        for agent in open {
+            self.flush_child(&agent, events);
+            let Some(outcome) = self.record(&agent).and_then(|r| r.ended) else {
+                continue;
+            };
+            if let Some(child) = self.children.get_mut(&agent) {
+                child.ended = true;
+            }
+            events.push(AgentEvent::SubagentEnded { id: agent, outcome });
         }
     }
 
@@ -393,9 +594,11 @@ impl AcpDecoder {
         blocks
     }
 
-    fn finish(&mut self, outcome: Outcome, usage: Option<TokenUsage>) -> AgentEvent {
+    fn finish(&mut self, outcome: Outcome, usage: Option<TokenUsage>) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        self.end_children(None, &mut events);
         self.finished = true;
-        AgentEvent::Finished {
+        events.push(AgentEvent::Finished {
             outcome,
             result: (!self.result.is_empty()).then(|| self.result.clone()),
             cost_usd: None,
@@ -403,7 +606,8 @@ impl AcpDecoder {
             usage,
             last_call_usage: None,
             context_window: None,
-        }
+        });
+        events
     }
 
     /// The streamed text and thinking so far, as complete blocks.
@@ -452,13 +656,21 @@ impl AcpDecoder {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("no reason given");
-            let event = self.finish(
-                Outcome::Error {
-                    message: format!("{}: {detail}", step.failed()),
-                },
-                None,
-            );
-            events.push(event);
+            let message = format!("{}: {detail}", step.failed());
+            // A prompt refused for a full context: the agent's text is in `message`, or the
+            // provider's in `data`, in the wording `is_context_overflow` knows for that agent.
+            let overflowed = matches!(step, Step::Prompt)
+                && (crate::driver::is_context_overflow(detail)
+                    || error
+                        .get("data")
+                        .is_some_and(|data| crate::driver::is_context_overflow(&data.to_string())));
+            let outcome = if overflowed {
+                Outcome::ContextOverflow { message }
+            } else {
+                Outcome::Error { message }
+            };
+            let mut finished = self.finish(outcome, None);
+            events.append(&mut finished);
             return;
         }
         let result = message.get("result").cloned().unwrap_or(Value::Null);
@@ -481,13 +693,13 @@ impl AcpDecoder {
                         _ => None,
                     });
                 let Some(session_id) = id else {
-                    let event = self.finish(
+                    let mut finished = self.finish(
                         Outcome::Error {
                             message: "the agent opened a session without an id".to_owned(),
                         },
                         None,
                     );
-                    events.push(event);
+                    events.append(&mut finished);
                     return;
                 };
                 self.session_id = Some(session_id.clone());
@@ -539,8 +751,8 @@ impl AcpDecoder {
                     });
                     return;
                 }
-                let event = self.finish(outcome, usage);
-                events.push(event);
+                let mut finished = self.finish(outcome, usage);
+                events.append(&mut finished);
                 return;
             }
         }
@@ -558,13 +770,13 @@ impl AcpDecoder {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if !can_load {
-                    let event = self.finish(
+                    let mut finished = self.finish(
                         Outcome::Error {
                             message: "the agent cannot resume a session over ACP".to_owned(),
                         },
                         None,
                     );
-                    events.push(event);
+                    events.append(&mut finished);
                     return;
                 }
                 self.loading = true;
@@ -692,13 +904,18 @@ impl AcpDecoder {
         }
         call.announced = true;
         let tool = host_tool(&Value::Object(call.fields.clone()), &self.run.cwd);
-        // The answer that follows a tool call is the run's result, not what came before it.
-        self.result.clear();
-        events.push(AgentEvent::ToolCall {
+        let owner = self.owner_of(id);
+        match &owner {
+            Some(agent) => self.flush_child(agent, events),
+            // The answer that follows a tool call is the run's result, not what came before it.
+            None => self.result.clear(),
+        }
+        let call = AgentEvent::ToolCall {
             id: id.to_owned(),
             name: tool.name,
             input: tool.input,
-        });
+        };
+        self.push(owner.as_deref(), call, events);
     }
 
     fn on_update(&mut self, message: &Value, events: &mut Vec<AgentEvent>) {
@@ -735,6 +952,38 @@ impl AcpDecoder {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if let Some(agent) = self.agent_of(update)
+            && matches!(kind, "agent_message_chunk" | "agent_thought_chunk")
+        {
+            // A subagent's text and thinking: its own blocks, never the run's answer.
+            let Some(text) = text_of(update.get("content")) else {
+                return;
+            };
+            self.start_child(&agent, events);
+            let Some(child) = self.children.get_mut(&agent) else {
+                return;
+            };
+            if kind == "agent_message_chunk" {
+                if !child.thinking.is_empty() {
+                    let thinking = std::mem::take(&mut child.thinking);
+                    events.push(AgentEvent::Subagent {
+                        id: agent,
+                        event: Box::new(AgentEvent::Thinking(thinking)),
+                    });
+                }
+                child.text.push_str(&text);
+            } else {
+                if !child.text.is_empty() {
+                    let done = std::mem::take(&mut child.text);
+                    events.push(AgentEvent::Subagent {
+                        id: agent,
+                        event: Box::new(AgentEvent::Text(done)),
+                    });
+                }
+                child.thinking.push_str(&text);
+            }
+            return;
+        }
         match kind {
             "agent_message_chunk" => {
                 if let Some(text) = text_of(update.get("content")) {
@@ -756,11 +1005,15 @@ impl AcpDecoder {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                self.flush(events);
                 let Some(id) = self.merge_call(update) else {
+                    self.flush(events);
                     events.push(other(kind, message));
                     return;
                 };
+                let owner = self.owner_of(&id);
+                if owner.is_none() {
+                    self.flush(events);
+                }
                 self.announce(&id, events);
                 let Some(call) = self.calls.get_mut(&id) else {
                     return;
@@ -777,10 +1030,11 @@ impl AcpDecoder {
                     if command && kind == "tool_call_update" && update.get("content").is_some() {
                         let text = update.as_object().map(output_of).unwrap_or_default();
                         if !text.is_empty() {
-                            events.push(AgentEvent::ToolOutput {
+                            let output = AgentEvent::ToolOutput {
                                 id,
                                 output: OutputTail::of(&text).text(),
-                            });
+                            };
+                            self.push(owner.as_deref(), output, events);
                         }
                     }
                     return;
@@ -788,11 +1042,14 @@ impl AcpDecoder {
                 call.ended = true;
                 let is_error = status == Some("failed");
                 let output = output_of(&call.fields);
-                events.push(AgentEvent::ToolResult {
+                // A subagent's end is recorded before the call that started it returns.
+                self.end_children(Some(&id), events);
+                let result = AgentEvent::ToolResult {
                     id,
                     output,
                     is_error,
-                });
+                };
+                self.push(owner.as_deref(), result, events);
             }
             _ => events.push(other(&format!("acp_{kind}"), message)),
         }
