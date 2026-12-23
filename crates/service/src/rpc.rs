@@ -50,8 +50,8 @@ use ot_api::{
     IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
     IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
     LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    McpCatalogEntry, McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
     NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
     PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
@@ -6844,6 +6844,14 @@ impl OtApiServer for Service {
         picks: Vec<McpImportPick>,
     ) -> RpcResult<Vec<McpImported>> {
         Self::mcp_import(self, repository_id, picks).await
+    }
+
+    async fn mcp_find_duplicates(&self) -> RpcResult<McpDuplicates> {
+        Self::mcp_find_duplicates(self).await
+    }
+
+    async fn mcp_merge_duplicates(&self) -> RpcResult<McpDuplicates> {
+        Self::mcp_merge_duplicates(self).await
     }
 
     async fn run_mcp_servers(&self, id: RunId) -> RpcResult<Vec<RunMcpServer>> {

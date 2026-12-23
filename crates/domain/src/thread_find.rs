@@ -105,6 +105,11 @@ fn agent_pieces(event: &ChatAgentEvent, out: &mut Vec<FindPiece>) {
         }
         ChatAgentEvent::Steered { text, .. } => add(piece(K::Prompt, None, text.as_str())),
         ChatAgentEvent::Warning { message, .. } => add(piece(K::Card, None, message.as_str())),
+        ChatAgentEvent::McpSkipped { servers, .. } => {
+            for line in crate::McpSkipped::grouped_warnings(servers) {
+                add(piece(K::Card, None, line));
+            }
+        }
         ChatAgentEvent::PermissionRequested {
             request_id,
             tool,

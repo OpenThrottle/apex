@@ -1010,6 +1010,10 @@ pub enum Effect {
     ScanMcpImport {
         repository: RepositoryId,
     },
+    /// Ask for copies of one server (`mcp.findDuplicates`, OT plan 01a29ee7).
+    FindMcpDuplicates,
+    /// Merge them (`mcp.mergeDuplicates`).
+    MergeMcpDuplicates,
     /// Import the picked servers (`mcp.import`); they come back on for the repository only.
     ImportMcpServers {
         repository: RepositoryId,

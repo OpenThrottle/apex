@@ -53,6 +53,7 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::mcp_import::{McpImport, McpImportEvent, McpImportInput, McpImportView};
+use crate::mcp_merge::{McpMerge, McpMergeEvent, McpMergeInput, McpMergeView};
 use crate::skills_settings::{SkillsBlock, SkillsInput, SkillsRepositoryView, SkillsView};
 
 /// The id of the section, for the UIs' scroll targets (`SettingsView::reveal`).
@@ -238,6 +239,8 @@ pub enum McpInput {
     },
     /// The import list on a repository's screen (OT plan 01a23052).
     Import(McpImportInput),
+    /// "Merge N duplicate servers" (OT plan 01a29ee7).
+    Merge(McpMergeInput),
     /// A repository's own way to run a server (OT plan 01a23a7f): a URL for an HTTP server, a
     /// command line for a stdio one. `None`, or an empty text, runs it as everywhere else.
     SetRepositoryTransport {
@@ -312,6 +315,8 @@ pub enum Event {
     },
     /// A repository's MCP config files were scanned, or servers imported from them.
     Import(McpImportEvent),
+    /// Copies of one server were looked for, or merged.
+    Merge(McpMergeEvent),
     /// `skills.list`, or a `skills.setHidden` answer: every skill's visibility.
     SkillsLoaded {
         skills: Vec<SkillVisibility>,
@@ -628,6 +633,8 @@ pub struct McpSettingsView {
     pub manage: Option<McpManageView>,
     /// A sign-in URL to open in the default browser, once per `id`.
     pub open_url: Option<McpOpenUrlView>,
+    /// "Merge N duplicate servers", above the server list (OT plan 01a29ee7).
+    pub merge: McpMergeView,
     /// The hidden skills block, under the servers (OT plan 01a23a7f).
     pub skills: SkillsView,
 }
@@ -655,6 +662,8 @@ pub struct McpRepositoryView {
     pub error: Option<String>,
     /// Importing the repository's own `.mcp.json` servers.
     pub import: McpImportView,
+    /// "Merge N duplicate servers" in the card's header.
+    pub merge: McpMergeView,
     /// The skills this repository hides or shows (OT plan 01a23a7f).
     pub skills: SkillsRepositoryView,
     /// The words of "Add a server by URL".
@@ -952,6 +961,8 @@ pub struct McpSettings {
     open_url: Option<McpOpenUrlView>,
     /// A repository's `.mcp.json` import list.
     import: McpImport,
+    /// Copies of one server (OT plan 01a29ee7).
+    merge: McpMerge,
     /// The hidden skills.
     skills: SkillsBlock,
 }
@@ -986,6 +997,7 @@ impl McpSettings {
             sign_in_errors: BTreeMap::new(),
             open_url: None,
             import: McpImport::default(),
+            merge: McpMerge::default(),
             skills: SkillsBlock::default(),
         }
     }
@@ -995,6 +1007,7 @@ impl McpSettings {
         if !online {
             self.loading = false;
             self.in_flight = 0;
+            self.merge.offline();
         }
     }
 
@@ -1022,7 +1035,11 @@ impl McpSettings {
                 self.instances = Some(instances);
                 self.forget_gone();
                 self.settle_sign_ins();
-                Vec::new()
+                if self.import_allowed() {
+                    self.merge.find()
+                } else {
+                    Vec::new()
+                }
             }
             Event::LoadFailed { failure } => {
                 self.loading = false;
@@ -1037,6 +1054,7 @@ impl McpSettings {
                 effects
             }
             Event::Import(event) => self.import.update(event),
+            Event::Merge(event) => self.merge.update(event),
             Event::SkillsLoaded { skills } => {
                 self.skills.loaded(skills);
                 Vec::new()
@@ -1337,6 +1355,10 @@ impl McpSettings {
 
     fn input(&mut self, input: McpInput) -> Vec<Effect> {
         match input {
+            McpInput::Merge(input) => {
+                let blocked = !self.import_allowed();
+                return self.merge.input(input, blocked);
+            }
             McpInput::Import(input) => {
                 let blocked = !self.import_allowed();
                 return self.import.input(input, blocked);
@@ -1515,7 +1537,7 @@ impl McpSettings {
                 vec![Effect::SignOutMcp { instance }]
             }
             // Handled before the block check: it has its own.
-            McpInput::Import(_) | McpInput::Skills(_) => Vec::new(),
+            McpInput::Import(_) | McpInput::Merge(_) | McpInput::Skills(_) => Vec::new(),
             McpInput::SaveOAuthClient {
                 instance_id,
                 client,
@@ -2121,6 +2143,7 @@ impl McpSettings {
             connect: self.connect.as_ref().map(|c| self.connect_view(c)),
             manage: self.manage.and_then(|id| self.manage_view(id)),
             open_url: self.open_url.clone(),
+            merge: self.merge.view(!self.import_allowed()),
             skills: self.skills.view(&self.repositories, self.block()),
         }
     }
@@ -2226,6 +2249,7 @@ impl McpSettings {
             import: self
                 .import
                 .view(repository, !self.import_allowed()),
+            merge: self.merge.view(!self.import_allowed()),
             add_by_url: McpAddByUrlView::new(),
             heading: "MCP servers".to_owned(),
             note: "Which servers a run in this repository can use. Inherit follows the setting in Settings.".to_owned(),
@@ -2626,6 +2650,9 @@ mod tests {
                         Ok(state) => Event::Written { state },
                         Err(failure) => Event::WriteFailed { failure },
                     },
+                    Effect::FindMcpDuplicates => Event::Merge(McpMergeEvent::Found {
+                        found: ot_client::McpDuplicates::default(),
+                    }),
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.model.update(event));

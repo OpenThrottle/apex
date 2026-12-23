@@ -1470,8 +1470,16 @@ impl ChatRunner {
             }
         };
         let prepared = self.config.mcp.prepare_with(&instances, toolsets).await;
-        for warning in prepared.warnings() {
-            self.warn(turn, &warning).await;
+        if !prepared.resolution.skipped.is_empty() {
+            // One event with every server; the app groups it and shows it once per change.
+            self.append_event(
+                turn,
+                ChatAgentEvent::McpSkipped {
+                    servers: prepared.resolution.skipped.clone(),
+                    repository_id,
+                },
+            )
+            .await;
         }
         prepared
     }
@@ -1548,6 +1556,10 @@ impl ChatRunner {
             message: message.to_owned(),
             unapproved_create,
         };
+        self.append_event(turn, event).await;
+    }
+
+    async fn append_event(&self, turn: &ChatTurn, event: ChatAgentEvent) {
         match serde_json::to_value(&event) {
             Ok(payload) => {
                 if let Err(err) = self
@@ -1555,10 +1567,10 @@ impl ChatRunner {
                     .append_chat_event(turn.chat_id, Some(turn.id), event.kind(), &payload)
                     .await
                 {
-                    tracing::warn!(%err, chat = %turn.chat_id, "could not store a warning");
+                    tracing::warn!(%err, chat = %turn.chat_id, "could not store a notice");
                 }
             }
-            Err(err) => tracing::error!(%err, "could not encode a warning"),
+            Err(err) => tracing::error!(%err, "could not encode a notice"),
         }
     }
 

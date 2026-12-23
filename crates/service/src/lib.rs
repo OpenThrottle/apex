@@ -50,6 +50,7 @@ mod loop_commands;
 mod loop_slots;
 mod loops;
 mod mcp;
+mod mcp_duplicates;
 mod mcp_import;
 mod model_fetch;
 mod oauth;

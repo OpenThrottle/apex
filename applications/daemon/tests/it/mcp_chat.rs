@@ -180,12 +180,7 @@ async fn a_chat_turn_gets_its_repositorys_mcp_servers_and_warns_about_skipped_on
     );
 
     let turns = client.chat_turns(sent.chat.id, None, None).await?.turns;
-    let warnings: Vec<String> = turns[0]
-        .events
-        .iter()
-        .filter(|e| e.kind == "warning")
-        .filter_map(|e| e.payload["message"].as_str().map(str::to_owned))
-        .collect();
+    let warnings = skipped_lines(&turns[0].events)?;
     assert_eq!(
         warnings,
         [
@@ -193,4 +188,15 @@ async fn a_chat_turn_gets_its_repositorys_mcp_servers_and_warns_about_skipped_on
         ]
     );
     Ok(())
+}
+
+/// The lines a client groups a turn's `mcpSkipped` events into.
+fn skipped_lines(events: &[ot_client::domain::ChatEvent]) -> anyhow::Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for event in events.iter().filter(|e| e.kind == "mcpSkipped") {
+        let servers: Vec<ot_client::domain::McpSkipped> =
+            serde_json::from_value(event.payload["servers"].clone())?;
+        lines.extend(ot_client::domain::McpSkipped::grouped_warnings(&servers));
+    }
+    Ok(lines)
 }

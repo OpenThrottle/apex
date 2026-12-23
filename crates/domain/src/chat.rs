@@ -1819,6 +1819,15 @@ pub enum ChatAgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unapproved_create: Option<RepositoryId>,
     },
+    /// The enabled MCP servers left out of the turn, each with why: every one, as the run had
+    /// them. A client groups them by reason and shows the notice on a thread's first turn, and
+    /// later only when the set changes. The turn went on.
+    McpSkipped {
+        servers: Vec<crate::McpSkipped>,
+        /// The repository whose Agent setup holds the servers, when the turn has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository_id: Option<RepositoryId>,
+    },
     /// The agent paused the turn to ask before using `tool`. It stays pending until a
     /// [`ChatAgentEvent::PermissionResolved`] with the same `request_id` follows.
     PermissionRequested {
@@ -1902,6 +1911,7 @@ impl ChatAgentEvent {
             Self::PermissionDenied { .. } => "permissionDenied",
             Self::Steered { .. } => "steered",
             Self::Warning { .. } => "warning",
+            Self::McpSkipped { .. } => "mcpSkipped",
             Self::PermissionRequested { .. } => "permissionRequested",
             Self::PermissionResolved { .. } => "permissionResolved",
             Self::QuestionAsked { .. } => "questionAsked",

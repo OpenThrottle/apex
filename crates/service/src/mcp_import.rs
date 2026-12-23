@@ -12,9 +12,9 @@ use std::path::Path;
 
 use ot_agents::SecretValue;
 use ot_api::domain::{
-    CheckoutKind, McpAuth, McpImportSource, McpInstanceId, McpName, McpParsedFile, McpParsedServer,
-    RepositoryId, default_allowed_tools, parse_mcp_file, same_server, secret_ref,
-    transport_env_refs, unique_name,
+    CheckoutKind, McpAuth, McpImportGroup, McpImportSource, McpInstanceId, McpName, McpParsedFile,
+    RepositoryId, default_allowed_tools, group_mcp_servers, parse_mcp_file, same_server,
+    secret_ref, transport_env_refs, unique_name,
 };
 use ot_api::{
     ApiError, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
@@ -124,7 +124,7 @@ impl Service {
             .map(|(instance, _)| instance)
             .collect();
         let mut states = Vec::new();
-        let mut candidates = Vec::new();
+        let mut all_servers = Vec::new();
         for file in &files {
             let last = latest
                 .iter()
@@ -142,28 +142,32 @@ impl Service {
             match file.parsed() {
                 Ok(parsed) => {
                     state.problems = parsed.problems;
-                    for server in parsed.servers {
-                        let candidate = server.candidate;
-                        let name_taken = instances.iter().any(|i| i.name == candidate.name);
-                        let existing = instances
-                            .iter()
-                            .find(|i| i.name == candidate.name)
-                            .or_else(|| {
-                                instances
-                                    .iter()
-                                    .find(|i| same_server(&i.transport, &candidate.transport))
-                            })
-                            .map(|i| i.name.clone());
-                        candidates.push(McpImportCandidateState {
-                            candidate,
-                            existing,
-                            name_taken,
-                        });
-                    }
+                    all_servers.extend(parsed.servers);
                 }
                 Err(error) => state.error = Some(error),
             }
             states.push(state);
+        }
+        let mut candidates = Vec::new();
+        for group in group_mcp_servers(all_servers) {
+            let sources = group.sources();
+            let candidate = group.server.candidate;
+            let name_taken = instances.iter().any(|i| i.name == candidate.name);
+            let existing = instances
+                .iter()
+                .find(|i| i.name == candidate.name)
+                .or_else(|| {
+                    instances
+                        .iter()
+                        .find(|i| same_server(&i.transport, &candidate.transport))
+                })
+                .map(|i| i.name.clone());
+            candidates.push(McpImportCandidateState {
+                candidate,
+                existing,
+                name_taken,
+                sources,
+            });
         }
         Ok(McpImportScan {
             repository_id,
@@ -191,17 +195,27 @@ impl Service {
             }
         }
         let files = self.read_mcp_sources(repository_id).await?;
-        let mut parsed: BTreeMap<McpImportSource, (McpParsedFile, String)> = BTreeMap::new();
+        let mut digests_by_source: BTreeMap<McpImportSource, String> = BTreeMap::new();
+        let mut all_servers = Vec::new();
         for file in &files {
-            if !picks.iter().any(|pick| pick.source == file.source) {
-                continue;
-            }
             let Some(digest) = file.sha256() else {
-                return Err(invalid(format!("the repository has no {}", file.source)));
+                if let Some(pick) = picks.iter().find(|pick| pick.source == file.source) {
+                    return Err(invalid(format!("the repository has no {}", pick.source)));
+                }
+                continue;
             };
-            let servers = file.parsed().map_err(invalid)?;
-            parsed.insert(file.source, (servers, digest));
+            let picked = picks.iter().any(|pick| pick.source == file.source);
+            match file.parsed() {
+                Ok(parsed) => {
+                    all_servers.extend(parsed.servers);
+                    digests_by_source.insert(file.source, digest);
+                }
+                Err(error) if picked => return Err(invalid(error)),
+                // A file nobody picked from may be broken: it is not part of this import.
+                Err(_) => {}
+            }
         }
+        let groups = group_mcp_servers(all_servers);
 
         let mut taken: BTreeSet<McpName> = self
             .store
@@ -211,21 +225,24 @@ impl Service {
             .into_iter()
             .map(|(instance, _)| instance.name)
             .collect();
-        let mut chosen: Vec<(McpImportPick, &McpParsedServer, McpName)> = Vec::new();
+        let mut chosen: Vec<(McpImportPick, &McpImportGroup, McpName)> = Vec::new();
+        let mut used_groups: Vec<usize> = Vec::new();
         for pick in picks {
-            let (file, _) = parsed
-                .get(&pick.source)
-                .ok_or_else(|| invalid(format!("the repository has no {}", pick.source)))?;
-            let server = file
-                .servers
+            let index = groups
                 .iter()
-                .find(|server| server.candidate.key == pick.key)
+                .position(|group| group.has(pick.source, &pick.key))
                 .ok_or_else(|| {
                     invalid(format!(
                         "{} has no server {:?} that can be imported",
                         pick.source, pick.key
                     ))
                 })?;
+            // One group is one instance, however many of its members are picked.
+            if used_groups.contains(&index) {
+                continue;
+            }
+            used_groups.push(index);
+            let group = &groups[index];
             let name = match &pick.name {
                 Some(name) if taken.contains(name) => {
                     return Err(invalid(format!(
@@ -233,17 +250,18 @@ impl Service {
                     )));
                 }
                 Some(name) => name.clone(),
-                None => unique_name(&server.candidate.name, |name| taken.contains(name)),
+                None => unique_name(&group.server.candidate.name, |name| taken.contains(name)),
             };
             taken.insert(name.clone());
-            chosen.push((pick, server, name));
+            chosen.push((pick, group, name));
         }
 
         // Save the secrets first, under ids chosen now, so no row ever claims a secret that is
         // not there. A failure takes back what was saved.
         let mut saved: Vec<String> = Vec::new();
         let mut rows = Vec::with_capacity(chosen.len());
-        for (pick, server, name) in &chosen {
+        for (_, group, name) in &chosen {
+            let server = &group.server;
             let id = McpInstanceId::new_v7();
             for (field, value) in &server.secrets {
                 let secret = secret_ref(id, field);
@@ -259,7 +277,7 @@ impl Service {
             }
             rows.push(McpImportRow {
                 id,
-                source_path: pick.source.path().to_owned(),
+                source_path: group.server.candidate.source.path().to_owned(),
                 row: NewMcpRow {
                     name: name.clone(),
                     preset_key: None,
@@ -269,9 +287,19 @@ impl Service {
                 },
             });
         }
-        let digests: Vec<(String, String)> = parsed
-            .iter()
-            .map(|(source, (_, digest))| (source.path().to_owned(), digest.clone()))
+        // A digest for every file a picked group was found in, so none reads as changed.
+        let mut digest_sources: BTreeSet<McpImportSource> = BTreeSet::new();
+        for (pick, group, _) in &chosen {
+            digest_sources.insert(pick.source);
+            digest_sources.extend(group.sources());
+        }
+        let digests: Vec<(String, String)> = digest_sources
+            .into_iter()
+            .filter_map(|source| {
+                digests_by_source
+                    .get(&source)
+                    .map(|digest| (source.path().to_owned(), digest.clone()))
+            })
             .collect();
         let created = match self
             .store
@@ -284,7 +312,7 @@ impl Service {
                 return Err(store_error(err));
             }
         };
-        let secrets: usize = chosen.iter().map(|(_, s, _)| s.secrets.len()).sum();
+        let secrets: usize = chosen.iter().map(|(_, g, _)| g.server.secrets.len()).sum();
         tracing::info!(
             repository = %repository_id,
             servers = created.len(),
@@ -294,9 +322,9 @@ impl Service {
         Ok(chosen
             .into_iter()
             .zip(created)
-            .map(|((pick, _, _), instance)| McpImported {
-                source: pick.source,
-                key: pick.key,
+            .map(|((_, group, _), instance)| McpImported {
+                source: group.server.candidate.source,
+                key: group.server.candidate.key.clone(),
                 env_refs: transport_env_refs(&instance.transport),
                 instance,
             })

@@ -455,12 +455,13 @@ async fn turn(
                 "{:?}",
                 turns[0].turn
             );
-            return Ok(turns[0]
-                .events
-                .iter()
-                .filter(|e| e.kind == "warning")
-                .filter_map(|e| e.payload["message"].as_str().map(str::to_owned))
-                .collect());
+            let mut lines = Vec::new();
+            for event in turns[0].events.iter().filter(|e| e.kind == "mcpSkipped") {
+                let servers: Vec<ot_client::domain::McpSkipped> =
+                    serde_json::from_value(event.payload["servers"].clone())?;
+                lines.extend(ot_client::domain::McpSkipped::grouped_warnings(&servers));
+            }
+            return Ok(lines);
         }
         anyhow::ensure!(
             tokio::time::Instant::now() < deadline,

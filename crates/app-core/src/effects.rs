@@ -18,6 +18,7 @@ use ot_client::domain::{
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
 use crate::mcp_import::McpImportEvent;
+use crate::mcp_merge::McpMergeEvent;
 use crate::permission_settings;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -2535,6 +2536,28 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Import(
+                event,
+            ))));
+        }
+        Effect::FindMcpDuplicates => {
+            let event = match client.mcp_find_duplicates().await {
+                Ok(found) => McpMergeEvent::Found { found },
+                // Reading is quiet: the action simply does not show.
+                Err(failure) => McpMergeEvent::FindFailed { failure },
+            };
+            out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Merge(
+                event,
+            ))));
+        }
+        Effect::MergeMcpDuplicates => {
+            let event = match client.mcp_merge_duplicates().await {
+                Ok(merged) => McpMergeEvent::Merged { merged },
+                Err(failure) => {
+                    out.failed(&failure);
+                    McpMergeEvent::MergeFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Merge(
                 event,
             ))));
         }

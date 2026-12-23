@@ -145,6 +145,57 @@ pub struct McpResolved {
     pub resolution: McpResolution,
 }
 
+/// One instance in a set of copies, as `mcp.findDuplicates` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCopy {
+    pub id: McpInstanceId,
+    pub name: McpName,
+    /// The repositories it is turned on for (an override of On).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_for: Vec<RepositoryId>,
+    /// It is on globally.
+    #[serde(default)]
+    pub enabled_globally: bool,
+}
+
+/// Copies of one server that are the same in everything: merging keeps `kept` and removes
+/// `removed` (OT plan 01a29ee7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDuplicateSet {
+    /// The instance with the shortest name, or the oldest when names tie.
+    pub kept: McpCopy,
+    pub removed: Vec<McpCopy>,
+}
+
+/// Instances that run the same command or URL but differ in something, so they are left alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDifferingSet {
+    pub names: Vec<McpName>,
+    /// What differs: `env`, `headers`, `secrets`, `allowed tools`, `sign-in` or `repository
+    /// settings`.
+    pub differs_in: Vec<String>,
+}
+
+/// What `mcp.findDuplicates` found, and what `mcp.mergeDuplicates` merged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDuplicates {
+    pub sets: Vec<McpDuplicateSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differing: Vec<McpDifferingSet>,
+}
+
+impl McpDuplicates {
+    /// How many instances a merge removes.
+    #[must_use]
+    pub fn removable(&self) -> usize {
+        self.sets.iter().map(|set| set.removed.len()).sum()
+    }
+}
+
 /// One MCP config file of a repository, as `mcp.importScan` found it (OT plan 01a23052).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +228,10 @@ pub struct McpImportCandidateState {
     /// The proposed name is taken: importing it as is would add a `-2` suffix.
     #[serde(default)]
     pub name_taken: bool,
+    /// Every file the same server was found in, in `.mcp.json`, Cursor, VS Code order. The
+    /// candidate is the first one's. Empty from an older daemon: read it as `[candidate.source]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<McpImportSource>,
 }
 
 /// What `mcp.importScan` returns: a repository's MCP config files and the servers in them.
@@ -266,6 +321,7 @@ mod tests {
                     candidate: server.candidate,
                     existing: None,
                     name_taken: false,
+                    sources: Vec::new(),
                 })
                 .collect(),
         };

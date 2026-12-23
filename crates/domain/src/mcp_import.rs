@@ -645,6 +645,76 @@ pub fn same_server(a: &McpTransport, b: &McpTransport) -> bool {
     }
 }
 
+/// The same server found in one or more config files: one import candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpImportGroup {
+    /// The first member in [`McpImportSource::ALL`] order: its key, name and values stand for all.
+    pub server: McpParsedServer,
+    /// Every `(file, key)` the server was found under, in `ALL` order.
+    pub members: Vec<(McpImportSource, String)>,
+}
+
+impl McpImportGroup {
+    /// The files the server was found in, in `ALL` order, each once.
+    #[must_use]
+    pub fn sources(&self) -> Vec<McpImportSource> {
+        let mut sources: Vec<McpImportSource> = self.members.iter().map(|(s, _)| *s).collect();
+        sources.dedup();
+        sources
+    }
+
+    /// Whether `key` in `source` is one of the members.
+    #[must_use]
+    pub fn has(&self, source: McpImportSource, key: &str) -> bool {
+        self.members.iter().any(|(s, k)| *s == source && k == key)
+    }
+}
+
+fn settled(transport: &McpTransport) -> (&BTreeMap<String, McpValue>, bool) {
+    match transport {
+        McpTransport::Stdio { env, .. } => (env, false),
+        McpTransport::Http { headers, .. } => (headers, true),
+    }
+}
+
+fn sorted_secrets(server: &McpParsedServer) -> Vec<&(McpField, String)> {
+    let mut secrets: Vec<_> = server.secrets.iter().collect();
+    secrets.sort();
+    secrets
+}
+
+/// Whether two parsed servers are one: they run the same server ([`same_server`]) and their
+/// settled fields (env, headers, secret values) are equal.
+fn same_settled(a: &McpParsedServer, b: &McpParsedServer) -> bool {
+    same_server(&a.candidate.transport, &b.candidate.transport)
+        && settled(&a.candidate.transport) == settled(&b.candidate.transport)
+        && sorted_secrets(a) == sorted_secrets(b)
+}
+
+/// Group the servers of every file: the same server in several files is one group. A server that
+/// shares a transport but differs in env, headers or secrets stays a group of its own. Groups come
+/// out in `ALL` order of their first member, then the file's order.
+#[must_use]
+pub fn group_mcp_servers(servers: Vec<McpParsedServer>) -> Vec<McpImportGroup> {
+    let mut servers = servers;
+    servers.sort_by_key(|server| server.candidate.source);
+    let mut groups: Vec<McpImportGroup> = Vec::new();
+    for server in servers {
+        let member = (server.candidate.source, server.candidate.key.clone());
+        match groups
+            .iter_mut()
+            .find(|group| same_settled(&group.server, &server))
+        {
+            Some(group) => group.members.push(member),
+            None => groups.push(McpImportGroup {
+                server,
+                members: vec![member],
+            }),
+        }
+    }
+    groups
+}
+
 /// Every `${VAR}` a transport references, sorted and unique: what a run must pass through to the
 /// agent for the server to work.
 #[must_use]
@@ -1126,5 +1196,74 @@ mod tests {
             Some(McpImportSource::VsCode)
         );
         assert_eq!(McpImportSource::from_path("mcp.json"), None);
+    }
+
+    fn parsed_servers(source: McpImportSource, text: &str) -> Vec<McpParsedServer> {
+        parse(source, text).servers
+    }
+
+    #[test]
+    fn the_same_server_in_every_file_is_one_group() {
+        let body = r#""command": "npx", "args": ["-y", "x"], "env": { "A": "1" }"#;
+        let mut servers = parsed_servers(
+            McpImportSource::VsCode,
+            &format!(r#"{{ "servers": {{ "vs": {{ {body} }} }} }}"#),
+        );
+        servers.extend(parsed_servers(
+            McpImportSource::ClaudeCode,
+            &format!(r#"{{ "mcpServers": {{ "main": {{ {body} }} }} }}"#),
+        ));
+        servers.extend(parsed_servers(
+            McpImportSource::Cursor,
+            &format!(r#"{{ "mcpServers": {{ "cur": {{ {body} }} }} }}"#),
+        ));
+        let groups = group_mcp_servers(servers);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].server.candidate.key, "main");
+        assert_eq!(groups[0].server.candidate.name.as_str(), "main");
+        assert_eq!(groups[0].sources(), McpImportSource::ALL);
+        assert!(groups[0].has(McpImportSource::VsCode, "vs"));
+    }
+
+    #[test]
+    fn a_different_env_header_or_secret_keeps_servers_apart() {
+        let a = parsed_servers(
+            McpImportSource::ClaudeCode,
+            &format!(
+                r#"{{ "mcpServers": {{
+                  "a": {{ "command": "c", "env": {{ "K": "{TOKEN}" }} }},
+                  "h": {{ "type": "http", "url": "https://x.example/mcp/", "headers": {{ "X": "1" }} }}
+                }} }}"#
+            ),
+        );
+        let b = parsed_servers(
+            McpImportSource::Cursor,
+            &format!(
+                r#"{{ "mcpServers": {{
+                  "a": {{ "command": "c", "env": {{ "K": "{}" }} }},
+                  "h": {{ "type": "http", "url": "https://x.example/mcp", "headers": {{ "X": "2" }} }}
+                }} }}"#,
+                TOKEN.replace("abc", "xyz")
+            ),
+        );
+        let groups = group_mcp_servers([a, b].concat());
+        assert_eq!(groups.len(), 4);
+        assert!(groups.iter().all(|g| g.members.len() == 1));
+    }
+
+    #[test]
+    fn a_url_with_a_trailing_slash_groups_with_the_same_url() {
+        let text = |url: &str| {
+            format!(r#"{{ "mcpServers": {{ "r": {{ "type": "http", "url": "{url}" }} }} }}"#)
+        };
+        let mut servers =
+            parsed_servers(McpImportSource::ClaudeCode, &text("https://x.example/m/"));
+        servers.extend(parsed_servers(
+            McpImportSource::Cursor,
+            &text("https://x.example/m"),
+        ));
+        let groups = group_mcp_servers(servers);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].sources().len(), 2);
     }
 }

@@ -620,6 +620,37 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:settings,settingspage:7,sleep:1500,shot:mcp-servers",
     },
     Scenario {
+        name: "mcp-import-merged",
+        about: "a repository's Import from .mcp.json list: one server found in three config files listed once with all three named, beside two that differ, and the banner counting unique servers",
+        open_task: false,
+        open_plan: false,
+        window: Some("1300x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,{mcpimport},sleep:2000,shot:mcp-import-merged",
+    },
+    Scenario {
+        name: "mcp-merge-duplicates",
+        about: "a repository's Agent setup with copies left by earlier imports (datadog, datadog-2, datadog-3, one on for the repository) and two that differ: the \"Merge 2 duplicate servers\" action in the header, its list of what is kept and removed, and the card after the merge",
+        open_task: false,
+        open_plan: false,
+        window: Some("1300x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,{mcpdupes},sleep:2500,shot:merge-action,mcpmerge:open,sleep:1000,shot:merge-list,\
+                 mcpmerge:go,sleep:2500,shot:merged",
+    },
+    Scenario {
+        name: "mcp-skipped-notice",
+        about: "a thread in a repository with five enabled MCP servers that cannot run (three need one missing program, two another): one collapsed notice, opened to its two grouped lines with a link per server, then a second turn with the same servers adding no notice",
+        open_task: false,
+        open_plan: false,
+        window: Some("1300x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{mcpskipchat},sleep:5000,shot:collapsed,mcpskipped,sleep:800,shot:expanded",
+    },
+    Scenario {
         name: "skills-list",
         about: "the Skills list at four widths: every column, where-it-lives narrowed, then dropped, then the calls under the name",
         open_task: false,
@@ -2309,6 +2340,143 @@ fn second_environment(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Child> {
     Ok(daemon)
 }
 
+/// The fixture repository with the same servers in `.mcp.json`, Cursor's and VS Code's config
+/// (and one that differs by its env): its id.
+fn mcp_import_repository(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let repo = sandbox.dir.join("fixture/repo");
+    let shared = r#""datadog": {"command": "npx", "args": ["-y", "datadog-mcp"]}"#;
+    fs::create_dir_all(repo.join(".cursor"))?;
+    fs::create_dir_all(repo.join(".vscode"))?;
+    fs::write(
+        repo.join(".mcp.json"),
+        format!(
+            r#"{{"mcpServers": {{{shared}, "expo": {{"command": "npx", "args": ["expo-mcp"]}}, "plain": {{"command": "plain-mcp", "env": {{"MODE": "a"}}}}}}}}"#
+        ),
+    )?;
+    fs::write(
+        repo.join(".cursor/mcp.json"),
+        format!(
+            r#"{{"mcpServers": {{{shared}, "expo": {{"command": "npx", "args": ["expo-mcp"]}}, "plain": {{"command": "plain-mcp", "env": {{"MODE": "b"}}}}}}}}"#
+        ),
+    )?;
+    fs::write(
+        repo.join(".vscode/mcp.json"),
+        format!(
+            r#"{{"servers": {{{shared}, "expo": {{"command": "npx", "args": ["expo-mcp"]}}}}}}"#
+        ),
+    )?;
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let output = Command::new(&binaries.ot)
+        .args(["repo", "list", "--json", "--socket"])
+        .arg(&sandbox.socket)
+        .output()
+        .context("running ot repo list")?;
+    let list: serde_json::Value =
+        serde_json::from_slice(&output.stdout).context("ot repo list did not print JSON")?;
+    list.as_array()
+        .and_then(|all| all.first())
+        .and_then(|first| first.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .context("ot repo list printed no repository id")
+}
+
+/// Copies of one MCP server, as earlier imports left them, through `ot mcp`: `datadog`,
+/// `datadog-2` and `datadog-3` identical (the second on for the first repository), and `expo`
+/// and `expo-2` that differ in their env. Returns the repository's id.
+fn mcp_duplicate_servers(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    let ot = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        let output = Command::new(&binaries.ot)
+            .args(args)
+            .arg("--socket")
+            .arg(&sandbox.socket)
+            .output()
+            .with_context(|| format!("running ot {}", args.join(" ")))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "ot {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(output)
+    };
+    let list: serde_json::Value = serde_json::from_slice(&ot(&["repo", "list", "--json"])?.stdout)
+        .context("ot repo list did not print JSON")?;
+    let id = list
+        .as_array()
+        .and_then(|all| all.first())
+        .and_then(|first| first.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .context("ot repo list printed no repository id")?;
+    for (name, package, env) in [
+        ("datadog", "datadog-mcp", "SITE=eu"),
+        ("datadog-2", "datadog-mcp", "SITE=eu"),
+        ("datadog-3", "datadog-mcp", "SITE=eu"),
+        ("expo", "expo-mcp", "SITE=eu"),
+        ("expo-2", "expo-mcp", "SITE=us"),
+    ] {
+        ot(&[
+            "mcp",
+            "add",
+            "--custom",
+            "--name",
+            name,
+            "--command",
+            "npx",
+            "--arg",
+            "-y",
+            "--arg",
+            package,
+            "--env",
+            env,
+        ])?;
+    }
+    ot(&["mcp", "enable", "datadog-2", "--repo", &id])?;
+    Ok(id)
+}
+
+/// A thread started with five servers on that cannot run: `github`, `github-2` and `github-3`
+/// need a program that is not installed, `maestro` and `maestro-2` another.
+fn mcp_skipped_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
+    let binaries = verify_sandbox::binaries(root, false)?;
+    for (name, program) in [
+        ("github", "ot-missing-github-mcp"),
+        ("github-2", "ot-missing-github-mcp"),
+        ("github-3", "ot-missing-github-mcp"),
+        ("maestro", "ot-missing-maestro"),
+        ("maestro-2", "ot-missing-maestro"),
+    ] {
+        for args in [
+            vec![
+                "mcp",
+                "add",
+                "--custom",
+                "--name",
+                name,
+                "--command",
+                program,
+            ],
+            vec!["mcp", "enable", name],
+        ] {
+            let output = Command::new(&binaries.ot)
+                .args(&args)
+                .arg("--socket")
+                .arg(&sandbox.socket)
+                .output()
+                .with_context(|| format!("running ot {}", args.join(" ")))?;
+            anyhow::ensure!(
+                output.status.success(),
+                "ot {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    scripted_chat(root, sandbox, false, "scripted-steps")
+}
+
 /// A thread whose agent asks to `git push`, in the fixture repository with a `pre-push` hook and
 /// a change to ship.
 fn push_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
@@ -2448,6 +2616,18 @@ fn drive(
         }
         let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         script = script.replace("{linkmachine}", &format!("linkmachine:studio={code},"));
+    }
+    if script.contains("{mcpdupes}") {
+        let id = mcp_duplicate_servers(root, sandbox)?;
+        script = script.replace("{mcpdupes}", &format!("mcpdupes:{id}"));
+    }
+    if script.contains("{mcpskipchat}") {
+        let chat = mcp_skipped_chat(root, sandbox)?;
+        script = script.replace("{mcpskipchat}", &chat);
+    }
+    if script.contains("{mcpimport}") {
+        let id = mcp_import_repository(root, sandbox)?;
+        script = script.replace("{mcpimport}", &format!("mcpimport:{id}"));
     }
     if script.contains("{askchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;

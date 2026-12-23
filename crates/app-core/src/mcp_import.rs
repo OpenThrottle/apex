@@ -36,6 +36,9 @@ pub struct McpImportRowView {
     pub key: String,
     /// "github (.mcp.json)".
     pub title: String,
+    /// Every file a merged server was found in: ".mcp.json, .cursor/mcp.json". Only when it is
+    /// in more than one.
+    pub sources: Option<String>,
     /// "stdio: npx -y …" or "http: mcp.example.com".
     pub transport: String,
     /// "GITHUB_TOKEN ghp_…a3F9 → moves to the Keychain", one per secret field.
@@ -409,7 +412,15 @@ impl McpImport {
             let files: BTreeSet<&str> = scan
                 .candidates
                 .iter()
-                .map(|c| c.candidate.source.path())
+                .flat_map(|c| {
+                    let own = [c.candidate.source];
+                    if c.sources.is_empty() {
+                        own.to_vec()
+                    } else {
+                        c.sources.clone()
+                    }
+                })
+                .map(|source| source.path())
                 .collect();
             let count = scan.candidates.len();
             view.summary = Some(format!(
@@ -444,7 +455,19 @@ impl McpImport {
                     row_id: id,
                     source: candidate.source.path().to_owned(),
                     key: candidate.key.clone(),
-                    title: format!("{} ({})", candidate.key, candidate.source),
+                    title: if state.sources.len() > 1 {
+                        candidate.key.clone()
+                    } else {
+                        format!("{} ({})", candidate.key, candidate.source)
+                    },
+                    sources: (state.sources.len() > 1).then(|| {
+                        state
+                            .sources
+                            .iter()
+                            .map(|s| s.path())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }),
                     transport: transport_summary(&candidate.transport),
                     secrets: secret_lines(state),
                     env_note: (!env.is_empty())
@@ -576,6 +599,7 @@ mod tests {
                     McpImportCandidateState {
                         existing: taken.then(|| candidate.name.clone()),
                         name_taken: taken,
+                        sources: Vec::new(),
                         candidate,
                     }
                 })
