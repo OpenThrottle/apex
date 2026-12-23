@@ -475,6 +475,9 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                             crate::actions_editor::ActionsBlock { view: view.actions.clone() }
                             crate::loop_validation::LoopValidationBlock { view: view.loop_validation.clone() }
                             crate::repository_browser::BrowserSitesBlock { view: view.browser_sites.clone() }
+                            if let Some(hosts) = &view.hosts {
+                                crate::new_thread::HostsBlock { view: hosts.clone() }
+                            }
                             SkillsCard { view: view.skills_card.clone() }
                         },
                         RepositoryTab::Skills => rsx! {

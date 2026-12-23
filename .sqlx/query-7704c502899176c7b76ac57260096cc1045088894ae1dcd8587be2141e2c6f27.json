@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO remote_chat_children (parent_chat_id, machine, remote_chat_id, title, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "7704c502899176c7b76ac57260096cc1045088894ae1dcd8587be2141e2c6f27"
+}

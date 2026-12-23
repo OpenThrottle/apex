@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT machine, remote_chat_id, title, created_at FROM remote_chat_children\n             WHERE parent_chat_id = ?1 ORDER BY created_at, remote_chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "remote_chat_children",
+            "name": "machine"
+          }
+        }
+      },
+      {
+        "name": "remote_chat_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "remote_chat_children",
+            "name": "remote_chat_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "remote_chat_children",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "remote_chat_children",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2959a248056ab101f9692846c22c767fadfba06bb9d7617ddeae204ed0c759e3"
+}

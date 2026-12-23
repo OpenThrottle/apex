@@ -46,11 +46,20 @@ fn error<T>(message: impl Into<String>) -> Result<T, SourceError> {
 }
 
 /// Where a launcher keeps the device token instead of the credentials file (the iOS Keychain).
-pub trait TokenStore {
+pub trait TokenStore: Send + Sync {
     /// Keep `token`, replacing any token already kept.
     fn save(&self, token: &str) -> Result<(), SourceError>;
     /// The kept token, or `None` when there is none.
     fn load(&self) -> Result<Option<String>, SourceError>;
+    /// Keep the token of another machine under `account`. Answers whether it was kept; a store
+    /// that cannot keep more than the one token answers `false` and the token goes in the file.
+    fn save_named(&self, _account: &str, _token: &str) -> Result<bool, SourceError> {
+        Ok(false)
+    }
+    /// The token kept under `account`, or `None`.
+    fn load_named(&self, _account: &str) -> Result<Option<String>, SourceError> {
+        Ok(None)
+    }
 }
 
 /// What is on disk. Its own type so the wire shape does not follow `Credentials` by accident.
@@ -64,6 +73,9 @@ struct Stored {
     device_name: String,
     fingerprint: String,
     addresses: Vec<String>,
+    /// The source this desktop chose at run time (`remote` or `daemon`); see [`saved_source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 /// Write `credentials` to `path`, mode 0600, atomically. Makes the folder (0700) if it is missing.
@@ -92,14 +104,68 @@ pub fn save_credentials_with(
             device_name: credentials.device_name.clone(),
             fingerprint: credentials.fingerprint.clone(),
             addresses: credentials.addresses.clone(),
+            // Pairing again keeps the choice already made.
+            source: saved_source(path),
         },
     )
 }
 
-fn write_stored(path: &Path, stored: &Stored) -> Result<(), SourceError> {
-    use std::io::Write as _;
-    let text = serde_json::to_vec_pretty(stored)
+/// The source name for another computer's daemon.
+pub const SOURCE_REMOTE: &str = "remote";
+/// The source name for this Mac's own daemon.
+pub const SOURCE_DAEMON: &str = "daemon";
+
+/// The source the user chose in Settings › Devices (`remote` or `daemon`), kept in the credentials
+/// file beside the pairing it goes with. `None` when the file is missing, unreadable or has no choice.
+#[must_use]
+pub fn saved_source(path: &Path) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let name = value.get("source")?.as_str()?;
+    matches!(name, SOURCE_REMOTE | SOURCE_DAEMON).then(|| name.to_owned())
+}
+
+/// Record the user's choice of source in the credentials file at `path`, keeping everything else
+/// in it. Fails when there is no credentials file: a choice only follows a pairing.
+pub fn set_saved_source(path: &Path, source: &str) -> Result<(), SourceError> {
+    let bytes = std::fs::read(path)
+        .map_err(|err| SourceError(format!("cannot read {}: {err}", path.display())))?;
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| {
+        SourceError(format!(
+            "{} is not a credentials file: {err}",
+            path.display()
+        ))
+    })?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| SourceError(format!("{} is not a credentials file", path.display())))?;
+    object.insert("source".to_owned(), source.into());
+    let text = serde_json::to_vec_pretty(&value)
         .map_err(|err| SourceError(format!("encoding the credentials: {err}")))?;
+    write_private(path, &text)
+}
+
+/// Whether a binary built with `built` (`OT_APP_SOURCE`) has a daemon of its own to switch back
+/// to. A remote-built binary has no "this Mac".
+#[must_use]
+pub fn can_use_this_mac(built: Option<&str>) -> bool {
+    built == Some(SOURCE_DAEMON)
+}
+
+/// The `OT_SOURCE` value an app starts with, when the environment does not set one: the user's
+/// saved choice (`remote` always; `daemon` only where the build has a daemon), else what the build
+/// baked in. `OT_SOURCE` in the environment is never overridden: callers ask this only when it is unset.
+#[must_use]
+pub fn default_source(built: Option<&str>, saved: Option<&str>) -> Option<String> {
+    match saved {
+        Some(SOURCE_REMOTE) => Some(SOURCE_REMOTE.to_owned()),
+        Some(SOURCE_DAEMON) if can_use_this_mac(built) => Some(SOURCE_DAEMON.to_owned()),
+        _ => built.map(str::to_owned),
+    }
+}
+
+/// Write `text` to `path`, mode 0600, atomically; makes the folder (0700) if it is missing.
+pub(crate) fn write_private(path: &Path, text: &[u8]) -> Result<(), SourceError> {
+    use std::io::Write as _;
     let io =
         |what: &str, err: std::io::Error| SourceError(format!("{what} {}: {err}", path.display()));
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -107,11 +173,17 @@ fn write_stored(path: &Path, stored: &Stored) -> Result<(), SourceError> {
     }
     let tmp = path.with_extension("json.tmp");
     let mut file = private_file(&tmp).map_err(|err| io("writing", err))?;
-    file.write_all(&text)
+    file.write_all(text)
         .and_then(|()| file.write_all(b"\n"))
         .and_then(|()| file.sync_all())
         .map_err(|err| io("writing", err))?;
     std::fs::rename(&tmp, path).map_err(|err| io("saving", err))
+}
+
+fn write_stored(path: &Path, stored: &Stored) -> Result<(), SourceError> {
+    let text = serde_json::to_vec_pretty(stored)
+        .map_err(|err| SourceError(format!("encoding the credentials: {err}")))?;
+    write_private(path, &text)
 }
 
 /// Make `dir` (and its parents) readable by the owner only, when it does not exist yet.
@@ -228,6 +300,27 @@ pub fn remote_source(credentials: &Credentials) -> Source {
         addresses: credentials.addresses.clone(),
         fingerprint: credentials.fingerprint.clone(),
         token: credentials.token.clone(),
+        credentials_path: None,
+    }
+}
+
+/// `source`, when remote, told which file holds its credentials, so each connect can keep the
+/// daemon's current addresses in it.
+#[must_use]
+pub fn with_credentials_path(source: Source, path: &Path) -> Source {
+    match source {
+        Source::Remote {
+            addresses,
+            fingerprint,
+            token,
+            ..
+        } => Source::Remote {
+            addresses,
+            fingerprint,
+            token,
+            credentials_path: Some(path.to_owned()),
+        },
+        other => other,
     }
 }
 
@@ -282,9 +375,10 @@ pub fn source_from_env_with(
                 let name = var("OT_DEVICE_NAME").unwrap_or_else(|| DEFAULT_DEVICE_NAME.to_owned());
                 let credentials = pair_blocking(&payload, &name)?;
                 save_credentials_with(&path, &credentials, tokens)?;
-                return Ok(remote_source(&credentials));
+                return Ok(with_credentials_path(remote_source(&credentials), &path));
             }
-            load_credentials_with(&path, tokens).map(|credentials| remote_source(&credentials))
+            load_credentials_with(&path, tokens)
+                .map(|credentials| with_credentials_path(remote_source(&credentials), &path))
         }
         _ => Ok(Source::Demo(Demo {
             autostart: var("OT_DEMO_AUTOSTART").is_some(),
@@ -397,6 +491,7 @@ mod tests {
             addresses,
             fingerprint,
             token,
+            ..
         } = &source
         else {
             anyhow::bail!("not remote: {source:?}");
@@ -535,5 +630,75 @@ mod tests {
             .map(|e| e.0)
             .unwrap_or_default();
         assert!(err.contains("OT_PAIRING_PAYLOAD"), "{err}");
+    }
+
+    #[test]
+    fn a_saved_choice_switches_a_built_source_and_back() {
+        // A daemon-built app (the installed Mac app) follows the saved choice both ways.
+        assert_eq!(
+            default_source(Some("daemon"), None).as_deref(),
+            Some("daemon")
+        );
+        assert_eq!(
+            default_source(Some("daemon"), Some("remote")).as_deref(),
+            Some("remote")
+        );
+        assert_eq!(
+            default_source(Some("daemon"), Some("daemon")).as_deref(),
+            Some("daemon")
+        );
+        // A remote-built app has no "this Mac": a saved daemon choice is ignored.
+        assert!(!can_use_this_mac(Some("remote")));
+        assert_eq!(
+            default_source(Some("remote"), Some("daemon")).as_deref(),
+            Some("remote")
+        );
+        // An unbuilt binary (cargo run) follows a saved remote choice, else shows demo data.
+        assert_eq!(
+            default_source(None, Some("remote")).as_deref(),
+            Some("remote")
+        );
+        assert_eq!(default_source(None, None), None);
+    }
+
+    #[test]
+    fn the_environment_wins_over_the_saved_choice() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("remote.json");
+        save_credentials(&path, &credentials()).unwrap();
+        set_saved_source(&path, SOURCE_REMOTE).unwrap();
+        assert_eq!(saved_source(&path).as_deref(), Some("remote"));
+        // `OT_SOURCE=daemon` selects the daemon whatever the file says: the launcher falls back to
+        // `default_source` only when the variable is unset, and source_from_env reads it first.
+        let source = source_from_env(&env_of(&[("OT_SOURCE", "daemon")]), home.path());
+        assert!(matches!(source, Ok(Source::Daemon { .. })), "{source:?}");
+        let source = source_from_env(
+            &env_of(&[
+                ("OT_SOURCE", "remote"),
+                ("OT_REMOTE_CREDENTIALS", path.to_str().unwrap()),
+            ]),
+            home.path(),
+        );
+        assert!(matches!(source, Ok(Source::Remote { .. })), "{source:?}");
+    }
+
+    #[test]
+    fn the_choice_is_kept_in_the_credentials_file() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("remote.json");
+        assert!(set_saved_source(&path, SOURCE_DAEMON).is_err());
+        save_credentials(&path, &credentials()).unwrap();
+        assert_eq!(saved_source(&path), None);
+        set_saved_source(&path, SOURCE_DAEMON).unwrap();
+        assert_eq!(saved_source(&path).as_deref(), Some("daemon"));
+        // The pairing is intact and still loads; pairing again keeps the choice.
+        assert_eq!(load_credentials(&path).unwrap(), credentials());
+        save_credentials(&path, &credentials()).unwrap();
+        assert_eq!(saved_source(&path).as_deref(), Some("daemon"));
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

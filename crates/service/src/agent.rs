@@ -6,12 +6,14 @@
 //! classified here is not reachable by an agent, and a test fails until a new method is put in a
 //! tier list or [`AGENT_DENIED`], so adding a method forces the decision.
 
-use ot_api::domain::AgentTier;
+use ot_api::domain::{AgentTier, DeviceScope, DeviceScopes};
 
 /// What a read-only agent may call: reads, and nothing that changes anything. Every tier gets
 /// these.
 pub(crate) const AGENT_READ: &[&str] = &[
     "system.ping",
+    // Which machines are linked (no secret): plan 01a2a1cb, R11.
+    "machines.list",
     "agentClient.current",
     "agentClient.issuer",
     "plan.get",
@@ -62,6 +64,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "chat.count",
     "chat.counts",
     "chat.get",
+    "chat.remoteChildren",
     "chat.groups",
     "chat.list",
     "chat.steer",
@@ -111,6 +114,10 @@ pub(crate) const AGENT_READ: &[&str] = &[
 /// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
 /// projects, record runs and sessions, and start or message chats.
 pub(crate) const AGENT_LAUNCH: &[&str] = &[
+    // Connecting to a linked machine for `delegate_chat` and `?machine=`: the token comes with it.
+    "machines.credentials",
+    "machines.seen",
+    "chat.recordRemoteChild",
     "plan.create",
     "plan.createMany",
     "plan.update",
@@ -192,6 +199,17 @@ pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
 /// list or the other).
 #[cfg(test)]
 pub(crate) const AGENT_DENIED: &[&str] = &[
+    // The environment's name and a device's name are the user's (plan 01a2a1cb, R10).
+    "environment.get",
+    "environment.rename",
+    "device.rename",
+    // Changing what a paired device may do is the user's (plan 01a2a1cb, R5), and so is making a
+    // token and the offers of linked machines to a device (R3).
+    "device.setScopes",
+    "device.mint",
+    "machines.offers",
+    "machines.acceptOffers",
+    "machines.declineOffers",
     // Importing past agent sessions reads the user's agent folders: the user's to start.
     "sessionImport.cancel",
     "sessionImport.dismissCard",
@@ -336,6 +354,15 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.delete",
     "chat.forPlan",
     "chat.fork",
+    // Moving a thread to another machine is the user's (plan 01a2a1cb, R13).
+    "chat.continueOn",
+    "chat.continueTargets",
+    "chat.receiveCheck",
+    "chat.continuation",
+    "chat.receiveBegin",
+    "chat.receiveCancel",
+    "chat.receiveChunk",
+    "chat.receiveFinish",
     "chat.groupCreate",
     "chat.groupDelete",
     "chat.groupRename",
@@ -396,6 +423,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "checkout.register",
     "device.list",
     "device.revoke",
+    "endpoints.get",
     "entity.subscribeChanges",
     "entity.unsubscribeChanges",
     "files.search",
@@ -460,12 +488,31 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "mcp.setSecret",
     "mcp.update",
     "message.list",
+    "machines.addSsh",
+    "machines.sshLogin",
+    "machines.testSsh",
+    "machines.sshAliases",
+    "machines.cancelLink",
+    "machines.link",
+    "machines.pending",
+    "machines.requestLink",
+    "machines.rename",
+    "machines.unlink",
+    "pairing.approve",
     "pairing.begin",
     "pairing.complete",
+    "pairing.deny",
+    "pairing.poll",
+    "pairing.request",
+    "pairing.requests",
+    "pairing.subscribeRequests",
+    "pairing.unsubscribeRequests",
     "path.get",
     "path.set",
     "phoneAccess.get",
     "phoneAccess.set",
+    "relay.get",
+    "relay.set",
     // Project context (plan 3ec070a7): an agent reads it and adds to it; changing or deleting
     // what is there, and a plan's overrides, stay the user's.
     "plan.context.clearOverride",
@@ -596,6 +643,593 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "pullRequests.list",
 ];
 
+// ── What a paired device may call, by scope (OT plan 01a2a1cb, R5) ───────────────────────────────
+//
+// A device's methods are the union of the lists of the scopes it holds. Every method is in exactly
+// one list, and a test fails on one in none, so adding a method forces the decision. A method that
+// is open to a Full device but refuses a remote caller itself (`local_only`) is listed under
+// `admin`.
+
+/// `read`: list and read everything. Every device has it.
+pub(crate) const DEVICE_READ: &[&str] = &[
+    "machines.list",
+    // Linked machines offered to a device, and its answer (plan 01a2a1cb, R3).
+    "machines.offers",
+    "machines.acceptOffers",
+    "machines.declineOffers",
+    "environment.get",
+    // A device may rename itself; renaming another is checked in the method (needs `admin`).
+    "device.rename",
+    // Ending a subscription is allowed to whoever may open it.
+    "browser.agentTabs.detach",
+    "browser.agentTabs.unstream",
+    "browser.agentTabs.unsubscribe",
+    "browser.tabs.unstream",
+    "browser.tabs.unsubscribe",
+    "chat.unsubscribe",
+    "chat.unsubscribeList",
+    "entity.unsubscribeChanges",
+    "model.unsubscribeFetch",
+    "repository.unsubscribeClone",
+    "scheduling.unsubscribeList",
+    "task.unsubscribeStatus",
+    "actions.get",
+    "actions.list",
+    "actions.suggest",
+    "activity.byDate",
+    "activity.byRange",
+    "activity.last",
+    "agentModels.list",
+    "agents.list",
+    "attachment.get",
+    "attachment.read",
+    "browser.agentTabs.attach",
+    "browser.agentTabs.list",
+    "browser.agentTabs.stream",
+    "browser.agentTabs.subscribe",
+    "browser.checkGrant",
+    "browser.sites",
+    "browser.status",
+    "browser.tabs.capture",
+    "browser.tabs.list",
+    "browser.tabs.stream",
+    "browser.tabs.subscribe",
+    "chain.get",
+    "chain.list",
+    "chat.accessDefaults",
+    "chat.app.resolve",
+    "chat.app.resolveMany",
+    "chat.capabilities",
+    "chat.changes",
+    "chat.children",
+    "chat.remoteChildren",
+    "chat.continuation",
+    "chat.commitChanges",
+    "chat.commits",
+    "chat.count",
+    "chat.counts",
+    "chat.files.bytes",
+    "chat.files.list",
+    "chat.files.read",
+    "chat.find",
+    "chat.forPlan",
+    "chat.get",
+    "chat.groups",
+    "chat.issueLinks",
+    "chat.list",
+    "chat.permission.pushHooks",
+    "chat.permission.repositoryOffer",
+    "chat.permission.scheduleOffer",
+    "chat.rewindPreview",
+    "chat.rules.list",
+    "chat.session",
+    "chat.subscribe",
+    "chat.subscribeList",
+    "chat.turns",
+    "checkout.list",
+    "checkout.listFiles",
+    "checkout.resolve",
+    "commands.available",
+    "composer.draft.get",
+    "composer.prompts.recent",
+    "composer.stash.list",
+    "device.list",
+    "device.revoke",
+    "endpoints.get",
+    "entity.subscribeChanges",
+    "events.list",
+    "files.search",
+    "id.resolve",
+    "issues.assignableUsers",
+    "issues.counts",
+    "issues.get",
+    "issues.jiraProjects",
+    "issues.labels",
+    "issues.linearTeams",
+    "issues.linkedWork",
+    "issues.list",
+    "issues.milestones",
+    "issues.priorities",
+    "issues.status",
+    "issues.transitions",
+    "issues.types",
+    "item.resolve",
+    "ledger.list",
+    "ledger.listForTask",
+    "ledger.screenshot",
+    "localModels.get",
+    "loop.active",
+    "loop.children",
+    "loop.get",
+    "loop.listByPlan",
+    "loop.overview",
+    "loopCommands.get",
+    "loopCommands.resolve",
+    "mcp.catalog",
+    "mcp.list",
+    "mcp.resolve",
+    "message.list",
+    "model.status",
+    "model.subscribeFetch",
+    "note.get",
+    "note.list",
+    "output.list",
+    "path.get",
+    "permissions.get",
+    "plan.context.effective",
+    "plan.get",
+    "plan.issueLinks",
+    "plan.page",
+    "plan.runTarget",
+    "plan.tags",
+    "project.avatar",
+    "project.context.get",
+    "project.context.image",
+    "project.context.list",
+    "project.get",
+    "project.list",
+    "project.listFolders",
+    "pullRequests.list",
+    "repository.activity",
+    "repository.cloneStatus",
+    "repository.get",
+    "repository.list",
+    "repository.readSkill",
+    "repository.rules.list",
+    "repository.skills",
+    "repository.subscribeClone",
+    "run.get",
+    "run.list",
+    "scheduling.allowedCommandForms",
+    "scheduling.get",
+    "scheduling.list",
+    "scheduling.preview",
+    "scheduling.runs",
+    "scheduling.subscribeList",
+    "scheduling.worktreeSizes",
+    "scheduling.worktrees",
+    "search.query",
+    "session.list",
+    "settings.get",
+    "settings.overrides",
+    "settings.resolve",
+    "settings.worktrees.get",
+    "skills.available",
+    "skills.catalog",
+    "skills.compareCopies",
+    "skills.list",
+    "skills.read",
+    "sourceControl.listOwners",
+    "sourceControl.listRemoteRepositories",
+    "sourceControl.status",
+    "system.info",
+    "system.ping",
+    "task.changes",
+    "task.get",
+    "task.listByCategory",
+    "task.listByPlan",
+    "task.next",
+    "task.subscribeStatus",
+    "taskReview.get",
+    "textgen.get",
+    "usage.skill",
+    "usage.skillCalls",
+    "usage.skills",
+    "usage.summary",
+    "usage.taskOutcomes",
+    "visual.forToolCall",
+    "visual.get",
+    "wake.get",
+    "worktree.commands",
+    "worktrees.cleanupLog",
+    "worktrees.cleanupPreview",
+];
+
+/// `operate`: send messages, answer approvals and questions, start and stop runs, settle threads.
+pub(crate) const DEVICE_OPERATE: &[&str] = &[
+    "agents.refresh",
+    "attachment.upload",
+    "attachment.uploadBegin",
+    "attachment.uploadCancel",
+    "attachment.uploadChunk",
+    "attachment.uploadFinish",
+    "browser.agentTabs.handBack",
+    "browser.agentTabs.input",
+    "browser.agentTabs.report",
+    "browser.agentTabs.resize",
+    "browser.agentTabs.takeControl",
+    "browser.ensure",
+    "browser.pages.create",
+    "browser.pages.remove",
+    "browser.tabs.back",
+    "browser.tabs.close",
+    "browser.tabs.find",
+    "browser.tabs.forward",
+    "browser.tabs.input",
+    "browser.tabs.move",
+    "browser.tabs.navigate",
+    "browser.tabs.open",
+    "browser.tabs.pick",
+    "browser.tabs.recordStart",
+    "browser.tabs.recordStop",
+    "browser.tabs.reload",
+    "browser.tabs.resize",
+    "browser.tabs.select",
+    "browser.tabs.stop",
+    "chain.add",
+    "chain.addUnder",
+    "chain.clearFinished",
+    "chain.create",
+    "chain.delegate",
+    "chain.delete",
+    "chain.pause",
+    "chain.remove",
+    "chain.reorder",
+    "chain.reorderChildren",
+    "chain.retry",
+    "chain.setParent",
+    "chain.start",
+    "chain.stop",
+    "chain.updateSettings",
+    "chat.addRepositories",
+    "chat.app.callTool",
+    "chat.archive",
+    "chat.bulk",
+    "chat.cancel",
+    "chat.cancelResume",
+    "chat.changes.mark",
+    "chat.changes.unmark",
+    "chat.clear",
+    "chat.commit",
+    "chat.compact",
+    "chat.create",
+    "chat.delegate",
+    "chat.delete",
+    "chat.editFrom",
+    "chat.files.write",
+    "chat.fork",
+    "chat.continueOn",
+    "chat.continueTargets",
+    "chat.receiveCheck",
+    "chat.receiveBegin",
+    "chat.receiveCancel",
+    "chat.receiveChunk",
+    "chat.receiveFinish",
+    "chat.goal.control",
+    "chat.groupCreate",
+    "chat.groupDelete",
+    "chat.groupPin",
+    "chat.groupRename",
+    "chat.groupReorder",
+    "chat.linkIssue",
+    "chat.markRead",
+    "chat.markUnread",
+    "chat.openPullRequest",
+    "chat.permission.respond",
+    "chat.pin",
+    "chat.pinReorder",
+    "chat.push",
+    "chat.question.answer",
+    "chat.queue.edit",
+    "chat.queue.remove",
+    "chat.queue.sendNow",
+    "chat.regenerateTitle",
+    "chat.removePendingRepository",
+    "chat.rename",
+    "chat.restart",
+    "chat.restore",
+    "chat.resumeAtReset",
+    "chat.rewind",
+    "chat.send",
+    "chat.setAutoSettle",
+    "chat.setBrowser",
+    "chat.setBrowserProfile",
+    "chat.setGroup",
+    "chat.settle",
+    "chat.shipAll",
+    "chat.snooze",
+    "chat.steer",
+    "chat.unarchive",
+    "chat.undoEdit",
+    "chat.unlinkIssue",
+    "chat.unsettle",
+    "chat.wake",
+    "composer.draft.save",
+    "composer.sent.save",
+    "composer.stash.add",
+    "composer.stash.delete",
+    "composer.stash.take",
+    "composer.suggest",
+    "issues.comment",
+    "issues.create",
+    "issues.delete",
+    "issues.deleteComment",
+    "issues.hideComment",
+    "issues.pin",
+    "issues.setAssignees",
+    "issues.setLabels",
+    "issues.setMilestone",
+    "issues.setPriority",
+    "issues.setType",
+    "issues.transition",
+    "issues.unhideComment",
+    "issues.unpin",
+    "issues.update",
+    "issues.updateComment",
+    "loop.delegate",
+    "loop.delete",
+    "loop.resume",
+    "loop.start",
+    "loop.startMany",
+    "loop.stop",
+    "loop.updateSettings",
+    "message.claim",
+    "message.post",
+    "note.create",
+    "note.delete",
+    "note.update",
+    "output.append",
+    "output.delete",
+    "plan.context.clearOverride",
+    "plan.context.promote",
+    "plan.context.setOverride",
+    "plan.create",
+    "plan.createMany",
+    "plan.delete",
+    "plan.linkIssue",
+    "plan.unlinkIssue",
+    "plan.update",
+    "project.clearAvatar",
+    "project.context.cancelRefresh",
+    "project.context.clearImage",
+    "project.context.create",
+    "project.context.createWithImage",
+    "project.context.delete",
+    "project.context.refresh",
+    "project.context.reorder",
+    "project.context.setImage",
+    "project.context.update",
+    "project.create",
+    "project.setAvatar",
+    "project.update",
+    "run.requestCancel",
+    "run.start",
+    "task.create",
+    "task.createMany",
+    "task.delete",
+    "task.reorder",
+    "task.update",
+    "taskReview.addComment",
+    "taskReview.approve",
+    "taskReview.deleteComment",
+    "taskReview.send",
+    "taskReview.updateComment",
+    "usage.refresh",
+    "visual.record",
+];
+
+/// `terminal`: project actions and terminals.
+pub(crate) const DEVICE_TERMINAL: &[&str] = &[
+    "terminals.unsubscribe",
+    "terminals.unsubscribeOutput",
+    "actions.create",
+    "actions.delete",
+    "actions.reorder",
+    "actions.run",
+    "actions.update",
+    "terminals.clear",
+    "terminals.dismiss",
+    "terminals.foreground",
+    "terminals.input",
+    "terminals.list",
+    "terminals.open",
+    "terminals.readScreen",
+    "terminals.resize",
+    "terminals.restart",
+    "terminals.search",
+    "terminals.stop",
+    "terminals.subscribe",
+    "terminals.subscribeOutput",
+];
+
+/// `admin`: settings, schedules and their approvals, pairing, devices, machines, folders, secrets.
+pub(crate) const DEVICE_ADMIN: &[&str] = &[
+    "environment.rename",
+    "agentClient.current",
+    "agentClient.issue",
+    "agentClient.issuer",
+    "agentClient.list",
+    "agentClient.renew",
+    "agentClient.revoke",
+    "agentClient.setTier",
+    "agentModels.remove",
+    "agentModels.save",
+    "browser.approveSites",
+    "browser.clearProfile",
+    "browser.importCookies",
+    "browser.importSites",
+    "browser.importSources",
+    "browser.open",
+    "browser.revokeSites",
+    "browserProfiles.create",
+    "browserProfiles.delete",
+    "browserProfiles.list",
+    "browserProfiles.rename",
+    "browserProfiles.setDefault",
+    "chat.rules.revoke",
+    "checkout.deregister",
+    "checkout.makePrimary",
+    "checkout.register",
+    "device.mint",
+    "device.setScopes",
+    "feedback.file",
+    "forge.clearCredential",
+    "forge.setCredential",
+    "fs.listDirectories",
+    "issues.clearCredential",
+    "issues.setCredential",
+    "ledger.harvest",
+    "ledger.recordArtifact",
+    "localModels.set",
+    "localModels.test",
+    "loopCommands.approve",
+    "loopCommands.approveVerify",
+    "loopCommands.set",
+    "loopCommands.withdraw",
+    "loopCommands.withdrawVerify",
+    "mcp.add",
+    "mcp.import",
+    "mcp.importScan",
+    "mcp.oauthClient",
+    "mcp.oauthSignOut",
+    "mcp.oauthStart",
+    "mcp.remove",
+    "mcp.setEnabled",
+    "mcp.setRepositoryTransport",
+    "mcp.setSecret",
+    "mcp.update",
+    "model.fetch",
+    "model.fetchCancel",
+    "machines.credentials",
+    "machines.seen",
+    "chat.recordRemoteChild",
+    "machines.addSsh",
+    "machines.sshLogin",
+    "machines.testSsh",
+    "machines.sshAliases",
+    "machines.cancelLink",
+    "machines.link",
+    "machines.pending",
+    "machines.requestLink",
+    "machines.rename",
+    "machines.unlink",
+    "pairing.approve",
+    "pairing.begin",
+    "pairing.complete",
+    "pairing.deny",
+    "pairing.poll",
+    "pairing.request",
+    "pairing.requests",
+    "pairing.subscribeRequests",
+    "pairing.unsubscribeRequests",
+    "path.set",
+    "permissions.request",
+    "phoneAccess.get",
+    "phoneAccess.set",
+    "relay.get",
+    "relay.set",
+    "project.addFolder",
+    "project.delete",
+    "project.importWorkspace",
+    "project.linkRepository",
+    "project.removeFolder",
+    "project.rescanFolders",
+    "project.unlinkRepository",
+    "repository.addFolder",
+    "repository.archive",
+    "repository.clone",
+    "repository.cloneCancel",
+    "repository.create",
+    "repository.delete",
+    "repository.publish",
+    "repository.register",
+    "repository.rules.revoke",
+    "repository.unarchive",
+    "repository.update",
+    "run.heartbeat",
+    "run.hookEvent",
+    "run.mcpServers",
+    "run.recordSkills",
+    "run.register",
+    "run.setCheckout",
+    "run.settle",
+    "run.skills",
+    "scheduling.addAllowedCommand",
+    "scheduling.approve",
+    "scheduling.cancelRun",
+    "scheduling.create",
+    "scheduling.delete",
+    "scheduling.duplicate",
+    "scheduling.pruneBranches",
+    "scheduling.removeCleanWorktrees",
+    "scheduling.removeWorktrees",
+    "scheduling.runNow",
+    "scheduling.setEnabled",
+    "scheduling.update",
+    "session.beginTask",
+    "session.end",
+    "sessionImport.cancel",
+    "sessionImport.dismissCard",
+    "sessionImport.progress",
+    "sessionImport.scan",
+    "sessionImport.start",
+    "settings.clear",
+    "settings.set",
+    "settings.worktrees.reset",
+    "settings.worktrees.set",
+    "skills.setHidden",
+    "system.shutdown",
+    "textgen.draftIssue",
+    "textgen.set",
+    "textgen.test",
+    "wake.set",
+    "worktree.approveCommand",
+    "worktree.revokeCommand",
+    "worktrees.cleanupNow",
+];
+
+/// The lists a device holding `scopes` may call.
+fn device_lists(scopes: DeviceScopes) -> Vec<&'static [&'static str]> {
+    let mut lists = vec![DEVICE_READ];
+    for (scope, list) in [
+        (DeviceScope::Operate, DEVICE_OPERATE),
+        (DeviceScope::Terminal, DEVICE_TERMINAL),
+        (DeviceScope::Admin, DEVICE_ADMIN),
+    ] {
+        if scopes.contains(scope) {
+            lists.push(list);
+        }
+    }
+    lists
+}
+
+/// The methods of `module` a device holding `scopes` may call. The others are not registered, so
+/// a call is `method not found`.
+pub(crate) fn device_methods(
+    mut module: jsonrpsee::RpcModule<crate::Service>,
+    scopes: DeviceScopes,
+) -> jsonrpsee::Methods {
+    let lists = device_lists(scopes);
+    let others: Vec<&'static str> = module
+        .method_names()
+        .filter(|name| !lists.iter().any(|list| list.contains(name)))
+        .collect();
+    for name in others {
+        module.remove_method(name);
+    }
+    module.into()
+}
+
 /// The methods of `module` an agent of `tier` may call.
 pub(crate) fn agent_methods(
     mut module: jsonrpsee::RpcModule<crate::Service>,
@@ -664,6 +1298,137 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_read_only_agent_cannot_reach_a_linked_machine() {
+        // Its token is how `send_chat_message` connects there, and what records the child.
+        for method in [
+            "machines.credentials",
+            "machines.seen",
+            "chat.recordRemoteChild",
+        ] {
+            assert!(!allows(AgentTier::ReadOnly, method), "{method}");
+            assert!(allows(AgentTier::Launch, method), "{method}");
+        }
+        assert!(allows(AgentTier::ReadOnly, "chat.remoteChildren"));
+    }
+
+    fn device_lists_all() -> [(&'static str, &'static [&'static str]); 4] {
+        [
+            ("read", DEVICE_READ),
+            ("operate", DEVICE_OPERATE),
+            ("terminal", DEVICE_TERMINAL),
+            ("admin", DEVICE_ADMIN),
+        ]
+    }
+
+    #[tokio::test]
+    async fn every_method_is_classified_for_devices() -> anyhow::Result<()> {
+        let (_dir, service) = service().await?;
+        let local = service.methods_for(Caller::Local)?;
+        let names: Vec<&str> = local.method_names().collect();
+        let mut unclassified = Vec::new();
+        for name in &names {
+            let scopes: Vec<&str> = device_lists_all()
+                .iter()
+                .filter(|(_, list)| list.contains(name))
+                .map(|(scope, _)| *scope)
+                .collect();
+            anyhow::ensure!(
+                scopes.len() <= 1,
+                "{name} is in more than one scope: {scopes:?}"
+            );
+            if scopes.is_empty() {
+                unclassified.push(*name);
+            }
+        }
+        unclassified.sort_unstable();
+        anyhow::ensure!(
+            unclassified.is_empty(),
+            "classify these methods for devices in DEVICE_READ, DEVICE_OPERATE, DEVICE_TERMINAL or DEVICE_ADMIN: {unclassified:?}"
+        );
+        for (scope, list) in device_lists_all() {
+            for name in list {
+                anyhow::ensure!(names.contains(name), "{name} ({scope}) is not a method");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_device_gets_exactly_its_scopes_methods() -> anyhow::Result<()> {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let (_dir, service) = service().await?;
+        for preset in DevicePreset::ALL {
+            let methods = service.methods_for_device(DeviceId::new_v7(), preset.scopes());
+            let mut got: Vec<&str> = methods.method_names().collect();
+            let mut want: Vec<&str> = device_lists_all()
+                .iter()
+                .filter(|(scope, _)| {
+                    let scope = DeviceScope::ALL.into_iter().find(|s| s.as_str() == *scope);
+                    scope.is_some_and(|scope| preset.scopes().contains(scope))
+                })
+                .flat_map(|(_, list)| list.iter().copied())
+                .collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            anyhow::ensure!(
+                got == want,
+                "{preset:?} methods differ from its scopes' lists"
+            );
+        }
+        // A Full device has every method a local client has.
+        let full = service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes());
+        let local = service.methods_for(Caller::Local)?;
+        anyhow::ensure!(full.method_names().count() == local.method_names().count());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_only_and_standard_devices_are_refused_what_they_may_not_do() -> anyhow::Result<()>
+    {
+        use ot_api::domain::{DeviceId, DevicePreset};
+        let (_dir, service) = service().await?;
+        let read_only =
+            service.methods_for_device(DeviceId::new_v7(), DevicePreset::ReadOnly.scopes());
+        let names: Vec<&str> = read_only.method_names().collect();
+        for refused in [
+            "chat.send",
+            "chat.steer",
+            "terminals.open",
+            "terminals.input",
+            "settings.set",
+        ] {
+            anyhow::ensure!(
+                !names.contains(&refused),
+                "a read-only device may call {refused}"
+            );
+        }
+        for allowed in ["chat.list", "chat.get", "chat.subscribe", "system.ping"] {
+            anyhow::ensure!(
+                names.contains(&allowed),
+                "a read-only device may not call {allowed}"
+            );
+        }
+        let standard =
+            service.methods_for_device(DeviceId::new_v7(), DevicePreset::Standard.scopes());
+        let names: Vec<&str> = standard.method_names().collect();
+        anyhow::ensure!(names.contains(&"chat.send"));
+        anyhow::ensure!(names.contains(&"chat.permission.respond"));
+        for refused in [
+            "terminals.open",
+            "actions.run",
+            "settings.set",
+            "scheduling.create",
+            "device.setScopes",
+        ] {
+            anyhow::ensure!(
+                !names.contains(&refused),
+                "a standard device may call {refused}"
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn each_tier_gets_exactly_its_lists() -> anyhow::Result<()> {
         let (_dir, service) = service().await?;
@@ -693,6 +1458,8 @@ mod tests {
             "chat.wake",
             "pairing.begin",
             "phoneAccess.set",
+            "relay.get",
+            "relay.set",
             "wake.set",
             "scheduling.approve",
             "scheduling.addAllowedCommand",

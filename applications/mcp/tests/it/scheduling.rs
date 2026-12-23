@@ -265,7 +265,7 @@ async fn an_agent_schedule_waits_for_the_user_and_the_agent_cannot_approve() -> 
     assert!(raw.scheduling_set_enabled(id, true).await.is_err());
     assert!(raw.scheduling_duplicate(id).await.is_err());
     // Nor anything else that is the user's alone: the agent's method set is an allowlist.
-    assert!(raw.pairing_begin().await.is_err());
+    assert!(raw.pairing_begin(None).await.is_err());
     assert!(
         raw.phone_access_set(PhoneAccessUpdate {
             enabled: Some(true),

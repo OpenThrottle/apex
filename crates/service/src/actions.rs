@@ -511,6 +511,43 @@ impl Service {
         self.open_shell(cwd, checkout_id).await
     }
 
+    /// Run `line` (an interactive `ssh` sign-in) in a terminal the app shows (plan 01a2a1cb, R9). One
+    /// already running for `key` is returned instead of a second. It counts as a shell: it goes
+    /// away when it exits with status 0.
+    pub(crate) fn start_ssh_login(
+        &self,
+        key: &str,
+        title: String,
+        line: &str,
+    ) -> RpcResult<TerminalSummary> {
+        let registry = &self.terminals.registry;
+        if let Some(running) = registry.find_running(key) {
+            return Ok(self.terminals.summarize(&running));
+        }
+        let cwd = home_folder().ok_or_else(|| {
+            ApiError::Invalid("there is no home folder to sign in from".to_owned())
+        })?;
+        let mut spec = TerminalSpec::new(line, cwd);
+        spec.env = terminal_env();
+        let terminal = match registry.start(key, spec) {
+            Ok(terminal) => terminal,
+            Err(TerminalError::AlreadyRunning(id)) => {
+                return registry
+                    .get(&id)
+                    .map(|running| self.terminals.summarize(&running))
+                    .ok_or_else(|| ApiError::NotFound(format!("terminal {id}")).into());
+            }
+            Err(other) => return Err(terminal_error(other)),
+        };
+        let meta = Meta {
+            kind: TerminalKind::Shell,
+            title,
+            action_id: None,
+            checkout_id: None,
+        };
+        Ok(self.announce(terminal, meta))
+    }
+
     /// Starts the configured shell in `cwd`, unless [`MAX_RUNNING_SHELLS`] already run.
     async fn open_shell(
         &self,

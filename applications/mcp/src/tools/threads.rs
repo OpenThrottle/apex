@@ -4,12 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ot_client::domain::{ChatId, ChatTurnId};
-use ot_client::{ChatWait, InputKind, OtApiClient, TurnSettings, WaitError, wait_for_chat};
+use ot_client::{ChatWait, Client, InputKind, OtApiClient, TurnSettings, WaitError, wait_for_chat};
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::chats::{CHAT_LINK_PREFIX, chat_id};
+use super::chats::{CHAT_LINK_PREFIX, chat_on};
+use super::machine;
 use crate::state::Shared;
 use crate::support::{Outcome, ToolDef, ToolError, ToolResult, opt_id, to_json, tool};
 
@@ -49,8 +50,13 @@ pub(crate) fn tools() -> Vec<ToolDef> {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Send {
-    /// The chat's UUID or its openthrottle://chat/<uuid> link.
+    /// The chat's UUID or its openthrottle://chat/<uuid> link (`?machine=<name>` for a chat on a
+    /// linked machine).
     chat: String,
+    /// A linked machine's name: the chat is on that machine's daemon (a child `delegate_chat`
+    /// started there). Its access stays within this chat's.
+    #[serde(default)]
+    machine: Option<String>,
     /// The message.
     prompt: String,
     /// The driver's model id; defaults to the chat's last.
@@ -70,14 +76,35 @@ struct Send {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Wait {
-    /// The chat's UUID or its openthrottle://chat/<uuid> link.
+    /// The chat's UUID or its openthrottle://chat/<uuid> link (`?machine=<name>` for a chat on a
+    /// linked machine).
     chat: String,
+    /// A linked machine's name: the chat is on that machine's daemon.
+    #[serde(default)]
+    machine: Option<String>,
     /// The turn to wait on (send_chat_message returns it); defaults to the chat's newest.
     #[serde(default)]
     turn_id: Option<String>,
     /// How long to wait, in seconds (default 600, at most 7200; 0 checks once).
     #[serde(default)]
     timeout_seconds: Option<u32>,
+}
+
+/// The daemon holding `chat`: a linked machine's when one is named, with the chat's access held
+/// to the calling chat's.
+async fn reach(
+    shared: &Shared,
+    arg: Option<&str>,
+    link: Option<&str>,
+    chat: ChatId,
+) -> Result<(Arc<Client>, Option<String>), ToolError> {
+    let name = machine::named(arg, link)?;
+    let (client, on) = machine::client_for(shared, name).await?;
+    if let Some(on) = &on {
+        let local = shared.client().await?;
+        machine::within_caller(&local, &client, on, chat).await?;
+    }
+    Ok((client, on))
 }
 
 /// How long a wait lasts.
@@ -90,11 +117,11 @@ fn timeout(seconds: Option<u32>) -> Duration {
 }
 
 async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
-    let chat = chat_id(&args.chat)?;
+    let (chat, link) = chat_on(&args.chat)?;
     if args.prompt.trim().is_empty() {
         return Err(ToolError::new("`prompt` is empty"));
     }
-    let client = shared.client().await?;
+    let (client, on) = reach(&shared, args.machine.as_deref(), link, chat).await?;
     let sent = client
         .chat_send(
             Some(chat),
@@ -116,9 +143,12 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
         )
         .await?;
     let mut text = format!(
-        "Sent to {} ({CHAT_LINK_PREFIX}{}): turn {}, {}.\n",
+        "Sent to {} ({CHAT_LINK_PREFIX}{}{}): turn {}, {}.\n",
         sent.chat.title,
         sent.chat.id,
+        on.as_deref()
+            .map(|name| format!("?machine={name}"))
+            .unwrap_or_default(),
         sent.turn.id,
         if sent.queued {
             "queued behind the running turn"
@@ -130,9 +160,12 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
         "chatId": sent.chat.id,
         "turnId": sent.turn.id,
         "queued": sent.queued,
+        "machine": on,
     });
     if !args.wait {
-        text.push_str("Call wait_for_chat with the turn id to wait for its reply.");
+        text.push_str(
+            "Call wait_for_chat with the turn id (and the same `machine`) to wait for its reply.",
+        );
         return Ok(Outcome::new(text, data));
     }
     let (more, waited) = waited(
@@ -153,9 +186,9 @@ async fn send_chat_message(shared: Arc<Shared>, args: Send) -> ToolResult {
 }
 
 async fn wait_for_chat_tool(shared: Arc<Shared>, args: Wait) -> ToolResult {
-    let chat: ChatId = chat_id(&args.chat)?;
+    let (chat, link) = chat_on(&args.chat)?;
     let turn: Option<ChatTurnId> = opt_id("turnId", args.turn_id.as_deref())?;
-    let client = shared.client().await?;
+    let (client, _) = reach(&shared, args.machine.as_deref(), link, chat).await?;
     let (text, data) = waited(
         wait_for_chat(
             &client,

@@ -1,0 +1,17 @@
+# Deploy with `wrangler deploy` from this folder; see docs/remote-access.md § Deploying the relay.
+# Deploying is the user's step: nothing here runs from the gate.
+name = "openthrottle-relay"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-01-01"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+# One Durable Object per relay account. It holds no secret: the account's public key and when
+# otd was last here, which is all a blind splice needs.
+[durable_objects]
+bindings = [{ name = "ACCOUNT", class_name = "Account" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Account"]

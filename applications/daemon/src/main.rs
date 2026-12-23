@@ -476,6 +476,7 @@ async fn run(
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         path,
+        machines_dir: ot_service::default_machines_dir(),
         textgen_default: if args.textgen == "off" {
             TextGenMode::Off
         } else {

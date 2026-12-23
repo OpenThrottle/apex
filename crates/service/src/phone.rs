@@ -23,9 +23,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use std::sync::Arc;
+
 use crate::Service;
-use crate::serve::{ServeError, TcpListen, advertised, start_tcp};
+use crate::serve::{ServeError, TcpListen, start_tcp};
 use crate::settings_file::{load_json, save_json};
+use crate::tls::TailscaleCerts;
 
 /// The file's name, in the data folder.
 pub(crate) const FILE: &str = "phone-access.json";
@@ -69,7 +72,8 @@ struct Running {
     requested: SocketAddr,
     local: SocketAddr,
     fingerprint: String,
-    addresses: Vec<String>,
+    endpoints: Vec<ot_api::Endpoint>,
+    tailscale: Arc<TailscaleCerts>,
     stop: ServerHandle,
     task: JoinHandle<()>,
 }
@@ -78,7 +82,8 @@ struct Running {
 pub(crate) struct Started {
     pub(crate) local: SocketAddr,
     pub(crate) fingerprint: String,
-    pub(crate) addresses: Vec<String>,
+    pub(crate) addresses: Vec<ot_api::Endpoint>,
+    pub(crate) tailscale: Arc<TailscaleCerts>,
     pub(crate) stop: ServerHandle,
     pub(crate) task: JoinHandle<()>,
 }
@@ -172,6 +177,39 @@ impl PhoneState {
         status_of(&*self.inner.lock().await)
     }
 
+    /// [`Self::status`], with the addresses worked out again now and Tailscale looked up: a phone
+    /// that asks after this Mac changed networks hears where it is now. The pairing code carries
+    /// the fresh list too.
+    pub(crate) async fn refreshed(&self, service: &Service) -> PhoneAccess {
+        let (local, advertise, certs) = {
+            let inner = self.inner.lock().await;
+            match &inner.running {
+                Some(running) => (
+                    running.local,
+                    inner.saved.advertise.clone(),
+                    running.tailscale.clone(),
+                ),
+                None => return status_of(&inner),
+            }
+        };
+        let mut tailscale = crate::endpoints::tailscale_status().await;
+        certs.overlay(&mut tailscale);
+        let mut endpoints = crate::endpoints::advertised_with(local, &advertise, &tailscale);
+        endpoints.extend(service.relay.endpoint());
+        let mut inner = self.inner.lock().await;
+        if let Some(running) = inner.running.as_mut().filter(|r| r.local == local) {
+            running.endpoints.clone_from(&endpoints);
+            service.pairing.set_endpoint(crate::pairing::Endpoint {
+                fingerprint: running.fingerprint.clone(),
+                endpoints,
+                listen: local.to_string(),
+            });
+        }
+        let mut status = status_of(&inner);
+        status.tailscale = Some(tailscale);
+        status
+    }
+
     /// Apply `update`: validate, start or stop or retarget the listener, then save.
     pub(crate) async fn update(
         &self,
@@ -213,7 +251,7 @@ impl PhoneState {
             match inner.running.take() {
                 Some(running) if running.requested == bind => {
                     // Only the addresses in the pairing code can differ: no restart needed.
-                    inner.running = Some(retarget(service, running, &next.advertise));
+                    inner.running = Some(retarget(service, running, &next.advertise).await);
                 }
                 previous => {
                     let before = match previous {
@@ -271,10 +309,14 @@ fn status_of(inner: &Inner) -> PhoneAccess {
         bind: inner.saved.bind.clone(),
         advertise: inner.saved.advertise.clone(),
         listening: inner.running.as_ref().map(|r| r.local.to_string()),
-        addresses: inner
+        addresses: inner.running.as_ref().map_or_else(Vec::new, |r| {
+            r.endpoints.iter().map(|e| e.address.clone()).collect()
+        }),
+        endpoints: inner
             .running
             .as_ref()
-            .map_or_else(Vec::new, |r| r.addresses.clone()),
+            .map_or_else(Vec::new, |r| r.endpoints.clone()),
+        tailscale: None,
         fingerprint: inner.running.as_ref().map(|r| r.fingerprint.clone()),
         fixed_by: inner.fixed.then(|| FIXED_BY.to_owned()),
         error: inner.error.clone(),
@@ -287,7 +329,8 @@ impl Running {
             requested,
             local: started.local,
             fingerprint: started.fingerprint,
-            addresses: started.addresses,
+            endpoints: started.addresses,
+            tailscale: started.tailscale,
             stop: started.stop,
             task: started.task,
         }
@@ -303,11 +346,13 @@ impl Running {
 }
 
 /// Change the addresses a new pairing code carries, keeping the listener.
-fn retarget(service: &Service, mut running: Running, advertise: &[String]) -> Running {
-    running.addresses = advertised(running.local, advertise);
+async fn retarget(service: &Service, mut running: Running, advertise: &[String]) -> Running {
+    running.endpoints =
+        crate::endpoints::advertised(running.local, advertise, &running.tailscale).await;
+    running.endpoints.extend(service.relay.endpoint());
     service.pairing.set_endpoint(crate::pairing::Endpoint {
         fingerprint: running.fingerprint.clone(),
-        addresses: running.addresses.clone(),
+        endpoints: running.endpoints.clone(),
         listen: running.local.to_string(),
     });
     running

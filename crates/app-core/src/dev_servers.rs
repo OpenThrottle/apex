@@ -29,6 +29,11 @@ pub struct DevServerRowView {
     /// goes once it exits. Its tooltip names the terminal ("Stop dev"); off while a stop is on its
     /// way or the daemon is away.
     pub stop: ToolbarActionView,
+    /// "Forward port": makes the port reachable on this device (a remote desktop client only,
+    /// plan 01a2a1cb, R14). `None` for an app on the daemon's own machine.
+    pub forward: Option<ToolbarActionView>,
+    /// Where it is forwarded to, once it is (`http://localhost:5173`).
+    pub forwarded: Option<String>,
 }
 
 /// The URL as a browser on this machine opens it: a `0.0.0.0` host (a server listening on every
@@ -76,6 +81,43 @@ pub fn terminal_link_intent(url: &str) -> Option<Intent> {
     })
 }
 
+/// Give each row of a remote client its Forward port, or where it is already forwarded to
+/// (plan 01a2a1cb, R14). `chat_id` is the thread, so the daemon knows a printed port is its dev
+/// server and asks only for the `operate` access.
+pub fn add_forwards(
+    rows: &mut [DevServerRowView],
+    chat_id: Option<&str>,
+    forwards: &[crate::port_forwards::Forward],
+) {
+    for row in rows {
+        let Some((_, port)) = ot_client::http_host_port(&row.url) else {
+            continue;
+        };
+        if let Some(forward) = forwards.iter().find(|f| f.remote == port) {
+            row.forwarded = Some(forward.url());
+            row.forward = Some(ToolbarActionView::new(
+                "Stop forward",
+                Intent::StopForward {
+                    local_port: forward.local,
+                },
+            ));
+        } else {
+            row.forward = Some(
+                ToolbarActionView::new(
+                    "Forward port",
+                    Intent::ForwardPort {
+                        port: port.to_string(),
+                        chat_id: chat_id.map(str::to_owned),
+                    },
+                )
+                .with_tooltip(format!(
+                    "Reach port {port} at localhost on this device, outside the app"
+                )),
+            );
+        }
+    }
+}
+
 /// The rows of `terminals` (each with the title the UI gives it and why its Stop is off, if it
 /// is), in their order: the URLs of the running ones, each once by the URL it opens.
 #[must_use]
@@ -110,6 +152,8 @@ pub fn rows<'a>(
                 url,
                 source: source.clone(),
                 stop,
+                forward: None,
+                forwarded: None,
             });
         }
     }

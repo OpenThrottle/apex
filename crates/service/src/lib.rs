@@ -19,6 +19,7 @@ mod browser_record;
 mod browser_sites;
 mod browser_tabs;
 mod chain_runner;
+mod chat_continue;
 mod chat_edit;
 mod chat_files;
 mod chat_git;
@@ -33,6 +34,7 @@ mod cookie_import;
 mod create;
 mod discovery;
 mod dispatch;
+mod endpoints;
 mod feedback;
 mod files;
 mod folders;
@@ -41,6 +43,9 @@ mod host_fs;
 mod issues;
 mod local_discovery;
 mod local_models;
+mod machines;
+mod ssh_hosts;
+pub use machines::default_machines_dir;
 mod loop_commands;
 mod loop_slots;
 mod loops;
@@ -58,6 +63,7 @@ mod preview_tunnel;
 mod project_context;
 mod publish;
 mod pull_requests;
+mod relay;
 mod review_watch;
 mod rpc;
 mod scheduler;
@@ -70,6 +76,7 @@ mod sign_in;
 mod skill_copies;
 mod skills;
 mod snooze_wake;
+mod tailscale_cert;
 mod task_review;
 mod textgen;
 mod tls;
@@ -84,7 +91,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
-use ot_api::domain::{AgentClientId, AgentTier, DeviceId, RepositoryId, WorktreeSettings};
+use ot_api::domain::{
+    AgentClientId, AgentTier, DeviceId, DeviceScopes, RepositoryId, WorktreeSettings,
+};
 use ot_chat::apps::McpApps;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
@@ -104,6 +113,7 @@ use crate::dispatch::Dispatch;
 use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
 use crate::phone::PhoneState;
 use crate::power::PowerState;
+use crate::relay::RelayState;
 use crate::scheduler::SchedulerState;
 
 pub use chain_runner::STOPPED_REASON;
@@ -121,7 +131,7 @@ pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{
     Listeners, OwnedSocket, ServeError, Serving, TcpListen, clear_stale_socket, serve,
 };
-pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
+pub use tls::{TailscaleCerts, TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
 /// How often the daemon looks for a job no enqueue announced (a retry or delayed job coming due,
 /// an expired lease) and wakes the idle workers. Enqueues and the store's chat turns wake them at
@@ -248,6 +258,9 @@ pub struct Config {
     /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
     /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store.
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// A folder of hand-made linked-machine files (`<name>.json`) to import into the database and
+    /// delete (plan 01a2a1cb, R11). `None` imports nothing; `otd` passes the machines folder.
+    pub machines_dir: Option<PathBuf>,
     /// How the built-in OpenThrottle MCP instance runs: this daemon's `ot-mcp` on its socket.
     /// `None` falls back to `ot-mcp` off `PATH` on its default socket.
     pub builtin_mcp: Option<BuiltinMcp>,
@@ -369,6 +382,7 @@ impl Default for Config {
             pr_watch_every: Some(Duration::from_secs(2 * 60)),
             pr_watch_max_age: ot_loop::PR_WATCH_MAX_AGE,
             secrets: None,
+            machines_dir: None,
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
             mcp_apps: default_mcp_apps(),
@@ -469,11 +483,16 @@ pub struct Service {
     shutdown_requested: Arc<Notify>,
     caller: Caller,
     pairing: Arc<Pairing>,
+    /// Links being made by code (plan 01a2a1cb, R11).
+    machines: Arc<machines::Machines>,
     /// The loopback OAuth server for ot-mcp's HTTP transport (OT plan 01a23a7f).
     sign_in: Arc<sign_in::SignIn>,
     /// The chunked attachment uploads in flight.
     uploads: Arc<attachments::Uploads>,
+    /// The packs of threads being continued here, by transfer (plan 01a2a1cb, R13).
+    receives: Arc<chat_continue::Receives>,
     phone: Arc<PhoneState>,
+    relay: Arc<RelayState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
     /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
@@ -489,6 +508,9 @@ pub struct Service {
     local_discovery: Arc<local_discovery::ModelDiscovery>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
+    /// Told the id of each device whose scopes changed, so its open connections close and the next
+    /// one is registered with the new scopes.
+    rescoped: broadcast::Sender<DeviceId>,
     /// Told the id of each outside-agent client as it is revoked, renewed or re-tiered, so its
     /// open connections close and it reconnects with what it now holds.
     agent_clients_changed: broadcast::Sender<AgentClientId>,
@@ -659,9 +681,12 @@ impl Service {
             shutdown_requested: Arc::new(Notify::new()),
             caller: Caller::Local,
             pairing: Arc::new(Pairing::new(config_ttl)),
+            machines: Arc::default(),
             sign_in: Arc::default(),
             uploads: Arc::default(),
+            receives: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
+            relay: Arc::new(RelayState::load(path.with_file_name(relay::FILE))),
             path: Arc::new(path_env::PathState::load(
                 path.parent()
                     .filter(|dir| !dir.as_os_str().is_empty())
@@ -680,6 +705,7 @@ impl Service {
             local_discovery: Arc::default(),
             agent_models: Arc::new(agent_models),
             revoked: broadcast::channel(64).0,
+            rescoped: broadcast::channel(64).0,
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             snooze_changed: Arc::new(Notify::new()),
@@ -781,9 +807,34 @@ impl Service {
         let module = self.as_caller(caller).into_rpc();
         Ok(match caller {
             Caller::Anonymous => serve::pairing_only(module),
-            Caller::Local | Caller::Device(_) => module.into(),
+            Caller::Local => module.into(),
+            // Least privilege: the scopes of a device are in the table, so the router asks
+            // `methods_for_device`. This is what a device with no scope but `read` gets.
+            Caller::Device(_) => agent::device_methods(module, DeviceScopes::new([])),
             Caller::Agent { tier, .. } => agent::agent_methods(module, tier),
         })
+    }
+
+    /// The methods a connection of `device` may call, holding `scopes`.
+    pub(crate) fn methods_for_device(
+        &self,
+        device: DeviceId,
+        scopes: DeviceScopes,
+    ) -> jsonrpsee::Methods {
+        agent::device_methods(self.as_caller(Caller::Device(device)).into_rpc(), scopes)
+    }
+
+    /// The scopes of a paired device; `None` once it is revoked.
+    pub(crate) async fn device_scopes(
+        &self,
+        device: DeviceId,
+    ) -> Result<Option<DeviceScopes>, StoreError> {
+        Ok(self.store.get_device(device).await?.map(|d| d.scopes))
+    }
+
+    /// A feed of the ids of devices whose scopes changed, from now on.
+    pub(crate) fn rescopes(&self) -> broadcast::Receiver<DeviceId> {
+        self.rescoped.subscribe()
     }
 
     /// A feed of revoked device ids, from now on.

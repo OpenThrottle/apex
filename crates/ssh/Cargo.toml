@@ -1,0 +1,20 @@
+[package]
+name = "ot-ssh"
+description = "SSH hosts for OpenThrottle: the system ssh with the user's own config, one ControlMaster per host, a managed otd runtime and a loopback forward to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "process", "io-util", "net", "time", "rt", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

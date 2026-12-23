@@ -8,7 +8,8 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::chats::chat_id;
+use super::chats::chat_on;
+use super::machine;
 use crate::state::Shared;
 use crate::support::{Outcome, ToolDef, ToolResult, opt_id, to_json, tool};
 
@@ -21,7 +22,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          settled run made trust calls for the user to review (needsReview). Call \
          it once without `since` to get a cursor (`next`), then pass the last `next` as \
          `since` each time: nothing is repeated or skipped. `kinds`, `chat` (id or link) and \
-         `planId` narrow it (a plan's chats count as the plan's). `limit` defaults to 100 (1 \
+         `planId` narrow it (a plan's chats count as the plan's). `machine` reads a linked \
+         machine's events instead (its cursor is its own). `limit` defaults to 100 (1 \
          to 500); `more` says a full page left more to read. Servers that support resource \
          subscriptions can instead subscribe to openthrottle://events and call this when it \
          changes.",
@@ -64,6 +66,10 @@ struct Events {
     /// Only this chat's events: its UUID or openthrottle://chat/<uuid> link.
     #[serde(default)]
     chat: Option<String>,
+    /// A linked machine's name: read that machine's events instead (its own cursor; `chat` is a
+    /// chat there).
+    #[serde(default)]
+    machine: Option<String>,
     /// Only this plan's events, and its chats'.
     #[serde(default)]
     plan_id: Option<String>,
@@ -73,12 +79,16 @@ struct Events {
 }
 
 async fn get_events(shared: Arc<Shared>, args: Events) -> ToolResult {
-    let chat = args.chat.as_deref().map(chat_id).transpose()?;
+    let (chat, link) = match args.chat.as_deref().map(chat_on).transpose()? {
+        Some((chat, link)) => (Some(chat), link),
+        None => (None, None),
+    };
+    let name = machine::named(args.machine.as_deref(), link)?;
     let plan: Option<PlanId> = opt_id("planId", args.plan_id.as_deref())?;
     let kinds = args
         .kinds
         .map(|kinds| kinds.into_iter().map(FeedKind::from).collect());
-    let client = shared.client().await?;
+    let (client, on) = machine::client_for(&shared, name).await?;
     let page = client
         .events_list(args.since, kinds, chat, plan, args.limit)
         .await?;
@@ -106,6 +116,7 @@ async fn get_events(shared: Arc<Shared>, args: Events) -> ToolResult {
             "events": to_json(&page.events)?,
             "next": page.next,
             "more": page.more,
+            "machine": on,
         }),
     ))
 }

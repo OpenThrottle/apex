@@ -13,28 +13,29 @@ use ot_api::domain::{
     ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS,
-    Device, DeviceId, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction,
-    HideReason, IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
-    McpField, McpScope, McpToolsets, McpTransport, MessageKind, MessageStatus, NewArtifact,
-    NewChat, NewChatTurn, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
-    PlanSort, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository,
-    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
-    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone, prompt_length_refusal,
+    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DriverCapabilities,
+    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
+    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
+    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
+    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
+    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
+    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft,
+    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, QuestionAttachments,
+    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone, prompt_length_refusal,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -44,30 +45,32 @@ use ot_api::{
     ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
     ChatAppResource, ChatFindResult, ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent,
     ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
-    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
-    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
-    LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
+    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind,
+    FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
+    IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
+    IssuesStatus, LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
+    LoopChildren, LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
     McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
     McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
     NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
     PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
     PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    PushConfirmation, RecordedVisual, RepositoryActivity, RepositoryGrantOffer,
-    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
-    SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
-    SessionActivity, SessionContext, SessionCost, SessionImportProgress, SessionImportRequest,
-    SessionImportScan, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
-    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
-    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
+    RepositoryGrantOffer, RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult,
+    RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
+    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
+    SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
+    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
+use ot_api::{ChatContinuation, ContinueManifest, ContinueResult, ContinueTarget, ReceivedChat};
 use ot_api::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
 };
@@ -347,6 +350,18 @@ impl Service {
                     ApiError::Internal("cleanup was cancelled".to_owned()).into()
                 }
             })
+    }
+
+    /// This daemon's name: the one the user gave it, else the host's.
+    pub(crate) async fn environment(&self) -> RpcResult<ot_api::Environment> {
+        let host_name = host_name();
+        let name = self
+            .store
+            .environment_name()
+            .await
+            .map_err(store_error)?
+            .unwrap_or_else(|| host_name.clone());
+        Ok(ot_api::Environment { name, host_name })
     }
 
     /// A scoped setting as the API shows it.
@@ -1246,7 +1261,7 @@ impl Service {
 }
 
 /// The longest device name `pairing.complete` accepts.
-const DEVICE_NAME_MAX: usize = 64;
+pub(crate) const DEVICE_NAME_MAX: usize = 64;
 
 impl Service {
     /// Refuse a call a paired phone or an agent's tool server must not make. (An agent never
@@ -1256,6 +1271,28 @@ impl Service {
             Caller::Local => Ok(()),
             Caller::Device(_) | Caller::Anonymous | Caller::Agent { .. } => {
                 Err(ApiError::Forbidden(format!("only a local client may {what}")).into())
+            }
+        }
+    }
+}
+
+impl Service {
+    /// Who may write the setting `key`: a local client, and for the host weights of a repository
+    /// (plan 01a2a1cb, R12) also a paired device, which holds `settings.set` only with `admin`.
+    fn settings_writer(&self, key: SettingKey, what: &str) -> RpcResult<()> {
+        match (key, &self.caller) {
+            (SettingKey::ProjectHostWeights, Caller::Device(_)) => Ok(()),
+            _ => self.local_only(what),
+        }
+    }
+
+    /// Who may see and settle access requests: a local client, or a device whose registered
+    /// methods include these (it holds `admin`; the second lock against any other caller).
+    fn approver(&self, what: &str) -> RpcResult<()> {
+        match self.caller {
+            Caller::Local | Caller::Device(_) => Ok(()),
+            Caller::Anonymous | Caller::Agent { .. } => {
+                Err(ApiError::Forbidden(format!("only a paired admin may {what}")).into())
             }
         }
     }
@@ -1331,7 +1368,31 @@ impl OtApiServer for Service {
         if matches!(self.caller, Caller::Anonymous) {
             return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
         }
-        Ok(self.phone.status().await)
+        Ok(self.phone.refreshed(self).await)
+    }
+
+    async fn endpoints_get(&self) -> RpcResult<Endpoints> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        let status = self.phone.refreshed(self).await;
+        Ok(Endpoints {
+            endpoints: status.endpoints,
+            fingerprint: status.fingerprint,
+        })
+    }
+
+    async fn relay_get(&self) -> RpcResult<RelayAccess> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.relay.status().await)
+    }
+
+    async fn relay_set(&self, update: RelayUpdate) -> RpcResult<RelayAccess> {
+        // A phone must never open or close the way around the network it came in by.
+        self.local_only("change the relay")?;
+        Ok(self.relay.update(self, update).await?)
     }
 
     async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess> {
@@ -1774,17 +1835,223 @@ impl OtApiServer for Service {
             .await
     }
 
-    async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
+    async fn pairing_begin(&self, scopes: Option<DeviceScopes>) -> RpcResult<PairingInvite> {
         self.local_only("start pairing")?;
-        self.pairing.begin().map_err(|refusal| match refusal {
+        // The code carries where this Mac is now, not where it was at start.
+        let _ = self.phone.refreshed(self).await;
+        self.pairing.begin(scopes.unwrap_or(DeviceScopes::FULL)).map_err(|refusal| match refusal {
             Refusal::Unavailable => ApiError::Invalid(
                 "phone access is off: turn it on (`ot phone-access on`, or Settings) to pair phones".to_owned(),
             )
             .into(),
-            Refusal::Invalid | Refusal::TooManyAttempts => {
+            Refusal::Invalid | Refusal::TooManyAttempts | Refusal::TooManyRequests => {
                 ApiError::Internal("could not start pairing".to_owned()).into()
             }
         })
+    }
+
+    async fn machines_list(&self) -> RpcResult<Vec<ot_api::LinkedMachine>> {
+        self.machines_list_now().await
+    }
+
+    async fn machines_link(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> RpcResult<ot_api::LinkedMachine> {
+        self.machines_link_now(target, name).await
+    }
+
+    async fn machines_request_link(
+        &self,
+        address: String,
+        name: Option<String>,
+    ) -> RpcResult<ot_api::PendingLink> {
+        self.machines_request_link_now(address, name).await
+    }
+
+    async fn machines_pending(&self) -> RpcResult<Vec<ot_api::PendingLink>> {
+        self.machines_pending_now()
+    }
+
+    async fn machines_cancel_link(&self, id: String) -> RpcResult<()> {
+        self.machines_cancel_link_now(&id)
+    }
+
+    async fn machines_rename(
+        &self,
+        name: String,
+        new_name: String,
+    ) -> RpcResult<ot_api::LinkedMachine> {
+        self.machines_rename_now(name, new_name).await
+    }
+
+    async fn machines_unlink(&self, name: String) -> RpcResult<bool> {
+        self.machines_unlink_now(name).await
+    }
+
+    async fn machines_test_ssh(&self, target: String) -> RpcResult<ot_api::SshTest> {
+        self.machines_test_ssh_now(target).await
+    }
+
+    async fn machines_ssh_aliases(&self) -> RpcResult<Vec<String>> {
+        self.machines_ssh_aliases_now()
+    }
+
+    async fn machines_ssh_login(&self, target: String) -> RpcResult<TerminalSummary> {
+        self.machines_ssh_login_now(target)
+    }
+
+    async fn machines_add_ssh(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> RpcResult<ot_api::LinkedMachine> {
+        self.machines_add_ssh_now(target, name).await
+    }
+
+    async fn machines_offers(&self) -> RpcResult<Vec<ot_api::MachineOffer>> {
+        self.machines_offers_now().await
+    }
+
+    async fn machines_accept_offers(
+        &self,
+        names: Vec<String>,
+    ) -> RpcResult<Vec<ot_api::OfferResult>> {
+        self.machines_accept_offers_now(names).await
+    }
+
+    async fn machines_decline_offers(&self, names: Vec<String>) -> RpcResult<()> {
+        self.machines_decline_offers_now(names).await
+    }
+
+    async fn device_mint(&self, name: String, scopes: DeviceScopes) -> RpcResult<PairedDevice> {
+        self.device_mint_now(name, scopes).await
+    }
+
+    async fn machines_credentials(&self, name: String) -> RpcResult<ot_api::MachineCredentials> {
+        self.machines_credentials_now(name).await
+    }
+
+    async fn machines_seen(&self, name: String, addresses: Vec<String>) -> RpcResult<()> {
+        self.machines_seen_now(name, addresses).await
+    }
+
+    async fn pairing_request(&self, name: String) -> RpcResult<ot_api::AccessTicket> {
+        if !matches!(self.caller, Caller::Anonymous | Caller::Local) {
+            return Err(ApiError::Forbidden("this device is already paired".to_owned()).into());
+        }
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > DEVICE_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return invalid("a device name is 1 to 64 characters, with no control characters");
+        }
+        self.pairing
+            .request(name)
+            .map_err(|refusal| match refusal {
+                Refusal::Unavailable => {
+                    ApiError::Invalid("phone access is off on this computer".to_owned())
+                }
+                Refusal::TooManyRequests => ApiError::Forbidden(
+                    "too many devices are waiting for approval; try again in a few minutes"
+                        .to_owned(),
+                ),
+                Refusal::TooManyAttempts => ApiError::Forbidden(
+                    "too many wrong codes lately; wait a minute and ask again".to_owned(),
+                ),
+                Refusal::Invalid => ApiError::Internal("could not ask for access".to_owned()),
+            })
+            .map_err(Into::into)
+    }
+
+    async fn pairing_poll(&self, id: String, secret: String) -> RpcResult<ot_api::AccessOutcome> {
+        if !matches!(self.caller, Caller::Anonymous | Caller::Local) {
+            return Err(ApiError::Forbidden("this device is already paired".to_owned()).into());
+        }
+        Ok(self.pairing.poll(&id, &secret))
+    }
+
+    async fn pairing_requests(&self) -> RpcResult<Vec<ot_api::AccessRequest>> {
+        self.approver("see access requests")?;
+        Ok(self.pairing.requests())
+    }
+
+    async fn pairing_subscribe_requests(
+        &self,
+        pending: PendingSubscriptionSink,
+    ) -> SubscriptionResult {
+        if let Err(err) = self.approver("see access requests") {
+            pending.reject(err).await;
+            return Ok(());
+        }
+        let mut changes = self.pairing.watch_requests();
+        let sink = pending.accept().await?;
+        loop {
+            sink.send(serde_json::value::to_raw_value(&self.pairing.requests())?)
+                .await?;
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                }
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn pairing_approve(
+        &self,
+        code: String,
+        scopes: Option<DeviceScopes>,
+    ) -> RpcResult<Device> {
+        self.approver("approve a device")?;
+        let (request, name) = self.pairing.claim(&code).map_err(|refusal| match refusal {
+            Refusal::TooManyAttempts => {
+                ApiError::Forbidden("too many wrong codes; wait a minute and try again".to_owned())
+            }
+            _ => ApiError::Invalid("no device is waiting with that code".to_owned()),
+        })?;
+        let scopes = DeviceScopes::new(
+            scopes
+                .unwrap_or_else(|| ot_api::domain::DevicePreset::Standard.scopes())
+                .iter(),
+        );
+        let made = async {
+            let id = DeviceId::new_v7();
+            let (token, hash) = new_token(id)
+                .map_err(|err| ApiError::Internal(format!("no randomness for a token: {err}")))?;
+            let device = self
+                .store
+                .create_device(id, &name, &hash, scopes)
+                .await
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+            Ok::<_, ApiError>(PairedDevice { device, token })
+        }
+        .await;
+        match made {
+            Ok(paired) => {
+                let device = paired.device.clone();
+                tracing::info!(device = %device.id, name = %device.name, "approved a device by its code");
+                self.pairing.settle(&request, Some(paired));
+                Ok(device)
+            }
+            Err(err) => {
+                self.pairing.settle(&request, None);
+                Err(err.into())
+            }
+        }
+    }
+
+    async fn pairing_deny(&self, id: String) -> RpcResult<()> {
+        self.approver("turn a device down")?;
+        if self.pairing.deny(&id) {
+            Ok(())
+        } else {
+            Err(ApiError::NotFound("access request".to_owned()).into())
+        }
     }
 
     async fn pairing_complete(&self, secret: String, name: String) -> RpcResult<PairedDevice> {
@@ -1798,10 +2065,11 @@ impl OtApiServer for Service {
         {
             return invalid("a device name is 1 to 64 characters, with no control characters");
         }
-        self.pairing
+        let scopes = self
+            .pairing
             .complete(&secret)
             .map_err(|refusal| match refusal {
-                Refusal::Invalid | Refusal::Unavailable => {
+                Refusal::Invalid | Refusal::Unavailable | Refusal::TooManyRequests => {
                     ApiError::Invalid("the pairing code is invalid or has expired".to_owned())
                 }
                 Refusal::TooManyAttempts => ApiError::Forbidden(
@@ -1813,7 +2081,7 @@ impl OtApiServer for Service {
             .map_err(|err| ApiError::Internal(format!("no randomness for a token: {err}")))?;
         let device = self
             .store
-            .create_device(id, name, &hash)
+            .create_device(id, name, &hash, scopes)
             .await
             .map_err(store_error)?;
         tracing::info!(device = %device.id, name = %device.name, "paired a device");
@@ -1853,6 +2121,98 @@ impl OtApiServer for Service {
         // The row is gone, so no new connection can authenticate; this closes the open ones.
         let _ = self.revoked.send(id);
         Ok(())
+    }
+
+    async fn environment_get(&self) -> RpcResult<ot_api::Environment> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        self.environment().await
+    }
+
+    async fn environment_rename(&self, name: Option<String>) -> RpcResult<ot_api::Environment> {
+        // A device needs `admin` (its registered methods say so); the other callers are refused here.
+        if matches!(self.caller, Caller::Anonymous | Caller::Agent { .. }) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        let name = match name {
+            Some(name) => {
+                Some(ot_api::clean_name(&name).map_err(|why| ApiError::Invalid(why.to_owned()))?)
+            }
+            None => None,
+        };
+        self.store
+            .set_environment_name(name.as_deref())
+            .await
+            .map_err(store_error)?;
+        tracing::info!("renamed this environment");
+        self.environment().await
+    }
+
+    async fn device_rename(&self, id: DeviceId, name: String) -> RpcResult<Device> {
+        match self.caller {
+            Caller::Local => {}
+            Caller::Device(me) if me == id => {}
+            Caller::Device(me) => {
+                let admin = self
+                    .store
+                    .get_device(me)
+                    .await
+                    .map_err(store_error)?
+                    .is_some_and(|device| device.scopes.contains(DeviceScope::Admin));
+                if !admin {
+                    return Err(ApiError::Forbidden(
+                        "a device may rename only itself without admin access".to_owned(),
+                    )
+                    .into());
+                }
+            }
+            Caller::Anonymous | Caller::Agent { .. } => {
+                return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+            }
+        }
+        let name = ot_api::clean_name(&name).map_err(|why| ApiError::Invalid(why.to_owned()))?;
+        if !self
+            .store
+            .rename_device(id, &name)
+            .await
+            .map_err(store_error)?
+        {
+            return Err(ApiError::NotFound("device".to_owned()).into());
+        }
+        self.store
+            .get_device(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("device".to_owned()).into())
+    }
+
+    async fn device_set_scopes(&self, id: DeviceId, scopes: DeviceScopes) -> RpcResult<Device> {
+        // A Local caller is the user; a device needs `admin`, which its registered methods already
+        // say (this method is in the admin list), so only the other callers are refused here.
+        if matches!(self.caller, Caller::Anonymous | Caller::Agent { .. }) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        let scopes = DeviceScopes::new(scopes.iter());
+        if !self
+            .store
+            .set_device_scopes(id, scopes)
+            .await
+            .map_err(store_error)?
+        {
+            return Err(ApiError::NotFound("device".to_owned()).into());
+        }
+        let device = self
+            .store
+            .get_device(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("device".to_owned()))?;
+        tracing::info!(device = %id, scopes = ?scopes, "changed a device's scopes");
+        // Its open connections were registered with the old scopes: close them. The token is still
+        // good, so the device reconnects with the new ones.
+        let _ = self.rescoped.send(id);
+        Ok(device)
     }
 
     async fn agent_client_list(&self) -> RpcResult<Vec<AgentClient>> {
@@ -3741,6 +4101,43 @@ impl OtApiServer for Service {
         self.store.get_chat_item(id).await.map_err(store_error)
     }
 
+    async fn chat_remote_children(&self, chat_id: ChatId) -> RpcResult<Vec<ot_api::RemoteChild>> {
+        self.require_chat(chat_id).await?;
+        self.store
+            .remote_children(chat_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_record_remote_child(
+        &self,
+        parent: ChatId,
+        machine: String,
+        chat_id: ChatId,
+        title: String,
+    ) -> RpcResult<()> {
+        self.require_chat(parent).await?;
+        if self
+            .store
+            .get_machine(&machine)
+            .await
+            .map_err(store_error)?
+            .is_none()
+        {
+            return Err(ApiError::NotFound("machine".to_owned()).into());
+        }
+        self.store
+            .record_remote_child(&ot_api::RemoteChild {
+                parent_chat_id: parent,
+                machine,
+                chat_id,
+                title,
+                created_at: ot_api::domain::UnixMillis::now(),
+            })
+            .await
+            .map_err(store_error)
+    }
+
     async fn chat_children(&self, chat_id: ChatId) -> RpcResult<Vec<ChatChild>> {
         self.require_chat(chat_id).await?;
         self.store.child_chats(chat_id).await.map_err(store_error)
@@ -4086,6 +4483,51 @@ impl OtApiServer for Service {
         fork.map_err(store_error)
     }
 
+    async fn chat_continue_on(
+        &self,
+        chat_id: ChatId,
+        machine: String,
+    ) -> RpcResult<ContinueResult> {
+        self.chat_continue_on_now(chat_id, machine).await
+    }
+
+    async fn chat_continue_targets(&self, chat_id: ChatId) -> RpcResult<Vec<ContinueTarget>> {
+        self.chat_continue_targets_now(chat_id).await
+    }
+
+    async fn chat_receive_check(
+        &self,
+        driver: String,
+        remote_url: Option<String>,
+    ) -> RpcResult<Option<String>> {
+        self.chat_receive_check_now(driver, remote_url).await
+    }
+
+    async fn chat_continuation(&self, chat_id: ChatId) -> RpcResult<Option<ChatContinuation>> {
+        self.chat_continuation_now(chat_id).await
+    }
+
+    async fn chat_receive_begin(&self, manifest: ContinueManifest) -> RpcResult<String> {
+        self.chat_receive_begin_now(manifest).await
+    }
+
+    async fn chat_receive_chunk(
+        &self,
+        transfer: String,
+        offset: u64,
+        data: Base64Bytes,
+    ) -> RpcResult<()> {
+        self.chat_receive_chunk_now(transfer, offset, data).await
+    }
+
+    async fn chat_receive_finish(&self, transfer: String) -> RpcResult<ReceivedChat> {
+        self.chat_receive_finish_now(transfer).await
+    }
+
+    async fn chat_receive_cancel(&self, transfer: String) -> RpcResult<()> {
+        self.chat_receive_cancel_now(transfer).await
+    }
+
     async fn chat_clear(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
         refuse_native(&self.require_chat(chat_id).await?)?;
         let (ended, started) = self
@@ -4286,6 +4728,7 @@ impl OtApiServer for Service {
                         ApiError::Conflict(Conflict::ChatArchived { chat_id: chat.id }).into(),
                     );
                 }
+                self.refuse_continued(&chat).await?;
                 Some(chat)
             }
             None => None,
@@ -5703,7 +6146,7 @@ impl OtApiServer for Service {
         key: SettingKey,
         value: serde_json::Value,
     ) -> RpcResult<SettingEntry> {
-        self.local_only("change settings")?;
+        self.settings_writer(key, "change settings")?;
         self.store
             .set_setting(scope, key, &value)
             .await
@@ -5718,7 +6161,7 @@ impl OtApiServer for Service {
         scope: SettingsScope,
         key: SettingKey,
     ) -> RpcResult<SettingEntry> {
-        self.local_only("change settings")?;
+        self.settings_writer(key, "change settings")?;
         self.store
             .clear_setting(scope, key)
             .await
@@ -7064,6 +7507,16 @@ fn agent_send_allowed(
         );
     }
     Ok(())
+}
+
+/// The host's own name, or `This computer` when it cannot be read.
+fn host_name() -> String {
+    nix::unistd::gethostname()
+        .ok()
+        .and_then(|name| name.into_string().ok())
+        .map(|name| name.trim().trim_end_matches(".local").to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This computer".to_owned())
 }
 
 #[cfg(test)]

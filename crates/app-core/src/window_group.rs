@@ -886,7 +886,7 @@ fn shows(tab: &SavedTab, link: &ToastLink) -> bool {
             top,
             Some(SavedRoute::Project { project_id: id }) if *id == project_id.to_string()
         ),
-        ToastLink::Settings(_) | ToastLink::BrowserSites(_) => false,
+        ToastLink::Settings(_) | ToastLink::BrowserSites(_) | ToastLink::ChatOn { .. } => false,
     }
 }
 
@@ -914,7 +914,9 @@ pub(crate) fn tab_target(link: &ToastLink) -> Option<TabTarget> {
         ToastLink::Project(project_id) => TabTarget::Project {
             project_id: project_id.to_string(),
         },
-        ToastLink::Settings(_) | ToastLink::BrowserSites(_) => return None,
+        ToastLink::Settings(_) | ToastLink::BrowserSites(_) | ToastLink::ChatOn { .. } => {
+            return None;
+        }
     })
 }
 

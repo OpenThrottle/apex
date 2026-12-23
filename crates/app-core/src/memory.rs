@@ -17,12 +17,12 @@ use ot_client::domain::{
     ChatCounts, ChatGroup, ChatGroupId, ChatId, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId,
     CheckoutKind, CloneStart, CloneStatus, ContextItem, ContextItemId, ContextItemPatch,
-    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery,
-    JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES, McpField, McpScope,
-    NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule, NewTaskReviewComment, Note,
-    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanLatestRun,
-    PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
+    CreatedRepository, Device, DeviceId, DevicePreset, DiscoveryReport, DriverCapabilities,
+    ForgeKind, IdQuery, JobId, LoopCommands, LoopCommandsSetting, LoopListKind, MAX_AVATAR_BYTES,
+    McpField, McpScope, NewContextItem, NewPlan, NewProject, NewProjectRemote, NewSchedule,
+    NewTaskReviewComment, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId,
+    PlanIssueLink, PlanLatestRun, PlanListItem, PlanMessage, PlanPatch, PlanRun, PlanSort, Project,
+    ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers,
     QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
     RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft, ScheduleId,
     ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
@@ -151,8 +151,11 @@ struct State {
     /// repository to run in (`runTargetNone`) or several (`runTargetAmbiguous`).
     refused_starts: Vec<(PlanId, Conflict)>,
     devices: Vec<Device>,
+    /// The name the user gave the daemon, if they did.
+    environment_name: Option<String>,
     /// Phone access, as the daemon would report it; pairing works only while it is listening.
     phone: PhoneAccess,
+    relay: ot_client::RelayAccess,
     /// Why the next change to phone access is refused, when it is (a phone, or `--tcp`).
     phone_refusal: Option<String>,
     /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
@@ -177,6 +180,14 @@ struct State {
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
     path: ot_client::PathInfo,
     pairing_codes: u32,
+    /// Devices waiting to be let in, for the access-request tests.
+    access_requests: Vec<ot_client::AccessRequest>,
+    machines: Vec<ot_client::LinkedMachine>,
+    /// Where each moved chat went, and what the machines answer to the picker's check.
+    continuations: Vec<ot_client::ChatContinuation>,
+    continue_blockers: Vec<(String, String)>,
+    /// Linked machines on offer to this device.
+    offers: Vec<ot_client::MachineOffer>,
     /// The global worktree settings row, and each repository's overrides (OT plan 4ae66d2c).
     worktree_global: WorktreeOverrides,
     worktree_repositories: Vec<(RepositoryId, WorktreeOverrides)>,
@@ -470,6 +481,8 @@ impl MemoryDaemon {
                     refused_task_lists: Vec::new(),
                     refused_starts: Vec::new(),
                     devices: Vec::new(),
+                    environment_name: None,
+                    relay: ot_client::RelayAccess::default(),
                     phone: PhoneAccess {
                         enabled: true,
                         bind: "0.0.0.0:7420".to_owned(),
@@ -503,6 +516,11 @@ impl MemoryDaemon {
                         ..ot_client::PathInfo::default()
                     },
                     pairing_codes: 0,
+                    access_requests: Vec::new(),
+                    machines: Vec::new(),
+                    continuations: Vec::new(),
+                    continue_blockers: Vec::new(),
+                    offers: Vec::new(),
                     worktree_global: WorktreeOverrides::default(),
                     worktree_repositories: Vec::new(),
                     cleanup_preview: Vec::new(),
@@ -1035,6 +1053,7 @@ impl MemoryDaemon {
             name: name.to_owned(),
             created_at: UnixMillis::now(),
             last_seen_at: None,
+            scopes: DevicePreset::Full.scopes(),
         });
         id
     }
@@ -1129,6 +1148,17 @@ impl MemoryDaemon {
     #[must_use]
     pub fn avatar_fetches(&self) -> usize {
         self.state().avatar_fetches
+    }
+
+    fn environment_of(state: &State) -> ot_client::Environment {
+        let host_name = "Studio".to_owned();
+        ot_client::Environment {
+            name: state
+                .environment_name
+                .clone()
+                .unwrap_or_else(|| host_name.clone()),
+            host_name,
+        }
     }
 
     /// Record `change` in the event log and tell every watcher, as the daemon does in the
@@ -2256,7 +2286,19 @@ impl AppClient for MemoryDaemon {
         Ok(self.state().devices.clone())
     }
 
-    async fn pairing_begin(&self) -> Fallible<ot_client::PairingInvite> {
+    async fn device_set_access(&self, id: DeviceId, preset: DevicePreset) -> Fallible<Device> {
+        self.reach()?;
+        let mut state = self.state();
+        let device = state
+            .devices
+            .iter_mut()
+            .find(|device| device.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "device not found"))?;
+        device.scopes = preset.scopes();
+        Ok(device.clone())
+    }
+
+    async fn pairing_begin(&self, _preset: DevicePreset) -> Fallible<ot_client::PairingInvite> {
         self.reach()?;
         let mut state = self.state();
         if state.phone.listening.is_none() {
@@ -2871,6 +2913,24 @@ impl AppClient for MemoryDaemon {
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
         self.reach()?;
         Ok(self.state().phone.clone())
+    }
+
+    async fn relay_access(&self) -> Fallible<ot_client::RelayAccess> {
+        self.reach()?;
+        Ok(self.state().relay.clone())
+    }
+
+    async fn set_relay(&self, update: ot_client::RelayUpdate) -> Fallible<ot_client::RelayAccess> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(url) = update.url {
+            state.relay.url = url;
+        }
+        if let Some(enabled) = update.enabled {
+            state.relay.enabled = enabled;
+        }
+        state.relay.connected = state.relay.enabled;
+        Ok(state.relay.clone())
     }
 
     async fn set_phone_access(&self, update: PhoneAccessUpdate) -> Fallible<PhoneAccess> {
@@ -3628,6 +3688,31 @@ impl AppClient for MemoryDaemon {
         Ok(state.wake.clone())
     }
 
+    async fn environment_get(&self) -> Fallible<ot_client::Environment> {
+        self.reach()?;
+        Ok(Self::environment_of(&self.state()))
+    }
+
+    async fn environment_rename(&self, name: Option<String>) -> Fallible<ot_client::Environment> {
+        self.reach()?;
+        let mut state = self.state();
+        state.environment_name = name;
+        Self::publish(&mut state, Change::EnvironmentChanged);
+        Ok(Self::environment_of(&state))
+    }
+
+    async fn device_rename(&self, id: DeviceId, name: String) -> Fallible<Device> {
+        self.reach()?;
+        let mut state = self.state();
+        let device = state
+            .devices
+            .iter_mut()
+            .find(|device| device.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "device not found"))?;
+        device.name = name;
+        Ok(device.clone())
+    }
+
     async fn device_revoke(&self, id: DeviceId) -> Fallible<()> {
         self.reach()?;
         let mut state = self.state();
@@ -3637,6 +3722,193 @@ impl AppClient for MemoryDaemon {
             return Err(ClientFailure::new(
                 FailureKind::NotFound,
                 "device not found",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn access_requests(&self) -> Fallible<Vec<ot_client::AccessRequest>> {
+        self.reach()?;
+        Ok(self.state().access_requests.clone())
+    }
+
+    async fn access_approve(&self, code: String, preset: DevicePreset) -> Fallible<Device> {
+        self.reach()?;
+        let mut state = self.state();
+        let wanted = code.replace('-', "").to_ascii_uppercase();
+        let at = state
+            .access_requests
+            .iter()
+            .position(|request| request.code.replace('-', "") == wanted)
+            .ok_or_else(|| {
+                ClientFailure::new(FailureKind::Other, "no device is waiting with that code")
+            })?;
+        let request = state.access_requests.remove(at);
+        let device = Device {
+            id: DeviceId::new_v7(),
+            name: request.name,
+            created_at: UnixMillis::now(),
+            last_seen_at: None,
+            scopes: preset.scopes(),
+        };
+        state.devices.push(device.clone());
+        Ok(device)
+    }
+
+    async fn machine_offers(&self) -> Fallible<Vec<ot_client::MachineOffer>> {
+        self.reach()?;
+        Ok(self.state().offers.clone())
+    }
+
+    async fn machine_accept_offers(
+        &self,
+        names: Vec<String>,
+    ) -> Fallible<Vec<ot_client::OfferResult>> {
+        self.reach()?;
+        let mut state = self.state();
+        let mut results = Vec::new();
+        for name in names {
+            let Some(at) = state.offers.iter().position(|offer| offer.name == name) else {
+                results.push(ot_client::OfferResult::Failed {
+                    message: "that machine is not on offer".to_owned(),
+                    name,
+                });
+                continue;
+            };
+            let offer = state.offers.remove(at);
+            results.push(ot_client::OfferResult::Granted {
+                grant: ot_client::MachineGrant {
+                    name: offer.name,
+                    fingerprint: "00".repeat(32),
+                    addresses: offer.addresses,
+                    token: "demo-token".to_owned(),
+                    device_id: DeviceId::new_v7(),
+                    scopes: DevicePreset::Standard.scopes(),
+                },
+            });
+        }
+        Ok(results)
+    }
+
+    async fn machine_decline_offers(&self, names: Vec<String>) -> Fallible<()> {
+        self.reach()?;
+        self.state()
+            .offers
+            .retain(|offer| !names.contains(&offer.name));
+        Ok(())
+    }
+
+    async fn machines(&self) -> Fallible<Vec<ot_client::LinkedMachine>> {
+        self.reach()?;
+        Ok(self.state().machines.clone())
+    }
+
+    async fn machine_links(&self) -> Fallible<Vec<ot_client::PendingLink>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn machine_link(
+        &self,
+        _target: String,
+        _name: Option<String>,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Other,
+            "the demo has no other machine to link",
+        ))
+    }
+
+    async fn machine_request_link(
+        &self,
+        _address: String,
+        _name: Option<String>,
+    ) -> Fallible<ot_client::PendingLink> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Other,
+            "the demo has no other machine to link",
+        ))
+    }
+
+    async fn machine_cancel_link(&self, _id: String) -> Fallible<()> {
+        self.reach()?;
+        Ok(())
+    }
+
+    async fn machine_rename(
+        &self,
+        name: String,
+        new_name: String,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        self.reach()?;
+        let mut state = self.state();
+        let machine = state
+            .machines
+            .iter_mut()
+            .find(|machine| machine.name == name)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "machine not found"))?;
+        machine.name = new_name;
+        Ok(machine.clone())
+    }
+
+    async fn ssh_aliases(&self) -> Fallible<Vec<String>> {
+        self.reach()?;
+        Ok(vec!["studio".to_owned(), "build-box".to_owned()])
+    }
+
+    async fn ssh_test(&self, _target: String) -> Fallible<ot_client::SshTest> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Other,
+            "the demo has no SSH hosts",
+        ))
+    }
+
+    async fn ssh_login(&self, _target: String) -> Fallible<ot_client::TerminalSummary> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Other,
+            "the demo has no SSH hosts",
+        ))
+    }
+
+    async fn ssh_add(
+        &self,
+        _target: String,
+        _name: Option<String>,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        self.reach()?;
+        Err(ClientFailure::new(
+            FailureKind::Other,
+            "the demo has no SSH hosts",
+        ))
+    }
+
+    async fn machine_unlink(&self, name: String) -> Fallible<bool> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.machines.len();
+        state.machines.retain(|machine| machine.name != name);
+        if state.machines.len() == before {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "machine not found",
+            ));
+        }
+        Ok(true)
+    }
+
+    async fn access_deny(&self, id: String) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.access_requests.len();
+        state.access_requests.retain(|request| request.id != id);
+        if state.access_requests.len() == before {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "request not found",
             ));
         }
         Ok(())
@@ -4930,6 +5202,65 @@ impl AppClient for MemoryDaemon {
     async fn chat_fork(&self, chat_id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_fork_now(chat_id)
+    }
+
+    async fn chat_continuation(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<Option<ot_client::ChatContinuation>> {
+        self.reach()?;
+        Ok(self
+            .state()
+            .continuations
+            .iter()
+            .find(|c| c.chat_id == chat_id)
+            .cloned())
+    }
+
+    async fn chat_continue_targets(
+        &self,
+        _chat_id: ChatId,
+    ) -> Fallible<Vec<ot_client::ContinueTarget>> {
+        self.reach()?;
+        let state = self.state();
+        Ok(state
+            .machines
+            .iter()
+            .map(|machine| ot_client::ContinueTarget {
+                machine: machine.name.clone(),
+                environment: Some(machine.name.clone()),
+                reachable: true,
+                blocker: state
+                    .continue_blockers
+                    .iter()
+                    .find(|(name, _)| *name == machine.name)
+                    .map(|(_, why)| why.clone()),
+            })
+            .collect())
+    }
+
+    async fn chat_continue_on(
+        &self,
+        chat_id: ChatId,
+        machine: String,
+    ) -> Fallible<ot_client::ContinueResult> {
+        self.reach()?;
+        let mut state = self.state();
+        let new_chat_id = ChatId::new_v7();
+        let continuation = ot_client::ChatContinuation {
+            chat_id,
+            direction: ot_client::ContinuationDirection::To,
+            machine: machine.clone(),
+            environment: machine.clone(),
+            other_chat_id: new_chat_id,
+            at: UnixMillis::now(),
+        };
+        state.continuations.push(continuation.clone());
+        Ok(ot_client::ContinueResult {
+            continuation,
+            new_chat_id,
+            link: format!("openthrottle://chat/{new_chat_id}?machine={machine}"),
+        })
     }
 
     async fn chat_clear(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {

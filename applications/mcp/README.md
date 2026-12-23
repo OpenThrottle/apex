@@ -104,16 +104,17 @@ the app does, short of answering its prompts:
   `onFailure`) start a child loop or chain from the loop the agent runs in (`OT_LOOP_ID`, or
   `parentLoopId`). The parent never waits for them; depth is limited to 2 and a loop has at most 5
   children (plan 01a25266).
-- **`send_chat_message`** (`chat`: id or `openthrottle://chat/<uuid>` link, `prompt`, optional `model`,
+- **`send_chat_message`** (`chat`: id or `openthrottle://chat/<uuid>` link, `prompt`, optional `machine`, `model`,
   `effort`, `wait`, `timeoutSeconds`) messages an existing chat. It runs now when the chat is idle and
   queues behind the running turn otherwise (`queued`). `otd` refuses an agent's send that names no chat or
   sets the driver, access, targets, worktree, plan or subject: an agent cannot lift a chat above the access
   the user gave it, or point it at another checkout.
-- **`wait_for_chat`** (`chat`, optional `turnId`, `timeoutSeconds`: default 600, at most 7200, 0 looks
+- **`wait_for_chat`** (`chat`, optional `machine`, `turnId`, `timeoutSeconds`: default 600, at most 7200, 0 looks
   once) returns `state`: `settled` (with `status`, `outcome` and `reply`), `awaitingInput` (a running turn
   waits on a tool approval or a question: `input`, `requestId` and the `request` itself; the user answers it
-  in the app) or `timedOut`. Without `turnId` it waits on the chat's newest turn.
-- **`get_events`** (optional `since`, `kinds`, `chat`, `planId`, `limit`) reads `otd`'s durable feed,
+  in the app) or `timedOut`. Without `turnId` it waits on the chat's newest turn. `machine` (on these tools and `get_chat`) names a linked machine, or the chat
+  link ends `?machine=<name>`: the chat is there, and a chat `delegate_chat` started there is also listed by the parent's `get_chat`.
+- **`get_events`** (optional `machine`, `since`, `kinds`, `chat`, `planId`, `limit`) reads `otd`'s durable feed,
   oldest first: `turnSettled`, `inputRequested` (`approval` or `question`), `prOpened` and `runSettled`.
   Call it once without `since` for a cursor, then pass each answer's `next` back: nothing is repeated or
   skipped, for as long as the log keeps events (30 days). A plan's chats count as the plan's.

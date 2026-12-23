@@ -47,7 +47,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
          hit). The child has OpenThrottle's core tools only; `toolsets` adds sets you have \
          (`\"issues\"`, `\"delegation\"`, …). Pass `access: \"supervised\"` for review or research that should not change \
          files; Goose, Cline and Hermes run only with `fullAccess`, so a lower mode is refused \
-         on them. A linked machine's reply comes back only to a `wait: true` call.",
+         on them. A linked machine's child is recorded on this chat (get_chat lists it); follow up with \
+         send_chat_message, wait_for_chat or get_chat with `machine` set.",
             delegate_chat,
         ),
         tool::<DelegateTask, _, _>(
@@ -339,11 +340,10 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
     // A linked machine is reached from here; every other target is the local daemon's.
     let (client, sent, machine): (Arc<Client>, ChatSent, Option<String>) = match &target {
         DelegateTarget::Machine { machine } => {
-            let dir = machine::machines_dir().ok_or_else(|| {
-                ToolError::new("no home folder to find linked machines in; set OT_MACHINES_DIR")
-            })?;
-            let linked =
-                machine::load(&dir, machine).map_err(|err| ToolError::new(err.to_string()))?;
+            let local = shared.client().await?;
+            let linked = machine::load(&local, machine)
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))?;
             let (remote, sent) = machine::delegate(
                 &shared,
                 &linked,
@@ -357,6 +357,15 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
                 },
             )
             .await?;
+            // The parent keeps the link, so it lists this child after a restart.
+            local
+                .chat_record_remote_child(
+                    parent_id,
+                    linked.name.clone(),
+                    sent.chat.id,
+                    sent.chat.title.clone(),
+                )
+                .await?;
             (Arc::new(remote), sent, Some(linked.name))
         }
         _ => {
@@ -401,14 +410,15 @@ async fn delegate(shared: Arc<Shared>, args: Delegate, task: Option<TaskId>) -> 
     );
     if let Some(machine) = &machine {
         text.push_str(&format!(
-            "It runs on {machine}: open it there. Its approvals are asked on {machine}, and stopping \
-             this chat does not stop it.\n"
+            "It runs on {machine}: open it there, or follow up with send_chat_message and wait_for_chat \
+             (`machine: \"{machine}\"`). Its approvals are asked on {machine}, and stopping this chat \
+             does not stop it.\n"
         ));
     }
     if !args.wait {
         text.push_str(if machine.is_some() {
-            "It runs in the background. A machine child's reply is returned only to a waiting call \
-             (`wait: true`), so it cannot be read here later."
+            "It runs in the background; read its reply later with wait_for_chat or get_chat \
+             (`machine` set)."
         } else {
             "It runs in the background; call get_chat with its id to read its reply."
         });

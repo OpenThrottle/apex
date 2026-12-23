@@ -748,7 +748,9 @@ impl SourceControl {
             | SettingKey::TerminalShellArgs
             | SettingKey::LoopsMaxConcurrent
             | SettingKey::ChatDefaultAccess
-            | SettingKey::ChatAutoResume => return None,
+            | SettingKey::ChatAutoResume
+            | SettingKey::EnvironmentName
+            | SettingKey::ProjectHostWeights => return None,
         })
     }
 

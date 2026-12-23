@@ -71,7 +71,16 @@ pub enum SettingType {
     SearchEngine,
     /// Frames a second, one of [`RECORDING_FRAME_RATES`].
     RecordingFrameRate,
+    /// An object of environment key to a whole number 0 to [`MAX_HOST_WEIGHT`] (plan 01a2a1cb, R12).
+    HostWeights,
 }
+
+/// The largest weight an environment has for new threads of a repository.
+pub const MAX_HOST_WEIGHT: u8 = 100;
+/// The weight of an environment the repository sets none for.
+pub const DEFAULT_HOST_WEIGHT: u8 = 50;
+/// The key in a repository's host weights for the daemon that keeps them.
+pub const HOST_WEIGHT_SELF: &str = "self";
 
 /// A key a setting can be stored under. Unknown keys are errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -134,6 +143,14 @@ pub enum SettingKey {
     /// Whether a thread whose turn hit a usage limit resumes by itself a minute after the reset
     /// (global only, off by default, plan 01a29ab9). Agents cannot write it.
     ChatAutoResume,
+    /// The name this daemon is shown under on every device (OT plan 01a2a1cb, R10); unset, the
+    /// host's name. Global only; `environment.rename` writes it.
+    EnvironmentName,
+    /// How much of a repository's new threads each environment gets (repository only, plan
+    /// 01a2a1cb, R12): an object of environment to weight 0 to 100, 0 meaning never. The key
+    /// `self` is the daemon that keeps the setting; any other is a linked machine's certificate
+    /// fingerprint.
+    ProjectHostWeights,
 }
 
 /// The arguments an interactive terminal shell starts with when `terminal.shellArgs` is unset:
@@ -155,7 +172,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -187,6 +204,8 @@ impl SettingKey {
         Self::LoopsMaxConcurrent,
         Self::ChatDefaultAccess,
         Self::ChatAutoResume,
+        Self::EnvironmentName,
+        Self::ProjectHostWeights,
     ];
 
     /// The stored and wire name.
@@ -224,6 +243,8 @@ impl SettingKey {
             Self::LoopsMaxConcurrent => "loops.maxConcurrent",
             Self::ChatDefaultAccess => "chat.defaultAccess",
             Self::ChatAutoResume => "chat.autoResume",
+            Self::EnvironmentName => "environment.name",
+            Self::ProjectHostWeights => "project.hostWeights",
         }
     }
 
@@ -254,7 +275,8 @@ impl SettingKey {
             Self::SourceControlBaseBranch
             | Self::IssuesLinearTeam
             | Self::IssuesJiraSite
-            | Self::IssuesJiraProject => SettingType::OptionalString,
+            | Self::IssuesJiraProject
+            | Self::EnvironmentName => SettingType::OptionalString,
             Self::RepositoriesLocation | Self::BrowserLocation | Self::AttachmentsLocation => {
                 SettingType::Location
             }
@@ -270,13 +292,14 @@ impl SettingKey {
             Self::TerminalShellArgs => SettingType::OptionalArguments,
             Self::LoopsMaxConcurrent => SettingType::LoopSlots,
             Self::ChatDefaultAccess => SettingType::OptionalChatAccess,
+            Self::ProjectHostWeights => SettingType::HostWeights,
         }
     }
 
     /// Whether the key may only be set at a repository's scope.
     #[must_use]
     pub const fn repository_only(self) -> bool {
-        matches!(self, Self::ForgeKind)
+        matches!(self, Self::ForgeKind | Self::ProjectHostWeights)
     }
 
     /// Whether the key may only be set globally: no repository overrides it.
@@ -300,6 +323,7 @@ impl SettingKey {
                 | Self::TerminalShellArgs
                 | Self::LoopsMaxConcurrent
                 | Self::ChatAutoResume
+                | Self::EnvironmentName
         )
     }
 
@@ -317,7 +341,9 @@ impl SettingKey {
             | SettingType::OptionalIssueTracker
             | SettingType::OptionalExecutable
             | SettingType::OptionalArguments => Value::Null,
-            SettingType::HostMappings => Value::Object(serde_json::Map::new()),
+            SettingType::HostMappings | SettingType::HostWeights => {
+                Value::Object(serde_json::Map::new())
+            }
             SettingType::SiteList => Value::Array(Vec::new()),
             SettingType::Location => Value::String(
                 match self {
@@ -528,6 +554,24 @@ impl SettingKey {
                 }
                 Ok(Value::Object(out.into_iter().collect()))
             }
+            SettingType::HostWeights => {
+                let map = value
+                    .as_object()
+                    .ok_or_else(|| bad("must be an object of environment to weight"))?;
+                let mut out = BTreeMap::new();
+                for (environment, weight) in map {
+                    let environment = environment.trim().to_owned();
+                    if environment.is_empty() {
+                        return Err(bad("an environment key must not be empty"));
+                    }
+                    let weight = weight
+                        .as_u64()
+                        .filter(|weight| *weight <= u64::from(MAX_HOST_WEIGHT))
+                        .ok_or_else(|| bad("a weight is a whole number from 0 to 100"))?;
+                    out.insert(environment, Value::from(weight));
+                }
+                Ok(Value::Object(out.into_iter().collect()))
+            }
         }
     }
 
@@ -713,6 +757,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn host_weights_are_a_repository_object_of_whole_numbers_to_one_hundred() {
+        let key = SettingKey::ProjectHostWeights;
+        assert_eq!(key.as_str(), "project.hostWeights");
+        assert_eq!(key.default_value(), json!({}));
+        assert_eq!(
+            key.validate_for(&json!({"self": 0, " ab12 ": 100}), false),
+            Ok(json!({"self": 0, "ab12": 100}))
+        );
+        assert!(key.validate_for(&json!({}), true).is_err());
+        for bad in [
+            json!({"a": 101}),
+            json!({"a": -1}),
+            json!({"a": 2.5}),
+            json!({"": 5}),
+            json!([1]),
+        ] {
+            assert!(key.validate_for(&bad, false).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn loop_slots_are_a_global_whole_number_from_one_to_the_pool() {

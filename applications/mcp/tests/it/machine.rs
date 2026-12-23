@@ -24,7 +24,6 @@ struct Daemon {
     _child: Child,
     socket: PathBuf,
     tcp: String,
-    fingerprint: String,
 }
 
 impl Daemon {
@@ -33,6 +32,8 @@ impl Daemon {
         let mut child = Command::new(bins::otd()?)
             // Never the real 7421: a test daemon serves no OAuth sign-in.
             .env("OTD_SIGN_IN", "off")
+            // Hand-made machine files are imported from here, then deleted.
+            .env("OT_MACHINES_DIR", dir.join("machines"))
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")
@@ -62,14 +63,13 @@ impl Daemon {
                 .find_map(|kv| kv.strip_prefix(name))
                 .map(str::to_owned)
         };
-        let (Some(tcp), Some(fingerprint)) = (field("tcp="), field("fp=")) else {
+        let Some(tcp) = field("tcp=") else {
             bail!("unexpected ready line: {ready}");
         };
         Ok(Self {
             _child: child,
             socket,
             tcp,
-            fingerprint,
         })
     }
 
@@ -77,29 +77,27 @@ impl Daemon {
         Ok(ot_client::connect_unix(&self.socket).await?)
     }
 
-    /// Pair a device the way a phone does, and save its credentials as `dir/<name>.json`.
-    async fn link_as(&self, dir: &Path, name: &str) -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let invite = self.unix().await?.pairing_begin().await?;
-        let payload = ot_client::PairingPayload::parse(&invite.payload)?;
-        let pairing = ot_client::connect_pairing(&self.tcp, &payload.fingerprint).await?;
-        let paired = pairing
-            .pairing_complete(payload.secret, "laptop".to_owned())
+    /// Link `there` to this daemon by a short code, the way Settings › Machines does: this daemon
+    /// asks `there` for access, someone on `there` approves the code, and it is linked as `name`.
+    async fn link_by_code(&self, there: &Daemon, name: &str) -> anyhow::Result<()> {
+        let here = self.unix().await?;
+        let pending = here
+            .machines_request_link(there.tcp.clone(), Some(name.to_owned()))
             .await?;
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join(format!("{name}.json"));
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&json!({
-                "token": paired.token,
-                "deviceId": paired.device.id.to_string(),
-                "deviceName": "laptop",
-                "fingerprint": self.fingerprint,
-                "addresses": [self.tcp],
-            }))?,
-        )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(())
+        there
+            .unix()
+            .await?
+            .pairing_approve(pending.code, None)
+            .await?;
+        for _ in 0..100 {
+            let all = here.machines_pending().await?;
+            match all.iter().find(|p| p.id == pending.id).map(|p| &p.state) {
+                Some(ot_client::LinkState::Linked { .. }) => return Ok(()),
+                Some(ot_client::LinkState::Failed { message }) => bail!("link failed: {message}"),
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+        bail!("the link was not made in time")
     }
 }
 
@@ -142,7 +140,13 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
     let here = Daemon::start(here_dir.path()).await?;
     let there = Daemon::start(there_dir.path()).await?;
     let machines = here_dir.path().join("machines");
-    there.link_as(&machines, "studio").await?;
+    here.link_by_code(&there, "studio").await?;
+    // The daemon lists it, with the scopes the other side gave, and no file was written.
+    let listed = here.unix().await?.machines_list().await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "studio");
+    assert!(listed[0].scopes.is_some());
+    assert!(!machines.exists(), "no hand-copied file");
 
     // The same repository on both machines, by its remote.
     let local = here.unix().await?;
@@ -163,7 +167,6 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
     let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
     command
         .env("OTD_SOCKET", &here.socket)
-        .env("OT_MACHINES_DIR", &machines)
         .env_remove("OT_CHAT_ID")
         .env("RUST_LOG", "warn")
         .current_dir(here_dir.path());
@@ -251,7 +254,82 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
         "{text}"
     );
 
+    // The parent recorded its remote child, and lists it through get_chat.
+    let listed = local.chat_remote_children(parent.id).await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].machine, "studio");
+    assert_eq!(listed[0].chat_id.to_string(), child_id);
+    let parent_read = read(parent.id.to_string()).await?;
+    ensure!(
+        text_of(&parent_read.content).contains("Remote child on studio"),
+        "{}",
+        text_of(&parent_read.content)
+    );
+
+    // A follow-up goes to the child on the other machine and its reply is waited on there.
+    let tool = |name: &'static str, args: Value| {
+        let peer = mcp.peer().clone();
+        async move {
+            let Value::Object(arguments) = args else {
+                bail!("arguments are an object");
+            };
+            Ok(peer
+                .call_tool(CallToolRequestParams::new(name).with_arguments(arguments))
+                .await?)
+        }
+    };
+    let sent = tool(
+        "send_chat_message",
+        json!({ "chat": child_id, "machine": "studio", "prompt": "And the second suite" }),
+    )
+    .await?;
+    ensure!(sent.is_error != Some(true), "{}", text_of(&sent.content));
+    let sent_data = sent.structured_content.context("no structured content")?;
+    assert_eq!(sent_data["machine"], json!("studio"));
+    let turn = sent_data["turnId"].as_str().context("turn id")?.to_owned();
+    let waited = tool(
+        "wait_for_chat",
+        json!({ "chat": format!("openthrottle://chat/{child_id}?machine=studio"),
+                "turnId": turn, "timeoutSeconds": 60 }),
+    )
+    .await?;
+    ensure!(
+        waited.is_error != Some(true),
+        "{}",
+        text_of(&waited.content)
+    );
+    let waited_data = waited.structured_content.context("no structured content")?;
+    assert_eq!(waited_data["state"], json!("settled"));
+    let turns = there_client.chat_turns(child.chat.id, None, None).await?;
+    assert!(
+        turns
+            .turns
+            .iter()
+            .any(|t| t.turn.prompt == "And the second suite"),
+        "the follow-up ran on the linked machine"
+    );
+    assert!(
+        local.chat_get(child.chat.id).await?.is_none(),
+        "and not here"
+    );
+    // Its events are read there too.
+    let events = tool("get_events", json!({ "machine": "studio" })).await?;
+    ensure!(
+        events.is_error != Some(true),
+        "{}",
+        text_of(&events.content)
+    );
+    // An unknown machine is named in the refusal.
+    let nowhere = tool(
+        "send_chat_message",
+        json!({ "chat": child_id, "machine": "nowhere", "prompt": "x" }),
+    )
+    .await?;
+    assert_eq!(nowhere.is_error, Some(true));
+
+    // A hand-made file is imported once, then deleted.
     use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(&machines)?;
     let gone = machines.join("gone.json");
     std::fs::write(
         &gone,
@@ -263,6 +341,21 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
     ensure!(
         unreachable.is_error == Some(true) && text.contains("could not reach gone"),
         "{text}"
+    );
+    assert!(!gone.exists(), "the file was imported, then deleted");
+
+    // Unlinking revokes this daemon's device on the other machine, then forgets it.
+    let there_devices = there_client.device_list().await?;
+    assert_eq!(there_devices.len(), 1, "{there_devices:?}");
+    let revoked = local.machines_unlink("studio".to_owned()).await?;
+    assert!(revoked, "the other side was reached and revoked the token");
+    assert!(there_client.device_list().await?.is_empty());
+    assert!(
+        local
+            .machines_list()
+            .await?
+            .iter()
+            .all(|m| m.name != "studio")
     );
     mcp.cancel().await?;
     Ok(())

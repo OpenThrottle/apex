@@ -27,12 +27,12 @@ use ot_client::domain::{
     BrowserProfileId, ChainId, Chat, ChatBulkAction, ChatBulkResult, ChatChild, ChatCounts,
     ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListFilter, ChatListItem,
     ChatListView as ChatListKind, ChatRuleId, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device,
-    DeviceId, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule, OutputChunk,
-    PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort,
-    ProjectId, ProjectPatch, QuestionAnswers, QuestionAttachments, Repository, RepositoryId,
-    RepositoryPatch, RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch, TurnEdit,
-    UsageRange, WorkStatus,
+    DeviceId, DevicePreset, DriverCapabilities, Loop, LoopId, NewPlan, NewProject, NewSchedule,
+    OutputChunk, PermissionChoice, Plan, PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun,
+    PlanSort, ProjectId, ProjectPatch, QuestionAnswers, QuestionAttachments, Repository,
+    RepositoryId, RepositoryPatch, RepositoryRule, RepositoryRuleId, RuleSpec, RunId, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TaskPatch,
+    TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{ArtifactId, ArtifactKind, WorkArtifact};
 use ot_client::domain::{
@@ -726,8 +726,93 @@ pub trait AppClient: Send + Sync + 'static {
     /// Paired phones, oldest first (a phone sees only itself).
     fn device_list(&self) -> impl Future<Output = Fallible<Vec<Device>>> + Send;
     /// A one-time pairing code for a new phone. Only a local client may ask.
-    fn pairing_begin(&self) -> impl Future<Output = Fallible<PairingInvite>> + Send;
+    fn pairing_begin(
+        &self,
+        preset: DevicePreset,
+    ) -> impl Future<Output = Fallible<PairingInvite>> + Send;
+    /// Change what a paired device may do; its open connections close.
+    fn device_set_access(
+        &self,
+        id: DeviceId,
+        preset: DevicePreset,
+    ) -> impl Future<Output = Fallible<Device>> + Send;
     fn device_revoke(&self, id: DeviceId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Devices waiting to be let in by their code (plan 01a2a1cb, R4). An admin device or a
+    /// local client sees them; any other is refused.
+    fn access_requests(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::AccessRequest>>> + Send;
+    /// Approve the request showing `code`; its device gets `preset`.
+    fn access_approve(
+        &self,
+        code: String,
+        preset: DevicePreset,
+    ) -> impl Future<Output = Fallible<Device>> + Send;
+    /// Turn a waiting request down.
+    fn access_deny(&self, id: String) -> impl Future<Output = Fallible<()>> + Send;
+    /// The linked machines this device may take a token for (plan 01a2a1cb, R3).
+    fn machine_offers(&self)
+    -> impl Future<Output = Fallible<Vec<ot_client::MachineOffer>>> + Send;
+    /// Ask the daemon to have each of `names` mint a token for this device.
+    fn machine_accept_offers(
+        &self,
+        names: Vec<String>,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::OfferResult>>> + Send;
+    /// Turn offers down for good.
+    fn machine_decline_offers(
+        &self,
+        names: Vec<String>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// The machines this daemon is linked to (plan 01a2a1cb, R11).
+    fn machines(&self) -> impl Future<Output = Fallible<Vec<ot_client::LinkedMachine>>> + Send;
+    /// The links being made by code. Refused to a caller without `admin`.
+    fn machine_links(&self) -> impl Future<Output = Fallible<Vec<ot_client::PendingLink>>> + Send;
+    /// Link a machine by its pairing code.
+    fn machine_link(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::LinkedMachine>> + Send;
+    /// Ask the machine at `address` to let this daemon in, by a short code.
+    fn machine_request_link(
+        &self,
+        address: String,
+        name: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::PendingLink>> + Send;
+    fn machine_cancel_link(&self, id: String) -> impl Future<Output = Fallible<()>> + Send;
+    fn machine_rename(
+        &self,
+        name: String,
+        new_name: String,
+    ) -> impl Future<Output = Fallible<ot_client::LinkedMachine>> + Send;
+    /// Unlink a machine. Whether the other side revoked this daemon's token.
+    fn machine_unlink(&self, name: String) -> impl Future<Output = Fallible<bool>> + Send;
+    /// The host aliases in `~/.ssh/config` on the daemon's machine (plan 01a2a1cb, R9).
+    fn ssh_aliases(&self) -> impl Future<Output = Fallible<Vec<String>>> + Send;
+    /// Check an SSH host without changing it.
+    fn ssh_test(&self, target: String)
+    -> impl Future<Output = Fallible<ot_client::SshTest>> + Send;
+    /// Open the first sign-in to an SSH host in a terminal.
+    fn ssh_login(&self, target: String) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    /// Add an SSH host as a linked machine.
+    fn ssh_add(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::LinkedMachine>> + Send;
+    /// This daemon's name as every device shows it (plan 01a2a1cb, R10).
+    fn environment_get(&self) -> impl Future<Output = Fallible<ot_client::Environment>> + Send;
+    /// Rename this daemon for every device; `None` goes back to the host's name.
+    fn environment_rename(
+        &self,
+        name: Option<String>,
+    ) -> impl Future<Output = Fallible<ot_client::Environment>> + Send;
+    /// Rename a device (it may rename itself).
+    fn device_rename(
+        &self,
+        id: DeviceId,
+        name: String,
+    ) -> impl Future<Output = Fallible<Device>> + Send;
     /// Whether the daemon serves phones, and where.
     fn phone_access(&self) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
     /// Turn phone access on or off or re-point it. Only a local client may.
@@ -735,6 +820,13 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: PhoneAccessUpdate,
     ) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
+    /// The relay setting ("Reach this Mac from anywhere") and whether the daemon is connected to it.
+    fn relay_access(&self) -> impl Future<Output = Fallible<ot_client::RelayAccess>> + Send;
+    /// Turn the relay on or off, or change its address. Only a local client may.
+    fn set_relay(
+        &self,
+        update: ot_client::RelayUpdate,
+    ) -> impl Future<Output = Fallible<ot_client::RelayAccess>> + Send;
     /// The embedding model on disk and any download of it (`model.status`).
     fn model_status(&self) -> impl Future<Output = Fallible<ModelStatus>> + Send;
     /// Download the embedding model as a daemon job, or join the one running (`model.fetch`).
@@ -1647,6 +1739,22 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
     fn chat_fork(&self, chat_id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Where the chat was moved to, or came from (`chat.continuation`).
+    fn chat_continuation(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Option<ot_client::ChatContinuation>>> + Send;
+    /// Which linked machines could take the chat (`chat.continueTargets`).
+    fn chat_continue_targets(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Vec<ot_client::ContinueTarget>>> + Send;
+    /// Move the idle chat to a linked machine (`chat.continueOn`).
+    fn chat_continue_on(
+        &self,
+        chat_id: ChatId,
+        machine: String,
+    ) -> impl Future<Output = Fallible<ot_client::ContinueResult>> + Send;
     /// Begin a fresh agent session in the chat (`chat.clear`).
     fn chat_clear(
         &self,
@@ -2364,6 +2472,31 @@ pub trait Connector: Send + Sync + 'static {
     fn tunnel_endpoint(&self) -> Option<ot_client::TunnelEndpoint> {
         None
     }
+
+    /// How each address tried by the last [`connect`](Self::connect) went, stage by stage, with no
+    /// token in it (plan 01a2a1cb, R8). Empty for a connector that does not record them.
+    fn attempts(&self) -> Vec<ot_client::Attempt> {
+        Vec::new()
+    }
+
+    /// Try every address once, without keeping the connection, for Settings › Devices' Test
+    /// connection.
+    fn test_connection(&self) -> impl Future<Output = Vec<ot_client::Attempt>> + Send {
+        async { Vec::new() }
+    }
+
+    /// The kind of route the current connection runs over (LAN, Tailscale, …); `None` for a
+    /// daemon on this machine (plan 01a2a1cb, R7).
+    fn route(&self) -> Option<ot_client::route::RouteKind> {
+        None
+    }
+
+    /// While on a route that is not the best, probe the better ones: a new connection when one
+    /// answers within [`ot_client::route::FAILBACK_FACTOR`] times the current route's time, or
+    /// better. The caller moves its subscriptions to it the way a reconnect does.
+    fn failback(&self) -> impl Future<Output = Option<Arc<Self::Client>>> + Send {
+        async { None }
+    }
 }
 
 fn failure(err: ot_client::ClientError) -> ClientFailure {
@@ -2729,7 +2862,7 @@ impl AppClient for ot_client::Client {
     }
 
     async fn linked_threads(&self) -> Vec<LinkedThreads> {
-        linked::threads().await
+        linked::threads(self).await
     }
 
     async fn skills_available(
@@ -2969,16 +3102,159 @@ impl AppClient for ot_client::Client {
         OtApiClient::device_list(self).await.map_err(failure)
     }
 
-    async fn pairing_begin(&self) -> Fallible<PairingInvite> {
-        OtApiClient::pairing_begin(self).await.map_err(failure)
+    async fn pairing_begin(&self, preset: DevicePreset) -> Fallible<PairingInvite> {
+        OtApiClient::pairing_begin(self, Some(preset.scopes()))
+            .await
+            .map_err(failure)
+    }
+
+    async fn device_set_access(&self, id: DeviceId, preset: DevicePreset) -> Fallible<Device> {
+        OtApiClient::device_set_scopes(self, id, preset.scopes())
+            .await
+            .map_err(failure)
     }
 
     async fn device_revoke(&self, id: DeviceId) -> Fallible<()> {
         OtApiClient::device_revoke(self, id).await.map_err(failure)
     }
 
+    async fn access_requests(&self) -> Fallible<Vec<ot_client::AccessRequest>> {
+        OtApiClient::pairing_requests(self).await.map_err(failure)
+    }
+
+    async fn access_approve(&self, code: String, preset: DevicePreset) -> Fallible<Device> {
+        OtApiClient::pairing_approve(self, code, Some(preset.scopes()))
+            .await
+            .map_err(failure)
+    }
+
+    async fn access_deny(&self, id: String) -> Fallible<()> {
+        OtApiClient::pairing_deny(self, id).await.map_err(failure)
+    }
+
+    async fn machine_offers(&self) -> Fallible<Vec<ot_client::MachineOffer>> {
+        OtApiClient::machines_offers(self).await.map_err(failure)
+    }
+
+    async fn machine_accept_offers(
+        &self,
+        names: Vec<String>,
+    ) -> Fallible<Vec<ot_client::OfferResult>> {
+        OtApiClient::machines_accept_offers(self, names)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machine_decline_offers(&self, names: Vec<String>) -> Fallible<()> {
+        OtApiClient::machines_decline_offers(self, names)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machines(&self) -> Fallible<Vec<ot_client::LinkedMachine>> {
+        OtApiClient::machines_list(self).await.map_err(failure)
+    }
+
+    async fn machine_links(&self) -> Fallible<Vec<ot_client::PendingLink>> {
+        OtApiClient::machines_pending(self).await.map_err(failure)
+    }
+
+    async fn machine_link(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        OtApiClient::machines_link(self, target, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machine_request_link(
+        &self,
+        address: String,
+        name: Option<String>,
+    ) -> Fallible<ot_client::PendingLink> {
+        OtApiClient::machines_request_link(self, address, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machine_cancel_link(&self, id: String) -> Fallible<()> {
+        OtApiClient::machines_cancel_link(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machine_rename(
+        &self,
+        name: String,
+        new_name: String,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        OtApiClient::machines_rename(self, name, new_name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn machine_unlink(&self, name: String) -> Fallible<bool> {
+        OtApiClient::machines_unlink(self, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn ssh_aliases(&self) -> Fallible<Vec<String>> {
+        OtApiClient::machines_ssh_aliases(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn ssh_test(&self, target: String) -> Fallible<ot_client::SshTest> {
+        OtApiClient::machines_test_ssh(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn ssh_login(&self, target: String) -> Fallible<TerminalSummary> {
+        OtApiClient::machines_ssh_login(self, target)
+            .await
+            .map_err(failure)
+    }
+
+    async fn ssh_add(
+        &self,
+        target: String,
+        name: Option<String>,
+    ) -> Fallible<ot_client::LinkedMachine> {
+        OtApiClient::machines_add_ssh(self, target, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn environment_get(&self) -> Fallible<ot_client::Environment> {
+        OtApiClient::environment_get(self).await.map_err(failure)
+    }
+
+    async fn environment_rename(&self, name: Option<String>) -> Fallible<ot_client::Environment> {
+        OtApiClient::environment_rename(self, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn device_rename(&self, id: DeviceId, name: String) -> Fallible<Device> {
+        OtApiClient::device_rename(self, id, name)
+            .await
+            .map_err(failure)
+    }
+
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
         OtApiClient::phone_access_get(self).await.map_err(failure)
+    }
+
+    async fn relay_access(&self) -> Fallible<ot_client::RelayAccess> {
+        OtApiClient::relay_get(self).await.map_err(failure)
+    }
+
+    async fn set_relay(&self, update: ot_client::RelayUpdate) -> Fallible<ot_client::RelayAccess> {
+        OtApiClient::relay_set(self, update).await.map_err(failure)
     }
 
     async fn model_status(&self) -> Fallible<ModelStatus> {
@@ -4586,6 +4862,34 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_fork(self, chat_id).await.map_err(failure)
     }
 
+    async fn chat_continuation(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<Option<ot_client::ChatContinuation>> {
+        OtApiClient::chat_continuation(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_continue_targets(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<Vec<ot_client::ContinueTarget>> {
+        OtApiClient::chat_continue_targets(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_continue_on(
+        &self,
+        chat_id: ChatId,
+        machine: String,
+    ) -> Fallible<ot_client::ContinueResult> {
+        OtApiClient::chat_continue_on(self, chat_id, machine)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_clear(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {
         OtApiClient::chat_clear(self, chat_id)
             .await
@@ -5735,33 +6039,151 @@ impl AppClient for ot_client::Client {
 #[derive(Clone, Debug)]
 pub struct UnixConnector {
     pub socket: std::path::PathBuf,
+    attempts: Arc<std::sync::Mutex<Vec<ot_client::Attempt>>>,
+}
+
+impl UnixConnector {
+    #[must_use]
+    pub fn new(socket: std::path::PathBuf) -> Self {
+        Self {
+            socket,
+            attempts: Arc::default(),
+        }
+    }
+
+    async fn try_once(&self) -> (Result<ot_client::Client, ClientFailure>, ot_client::Attempt) {
+        let (result, mut attempt) = ot_client::connect_unix_traced(&self.socket).await;
+        match result {
+            Ok(client) => match ot_client::check_api(&client, &mut attempt).await {
+                Ok(()) => (Ok(client), attempt),
+                Err(message) => (Err(ClientFailure::unreachable(message)), attempt),
+            },
+            Err(err) => (Err(ClientFailure::unreachable(err.to_string())), attempt),
+        }
+    }
 }
 
 impl Connector for UnixConnector {
     type Client = ot_client::Client;
 
     async fn connect(&self) -> Fallible<Arc<ot_client::Client>> {
-        ot_client::connect_unix(&self.socket)
-            .await
-            .map(Arc::new)
-            .map_err(|err| ClientFailure::unreachable(err.to_string()))
+        let (result, attempt) = self.try_once().await;
+        *self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = vec![attempt];
+        result.map(Arc::new)
+    }
+
+    fn attempts(&self) -> Vec<ot_client::Attempt> {
+        self.attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn test_connection(&self) -> Vec<ot_client::Attempt> {
+        vec![self.try_once().await.1]
     }
 }
 
 /// Connects to `otd` over TCP+TLS as a paired phone (ADR-10, ADR-15): pinned to the daemon's
-/// certificate, authenticated with the device token. It tries each address in turn, so a phone
-/// paired on the home network can also reach the daemon over Tailscale.
+/// certificate, authenticated with the device token. It races its routes, a stagger apart, best kind first, and keeps the first to finish the
+/// handshake; on a poorer one it probes the better ones and fails back (R7). So a phone
+/// paired on the home network can also reach the daemon over Tailscale. On every connect it asks
+/// the daemon for its addresses and keeps them, in memory and in the credentials file, so a phone
+/// that left home finds the daemon without pairing again (plan 01a2a1cb, R7).
 #[derive(Clone)]
 pub struct RemoteConnector {
-    pub addresses: Vec<String>,
-    pub fingerprint: String,
-    pub token: String,
+    addresses: Arc<std::sync::Mutex<Vec<String>>>,
+    fingerprint: String,
+    token: String,
+    credentials_path: Option<std::path::PathBuf>,
+    attempts: Arc<std::sync::Mutex<Vec<ot_client::Attempt>>>,
+    /// The route the live connection runs over, and how long its handshake took.
+    current: Arc<std::sync::Mutex<Option<(ot_client::route::Route, std::time::Duration)>>>,
+}
+
+impl RemoteConnector {
+    #[must_use]
+    pub fn new(
+        addresses: Vec<String>,
+        fingerprint: String,
+        token: String,
+        credentials_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            addresses: Arc::new(std::sync::Mutex::new(addresses)),
+            fingerprint,
+            token,
+            credentials_path,
+            attempts: Arc::default(),
+            current: Arc::default(),
+        }
+    }
+
+    /// Race `routes`: the network stages, then the API check, on each.
+    async fn race(
+        &self,
+        routes: &[ot_client::route::Route],
+    ) -> ot_client::route::Raced<ot_client::Client, ot_client::route::RouteError> {
+        ot_client::route::connect_routes(
+            routes,
+            &self.fingerprint,
+            &self.token,
+            ot_client::route::STAGGER,
+        )
+        .await
+    }
+
+    fn set_current(&self, route: ot_client::route::Route, took: std::time::Duration) {
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((route, took));
+    }
+
+    /// The addresses to try now.
+    #[must_use]
+    pub fn addresses(&self) -> Vec<String> {
+        self.addresses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keep what the daemon says its addresses are: here, and in the credentials file.
+    async fn refresh(&self, client: &ot_client::Client, reached: &str) {
+        let Some(mut fresh) = ot_client::fresh_addresses(client).await else {
+            return;
+        };
+        // The address that just worked stays, last, even if the daemon does not know it by that
+        // name (a forwarded port, say).
+        if !fresh.iter().any(|address| address == reached) {
+            fresh.push(reached.to_owned());
+        }
+        {
+            let mut known = self
+                .addresses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *known == fresh {
+                return;
+            }
+            known.clone_from(&fresh);
+        }
+        if let Some(path) = &self.credentials_path
+            && let Err(err) = ot_client::store_addresses(path, &fresh)
+        {
+            tracing::warn!(%err, path = %path.display(), "could not keep the daemon's new addresses");
+        }
+    }
 }
 
 impl std::fmt::Debug for RemoteConnector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteConnector")
-            .field("addresses", &self.addresses)
+            .field("addresses", &self.addresses())
             .field("fingerprint", &self.fingerprint)
             .field("token", &"<redacted>")
             .finish()
@@ -5776,23 +6198,75 @@ impl Connector for RemoteConnector {
     type Client = ot_client::Client;
 
     async fn connect(&self) -> Fallible<Arc<ot_client::Client>> {
-        let mut last = ClientFailure::unreachable("no daemon address is known");
-        for address in &self.addresses {
-            match ot_client::connect_tcp(address, &self.fingerprint, &self.token).await {
-                Ok(client) => return Ok(Arc::new(client)),
-                // A refused token will be refused at every address: say so rather than keep trying.
-                Err(err) if err.is_unauthorized() => {
-                    return Err(ClientFailure::unreachable(UNPAIRED_REASON));
-                }
-                Err(err) => last = ClientFailure::unreachable(err.to_string()),
+        let routes = ot_client::route::routes(&self.addresses());
+        let raced = self.race(&routes).await;
+        *self
+            .attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = raced.attempts;
+        let Some(won) = raced.won else {
+            // A refused token will be refused on every route: say so, whichever answered last.
+            if raced.errors.iter().any(|(_, err)| err.is_unauthorized()) {
+                return Err(ClientFailure::unreachable(UNPAIRED_REASON));
             }
+            return Err(ClientFailure::unreachable(raced.errors.last().map_or_else(
+                || "no daemon address is known".to_owned(),
+                |(_, e)| e.to_string(),
+            )));
+        };
+        self.set_current(won.route.clone(), won.took);
+        self.refresh(&won.value, &won.route.address).await;
+        Ok(Arc::new(won.value))
+    }
+
+    fn route(&self) -> Option<ot_client::route::RouteKind> {
+        self.current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|(route, _)| route.kind)
+    }
+
+    async fn failback(&self) -> Option<Arc<ot_client::Client>> {
+        let (current, took) = self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        let better = ot_client::route::better_than(
+            &ot_client::route::routes(&self.addresses()),
+            current.kind,
+        );
+        if better.is_empty() {
+            return None;
         }
-        Err(last)
+        let won = self.race(&better).await.won?;
+        if !ot_client::route::worth_failing_back(won.took, took) {
+            return None;
+        }
+        self.set_current(won.route, won.took);
+        Some(Arc::new(won.value))
+    }
+
+    fn attempts(&self) -> Vec<ot_client::Attempt> {
+        self.attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn test_connection(&self) -> Vec<ot_client::Attempt> {
+        // Every route, each alone, so the list says which ones work, not only the fastest.
+        let mut tried = Vec::new();
+        for route in ot_client::route::routes(&self.addresses()) {
+            tried.extend(self.race(&[route]).await.attempts);
+        }
+        tried
     }
 
     fn tunnel_endpoint(&self) -> Option<ot_client::TunnelEndpoint> {
         Some(ot_client::TunnelEndpoint {
-            addresses: self.addresses.clone(),
+            addresses: self.addresses(),
             fingerprint: self.fingerprint.clone(),
             token: self.token.clone(),
         })

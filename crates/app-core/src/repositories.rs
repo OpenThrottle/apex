@@ -437,6 +437,9 @@ pub struct RepositoryDetailView {
     /// The Browser sites block (plan 01a2631d). The app fills it in; send
     /// `Intent::RepositoryBrowser` to change it.
     pub browser_sites: RepositoryBrowserView,
+    /// The Hosts card (plan 01a2a1cb, R12): the weight of each environment for new threads. The
+    /// app fills it in while it holds more than one environment; send `Intent::SetHostWeight`.
+    pub hosts: Option<crate::host_choice::RepositoryHostsView>,
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
     pub tab: RepositoryTab,
@@ -1121,6 +1124,7 @@ impl RepositoryDetailScreen {
             actions: actions::settings::view(None, self.repository_id, &[], None, false, false),
             loop_validation: LoopValidation::new(self.repository_id).view(&[], false),
             browser_sites: RepositoryBrowser::new(self.repository_id).view(false),
+            hosts: None,
             publish: self.publish.view(repository),
         };
         view.refresh_meta();

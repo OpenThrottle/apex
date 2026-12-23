@@ -26,11 +26,11 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentStatus, Device, DeviceId, DriverCapabilities, RepositoryId, SearchMode,
+    AgentStatus, Device, DeviceId, DevicePreset, DriverCapabilities, RepositoryId, SearchMode,
 };
 use ot_client::{
-    PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, WakeSetting,
+    EndpointKind, PairingInvite, PathInfo, Permission, PermissionState, PermissionStatus,
+    PhoneAccess, PhoneAccessUpdate, TailscaleState, WakeSetting,
 };
 
 use crate::agent_clients_settings::{self, AgentClientsSettings, AgentClientsSettingsView};
@@ -101,6 +101,8 @@ pub enum SettingsPage {
     ScheduledRuns,
     /// Phone access, pairing and the paired devices.
     Devices,
+    /// The other machines this one is linked to (plan 01a2a1cb, R11).
+    Machines,
 }
 
 /// A heading the Settings sidebar lists pages under. The order of [`SettingsGroup::ALL`] is the
@@ -154,7 +156,7 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -172,6 +174,7 @@ impl SettingsPage {
         Self::ScheduledRuns,
         Self::Threads,
         Self::Devices,
+        Self::Machines,
     ];
 
     /// The group the page is listed under.
@@ -188,7 +191,7 @@ impl SettingsPage {
                 SettingsGroup::Repositories
             }
             Self::ScheduledRuns | Self::Threads => SettingsGroup::Automation,
-            Self::Devices => SettingsGroup::Access,
+            Self::Devices | Self::Machines => SettingsGroup::Access,
         }
     }
 
@@ -213,6 +216,7 @@ impl SettingsPage {
             Self::Permissions => "Permissions",
             Self::ScheduledRuns => "Scheduled runs",
             Self::Devices => "Devices",
+            Self::Machines => "Machines",
         }
     }
 
@@ -249,6 +253,9 @@ impl SettingsPage {
                 "Waking this Mac, notifications, and the worktrees scheduled runs leave behind."
             }
             Self::Devices => "Phone access, pairing and the devices you have paired.",
+            Self::Machines => {
+                "Other computers this one is linked to, to start threads there and read them."
+            }
         }
     }
 
@@ -282,6 +289,7 @@ impl SettingsPage {
             Self::Permissions => "permissions",
             Self::ScheduledRuns => "scheduled-runs",
             Self::Devices => "devices",
+            Self::Machines => "machines",
         }
     }
 
@@ -403,8 +411,133 @@ pub enum Event {
     DevicesFailed {
         message: Option<String>,
     },
+    /// The linked machines and the links being made by code arrived. `generation` is the watch
+    /// they belong to: a stale one stops here.
+    MachinesLoaded {
+        generation: u64,
+        machines: Vec<ot_client::LinkedMachine>,
+        pending: Vec<ot_client::PendingLink>,
+    },
+    /// The linked machines could not be read (a device without `admin`, an older daemon).
+    MachinesUnavailable {
+        generation: u64,
+        message: String,
+    },
+    /// The `~/.ssh/config` aliases arrived.
+    SshAliasesLoaded(Vec<String>),
+    /// On Machines: test an SSH host (also Reconnect).
+    SshTestTapped {
+        target: String,
+    },
+    SshTestDone {
+        target: String,
+        outcome: Result<ot_client::SshTest, String>,
+    },
+    /// On Machines: open the first sign-in to an SSH host in the terminal.
+    SshLoginTapped {
+        target: String,
+    },
+    SshLoginFailed {
+        target: String,
+        message: String,
+    },
+    SshAddTapped {
+        target: String,
+        name: String,
+    },
+    SshAddDone {
+        target: String,
+        outcome: Result<ot_client::LinkedMachine, String>,
+    },
+    /// On Machines: reconnect an SSH machine: check its host again.
+    SshReconnectTapped {
+        name: String,
+    },
+    /// On Machines: link a machine by its pairing code (`ot-pair://…`).
+    LinkMachineTapped {
+        target: String,
+        name: String,
+    },
+    /// On Machines: ask the machine at an address to let this one in, by a short code.
+    RequestLinkTapped {
+        address: String,
+        name: String,
+    },
+    RenameMachineTapped {
+        name: String,
+        new_name: String,
+    },
+    UnlinkMachineTapped {
+        name: String,
+    },
+    CancelLinkTapped {
+        id: String,
+    },
+    /// A change to the links worked: say so, and read the list again.
+    MachineActionDone {
+        notice: String,
+    },
+    MachineActionFailed {
+        message: String,
+    },
+    /// The waiting access requests arrived. `generation` is the watch they belong to: a stale one
+    /// stops here.
+    RequestsLoaded {
+        generation: u64,
+        requests: Vec<ot_client::AccessRequest>,
+    },
+    /// The daemon will not show requests to this device (it holds no `admin`): the watch ends.
+    RequestsUnavailable {
+        generation: u64,
+    },
+    /// Approve a waiting request, giving its device `preset`.
+    ApproveRequestTapped {
+        request_id: String,
+        preset: DevicePreset,
+    },
+    DenyRequestTapped {
+        request_id: String,
+    },
+    /// The daemon let the device in.
+    RequestApproved(Device),
+    RequestDenied {
+        request_id: String,
+    },
+    RequestFailed {
+        message: Option<String>,
+    },
     /// "Pair a phone" was tapped.
     PairTapped,
+    /// The preset for the next pairing code was picked.
+    PairingAccessChosen(DevicePreset),
+    /// A preset was picked for a paired device.
+    DeviceAccessChosen {
+        device_id: DeviceId,
+        preset: DevicePreset,
+    },
+    /// The daemon changed a device's scopes.
+    DeviceAccessChanged(Device),
+    DeviceAccessFailed {
+        message: Option<String>,
+    },
+    /// A new name for this environment was typed (empty goes back to the host's).
+    RenameEnvironmentTapped {
+        name: String,
+    },
+    /// A new name for a paired device was typed.
+    RenameDeviceTapped {
+        device_id: DeviceId,
+        name: String,
+    },
+    EnvironmentRenamed(ot_client::Environment),
+    DeviceRenamed(Device),
+    RenameFailed {
+        message: Option<String>,
+    },
+    /// This environment's star was tapped.
+    FavoriteToggled,
+    /// The sidebar's switcher starred or unstarred this environment.
+    FavoriteOf(String),
     PairingStarted(PairingInvite),
     PairingFailed {
         message: Option<String>,
@@ -421,6 +554,55 @@ pub enum Event {
         message: Option<String>,
     },
     /// The daemon said whether it serves phones.
+    /// "Test connection" was tapped.
+    TestConnectionTapped,
+    /// The linked machines on offer to this device.
+    OffersLoaded(Vec<ot_client::MachineOffer>),
+    /// A machine's tick was flipped.
+    OfferToggled {
+        name: String,
+    },
+    AcceptOffersTapped,
+    DeclineOffersTapped,
+    /// The answer came back: what to tell the user, and the machines still on offer.
+    OffersAnswered {
+        notice: Option<String>,
+        error: Option<String>,
+    },
+    /// Every address was tried once.
+    ConnectionTested(Vec<ot_client::Attempt>),
+    /// A port to forward was typed, or a dev server's Forward port was pressed.
+    ForwardTapped {
+        port: String,
+        chat_id: Option<String>,
+    },
+    /// The forward is listening on `local`.
+    ForwardOpened {
+        remote: u16,
+        local: u16,
+    },
+    ForwardFailed {
+        message: String,
+    },
+    ForwardStopTapped {
+        local: u16,
+    },
+    RelayLoaded(ot_client::RelayAccess),
+    RelayFailed {
+        message: Option<String>,
+    },
+    /// The "Reach this Mac from anywhere" switch was tapped.
+    RelayTapped {
+        enabled: bool,
+    },
+    /// "Save" was tapped on the relay's address.
+    RelayUrlSaved {
+        url: String,
+    },
+    RelayChanged(ot_client::RelayAccess),
+    RelayChangeFailed {
+        message: Option<String>,
+    },
     PhoneAccessLoaded(PhoneAccess),
     PhoneAccessFailed {
         message: Option<String>,
@@ -564,6 +746,130 @@ pub struct DeviceRowView {
     pub last_seen_ms: Option<i64>,
     /// Whether the revoke button works now.
     pub can_revoke: bool,
+    /// What the device may do, as a name: its preset's, or `Custom (read, terminal)`.
+    pub access: String,
+    /// Its preset, `None` for a combination no preset names.
+    pub preset: Option<DevicePreset>,
+    /// Whether the access can be changed now (as for revoking).
+    pub can_set_access: bool,
+    /// Whether the name can be changed now: a device may rename itself, so a phone can too.
+    pub can_rename: bool,
+}
+
+/// A linked machine, as the Machines page lists it (plan 01a2a1cb, R11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineRowView {
+    pub name: String,
+    /// The kind of route it is reached on first: LAN, Tailscale, VPN or Public.
+    pub route: String,
+    /// The addresses, best first.
+    pub addresses: Vec<String>,
+    /// What the machine lets this one do: a preset's name, or "Not known" for a machine linked by
+    /// hand.
+    pub access: String,
+    pub linked_at_ms: i64,
+    /// When a client last took its credentials to connect.
+    pub last_seen_ms: Option<i64>,
+    /// The host (`user@host:port`) when the machine is reached over SSH (R9): it has Reconnect.
+    pub ssh_host: Option<String>,
+}
+
+/// One stage of an SSH host check, as the Machines page lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshStepView {
+    pub stage: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// The last check or add of an SSH host (plan 01a2a1cb, R9): each step and how it went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshCheckView {
+    pub target: String,
+    /// What is happening now ("Testing", "Adding"), or `None` once it has finished.
+    pub busy: Option<String>,
+    pub steps: Vec<SshStepView>,
+    /// The result in a sentence, once finished.
+    pub verdict: Option<String>,
+    pub ok: bool,
+    /// The host needs a sign-in in a terminal first: the page offers Sign in.
+    pub needs_login: bool,
+}
+
+/// Where a link made by code stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkStatus {
+    /// Waiting for the code to be approved on the other machine.
+    Waiting,
+    /// Approved: the machine is listed.
+    Linked,
+    Failed,
+}
+
+/// A link being made by code: shown with the code to read out on the other machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingLinkView {
+    pub id: String,
+    pub address: String,
+    /// `ABCD-EFGH`.
+    pub code: String,
+    /// The start of the certificate the other machine showed; its approval card shows the same.
+    pub fingerprint: String,
+    pub expires_at_ms: i64,
+    pub status: LinkStatus,
+    /// Why it failed, or the name it was linked as.
+    pub message: Option<String>,
+}
+
+/// The Machines page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachinesView {
+    pub rows: Vec<MachineRowView>,
+    pub pending: Vec<PendingLinkView>,
+    /// Linking, renaming and removing work now: online, and the daemon let this app list.
+    pub can_manage: bool,
+    /// Shown instead of the (empty) list.
+    pub empty_message: String,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    /// The aliases in the daemon's `~/.ssh/config`, offered when adding an SSH host.
+    pub aliases: Vec<String>,
+    /// The last SSH host test or add.
+    pub ssh: Option<SshCheckView>,
+}
+
+/// A device waiting to be let in, as the Devices page shows it (plan 01a2a1cb, R4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessRequestView {
+    pub id: String,
+    pub name: String,
+    /// `ABCD-EFGH`: the code on the new device's screen.
+    pub code: String,
+    /// The certificate it was shown, in groups: it must match what the new device displays.
+    pub fingerprint: String,
+    pub expires_at_ms: i64,
+}
+
+/// A linked machine the daemon offers this device a token for (plan 01a2a1cb, R3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineOfferView {
+    pub name: String,
+    /// Where it can be reached, to tell two machines apart.
+    pub route: String,
+    /// Whether it is ticked: all are, until the user unticks one.
+    pub selected: bool,
+}
+
+/// The environment this app shows, as every device names it (plan 01a2a1cb, R10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentView {
+    pub name: String,
+    /// The host's own name: what the name falls back to.
+    pub host_name: String,
+    /// Whether the name can be changed now (a device needs admin access; the daemon says if not).
+    pub can_rename: bool,
+    /// Whether this device pins the environment to the top of its switcher.
+    pub favorite: bool,
 }
 
 /// The pairing code on show.
@@ -577,6 +883,36 @@ pub struct PairingView {
     pub addresses: Vec<String>,
     /// When the code stops working.
     pub expires_at_ms: i64,
+}
+
+/// The host of an `ssh://user@host:port?remote=7422` address (plan 01a2a1cb, R9).
+fn ssh_host_of(address: &str) -> Option<String> {
+    let rest = address.strip_prefix("ssh://")?;
+    Some(
+        rest.split_once('?')
+            .map_or(rest, |(host, _)| host)
+            .to_owned(),
+    )
+}
+
+fn ssh_step_view(step: ot_client::SshStep) -> SshStepView {
+    SshStepView {
+        stage: step.stage,
+        ok: step.ok,
+        detail: step.detail,
+    }
+}
+
+/// The name of a route kind, as the Machines page shows it.
+fn route_label(kind: ot_client::EndpointKind) -> &'static str {
+    match kind {
+        ot_client::EndpointKind::Lan => "LAN",
+        ot_client::EndpointKind::Tailscale => "Tailscale",
+        ot_client::EndpointKind::Vpn => "VPN",
+        ot_client::EndpointKind::Public => "Public",
+        ot_client::EndpointKind::Ssh => "SSH",
+        ot_client::EndpointKind::Relay => "Relay",
+    }
 }
 
 /// What the wake setting does and costs, shown under the switch.
@@ -649,6 +985,25 @@ pub struct NotificationsView {
     pub delivery_note: Option<String>,
 }
 
+/// The "Reach this Mac from anywhere" section (the relay route, plan 01a2a1cb R2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayView {
+    pub enabled: bool,
+    /// "Off", "On: this Mac is connected to the relay", or what is wrong.
+    pub status: String,
+    pub tone: Tone,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    /// The saved relay address, for its field.
+    pub url: String,
+    /// This Mac's account on the relay.
+    pub account: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub explanation: String,
+}
+
 /// The phone access section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneAccessView {
@@ -668,6 +1023,18 @@ pub struct PhoneAccessView {
     pub advertise: String,
     /// Where a phone is told to connect, while listening.
     pub addresses: Vec<String>,
+    /// The same, each with the kind of route it is, for the "A pairing code points at" row.
+    pub routes: String,
+    /// Tailscale on this Mac, while listening: "Connected as mac.tail1234.ts.net", "Not installed".
+    pub tailscale: Option<String>,
+    pub tailscale_tone: Tone,
+    /// What to do about Tailscale when it is missing, signed out or switched off.
+    pub tailscale_fix: Option<String>,
+    /// Tailscale HTTPS (a real `ts.net` certificate, R6): "On for mac.tail1234.ts.net" or "Off".
+    pub tailscale_https: Option<String>,
+    pub tailscale_https_tone: Tone,
+    /// Why it is off, or what it does while on.
+    pub tailscale_https_note: Option<String>,
     /// The certificate fingerprint phones pin, while listening.
     pub fingerprint: Option<String>,
     /// What went wrong changing it.
@@ -676,6 +1043,167 @@ pub struct PhoneAccessView {
     pub notice: Option<String>,
     /// A one-line explanation of what phone access does and its limits, for the section.
     pub explanation: String,
+}
+
+/// The addresses a pairing code carries, each with the kind of route it is.
+fn routes_text(phone: &PhoneAccess) -> String {
+    if phone.endpoints.is_empty() {
+        return phone.addresses.join(", ");
+    }
+    phone
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            let kind = match endpoint.kind {
+                EndpointKind::Lan => "local network",
+                EndpointKind::Tailscale => "Tailscale",
+                EndpointKind::Vpn => "VPN",
+                EndpointKind::Public => "typed",
+                EndpointKind::Ssh => "SSH",
+                EndpointKind::Relay => "relay",
+            };
+            format!("{} ({kind})", endpoint.address)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the daemon found out about Tailscale, in words, with what to do when it is not usable.
+/// `None` until the daemon has looked (phone access is off).
+fn tailscale_text(phone: &PhoneAccess) -> Option<(String, Tone, Option<String>)> {
+    let found = phone.tailscale.as_ref()?;
+    Some(match found.state {
+        TailscaleState::Up => (
+            found.dns_name.as_ref().map_or_else(
+                || "Connected".to_owned(),
+                |name| format!("Connected as {name}"),
+            ),
+            Tone::Success,
+            None,
+        ),
+        TailscaleState::NotInstalled => (
+            "Not installed".to_owned(),
+            Tone::Neutral,
+            Some(
+                "Install Tailscale on this Mac and sign in: phones on your tailnet then reach it from anywhere, with no address typed here."
+                    .to_owned(),
+            ),
+        ),
+        TailscaleState::LoggedOut => (
+            "Signed out".to_owned(),
+            Tone::Warning,
+            Some("Open Tailscale and sign in to your tailnet.".to_owned()),
+        ),
+        TailscaleState::Stopped => (
+            "Switched off".to_owned(),
+            Tone::Warning,
+            Some("Turn Tailscale on from its menu bar icon.".to_owned()),
+        ),
+        TailscaleState::Unknown => (
+            "Could not be read".to_owned(),
+            Tone::Warning,
+            Some("Run `tailscale status` in a terminal to see what is wrong.".to_owned()),
+        ),
+    })
+}
+
+/// Tailscale HTTPS in words: on for a name, or off with the reason. `None` until the daemon has
+/// looked.
+fn tailscale_https_text(phone: &PhoneAccess) -> Option<(String, Tone, String)> {
+    let found = phone.tailscale.as_ref()?;
+    Some(match (&found.state, &found.https_name) {
+        (TailscaleState::Up, Some(name)) => (
+            format!("On for {name}"),
+            Tone::Success,
+            "Phones that reach this Mac by that name get a certificate your device already trusts, and the Mac still proves it is the one you paired with.".to_owned(),
+        ),
+        (TailscaleState::Up, None) => (
+            "Off".to_owned(),
+            Tone::Neutral,
+            found
+                .https_off
+                .clone()
+                .unwrap_or_else(|| "HTTPS is not enabled for your tailnet".to_owned()),
+        ),
+        (TailscaleState::NotInstalled, _) => (
+            "Off".to_owned(),
+            Tone::Neutral,
+            "The tailscale command was not found on this Mac.".to_owned(),
+        ),
+        _ => (
+            "Off".to_owned(),
+            Tone::Neutral,
+            "Tailscale is not connected.".to_owned(),
+        ),
+    })
+}
+
+/// Settings › Devices › Test connection, for a remote source: what each address did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionTestView {
+    /// The kind of route the app is connected over now ("Tailscale"), once it is (plan 01a2a1cb,
+    /// R7).
+    pub route: Option<String>,
+    /// A test is running.
+    pub busy: bool,
+    /// The verdict in one sentence; `None` before the first test and while it runs.
+    pub summary: Option<String>,
+    pub tone: Tone,
+    /// Every address tried, each followed by its stages with their durations and errors.
+    pub lines: Vec<String>,
+}
+
+fn connection_test_view(
+    test: &Option<Option<Vec<ot_client::Attempt>>>,
+    route: Option<String>,
+) -> ConnectionTestView {
+    match test {
+        None => ConnectionTestView {
+            route,
+            busy: false,
+            summary: None,
+            tone: Tone::Neutral,
+            lines: Vec::new(),
+        },
+        Some(None) => ConnectionTestView {
+            route,
+            busy: true,
+            summary: None,
+            tone: Tone::Active,
+            lines: Vec::new(),
+        },
+        Some(Some(attempts)) => {
+            let passed = attempts.iter().find(|attempt| attempt.succeeded());
+            let (summary, tone) = match (
+                passed,
+                crate::connection::stage_words(attempts, false, false),
+            ) {
+                (Some(attempt), _) => (
+                    format!("Connected: every stage passed at {}.", attempt.address),
+                    Tone::Success,
+                ),
+                (None, Some(words)) => (words, Tone::Danger),
+                (None, None) if attempts.is_empty() => (
+                    "No address is known for this computer.".to_owned(),
+                    Tone::Danger,
+                ),
+                (None, None) => (
+                    "The connection failed: see the stages below.".to_owned(),
+                    Tone::Danger,
+                ),
+            };
+            ConnectionTestView {
+                route,
+                busy: false,
+                summary: Some(summary),
+                tone,
+                lines: attempts
+                    .iter()
+                    .flat_map(ot_client::Attempt::lines)
+                    .collect(),
+            }
+        }
+    }
 }
 
 /// The settings screen, ready to draw. A UI draws only the sections of `page`; every field is
@@ -709,12 +1237,26 @@ pub struct SettingsView {
     pub cache_saved_at_ms: Option<i64>,
     /// The paired devices, oldest first. A phone sees only itself.
     pub devices: Vec<DeviceRowView>,
+    /// Devices waiting to be let in. Empty for a device without `admin`.
+    pub access_requests: Vec<AccessRequestView>,
+    /// Linked machines of this daemon that this device has not answered for yet.
+    pub machine_offers: Vec<MachineOfferView>,
     /// Shown instead of the (empty) device list.
     pub devices_empty_message: String,
+    /// The Test connection row, for an app that reaches its daemon over the network.
+    pub connection_test: Option<ConnectionTestView>,
+    /// The Ports list, for a remote source (plan 01a2a1cb, R14).
+    pub forwards: Option<crate::port_forwards::ForwardsView>,
     /// The pairing code on show, if the user started one.
     pub pairing: Option<PairingView>,
+    /// The preset the next pairing code gives the device (Full until the user picks another).
+    pub pairing_access: DevicePreset,
+    /// The environment on the other end of this app, once the daemon has said.
+    pub environment: Option<EnvironmentView>,
     /// Phone access, the switch pairing depends on. `None` on a phone, which cannot change it.
     pub phone_access: Option<PhoneAccessView>,
+    /// "Reach this Mac from anywhere" (the relay route). `None` on a phone.
+    pub relay: Option<RelayView>,
     /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
     pub wake: Option<WakeView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
@@ -759,6 +1301,8 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     /// What just happened, e.g. a phone finished pairing.
     pub devices_notice: Option<String>,
+    /// The Machines page (plan 01a2a1cb, R11).
+    pub machines: MachinesView,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     pub worktrees: WorktreeSettingsView,
     /// The version control systems and forges, and the pull request defaults.
@@ -845,9 +1389,38 @@ pub struct SettingsScreen {
     pairing_unavailable: Option<String>,
     poll: Duration,
     devices: Vec<Device>,
+    /// Devices waiting to be let in (R4), polled while Devices is on screen.
+    access_requests: Vec<ot_client::AccessRequest>,
+    /// The offered linked machines and whether each is ticked (R3).
+    offers: Vec<(ot_client::MachineOffer, bool)>,
+    /// The watch for them: a new one starts on each visit, and the old chain stops.
+    requests_generation: u64,
+    /// The linked machines and links in progress (R11), polled while Machines is on screen.
+    machines: Vec<ot_client::LinkedMachine>,
+    machine_links: Vec<ot_client::PendingLink>,
+    machines_generation: u64,
+    machines_error: Option<String>,
+    machines_notice: Option<String>,
+    ssh_aliases: Vec<String>,
+    ssh_check: Option<SshCheckView>,
+    /// The daemon let this app list machines (a device without `admin` is refused).
+    machines_allowed: bool,
     pairing: Option<PairingInvite>,
+    /// What the next pairing code lets its device do.
+    pairing_access: DevicePreset,
     /// What the daemon said about phone access; `None` until it has.
     phone: Option<PhoneAccess>,
+    /// What the daemon said about the relay route; `None` until it has.
+    relay: Option<ot_client::RelayAccess>,
+    relay_busy: bool,
+    relay_error: Option<String>,
+    relay_notice: Option<String>,
+    /// Test connection: `None` before the first test, `Some(None)` while it runs, then its stages.
+    connection_test: Option<Option<Vec<ot_client::Attempt>>>,
+    /// The route kind the connection runs over, for a remote source.
+    route: Option<String>,
+    /// The ports forwarded to this device (plan 01a2a1cb, R14).
+    forwards: crate::port_forwards::PortForwards,
     phone_busy: bool,
     phone_error: Option<String>,
     phone_notice: Option<String>,
@@ -864,6 +1437,11 @@ pub struct SettingsScreen {
     notify: Option<NotifyPrefs>,
     /// Where web links open on this device.
     links: LinkPrefs,
+    /// This daemon's name, as the catalog last read it.
+    environment: Option<ot_client::Environment>,
+    /// This daemon's id for favorites (`AppConfig::daemon_key`), and this device's favorites.
+    environment_id: String,
+    environment_prefs: crate::environment_prefs::EnvironmentPrefs,
     /// Notifications are written to the log, not posted to the system.
     notify_log_only: bool,
     worktrees: WorktreesSettings,
@@ -923,9 +1501,28 @@ impl SettingsScreen {
             pairing_unavailable: None,
             poll: Duration::from_secs(2),
             devices: Vec::new(),
+            access_requests: Vec::new(),
+            offers: Vec::new(),
+            requests_generation: 0,
+            machines: Vec::new(),
+            machine_links: Vec::new(),
+            machines_generation: 0,
+            machines_error: None,
+            machines_notice: None,
+            ssh_aliases: Vec::new(),
+            ssh_check: None,
+            machines_allowed: true,
             pairing: None,
+            pairing_access: DevicePreset::Full,
             phone: None,
+            connection_test: None,
+            route: None,
+            forwards: crate::port_forwards::PortForwards::default(),
             phone_busy: false,
+            relay: None,
+            relay_busy: false,
+            relay_error: None,
+            relay_notice: None,
             phone_error: None,
             phone_notice: None,
             wake: None,
@@ -936,6 +1533,9 @@ impl SettingsScreen {
             wake_error: None,
             notify: None,
             links: LinkPrefs::default(),
+            environment: None,
+            environment_id: String::new(),
+            environment_prefs: crate::environment_prefs::EnvironmentPrefs::default(),
             notify_log_only: false,
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
@@ -1079,7 +1679,32 @@ impl SettingsScreen {
     }
 
     /// The projects and repositories changed: the scope picker lists them.
+    /// This device's favorites and this daemon's id among them.
+    /// The ports forwarded to this device.
+    pub(crate) fn port_forwards(&self) -> &[crate::port_forwards::Forward] {
+        self.forwards.forwards()
+    }
+
+    /// Whether this app reaches its daemon over the network (a remote source).
+    pub(crate) const fn is_remote(&self) -> bool {
+        self.pairing_unavailable.is_some()
+    }
+
+    pub(crate) const fn environment_prefs(&self) -> &crate::environment_prefs::EnvironmentPrefs {
+        &self.environment_prefs
+    }
+
+    pub(crate) fn set_environment_prefs(
+        &mut self,
+        id: String,
+        prefs: crate::environment_prefs::EnvironmentPrefs,
+    ) {
+        self.environment_id = id;
+        self.environment_prefs = prefs;
+    }
+
     pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
+        self.environment = catalog.environment().cloned();
         self.mcp.set_catalog(catalog);
         let mut effects = self.source_control.set_catalog(catalog);
         effects.extend(self.issues.set_catalog(catalog));
@@ -1144,6 +1769,11 @@ impl SettingsScreen {
         self.import.card_check()
     }
 
+    /// The kind of route the connection runs over now.
+    pub(crate) fn set_route(&mut self, route: Option<ot_client::route::RouteKind>) {
+        self.route = route.map(|route| route.via().to_owned());
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
@@ -1168,6 +1798,8 @@ impl SettingsScreen {
             self.phone_busy = false;
             self.agents_refreshing = false;
             self.poll_generation += 1;
+            self.requests_generation += 1;
+            self.access_requests.clear();
         }
     }
 
@@ -1181,6 +1813,10 @@ impl SettingsScreen {
                 if page != SettingsPage::Devices {
                     // Off Devices nothing watches for a new device, so a running poll stops.
                     self.poll_generation += 1;
+                    self.requests_generation += 1;
+                }
+                if page != SettingsPage::Machines {
+                    self.machines_generation += 1;
                 }
                 if page != SettingsPage::ConnectedAgents {
                     // Likewise a connection test.
@@ -1193,7 +1829,9 @@ impl SettingsScreen {
             }
             Event::Left => {
                 self.showing = false;
+                self.machines_generation += 1;
                 self.poll_generation += 1;
+                self.requests_generation += 1;
                 self.agent_clients
                     .update(agent_clients_settings::Event::Left);
                 Vec::new()
@@ -1236,6 +1874,364 @@ impl SettingsScreen {
                 self.error = message;
                 Vec::new()
             }
+            Event::MachinesLoaded {
+                generation,
+                machines,
+                pending,
+            } => {
+                if generation != self.machines_generation {
+                    return Vec::new();
+                }
+                self.machines = machines;
+                self.machine_links = pending;
+                self.machines_allowed = true;
+                // A link waiting for its code to be approved is watched; nothing else changes by
+                // itself.
+                let waiting = self
+                    .machine_links
+                    .iter()
+                    .any(|link| matches!(link.state, ot_client::LinkState::Waiting));
+                if waiting && self.showing && self.page == SettingsPage::Machines {
+                    vec![Effect::LoadMachines {
+                        delay: self.poll,
+                        generation,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::MachinesUnavailable {
+                generation,
+                message,
+            } => {
+                if generation == self.machines_generation {
+                    self.machines.clear();
+                    self.machine_links.clear();
+                    self.machines_allowed = false;
+                    self.machines_error = Some(message);
+                }
+                Vec::new()
+            }
+            Event::SshAliasesLoaded(aliases) => {
+                self.ssh_aliases = aliases;
+                Vec::new()
+            }
+            Event::SshTestTapped { target } => {
+                let target = target.trim().to_owned();
+                if !self.can_manage_machines() || target.is_empty() || self.ssh_busy() {
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice = None;
+                self.ssh_check = Some(SshCheckView {
+                    target: target.clone(),
+                    busy: Some("Testing".to_owned()),
+                    ..SshCheckView::default()
+                });
+                vec![Effect::SshTest { target }]
+            }
+            Event::SshTestDone { target, outcome } => {
+                if self.ssh_check.as_ref().is_none_or(|c| c.target != target) {
+                    return Vec::new();
+                }
+                self.ssh_check = Some(match outcome {
+                    Ok(test) => SshCheckView {
+                        target,
+                        busy: None,
+                        verdict: Some(if test.ok {
+                            "Every check passed: this host can be added.".to_owned()
+                        } else if test.needs_login {
+                            "The host needs a sign-in first. Choose Sign in, answer its prompts, then test again."
+                                .to_owned()
+                        } else {
+                            "A check failed.".to_owned()
+                        }),
+                        ok: test.ok,
+                        needs_login: test.needs_login,
+                        steps: test.steps.into_iter().map(ssh_step_view).collect(),
+                    },
+                    Err(message) => SshCheckView {
+                        target,
+                        busy: None,
+                        steps: vec![SshStepView {
+                            stage: "Reaching this computer's OpenThrottle".to_owned(),
+                            ok: false,
+                            detail: message,
+                        }],
+                        verdict: Some("The test could not run.".to_owned()),
+                        ok: false,
+                        needs_login: false,
+                    },
+                });
+                Vec::new()
+            }
+            Event::SshLoginTapped { target } => {
+                let target = target.trim().to_owned();
+                if !self.can_manage_machines() || target.is_empty() {
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice =
+                    Some("Answer the prompts in the terminal, then test again.".to_owned());
+                vec![Effect::SshLogin { target }]
+            }
+            Event::SshLoginFailed { target, message } => {
+                self.machines_notice = None;
+                self.machines_error = Some(format!(
+                    "Could not open the sign-in for {target}: {message}"
+                ));
+                Vec::new()
+            }
+            Event::SshAddTapped { target, name } => {
+                let target = target.trim().to_owned();
+                let name = name.trim();
+                if !self.can_manage_machines() || target.is_empty() || self.ssh_busy() {
+                    return Vec::new();
+                }
+                if !name.is_empty()
+                    && let Err(why) = ot_client::clean_machine_name(name)
+                {
+                    self.machines_error = Some(why.to_owned());
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice = None;
+                self.ssh_check = Some(SshCheckView {
+                    target: target.clone(),
+                    busy: Some("Adding".to_owned()),
+                    ..SshCheckView::default()
+                });
+                vec![Effect::SshAdd {
+                    target,
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                }]
+            }
+            Event::SshAddDone { target, outcome } => {
+                match outcome {
+                    Ok(machine) => {
+                        let ok = |stage: &str, detail: &str| SshStepView {
+                            stage: stage.to_owned(),
+                            ok: true,
+                            detail: detail.to_owned(),
+                        };
+                        self.ssh_check = Some(SshCheckView {
+                            target,
+                            busy: None,
+                            steps: vec![
+                                ok("Sign-in", "Reached the host"),
+                                ok("OpenThrottle", "Installed or already current"),
+                                ok("Running", "Started with no network listener"),
+                                ok("Token", "Made for this computer"),
+                                ok("Forward", "Reached through the SSH forward"),
+                            ],
+                            verdict: Some(format!("Added {}.", machine.name)),
+                            ok: true,
+                            needs_login: false,
+                        });
+                        self.machines_notice = Some(format!("Added {}.", machine.name));
+                        self.machines_generation += 1;
+                        return vec![Effect::LoadMachines {
+                            delay: Duration::ZERO,
+                            generation: self.machines_generation,
+                        }];
+                    }
+                    Err(message) => {
+                        let needs_login = message.to_lowercase().contains("sign in");
+                        self.ssh_check = Some(SshCheckView {
+                            target,
+                            busy: None,
+                            steps: vec![SshStepView {
+                                stage: "Adding the host".to_owned(),
+                                ok: false,
+                                detail: message,
+                            }],
+                            verdict: Some("The host was not added.".to_owned()),
+                            ok: false,
+                            needs_login,
+                        });
+                    }
+                }
+                Vec::new()
+            }
+            Event::SshReconnectTapped { name } => {
+                let Some(host) = self
+                    .machines
+                    .iter()
+                    .find(|m| m.name == name)
+                    .and_then(|m| m.addresses.iter().find_map(|a| ssh_host_of(a)))
+                else {
+                    return Vec::new();
+                };
+                self.update(Event::SshTestTapped { target: host })
+            }
+            Event::LinkMachineTapped { target, name } => {
+                if !self.can_manage_machines() {
+                    return Vec::new();
+                }
+                let name = name.trim();
+                if !name.is_empty()
+                    && let Err(why) = ot_client::clean_machine_name(name)
+                {
+                    self.machines_error = Some(why.to_owned());
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice = None;
+                vec![Effect::LinkMachine {
+                    target: target.trim().to_owned(),
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                }]
+            }
+            Event::RequestLinkTapped { address, name } => {
+                if !self.can_manage_machines() {
+                    return Vec::new();
+                }
+                let name = name.trim();
+                if !name.is_empty()
+                    && let Err(why) = ot_client::clean_machine_name(name)
+                {
+                    self.machines_error = Some(why.to_owned());
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice = None;
+                vec![Effect::RequestMachineLink {
+                    address: address.trim().to_owned(),
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                }]
+            }
+            Event::RenameMachineTapped { name, new_name } => {
+                if !self.can_manage_machines() || !self.machines.iter().any(|m| m.name == name) {
+                    return Vec::new();
+                }
+                match ot_client::clean_machine_name(&new_name) {
+                    Ok(new_name) if new_name != name => {
+                        self.machines_error = None;
+                        self.machines_notice = None;
+                        vec![Effect::RenameMachine { name, new_name }]
+                    }
+                    Ok(_) => Vec::new(),
+                    Err(why) => {
+                        self.machines_error = Some(why.to_owned());
+                        Vec::new()
+                    }
+                }
+            }
+            Event::UnlinkMachineTapped { name } => {
+                if !self.can_manage_machines() || !self.machines.iter().any(|m| m.name == name) {
+                    return Vec::new();
+                }
+                self.machines_error = None;
+                self.machines_notice = None;
+                vec![Effect::UnlinkMachine { name }]
+            }
+            Event::CancelLinkTapped { id } => {
+                if !self.can_manage_machines() {
+                    return Vec::new();
+                }
+                self.machine_links.retain(|link| link.id != id);
+                vec![Effect::CancelMachineLink { id }]
+            }
+            Event::MachineActionDone { notice } => {
+                self.machines_notice = Some(notice);
+                self.machines_generation += 1;
+                vec![Effect::LoadMachines {
+                    delay: Duration::ZERO,
+                    generation: self.machines_generation,
+                }]
+            }
+            Event::MachineActionFailed { message } => {
+                self.machines_error = Some(message);
+                self.machines_generation += 1;
+                vec![Effect::LoadMachines {
+                    delay: Duration::ZERO,
+                    generation: self.machines_generation,
+                }]
+            }
+            Event::RequestsLoaded {
+                generation,
+                requests,
+            } => {
+                if generation != self.requests_generation {
+                    return Vec::new();
+                }
+                self.access_requests = requests;
+                if self.watching_devices() {
+                    vec![Effect::LoadAccessRequests {
+                        delay: self.poll,
+                        generation,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::RequestsUnavailable { generation } => {
+                if generation == self.requests_generation {
+                    self.access_requests.clear();
+                }
+                Vec::new()
+            }
+            Event::ApproveRequestTapped { request_id, preset } => {
+                let Some(request) = self
+                    .access_requests
+                    .iter()
+                    .find(|request| request.id == request_id)
+                else {
+                    return Vec::new();
+                };
+                if !self.online {
+                    return Vec::new();
+                }
+                self.error = None;
+                self.notice = None;
+                vec![Effect::ApproveAccess {
+                    code: request.code.clone(),
+                    preset,
+                }]
+            }
+            Event::DenyRequestTapped { request_id } => {
+                if !self.online
+                    || !self
+                        .access_requests
+                        .iter()
+                        .any(|request| request.id == request_id)
+                {
+                    return Vec::new();
+                }
+                self.error = None;
+                self.notice = None;
+                vec![Effect::DenyAccess { request_id }]
+            }
+            Event::RequestApproved(device) => {
+                self.notice = Some(format!(
+                    "Let {} in as {}.",
+                    device.name,
+                    device.scopes.label()
+                ));
+                self.access_requests
+                    .retain(|request| request.name != device.name);
+                if !self.devices.iter().any(|d| d.id == device.id) {
+                    self.devices.push(device);
+                }
+                // The list may hold others that arrived meanwhile.
+                vec![Effect::LoadAccessRequests {
+                    delay: Duration::ZERO,
+                    generation: self.requests_generation,
+                }]
+            }
+            Event::RequestDenied { request_id } => {
+                self.access_requests
+                    .retain(|request| request.id != request_id);
+                self.notice = Some("Turned the device down.".to_owned());
+                Vec::new()
+            }
+            Event::RequestFailed { message } => {
+                self.error = message;
+                vec![Effect::LoadAccessRequests {
+                    delay: Duration::ZERO,
+                    generation: self.requests_generation,
+                }]
+            }
             Event::PairTapped => {
                 if !self.can_pair() || self.busy {
                     return Vec::new();
@@ -1243,7 +2239,100 @@ impl SettingsScreen {
                 self.busy = true;
                 self.error = None;
                 self.notice = None;
-                vec![Effect::BeginPairing]
+                vec![Effect::BeginPairing {
+                    preset: self.pairing_access,
+                }]
+            }
+            Event::PairingAccessChosen(preset) => {
+                self.pairing_access = preset;
+                Vec::new()
+            }
+            Event::DeviceAccessChosen { device_id, preset } => {
+                let known = self.devices.iter().any(|device| device.id == device_id);
+                if self.online && known && self.pairing_unavailable.is_none() {
+                    self.error = None;
+                    self.notice = None;
+                    vec![Effect::SetDeviceAccess { device_id, preset }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::DeviceAccessChanged(changed) => {
+                self.notice = Some(format!(
+                    "{} is now {}.",
+                    changed.name,
+                    changed.scopes.label()
+                ));
+                if let Some(device) = self.devices.iter_mut().find(|d| d.id == changed.id) {
+                    *device = changed;
+                }
+                Vec::new()
+            }
+            Event::RenameEnvironmentTapped { name } => {
+                if !self.online {
+                    return Vec::new();
+                }
+                self.error = None;
+                self.notice = None;
+                // Empty goes back to the host's name.
+                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
+                if let Some(name) = &name
+                    && let Err(why) = ot_client::clean_name(name)
+                {
+                    self.error = Some(why.to_owned());
+                    return Vec::new();
+                }
+                vec![Effect::RenameEnvironment { name }]
+            }
+            Event::RenameDeviceTapped { device_id, name } => {
+                if !self.online || !self.devices.iter().any(|device| device.id == device_id) {
+                    return Vec::new();
+                }
+                self.error = None;
+                self.notice = None;
+                match ot_client::clean_name(&name) {
+                    Ok(name) => vec![Effect::RenameDevice { device_id, name }],
+                    Err(why) => {
+                        self.error = Some(why.to_owned());
+                        Vec::new()
+                    }
+                }
+            }
+            Event::EnvironmentRenamed(environment) => {
+                self.notice = Some(format!("This computer is now {}.", environment.name));
+                self.environment = Some(environment);
+                Vec::new()
+            }
+            Event::DeviceRenamed(renamed) => {
+                self.notice = Some(format!("Renamed to {}.", renamed.name));
+                if let Some(device) = self.devices.iter_mut().find(|d| d.id == renamed.id) {
+                    *device = renamed;
+                }
+                Vec::new()
+            }
+            Event::RenameFailed { message } => {
+                self.error = message;
+                vec![self.load(Duration::ZERO, 0)]
+            }
+            Event::FavoriteOf(id) => {
+                self.environment_prefs.toggle(&id);
+                vec![Effect::SaveEnvironmentPrefs {
+                    prefs: self.environment_prefs.clone(),
+                }]
+            }
+            Event::FavoriteToggled => {
+                if self.environment_id.is_empty() {
+                    return Vec::new();
+                }
+                self.environment_prefs.toggle(&self.environment_id);
+                vec![Effect::SaveEnvironmentPrefs {
+                    prefs: self.environment_prefs.clone(),
+                }]
+            }
+            Event::DeviceAccessFailed { message } => {
+                self.error = message;
+                // The list may be out of date (revoked from the CLI meanwhile).
+                vec![self.load(Duration::ZERO, 0)]
             }
             Event::PairingStarted(invite) => {
                 self.busy = false;
@@ -1290,6 +2379,165 @@ impl SettingsScreen {
                 self.error = message;
                 // The list may be out of date (revoked from the CLI meanwhile).
                 vec![self.load(Duration::ZERO, 0)]
+            }
+            Event::OffersLoaded(offers) => {
+                // Keep a tick the user already changed.
+                let before = std::mem::take(&mut self.offers);
+                self.offers = offers
+                    .into_iter()
+                    .map(|offer| {
+                        let on = before
+                            .iter()
+                            .find(|(old, _)| old.name == offer.name)
+                            .is_none_or(|(_, on)| *on);
+                        (offer, on)
+                    })
+                    .collect();
+                Vec::new()
+            }
+            Event::OfferToggled { name } => {
+                if let Some((_, on)) = self.offers.iter_mut().find(|(o, _)| o.name == name) {
+                    *on = !*on;
+                }
+                Vec::new()
+            }
+            Event::AcceptOffersTapped => {
+                let names = self.ticked_offers();
+                if !self.online || self.busy || names.is_empty() {
+                    return Vec::new();
+                }
+                self.busy = true;
+                self.error = None;
+                self.notice = None;
+                vec![Effect::AcceptOffers { names }]
+            }
+            Event::DeclineOffersTapped => {
+                let names: Vec<String> = self.offers.iter().map(|(o, _)| o.name.clone()).collect();
+                if !self.online || self.busy || names.is_empty() {
+                    return Vec::new();
+                }
+                self.busy = true;
+                self.error = None;
+                self.notice = None;
+                vec![Effect::DeclineOffers { names }]
+            }
+            Event::OffersAnswered { notice, error } => {
+                self.busy = false;
+                self.notice = notice;
+                self.error = error;
+                vec![Effect::LoadOffers]
+            }
+            Event::TestConnectionTapped => {
+                if self.pairing_unavailable.is_none() || matches!(self.connection_test, Some(None))
+                {
+                    return Vec::new();
+                }
+                self.connection_test = Some(None);
+                vec![Effect::TestConnection]
+            }
+            Event::ForwardTapped { port, chat_id } => {
+                let port = match crate::port_forwards::parse_port(&port) {
+                    Ok(port) => port,
+                    Err(why) => {
+                        self.forwards.failed(why);
+                        return Vec::new();
+                    }
+                };
+                if self.pairing_unavailable.is_none() {
+                    self.forwards.failed(
+                        "This app runs on the same computer as the daemon: open the port \
+                         directly."
+                            .to_owned(),
+                    );
+                    return Vec::new();
+                }
+                if !self.forwards.begin(port) {
+                    return Vec::new();
+                }
+                vec![Effect::ForwardPort {
+                    port,
+                    chat_id: crate::port_forwards::parse_chat(chat_id.as_deref()),
+                }]
+            }
+            Event::ForwardOpened { remote, local } => {
+                self.forwards
+                    .opened(crate::port_forwards::Forward { remote, local });
+                Vec::new()
+            }
+            Event::ForwardFailed { message } => {
+                self.forwards.failed(message.clone());
+                vec![Effect::Toast(crate::Toast::error(
+                    "Could not forward the port",
+                    message,
+                ))]
+            }
+            Event::ForwardStopTapped { local } => {
+                if self.forwards.stopped(local) {
+                    vec![Effect::StopForward { local }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::ConnectionTested(attempts) => {
+                self.connection_test = Some(Some(attempts));
+                Vec::new()
+            }
+            Event::RelayLoaded(state) => {
+                self.relay = Some(state);
+                Vec::new()
+            }
+            Event::RelayFailed { message } => {
+                self.relay_error = message;
+                Vec::new()
+            }
+            Event::RelayTapped { enabled } => {
+                if !self.can_change_relay() {
+                    return Vec::new();
+                }
+                self.relay_busy = true;
+                self.relay_error = None;
+                self.relay_notice = None;
+                vec![Effect::SetRelay {
+                    update: ot_client::RelayUpdate {
+                        enabled: Some(enabled),
+                        url: None,
+                    },
+                }]
+            }
+            Event::RelayUrlSaved { url } => {
+                if !self.can_change_relay() {
+                    return Vec::new();
+                }
+                self.relay_busy = true;
+                self.relay_error = None;
+                self.relay_notice = None;
+                vec![Effect::SetRelay {
+                    update: ot_client::RelayUpdate {
+                        enabled: None,
+                        url: Some(url),
+                    },
+                }]
+            }
+            Event::RelayChanged(state) => {
+                self.relay_busy = false;
+                self.relay_error = None;
+                self.relay_notice = Some(
+                    if state.connected {
+                        "This Mac is connected to the relay."
+                    } else if state.enabled {
+                        "The relay is on, but this Mac is not connected to it."
+                    } else {
+                        "The relay is off."
+                    }
+                    .to_owned(),
+                );
+                self.relay = Some(state);
+                Vec::new()
+            }
+            Event::RelayChangeFailed { message } => {
+                self.relay_busy = false;
+                self.relay_error = message;
+                vec![Effect::LoadRelay]
             }
             Event::PhoneAccessLoaded(state) => {
                 self.drop_stale_code(&state);
@@ -1558,6 +2806,76 @@ impl SettingsScreen {
         }
     }
 
+    fn machines_view(&self) -> MachinesView {
+        MachinesView {
+            rows: self
+                .machines
+                .iter()
+                .map(|machine| MachineRowView {
+                    name: machine.name.clone(),
+                    route: route_label(machine.route).to_owned(),
+                    addresses: machine.addresses.clone(),
+                    access: machine
+                        .scopes
+                        .map_or_else(|| "Not known".to_owned(), |scopes| scopes.label()),
+                    linked_at_ms: machine.linked_at.0,
+                    last_seen_ms: machine.last_seen_at.map(|at| at.0),
+                    ssh_host: machine.addresses.iter().find_map(|a| ssh_host_of(a)),
+                })
+                .collect(),
+            pending: self
+                .machine_links
+                .iter()
+                .map(|link| PendingLinkView {
+                    id: link.id.clone(),
+                    address: link.address.clone(),
+                    code: link.code.clone(),
+                    fingerprint: crate::pairing::short_fingerprint(&link.fingerprint),
+                    expires_at_ms: link.expires_at.0,
+                    status: match link.state {
+                        ot_client::LinkState::Waiting => LinkStatus::Waiting,
+                        ot_client::LinkState::Linked { .. } => LinkStatus::Linked,
+                        ot_client::LinkState::Failed { .. } => LinkStatus::Failed,
+                    },
+                    message: match &link.state {
+                        ot_client::LinkState::Waiting => None,
+                        ot_client::LinkState::Linked { machine } => {
+                            Some(format!("Linked as {machine}."))
+                        }
+                        ot_client::LinkState::Failed { message } => Some(message.clone()),
+                    },
+                })
+                .collect(),
+            can_manage: self.can_manage_machines(),
+            empty_message: if self.online {
+                "No machines are linked. Link one to start threads on it, or read its threads from here."
+                    .to_owned()
+            } else {
+                "Not connected to the daemon.".to_owned()
+            },
+            error: self.machines_error.clone(),
+            notice: self.machines_notice.clone(),
+            aliases: self.ssh_aliases.clone(),
+            ssh: self.ssh_check.clone(),
+        }
+    }
+
+    fn ssh_busy(&self) -> bool {
+        self.ssh_check.as_ref().is_some_and(|c| c.busy.is_some())
+    }
+
+    fn can_manage_machines(&self) -> bool {
+        self.online && self.machines_allowed
+    }
+
+    fn ticked_offers(&self) -> Vec<String> {
+        self.offers
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(offer, _)| offer.name.clone())
+            .collect()
+    }
+
     /// Devices is on screen, so the pairing poll may run.
     fn watching_devices(&self) -> bool {
         self.showing && self.page == SettingsPage::Devices
@@ -1650,8 +2968,29 @@ impl SettingsScreen {
                 let mut effects = vec![self.load(Duration::ZERO, generation)];
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadPhoneAccess);
+                    effects.push(Effect::LoadRelay);
                 }
+                // Linked machines this device may take a token for (R3).
+                effects.push(Effect::LoadOffers);
+                // Devices asking to be let in: a device without `admin` is refused and the watch
+                // ends.
+                self.requests_generation += 1;
+                effects.push(Effect::LoadAccessRequests {
+                    delay: Duration::ZERO,
+                    generation: self.requests_generation,
+                });
                 effects
+            }
+            SettingsPage::Machines => {
+                self.machines_generation += 1;
+                self.machines_error = None;
+                vec![
+                    Effect::LoadMachines {
+                        delay: Duration::ZERO,
+                        generation: self.machines_generation,
+                    },
+                    Effect::LoadSshAliases,
+                ]
             }
         }
     }
@@ -1664,6 +3003,55 @@ impl SettingsScreen {
     /// say gets asked, and its answer is shown.)
     fn phone_is_off(&self) -> bool {
         self.phone.as_ref().is_some_and(|p| p.listening.is_none())
+    }
+
+    fn can_change_relay(&self) -> bool {
+        self.online
+            && self.pairing_unavailable.is_none()
+            && !self.relay_busy
+            && self.relay.is_some()
+    }
+
+    fn relay_view(&self) -> Option<RelayView> {
+        if self.pairing_unavailable.is_some() {
+            return None;
+        }
+        let relay = self.relay.clone().unwrap_or_default();
+        let (status, tone) = match &self.relay {
+            None => ("Checking…".to_owned(), Tone::Neutral),
+            Some(_) if relay.connected => (
+                "On: this Mac is connected to the relay".to_owned(),
+                Tone::Success,
+            ),
+            Some(_) if relay.enabled => (
+                format!(
+                    "On, but not connected: {}",
+                    relay.error.as_deref().unwrap_or("connecting…")
+                ),
+                Tone::Danger,
+            ),
+            Some(_) => ("Off".to_owned(), Tone::Neutral),
+        };
+        let change_disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.relay.is_none() {
+            Some("Waiting for the daemon".to_owned())
+        } else {
+            None
+        };
+        Some(RelayView {
+            enabled: relay.enabled,
+            status,
+            tone,
+            can_change: self.can_change_relay(),
+            change_disabled_reason,
+            busy: self.relay_busy,
+            url: relay.url.clone(),
+            account: relay.account.clone(),
+            error: self.relay_error.clone(),
+            notice: self.relay_notice.clone(),
+            explanation: "Lets a paired device reach this Mac from anywhere through a relay you deploy yourself, with no router port opened. Traffic is end-to-end encrypted between this Mac and your device (the same pinned TLS and device token as on your network), so the relay cannot read it; it only passes bytes along. Off by default.".to_owned(),
+        })
     }
 
     fn can_change_phone_access(&self) -> bool {
@@ -1863,6 +3251,8 @@ impl SettingsScreen {
         } else {
             None
         };
+        let tailscale = tailscale_text(&phone);
+        let https = tailscale_https_text(&phone);
         Some(PhoneAccessView {
             enabled: phone.enabled,
             status,
@@ -1873,6 +3263,13 @@ impl SettingsScreen {
             bind: phone.bind.clone(),
             advertise: phone.advertise.join(", "),
             addresses: phone.addresses.clone(),
+            routes: routes_text(&phone),
+            tailscale: tailscale.as_ref().map(|(status, _, _)| status.clone()),
+            tailscale_tone: tailscale.as_ref().map_or(Tone::Neutral, |(_, tone, _)| *tone),
+            tailscale_fix: tailscale.and_then(|(_, _, fix)| fix),
+            tailscale_https: https.as_ref().map(|(text, _, _)| text.clone()),
+            tailscale_https_tone: https.as_ref().map_or(Tone::Neutral, |(_, tone, _)| *tone),
+            tailscale_https_note: https.map(|(_, _, note)| note),
             fingerprint: phone.fingerprint.clone(),
             error: self.phone_error.clone(),
             notice: self.phone_notice.clone(),
@@ -1916,6 +3313,29 @@ impl SettingsScreen {
                     created_at_ms: device.created_at.0,
                     last_seen_ms: device.last_seen_at.map(|at| at.0),
                     can_revoke,
+                    access: device.scopes.label(),
+                    preset: device.scopes.preset(),
+                    can_set_access: can_revoke,
+                    can_rename: self.online,
+                })
+                .collect(),
+            connection_test: self
+                .pairing_unavailable
+                .is_some()
+                .then(|| connection_test_view(&self.connection_test, self.route.clone())),
+            forwards: self
+                .pairing_unavailable
+                .is_some()
+                .then(|| self.forwards.view()),
+            access_requests: self
+                .access_requests
+                .iter()
+                .map(|request| AccessRequestView {
+                    id: request.id.clone(),
+                    name: request.name.clone(),
+                    code: request.code.clone(),
+                    fingerprint: crate::pairing::short_fingerprint(&request.fingerprint),
+                    expires_at_ms: request.expires_at.0,
                 })
                 .collect(),
             devices_empty_message: if self.pairing_unavailable.is_some() {
@@ -1930,7 +3350,18 @@ impl SettingsScreen {
                 addresses: invite.addresses.clone(),
                 expires_at_ms: invite.expires_at.0,
             }),
+            pairing_access: self.pairing_access,
+            environment: self
+                .environment
+                .as_ref()
+                .map(|environment| EnvironmentView {
+                    name: environment.name.clone(),
+                    host_name: environment.host_name.clone(),
+                    can_rename: self.online,
+                    favorite: self.environment_prefs.is_favorite(&self.environment_id),
+                }),
             phone_access: self.phone_view(),
+            relay: self.relay_view(),
             permissions: self.permissions_view(),
             wake: self.wake_view(),
             notifications: self.notifications_view(),
@@ -1975,6 +3406,16 @@ impl SettingsScreen {
             pairing_busy: self.busy,
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
+            machines: self.machines_view(),
+            machine_offers: self
+                .offers
+                .iter()
+                .map(|(offer, on)| MachineOfferView {
+                    name: offer.name.clone(),
+                    route: offer.addresses.first().cloned().unwrap_or_default(),
+                    selected: *on,
+                })
+                .collect(),
             worktrees: self.worktrees.view(),
             source_control: self.source_control.view(),
             issues: self.issues.view(),
@@ -2031,6 +3472,33 @@ mod tests {
 
     fn open(screen: &mut SettingsScreen, page: SettingsPage) -> Vec<Effect> {
         screen.update(Event::Opened { page })
+    }
+
+    #[test]
+    fn tailscale_https_says_the_name_it_is_on_for_or_why_it_is_off() {
+        let phone = |status: ot_api::TailscaleStatus| PhoneAccess {
+            tailscale: Some(status),
+            ..PhoneAccess::default()
+        };
+        let mut up = ot_api::TailscaleStatus::of(TailscaleState::Up);
+        up.https_name = Some("mac.tail1234.ts.net".to_owned());
+        let (text, tone, _) = tailscale_https_text(&phone(up.clone())).expect("a row");
+        assert_eq!(text, "On for mac.tail1234.ts.net");
+        assert_eq!(tone, Tone::Success);
+
+        up.https_name = None;
+        up.https_off = Some("HTTPS is not enabled for your tailnet".to_owned());
+        let (text, _, note) = tailscale_https_text(&phone(up)).expect("a row");
+        assert_eq!(
+            (text.as_str(), note.as_str()),
+            ("Off", "HTTPS is not enabled for your tailnet")
+        );
+
+        let missing = ot_api::TailscaleStatus::of(TailscaleState::NotInstalled);
+        let (text, _, note) = tailscale_https_text(&phone(missing)).expect("a row");
+        assert_eq!(text, "Off");
+        assert!(note.contains("not found"), "{note}");
+        assert!(tailscale_https_text(&PhoneAccess::default()).is_none());
     }
 
     #[test]
@@ -2184,21 +3652,35 @@ mod tests {
                 generation: 0
             }]
         );
+        let opened = open(&mut screen, SettingsPage::Devices);
         assert_eq!(
-            open(&mut screen, SettingsPage::Devices),
+            opened[..3],
             [
                 Effect::LoadDevices {
                     delay: Duration::ZERO,
                     generation: 0
                 },
-                Effect::LoadPhoneAccess
+                Effect::LoadPhoneAccess,
+                Effect::LoadRelay
             ]
         );
-        // Refresh reloads the page on show, nothing else.
-        assert_eq!(
-            screen.update(Event::Refresh),
-            open(&mut screen, SettingsPage::Devices)
+        // And it starts watching for devices that ask to be let in.
+        assert!(
+            matches!(
+                opened[3..],
+                [Effect::LoadOffers, Effect::LoadAccessRequests { delay, .. }] if delay.is_zero()
+            ),
+            "{opened:?}"
         );
+        // Refresh reloads the page on show, nothing else, and starts a new watch (the old one
+        // stops at its next answer).
+        let refreshed = screen.update(Event::Refresh);
+        assert_eq!(refreshed[..3], opened[..3]);
+        assert!(matches!(
+            refreshed[3..],
+            [Effect::LoadOffers, Effect::LoadAccessRequests { .. }]
+        ));
+        assert_ne!(refreshed[4], opened[4]);
         open(&mut screen, SettingsPage::Models);
         assert_eq!(
             screen.update(Event::Refresh),
@@ -2423,7 +3905,7 @@ mod tests {
     }
 
     #[test]
-    fn seventeen_pages_are_listed_in_five_groups_in_order() {
+    fn eighteen_pages_are_listed_in_five_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -2455,7 +3937,7 @@ mod tests {
                     vec!["Worktrees", "Source control", "Issues", "Permissions"]
                 ),
                 ("Automation", vec!["Scheduled runs", "Threads"]),
-                ("Access", vec!["Devices"]),
+                ("Access", vec!["Devices", "Machines"]),
             ]
         );
         // `ALL` is the groups' pages run together, so a flat list reads in the same order.
@@ -2618,6 +4100,186 @@ mod tests {
         );
     }
 
+    fn linked(name: &str) -> ot_client::LinkedMachine {
+        ot_client::LinkedMachine {
+            name: name.to_owned(),
+            addresses: vec!["100.64.0.7:7420".to_owned()],
+            route: ot_client::EndpointKind::Tailscale,
+            scopes: Some(ot_client::domain::DeviceScopes::FULL),
+            linked_at: ot_client::domain::UnixMillis(1),
+            last_seen_at: None,
+        }
+    }
+
+    #[test]
+    fn the_machines_page_lists_what_is_linked_and_manages_it() {
+        let mut screen = online();
+        let effects = open(&mut screen, SettingsPage::Machines);
+        let Some(Effect::LoadMachines { generation, .. }) = effects.first().cloned() else {
+            panic!("opening Machines reads the links: {effects:?}");
+        };
+        assert!(view(&screen).machines.rows.is_empty());
+        assert!(view(&screen).machines.can_manage);
+        // A machine linked by hand says its access is not known.
+        let mut by_hand = linked("old");
+        by_hand.scopes = None;
+        assert_eq!(
+            screen.update(Event::MachinesLoaded {
+                generation,
+                machines: vec![linked("studio"), by_hand],
+                pending: vec![],
+            }),
+            []
+        );
+        let rows = view(&screen).machines.rows;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.route.as_str(), r.access.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("studio", "Tailscale", "Full"),
+                ("old", "Tailscale", "Not known")
+            ]
+        );
+
+        // Renaming, unlinking and linking go to the daemon; a bad name never does.
+        assert_eq!(
+            screen.update(Event::RenameMachineTapped {
+                name: "studio".to_owned(),
+                new_name: "../x".to_owned(),
+            }),
+            []
+        );
+        assert!(view(&screen).machines.error.is_some());
+        assert_eq!(
+            screen.update(Event::RenameMachineTapped {
+                name: "studio".to_owned(),
+                new_name: "mini".to_owned(),
+            }),
+            [Effect::RenameMachine {
+                name: "studio".to_owned(),
+                new_name: "mini".to_owned(),
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::UnlinkMachineTapped {
+                name: "nowhere".to_owned()
+            }),
+            []
+        );
+        assert_eq!(
+            screen.update(Event::UnlinkMachineTapped {
+                name: "studio".to_owned()
+            }),
+            [Effect::UnlinkMachine {
+                name: "studio".to_owned()
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::RequestLinkTapped {
+                address: " 100.64.0.9:7420 ".to_owned(),
+                name: String::new(),
+            }),
+            [Effect::RequestMachineLink {
+                address: "100.64.0.9:7420".to_owned(),
+                name: None,
+            }]
+        );
+        // Whatever finished, the list is read again.
+        let [Effect::LoadMachines { .. }] = screen
+            .update(Event::MachineActionDone {
+                notice: "Unlinked studio.".to_owned(),
+            })
+            .as_slice()
+        else {
+            panic!("the list is read again");
+        };
+        assert_eq!(
+            view(&screen).machines.notice.as_deref(),
+            Some("Unlinked studio.")
+        );
+    }
+
+    #[test]
+    fn a_link_waiting_for_its_code_is_watched_until_it_settles() {
+        let mut screen = online();
+        let effects = open(&mut screen, SettingsPage::Machines);
+        let Some(Effect::LoadMachines { generation, .. }) = effects.first().cloned() else {
+            panic!("{effects:?}");
+        };
+        let waiting = ot_client::PendingLink {
+            id: "1".to_owned(),
+            address: "100.64.0.9:7420".to_owned(),
+            code: "ABCD-EFGH".to_owned(),
+            fingerprint: "ab".repeat(32),
+            expires_at: ot_client::domain::UnixMillis(5),
+            state: ot_client::LinkState::Waiting,
+        };
+        let again = screen.update(Event::MachinesLoaded {
+            generation,
+            machines: vec![],
+            pending: vec![waiting.clone()],
+        });
+        assert!(
+            matches!(again.as_slice(), [Effect::LoadMachines { delay, .. }] if !delay.is_zero())
+        );
+        let pending = view(&screen).machines.pending;
+        assert_eq!(
+            (pending[0].status, pending[0].code.as_str()),
+            (LinkStatus::Waiting, "ABCD-EFGH")
+        );
+        // Approved: it is listed and the watch ends.
+        let done = ot_client::PendingLink {
+            state: ot_client::LinkState::Linked {
+                machine: "mini".to_owned(),
+            },
+            ..waiting
+        };
+        assert_eq!(
+            screen.update(Event::MachinesLoaded {
+                generation,
+                machines: vec![linked("mini")],
+                pending: vec![done],
+            }),
+            []
+        );
+        assert_eq!(
+            view(&screen).machines.pending[0].message.as_deref(),
+            Some("Linked as mini.")
+        );
+        // Leaving the page stops a stale answer from starting another poll.
+        open(&mut screen, SettingsPage::Devices);
+        assert_eq!(
+            screen.update(Event::MachinesLoaded {
+                generation,
+                machines: vec![],
+                pending: vec![],
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_device_without_admin_cannot_manage_machines() {
+        let mut screen = online();
+        let effects = open(&mut screen, SettingsPage::Machines);
+        let Some(Effect::LoadMachines { generation, .. }) = effects.first().cloned() else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::MachinesUnavailable {
+            generation,
+            message: "method not found".to_owned(),
+        });
+        assert!(!view(&screen).machines.can_manage);
+        assert_eq!(
+            screen.update(Event::LinkMachineTapped {
+                target: "ot-pair://x".to_owned(),
+                name: String::new(),
+            }),
+            []
+        );
+    }
+
     #[test]
     fn a_code_that_arrives_after_leaving_devices_is_not_polled() {
         let mut screen = online();
@@ -2664,7 +4326,112 @@ mod tests {
             name: name.to_owned(),
             created_at: UnixMillis(1),
             last_seen_at: None,
+            scopes: DevicePreset::Full.scopes(),
         }
+    }
+
+    #[test]
+    fn a_device_preset_is_picked_when_pairing_and_changed_later() {
+        let mut screen = online();
+        screen.update(Event::PairingAccessChosen(DevicePreset::ReadOnly));
+        assert_eq!(
+            screen.update(Event::PairTapped),
+            [Effect::BeginPairing {
+                preset: DevicePreset::ReadOnly
+            }]
+        );
+        let phone = device("iPhone");
+        let id = phone.id;
+        screen.update(Event::DevicesLoaded {
+            generation: 0,
+            devices: vec![phone.clone()],
+        });
+        let row = &view(&screen).devices[0];
+        assert_eq!(row.access, "Full");
+        assert_eq!(row.preset, Some(DevicePreset::Full));
+        assert_eq!(
+            screen.update(Event::DeviceAccessChosen {
+                device_id: id,
+                preset: DevicePreset::Standard
+            }),
+            [Effect::SetDeviceAccess {
+                device_id: id,
+                preset: DevicePreset::Standard
+            }]
+        );
+        let mut changed = phone;
+        changed.scopes = DevicePreset::Standard.scopes();
+        screen.update(Event::DeviceAccessChanged(changed));
+        assert_eq!(view(&screen).devices[0].access, "Standard");
+    }
+
+    #[test]
+    fn the_environment_and_a_device_are_renamed_and_the_star_is_saved() {
+        let mut screen = online();
+        screen.set_environment_prefs("remote:abc".to_owned(), Default::default());
+        let mut catalog = crate::catalog::Catalog::default();
+        catalog.update(crate::catalog::Event::EnvironmentLoaded {
+            environment: ot_client::Environment {
+                name: "Studio".to_owned(),
+                host_name: "Studio".to_owned(),
+            },
+        });
+        screen.set_catalog(&catalog);
+        let shown = view(&screen).environment;
+        assert_eq!(shown.as_ref().map(|e| e.name.as_str()), Some("Studio"));
+        assert!(shown.is_some_and(|e| !e.favorite));
+        assert_eq!(
+            screen.update(Event::RenameEnvironmentTapped {
+                name: "  Mac mini ".to_owned()
+            }),
+            [Effect::RenameEnvironment {
+                name: Some("Mac mini".to_owned())
+            }]
+        );
+        // Empty goes back to the host's name; a name too long is refused here.
+        assert_eq!(
+            screen.update(Event::RenameEnvironmentTapped {
+                name: " ".to_owned()
+            }),
+            [Effect::RenameEnvironment { name: None }]
+        );
+        assert!(
+            screen
+                .update(Event::RenameEnvironmentTapped {
+                    name: "x".repeat(200)
+                })
+                .is_empty()
+        );
+        assert!(view(&screen).devices_error.is_some());
+
+        let phone = device("iPhone");
+        let id = phone.id;
+        screen.update(Event::DevicesLoaded {
+            generation: 0,
+            devices: vec![phone.clone()],
+        });
+        assert!(view(&screen).devices[0].can_rename);
+        assert_eq!(
+            screen.update(Event::RenameDeviceTapped {
+                device_id: id,
+                name: " Kitchen iPad ".to_owned()
+            }),
+            [Effect::RenameDevice {
+                device_id: id,
+                name: "Kitchen iPad".to_owned()
+            }]
+        );
+        let mut renamed = phone;
+        renamed.name = "Kitchen iPad".to_owned();
+        screen.update(Event::DeviceRenamed(renamed));
+        assert_eq!(view(&screen).devices[0].name, "Kitchen iPad");
+
+        let saved = screen.update(Event::FavoriteToggled);
+        let [Effect::SaveEnvironmentPrefs { prefs }] = saved.as_slice() else {
+            panic!("no save: {saved:?}");
+        };
+        assert!(prefs.is_favorite("remote:abc"));
+        assert!(view(&screen).environment.is_some_and(|e| e.favorite));
     }
 
     fn invite() -> PairingInvite {
@@ -2700,7 +4467,12 @@ mod tests {
             devices: vec![existing.clone()],
         });
 
-        assert_eq!(screen.update(Event::PairTapped), [Effect::BeginPairing]);
+        assert_eq!(
+            screen.update(Event::PairTapped),
+            [Effect::BeginPairing {
+                preset: DevicePreset::Full
+            }]
+        );
         assert!(view(&screen).pairing_busy && !view(&screen).can_pair);
         // A second tap while one is in flight does nothing.
         assert_eq!(screen.update(Event::PairTapped), []);
@@ -2741,7 +4513,12 @@ mod tests {
     fn a_dismissed_code_stops_the_poll_chain() {
         let mut screen = online();
         let effects = screen.update(Event::PairTapped);
-        assert_eq!(effects, [Effect::BeginPairing]);
+        assert_eq!(
+            effects,
+            [Effect::BeginPairing {
+                preset: DevicePreset::Full
+            }]
+        );
         let effects = screen.update(Event::PairingStarted(invite()));
         let Some(Effect::LoadDevices { generation, .. }) = effects.first().cloned() else {
             panic!("no poll");
@@ -2768,7 +4545,12 @@ mod tests {
             Some("phone pairing is off")
         );
         assert!(failed.can_pair && failed.pairing.is_none());
-        assert_eq!(screen.update(Event::PairTapped), [Effect::BeginPairing]);
+        assert_eq!(
+            screen.update(Event::PairTapped),
+            [Effect::BeginPairing {
+                preset: DevicePreset::Full
+            }]
+        );
     }
 
     #[test]
@@ -2977,13 +4759,162 @@ mod tests {
             phone_app.update(Event::Opened {
                 page: SettingsPage::Devices
             }),
-            [Effect::LoadDevices {
-                delay: Duration::ZERO,
-                generation: 0
-            }]
+            [
+                Effect::LoadDevices {
+                    delay: Duration::ZERO,
+                    generation: 0
+                },
+                Effect::LoadOffers,
+                // A phone with `admin` may approve: it asks, and stops if refused.
+                Effect::LoadAccessRequests {
+                    delay: Duration::ZERO,
+                    generation: 2
+                }
+            ]
         );
         // The section is read-only there: the daemon refuses MCP writes from a phone.
         assert!(!view(&phone_app).mcp.can_change);
+    }
+
+    fn waiting(id: &str, name: &str, code: &str) -> ot_client::AccessRequest {
+        ot_client::AccessRequest {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            code: code.to_owned(),
+            created_at: ot_client::domain::UnixMillis(0),
+            expires_at: ot_client::domain::UnixMillis(600_000),
+            fingerprint: "cd".repeat(32),
+        }
+    }
+
+    #[test]
+    fn a_device_that_asks_is_shown_with_its_code_and_approved_by_it() {
+        let mut screen = online();
+        let opened = screen.update(Event::Opened {
+            page: SettingsPage::Devices,
+        });
+        let Some(Effect::LoadAccessRequests { generation, .. }) = opened.last().cloned() else {
+            panic!("no watch started: {opened:?}");
+        };
+        // A stale answer changes nothing.
+        screen.update(Event::RequestsLoaded {
+            generation: generation - 1,
+            requests: vec![waiting("r0", "old", "AAAA-AAAA")],
+        });
+        assert!(view(&screen).access_requests.is_empty());
+
+        // The answer is shown, and the watch asks again after the poll interval.
+        let again = screen.update(Event::RequestsLoaded {
+            generation,
+            requests: vec![waiting("r1", "new iPad", "ABCD-EFGH")],
+        });
+        assert!(matches!(
+            again.as_slice(),
+            [Effect::LoadAccessRequests { delay, .. }] if !delay.is_zero()
+        ));
+        let shown = view(&screen).access_requests;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(
+            (shown[0].name.as_str(), shown[0].code.as_str()),
+            ("new iPad", "ABCD-EFGH")
+        );
+        assert_eq!(shown[0].fingerprint, "cdcd cdcd cdcd cdcd");
+
+        // Approving sends the code of the request it names, and nothing for an unknown one.
+        assert_eq!(
+            screen.update(Event::ApproveRequestTapped {
+                request_id: "nope".to_owned(),
+                preset: DevicePreset::Standard
+            }),
+            []
+        );
+        assert_eq!(
+            screen.update(Event::ApproveRequestTapped {
+                request_id: "r1".to_owned(),
+                preset: DevicePreset::ReadOnly
+            }),
+            [Effect::ApproveAccess {
+                code: "ABCD-EFGH".to_owned(),
+                preset: DevicePreset::ReadOnly
+            }]
+        );
+        screen.update(Event::RequestApproved(Device {
+            id: ot_client::domain::DeviceId::new_v7(),
+            name: "new iPad".to_owned(),
+            created_at: ot_client::domain::UnixMillis(0),
+            last_seen_at: None,
+            scopes: DevicePreset::ReadOnly.scopes(),
+        }));
+        assert!(view(&screen).access_requests.is_empty());
+        assert_eq!(
+            view(&screen).devices_notice.as_deref(),
+            Some("Let new iPad in as Read-only.")
+        );
+        assert_eq!(view(&screen).devices.len(), 1);
+    }
+
+    #[test]
+    fn linked_machines_are_offered_ticked_and_answered_together() {
+        let mut screen = online();
+        let opened = screen.update(Event::Opened {
+            page: SettingsPage::Devices,
+        });
+        assert!(opened.contains(&Effect::LoadOffers), "{opened:?}");
+        let offer = |name: &str| ot_client::MachineOffer {
+            name: name.to_owned(),
+            addresses: vec!["10.0.0.2:7421".to_owned()],
+        };
+        screen.update(Event::OffersLoaded(vec![offer("studio"), offer("attic")]));
+        assert!(view(&screen).machine_offers.iter().all(|o| o.selected));
+        screen.update(Event::OfferToggled {
+            name: "attic".to_owned(),
+        });
+        // A reload keeps the user's tick.
+        screen.update(Event::OffersLoaded(vec![offer("studio"), offer("attic")]));
+        assert_eq!(
+            screen.update(Event::AcceptOffersTapped),
+            [Effect::AcceptOffers {
+                names: vec!["studio".to_owned()]
+            }]
+        );
+        // Nothing is sent twice while it waits.
+        assert_eq!(screen.update(Event::AcceptOffersTapped), []);
+        assert_eq!(
+            screen.update(Event::OffersAnswered {
+                notice: Some("Connected to 1 more machine.".to_owned()),
+                error: None
+            }),
+            [Effect::LoadOffers]
+        );
+        assert_eq!(
+            screen.update(Event::DeclineOffersTapped),
+            [Effect::DeclineOffers {
+                names: vec!["studio".to_owned(), "attic".to_owned()]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_device_without_admin_sees_no_requests_and_the_watch_ends() {
+        let mut screen = online();
+        let opened = screen.update(Event::Opened {
+            page: SettingsPage::Devices,
+        });
+        let Some(Effect::LoadAccessRequests { generation, .. }) = opened.last().cloned() else {
+            panic!("no watch started: {opened:?}");
+        };
+        assert_eq!(screen.update(Event::RequestsUnavailable { generation }), []);
+        assert!(view(&screen).access_requests.is_empty());
+        // Leaving the page stops a watch that is still running.
+        screen.update(Event::Left);
+        assert_eq!(
+            screen.update(Event::RequestsLoaded {
+                generation,
+                requests: vec![waiting("r1", "x", "ABCD-EFGH")]
+            }),
+            []
+        );
+        assert!(view(&screen).access_requests.is_empty());
     }
 
     #[test]
@@ -3166,6 +5097,61 @@ mod tests {
                 folder: "/a".to_owned()
             }),
             []
+        );
+    }
+}
+
+#[cfg(test)]
+mod connection_test_tests {
+    use ot_client::{Attempt, Cause, Stage};
+
+    use super::*;
+
+    fn view(screen: &SettingsScreen) -> SettingsView {
+        screen.view(("", Tone::Neutral, None))
+    }
+
+    #[test]
+    fn test_connection_is_for_a_remote_source_and_shows_each_stage() {
+        let mut screen = SettingsScreen::new("a:1".to_owned(), None);
+        assert!(
+            view(&screen).connection_test.is_none(),
+            "this Mac has no such row"
+        );
+        assert!(screen.update(Event::TestConnectionTapped).is_empty());
+
+        screen.set_pairing_unavailable(Some("Pair from the Mac".to_owned()));
+        assert_eq!(view(&screen).connection_test.map(|t| t.busy), Some(false));
+        assert_eq!(
+            screen.update(Event::TestConnectionTapped),
+            [Effect::TestConnection]
+        );
+        assert!(view(&screen).connection_test.is_some_and(|t| t.busy));
+        assert!(
+            screen.update(Event::TestConnectionTapped).is_empty(),
+            "one at a time"
+        );
+
+        let mut attempt = Attempt::new("a:1");
+        attempt.passed(Stage::Resolve, std::time::Duration::from_millis(1));
+        attempt.failed(
+            Stage::Connect,
+            std::time::Duration::from_millis(2),
+            Cause::Unreachable,
+            "Connection refused",
+        );
+        screen.update(Event::ConnectionTested(vec![attempt]));
+        let test = view(&screen).connection_test.expect("shown");
+        assert!(!test.busy);
+        assert_eq!(test.tone, Tone::Danger);
+        assert!(
+            test.summary
+                .is_some_and(|s| s.contains("nothing answered at a:1"))
+        );
+        assert!(
+            test.lines.iter().any(|l| l.contains("Connect: failed")),
+            "{:?}",
+            test.lines
         );
     }
 }

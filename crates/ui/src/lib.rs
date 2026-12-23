@@ -26,6 +26,7 @@ mod common;
 mod composer;
 mod connection_state;
 mod context_preview;
+mod continue_on;
 mod default_browser;
 mod detail;
 mod dock;
@@ -43,6 +44,7 @@ mod issues;
 mod list_toolbar;
 mod loop_validation;
 mod loops;
+mod machines;
 mod markdown;
 mod markup;
 mod mcp;
@@ -90,6 +92,7 @@ mod skill_detail;
 mod skill_library;
 mod skills_tab;
 mod source_control;
+mod source_switch;
 mod stepper;
 mod table_copy;
 mod target_picker;
@@ -132,10 +135,13 @@ pub use ot_app_core::default_browser::{DefaultBrowserStatus, PreviousBrowser};
 pub use ot_app_core::domain::{annotate_expression, pick_expression};
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
+pub use ot_app_core::environments::configure as configure_environments;
 pub use ot_app_core::script::Script;
 /// What a launcher does with [`PairingScreen`]'s credentials: keep them, then connect.
 pub use ot_app_core::source::{
-    load_credentials_with, remote_source, save_credentials, save_credentials_with,
+    SOURCE_DAEMON, SOURCE_REMOTE, can_use_this_mac, default_source, load_credentials_with,
+    remote_source, save_credentials, save_credentials_with, saved_source, set_saved_source,
+    with_credentials_path,
 };
 /// The windows kept from the last launch in a cache folder; `None` when there are none to read.
 pub use ot_app_core::window_tabs_file::load as load_saved_windows;
@@ -161,6 +167,7 @@ pub use shortcuts::{
     terminal_close_confirm_open, terminal_has_focus, terminal_takes_commander_key,
     toggle_maximized_pane, toggle_session_details, toggle_sidebar, toggle_terminal,
 };
+pub use source_switch::{SourceHost, set_source_host};
 pub use table_copy::{CopyPng, ImageClipboard};
 pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom, zoom_text_or_page};

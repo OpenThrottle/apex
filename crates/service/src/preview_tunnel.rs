@@ -24,8 +24,10 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse, StopHandle};
-use ot_api::domain::{BrowserTabId, DeviceId};
-use ot_api::{TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER, TerminalStatus};
+use ot_api::domain::{BrowserTabId, ChatId, DeviceId, DeviceScope, DeviceScopes};
+use ot_api::{
+    TUNNEL_FORWARD_HEADER, TUNNEL_PORT_HEADER, TUNNEL_PROTOCOL, TUNNEL_TAB_HEADER, TerminalStatus,
+};
 use tokio::net::TcpStream;
 
 use crate::Service;
@@ -104,6 +106,70 @@ fn host_for(tab_url: &str, port: u16) -> String {
 }
 
 impl Service {
+    /// The local URLs the running terminals in `chat_id`'s checkouts printed: its dev servers.
+    async fn printed_urls(&self, chat_id: ChatId) -> Vec<String> {
+        let targets = self
+            .store
+            .get_chat(chat_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|chat| chat.targets)
+            .unwrap_or_default();
+        self.terminals_list_impl()
+            .iter()
+            .filter(|t| t.status == TerminalStatus::Running)
+            .filter(|t| t.checkout_id.is_some_and(|id| targets.contains(&id)))
+            .flat_map(|t| t.urls.clone())
+            .collect()
+    }
+
+    /// Where a port forward to `port` goes, or why it may not (plan 01a2a1cb, R14): a dev server
+    /// that `chat` printed needs `operate`, any other port on this machine needs `terminal`.
+    pub(crate) async fn forward_target(
+        &self,
+        scopes: DeviceScopes,
+        chat: Option<ChatId>,
+        port: u16,
+    ) -> Result<TunnelTarget, Refusal> {
+        let detected = match chat {
+            Some(chat) => {
+                allowed_ports(self.printed_urls(chat).await.iter().map(String::as_str), [])
+                    .contains(&port)
+            }
+            None => false,
+        };
+        let needed = if detected {
+            DeviceScope::Operate
+        } else {
+            DeviceScope::Terminal
+        };
+        if !scopes.contains(needed) {
+            let what = if detected {
+                "a dev server of this thread"
+            } else {
+                "a port the thread did not print"
+            };
+            return Err(Refusal::new(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "This device may not forward port {port}, {what}: it needs the `{}` access.",
+                    needed.as_str()
+                ),
+            ));
+        }
+        let host = if port == 80 {
+            "localhost".to_owned()
+        } else {
+            format!("localhost:{port}")
+        };
+        Ok(TunnelTarget {
+            port,
+            origin: format!("http://{host}"),
+            host,
+        })
+    }
+
     /// Where a tunnel for `tab_id` to `port` goes, or why it may not: the tab must exist, and the
     /// port must be one its thread may reach ([`allowed_ports`]).
     pub(crate) async fn tunnel_target(
@@ -117,26 +183,16 @@ impl Service {
                 "That browser tab is gone. Open the page again.",
             )
         })?;
-        let targets = self
-            .store
-            .get_chat(tab.chat_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|chat| chat.targets)
-            .unwrap_or_default();
-        let terminals = self.terminals_list_impl();
-        let printed = terminals
-            .iter()
-            .filter(|t| t.status == TerminalStatus::Running)
-            .filter(|t| t.checkout_id.is_some_and(|id| targets.contains(&id)))
-            .flat_map(|t| t.urls.iter().map(String::as_str));
+        let printed = self.printed_urls(tab.chat_id).await;
         let tabs = self
             .store
             .browser_tabs(tab.chat_id)
             .await
             .unwrap_or_default();
-        let allowed = allowed_ports(printed, tabs.iter().map(|t| t.url.as_str()));
+        let allowed = allowed_ports(
+            printed.iter().map(String::as_str),
+            tabs.iter().map(|t| t.url.as_str()),
+        );
         if !allowed.contains(&port) {
             return Err(Refusal::new(
                 StatusCode::FORBIDDEN,
@@ -162,11 +218,13 @@ impl Service {
 pub(crate) async fn upgrade(
     service: &Service,
     device: DeviceId,
+    scopes: DeviceScopes,
     mut request: HttpRequest,
     stop: StopHandle,
 ) -> HttpResponse {
     let checked = match tunnel_request(&request) {
-        Ok((tab_id, port)) => service.tunnel_target(tab_id, port).await,
+        Ok(TunnelAsk::Tab(tab_id, port)) => service.tunnel_target(tab_id, port).await,
+        Ok(TunnelAsk::Forward(chat, port)) => service.forward_target(scopes, chat, port).await,
         Err(refusal) => Err(refusal),
     };
     let target = match checked {
@@ -215,8 +273,16 @@ pub(crate) async fn upgrade(
     response
 }
 
-/// The tab and port an upgrade request names.
-fn tunnel_request(request: &HttpRequest) -> Result<(BrowserTabId, u16), Refusal> {
+/// What an upgrade request asks for.
+enum TunnelAsk {
+    /// A browser tab's page on a port.
+    Tab(BrowserTabId, u16),
+    /// A port forward, maybe for a thread's dev server.
+    Forward(Option<ChatId>, u16),
+}
+
+/// The tab (or forward) and port an upgrade request names.
+fn tunnel_request(request: &HttpRequest) -> Result<TunnelAsk, Refusal> {
     let header = |name: &str| {
         request
             .headers()
@@ -231,14 +297,21 @@ fn tunnel_request(request: &HttpRequest) -> Result<(BrowserTabId, u16), Refusal>
             format!("a tunnel asks for `Upgrade: {TUNNEL_PROTOCOL}`"),
         ));
     }
-    let tab_id = header(TUNNEL_TAB_HEADER)
-        .and_then(|tab| tab.parse::<BrowserTabId>().ok())
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::BAD_REQUEST,
-                format!("a tunnel names its browser tab in `{TUNNEL_TAB_HEADER}`"),
-            )
-        })?;
+    let forward = header(TUNNEL_FORWARD_HEADER);
+    let tab_id = if forward.is_some() {
+        None
+    } else {
+        Some(
+            header(TUNNEL_TAB_HEADER)
+                .and_then(|tab| tab.parse::<BrowserTabId>().ok())
+                .ok_or_else(|| {
+                    Refusal::new(
+                        StatusCode::BAD_REQUEST,
+                        format!("a tunnel names its browser tab in `{TUNNEL_TAB_HEADER}`"),
+                    )
+                })?,
+        )
+    };
     let port = header(TUNNEL_PORT_HEADER)
         .and_then(|port| port.parse::<u16>().ok())
         .filter(|port| *port != 0)
@@ -248,7 +321,19 @@ fn tunnel_request(request: &HttpRequest) -> Result<(BrowserTabId, u16), Refusal>
                 format!("a tunnel names its port in `{TUNNEL_PORT_HEADER}`"),
             )
         })?;
-    Ok((tab_id, port))
+    if let Some(tab_id) = tab_id {
+        return Ok(TunnelAsk::Tab(tab_id, port));
+    }
+    let chat = match forward.unwrap_or("any") {
+        "any" => None,
+        id => Some(id.parse::<ChatId>().map_err(|_| {
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                format!("`{TUNNEL_FORWARD_HEADER}` is a thread id or `any`"),
+            )
+        })?),
+    };
+    Ok(TunnelAsk::Forward(chat, port))
 }
 
 type ProxyBody = Either<Incoming, Full<Bytes>>;

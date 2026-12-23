@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT turn_id, kind AS \"kind!\", payload AS \"payload!\", at AS \"at!\"\n               FROM chat_events\n               WHERE chat_id = ?1 AND turn_id IS NOT NULL\n               ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "turn_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "payload!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "payload"
+          }
+        }
+      },
+      {
+        "name": "at!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_events",
+            "name": "at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "063f789232d61e60bf42fab24cca7e17b6dc5b1bde3841005821c3951ae89103"
+}

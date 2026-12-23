@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO machines (id, name, fingerprint, addresses, device_id, scopes, created_at, last_seen_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "3556a4117f2870671bac4c305894c149307b1324c9e8ebf73ff362515b960a45"
+}

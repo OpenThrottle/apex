@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM machine_offers WHERE machine_id IN (SELECT id FROM machines WHERE name = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "52345d07652f642f8964d9af80507d2934f8a5993ad258f6d376d5a326c653ed"
+}

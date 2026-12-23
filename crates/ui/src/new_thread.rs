@@ -7,7 +7,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChatView, ComposerView, Intent, NewThreadView, SetupCell, SetupCellView, StagedIssueView,
+    ChatView, ComposerView, HostPickerView, Intent, NewThreadView, RepositoryHostsView, SetupCell,
+    SetupCellView, StagedIssueView,
 };
 
 use crate::common::{Icon, send};
@@ -34,6 +35,9 @@ pub(crate) fn NewThreadPage(view: ChatView, page: NewThreadView, online: bool) -
                 WorktreePrompts { prompts: view.worktree_prompts.clone() }
                 if let Some(staged) = &page.staged_issue {
                     StagedIssue { staged: staged.clone() }
+                }
+                if let Some(host) = &page.host {
+                    HostPicker { host: host.clone() }
                 }
                 Composer {
                     key: "{key}",
@@ -84,6 +88,99 @@ pub(crate) fn NewThreadPage(view: ChatView, page: NewThreadView, online: bool) -
                                                 span { class: "new-thread-when", "{row.when}" }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the thread runs, when its repository is on several environments (plan 01a2a1cb, R12):
+/// Auto, or one of them, favorites first. An environment that does not answer is dimmed.
+#[component]
+fn HostPicker(host: HostPickerView) -> Element {
+    rsx! {
+        div { class: "host-picker", role: "group", aria_label: "{host.label}",
+            span { class: "host-picker-label", "{host.label}" }
+            for (at , choice) in host.choices.iter().cloned().enumerate() {
+                {
+                    let id = choice.id.clone();
+                    rsx! {
+                        button {
+                            key: "{at}",
+                            r#type: "button",
+                            class: if choice.selected { "host-choice selected" } else { "host-choice" },
+                            "data-row": "host-choice",
+                            "data-tip": "{choice.detail}",
+                            aria_pressed: "{choice.selected}",
+                            disabled: choice.disabled,
+                            onclick: move |_| send(Intent::PickHost { id: id.clone() }),
+                            if choice.favorite {
+                                span { class: "host-star", aria_hidden: "true", "★" }
+                            }
+                            span { class: "host-name", "{choice.name}" }
+                        }
+                    }
+                }
+            }
+            span { class: "host-picker-value", "{host.value}" }
+        }
+    }
+}
+
+/// A repository's Hosts card: each environment's weight for Auto, stepped by ten.
+#[component]
+pub(crate) fn HostsBlock(view: RepositoryHostsView) -> Element {
+    let max = view.max;
+    rsx! {
+        section { class: "pg-card", aria_label: "{view.title}",
+            div { class: "pg-card-head",
+                h2 { class: "pg-card-title", "{view.title}" }
+                span { class: "pg-card-sub", "{view.note}" }
+            }
+            div { class: "pg-card-body",
+                for row in view.rows.iter().cloned() {
+                    {
+                        let (less, more) = (row.environment.clone(), row.environment.clone());
+                        let (less_repo, more_repo) = (view.repository_id.clone(), view.repository_id.clone());
+                        let (down, up) = (row.weight.saturating_sub(10), row.weight.saturating_add(10).min(max));
+                        rsx! {
+                            div { key: "{row.environment}", class: "host-weight-row", "data-row": "host-weight",
+                                span { class: "host-weight-name",
+                                    span { "{row.name}" }
+                                    span { class: "host-weight-status", "{row.status}" }
+                                }
+                                span { class: "host-weight-control",
+                                    button {
+                                        r#type: "button",
+                                        class: "btn",
+                                        aria_label: "Lower the weight of {row.name}",
+                                        "data-row": "host-weight-down",
+                                        disabled: row.weight == 0,
+                                        onclick: move |_| send(Intent::SetHostWeight {
+                                            repository_id: less_repo.clone(),
+                                            environment: less.clone(),
+                                            weight: down,
+                                        }),
+                                        "−"
+                                    }
+                                    span { class: "host-weight-value", "{row.label}" }
+                                    button {
+                                        r#type: "button",
+                                        class: "btn",
+                                        aria_label: "Raise the weight of {row.name}",
+                                        "data-row": "host-weight-up",
+                                        disabled: row.weight >= max,
+                                        onclick: move |_| send(Intent::SetHostWeight {
+                                            repository_id: more_repo.clone(),
+                                            environment: more.clone(),
+                                            weight: up,
+                                        }),
+                                        "+"
                                     }
                                 }
                             }

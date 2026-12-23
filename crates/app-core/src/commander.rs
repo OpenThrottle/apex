@@ -755,6 +755,8 @@ pub(crate) enum Action {
     ToggleSessionDetails,
     /// Open the find bar over the thread (plan 01a29e9f).
     FindInThread,
+    /// Move the idle thread on screen to a linked machine (plan 01a2a1cb, R13).
+    ContinueOn,
     ToggleSidebar,
     /// How much of a turn's work threads show.
     Activity(ActivityVisibility),
@@ -857,6 +859,7 @@ impl Action {
             Self::NewChat,
             Self::ToggleSessionDetails,
             Self::FindInThread,
+            Self::ContinueOn,
             Self::ToggleSidebar,
             Self::PairPhone,
             Self::NewTerminal,
@@ -884,6 +887,7 @@ impl Action {
             Self::NewChat => "new-chat".to_owned(),
             Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
             Self::FindInThread => "find-in-thread".to_owned(),
+            Self::ContinueOn => "continue-on".to_owned(),
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::Activity(visibility) => format!("activity-{}", visibility.slug()),
             Self::PairPhone => "pair-phone".to_owned(),
@@ -1160,6 +1164,24 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Ok(()),
         );
     }
+    // Only for an idle thread while a linked machine exists.
+    if thread.is_some_and(|thread| thread.can_continue_on) {
+        add(
+            Action::ContinueOn,
+            crate::continue_on::LABEL.to_owned(),
+            &[
+                "move",
+                "transfer",
+                "handoff",
+                "machine",
+                "another computer",
+                "environment",
+                "host",
+            ],
+            Section::Chat,
+            Ok(()),
+        );
+    }
     for visibility in ActivityVisibility::ALL {
         add(
             Action::Activity(visibility),
@@ -1303,6 +1325,9 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::FindInThread => vec![Intent::OpenThreadFind],
+        Action::ContinueOn => vec![Intent::ContinueOn {
+            input: crate::continue_on::ContinueOnInput::Open,
+        }],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
         Action::NewTerminal => vec![Intent::NewTerminal],

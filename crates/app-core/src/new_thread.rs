@@ -112,6 +112,9 @@ pub struct NewThreadView {
     pub subheading: String,
     /// The five cells, in focus order.
     pub setup: Vec<SetupCellView>,
+    /// Where the thread runs, when its repository is on several environments (plan 01a2a1cb,
+    /// R12): Auto, or one of them.
+    pub host: Option<crate::host_choice::HostPickerView>,
     pub staged_issue: Option<StagedIssueView>,
     pub issues: Option<NewThreadIssuesView>,
     pub recent: Option<RecentThreadsView>,
@@ -136,11 +139,27 @@ pub(crate) struct NewThread {
     token: u64,
     issues: Vec<IssueSummary>,
     staged: Option<StagedIssue>,
+    /// The environments the repository is on, and the choice among them (plan 01a2a1cb, R12).
+    pub(crate) hosts: crate::host_choice::HostPicker,
+    /// The sends (by token) that went to a linked environment: their thread is not this app's
+    /// own daemon's.
+    remote_sends: std::collections::BTreeSet<u64>,
 }
 
 impl NewThread {
+    /// Note that the send `token` went to a linked environment.
+    pub(crate) fn sent_remotely(&mut self, token: u64) {
+        self.remote_sends.insert(token);
+    }
+
+    /// Whether the send `token` went to a linked environment (forgetting it).
+    pub(crate) fn take_remote(&mut self, token: u64) -> bool {
+        self.remote_sends.remove(&token)
+    }
+
     /// A new thread was asked for: forget what the last one held.
     pub(crate) fn reset(&mut self) {
+        self.hosts.reset();
         self.repository = None;
         self.issues.clear();
         self.staged = None;
@@ -234,6 +253,7 @@ impl NewThread {
         now_ms: i64,
     ) -> NewThreadView {
         NewThreadView {
+            host: None,
             heading: "What should the agent work on?".to_owned(),
             subheading: if composer.worktree.selected.is_empty() {
                 "It works directly in the folders below.".to_owned()

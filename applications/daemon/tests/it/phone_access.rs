@@ -58,7 +58,7 @@ async fn phone(
 ) -> anyhow::Result<(String, ot_client::Client)> {
     let listening = state.listening.clone().context("not listening")?;
     let fingerprint = state.fingerprint.clone().context("no fingerprint")?;
-    let invite = local.pairing_begin().await?;
+    let invite = local.pairing_begin(None).await?;
     let payload = PairingPayload::parse(&invite.payload)?;
     let pairing = ot_client::connect_pairing(&listening, &fingerprint).await?;
     let paired = pairing
@@ -76,7 +76,10 @@ async fn it_is_off_by_default_and_the_setting_survives_a_restart() -> anyhow::Re
 
     let first = local.phone_access_get().await?;
     assert!(!first.enabled && first.listening.is_none(), "{first:?}");
-    assert!(local.pairing_begin().await.is_err(), "nowhere to pair yet");
+    assert!(
+        local.pairing_begin(None).await.is_err(),
+        "nowhere to pair yet"
+    );
     assert!(!dir.path().join("phone-access.json").exists());
 
     let set = local
@@ -87,7 +90,7 @@ async fn it_is_off_by_default_and_the_setting_survives_a_restart() -> anyhow::Re
         .await?;
     assert!(set.enabled && set.listening.is_some(), "{set:?}");
     assert_eq!(set.addresses, ["my-mac.tailnet.ts.net:7420"]);
-    let invite = local.pairing_begin().await?;
+    let invite = local.pairing_begin(None).await?;
     assert_eq!(invite.addresses, ["my-mac.tailnet.ts.net:7420"]);
 
     // system.info reflects it.
@@ -162,7 +165,7 @@ async fn toggling_opens_and_closes_the_port_and_drops_open_phone_connections() -
         phone.ping().await.is_err()
     })
     .await?;
-    assert!(local.pairing_begin().await.is_err());
+    assert!(local.pairing_begin(None).await.is_err());
     // The local client is untouched, and the device is still paired.
     assert_eq!(local.ping().await?, "pong");
     assert_eq!(local.device_list().await?.len(), 1);
@@ -234,6 +237,12 @@ async fn a_phone_cannot_change_phone_access() -> anyhow::Result<()> {
         assert!(is_code(&result, codes::FORBIDDEN), "{result:?}");
     }
     let after = local.phone_access_get().await?;
+    // `phoneAccess.get` also looks Tailscale up; `phoneAccess.set` does not.
+    assert!(after.tailscale.is_some());
+    let after = PhoneAccess {
+        tailscale: None,
+        ..after
+    };
     assert_eq!(after, up, "a phone changed it");
     assert_eq!(phone.ping().await?, "pong", "the phone was disconnected");
 
@@ -346,7 +355,7 @@ async fn the_cli_turns_phone_access_on_and_off() -> anyhow::Result<()> {
     assert!(text.contains("a.example:7420, b.example:7420"), "{text}");
     let (ok, text) = run(&["pair", "--payload-only"])?;
     assert!(
-        ok && text.contains("addr=a.example:7420&addr=b.example:7420"),
+        ok && text.contains("addr=a.example:7420&kind=public&addr=b.example:7420&kind=public"),
         "{text}"
     );
     let (_, doctor) = run(&["doctor"])?;
@@ -393,9 +402,9 @@ async fn a_remote_desktop_pairs_from_a_payload_then_connects_from_its_credential
     let otd = Daemon::start_saved(dir.path(), TIMING, &[]).await?;
     let local = otd.unix().await?;
     // The daemon must serve phones first; with it off there is no code to give.
-    assert!(local.pairing_begin().await.is_err());
+    assert!(local.pairing_begin(None).await.is_err());
     local.phone_access_set(on("127.0.0.1:0")).await?;
-    let payload = local.pairing_begin().await?.payload;
+    let payload = local.pairing_begin(None).await?.payload;
 
     let home = tempfile::tempdir()?;
     let creds = home.path().join("config/remote.json");

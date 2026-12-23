@@ -144,6 +144,9 @@
 //! Tab). `settingspage:<n>` opens the nth page of Settings
 //! (7 is MCP & Skills, 15 Threads). `usagelimit:<resumenow|resumeat|snooze|cancel>` presses that
 //! button of the usage-limit card on screen, and `autoresume` the Settings › Threads switch.
+//! `openrepo` opens the first listed repository's page and `newthreadin` starts a new thread in the repository on show (plan 01a2a1cb, R12); `pickhost:<n>` presses the nth entry of the new thread page's host picker (1 is Auto) and `hostweight:<up|down>:<n>` the nth Hosts row's + or −. `renameenvironment:<name>` renames the computer as the Name field does, and
+//! `favoriteenvironment` presses its Pin button. `environmentall`, `environmentpick:<n>` and `environmentstar:<n>` press the sidebar switcher's All, nth environment and nth star (plan 01a2a1cb, R12). `linkmachine:<name>=<pairing code>`, `renamemachine:<name>=<new>` and `unlinkmachine:<name>` do what Settings › Machines' Link, Name field and Remove do; `testssh:<host>` presses Add SSH host's Test connection. `pairaccess:<n>` picks the nth of Settings › Devices' New device access choices (1 Read-only,
+//! 2 Standard, 3 Full). `approverequest:<n>` presses Approve on the nth "wants access" card of Settings › Devices. `forwardport:<port>` forwards that port of the host to this device (Settings › Devices › Ports, a remote client), `forwardstop:<n>` stops the nth forward listed. `testconnection` presses Settings › Devices' Test connection (a remote client). `phoneaccess` presses the Phone access row's button (turn it on or off). `relay` presses the relay row's button in "Reach this Mac from anywhere".
 //!
 //! A review round trip on the task screen's Changes tab (plan 01a26736), with the same intents
 //! the buttons send: `comment:<file>:<line>:<text>` opens that file's diff, picks the line with
@@ -464,6 +467,12 @@ enum Step {
     /// the `n`th (1-based) plan of the picker it opens (`attachpick:<n>`), once it is listed.
     AttachVisual,
     AttachPick(usize),
+    /// Open Continue on another machine… on the open thread (`continueon`, as the menu entry
+    /// does), once it is offered; click the `n`th machine of its picker (`continuepick:<n>`),
+    /// once listed; wait for the "Continued on …" banner (`continued`), plan 01a2a1cb.
+    ContinueOn,
+    ContinuePick(usize),
+    Continued,
     /// Find on the Browser pane's page, once it shows a frame: open the bar (`browserfind`, as
     /// ⌘F does) or step to the next or previous match (`findnext`, `findprev`, as ↵ and ⇧↵ do).
     BrowserFind(crate::browser_pane::BrowserPaneInput),
@@ -647,10 +656,33 @@ enum Step {
     PlanTab(PlanTab),
     /// Send this from the plan chat dock's composer, as Return there does.
     DockSend(String),
+    /// Settings › Devices: this name typed into This computer's Name and committed.
+    RenameEnvironment(String),
+    /// Settings › Devices › Ports: forward this port of the host, as typing it and pressing
+    /// Forward does.
+    ForwardPort(String),
+    /// Settings › Devices › Ports: press Stop on the nth forward listed.
+    StopForward(usize),
+    /// Settings › Machines: link a machine as `name` by this pairing code, as Link does.
+    LinkMachine {
+        name: String,
+        target: String,
+    },
+    /// Settings › Machines: rename the machine `name`.
+    RenameMachine {
+        name: String,
+        new_name: String,
+    },
+    /// Settings › Machines: remove the machine `name`.
+    UnlinkMachine(String),
+    /// Settings › Machines › Add SSH host: Test connection on this host.
+    TestSshHost(String),
     /// Hand the open thread's first queued message to its running turn, as `chat.steer` does.
     SteerQueued,
     Task(usize),
     NewThread,
+    OpenFirstRepository,
+    NewThreadInShown,
     Permissions,
     PermissionScope(usize),
     DefaultAccess(String),
@@ -1087,6 +1119,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) => one(Step::DevServers(n)),
             _ => Err(format!("`{raw}`: wait for a number of dev servers")),
         },
+        "continueon" => one(Step::ContinueOn),
+        "continuepick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::ContinuePick(n)),
+            _ => Err(format!("`{raw}`: pick a machine by its number, from 1")),
+        },
+        "continued" => one(Step::Continued),
         "attachvisual" => one(Step::AttachVisual),
         "attachpick" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::AttachPick(n)),
@@ -1499,6 +1537,30 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             None => Err(format!("`{raw}`: a size such as 600x800")),
         },
         "newthread" => one(Step::NewThread),
+        "openrepo" => one(Step::OpenFirstRepository),
+        "newthreadin" => one(Step::NewThreadInShown),
+        "pickhost" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-row=host-choice]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: pickhost takes a number from 1")),
+        },
+        "hostweight" => {
+            let parsed = arg.split_once(':').and_then(|(way, n)| {
+                let row = match way {
+                    "up" => "[data-row=host-weight-up]",
+                    "down" => "[data-row=host-weight-down]",
+                    _ => return None,
+                };
+                Some((row, n.parse::<usize>().ok().filter(|n| *n > 0)?))
+            });
+            match parsed {
+                Some((row, n)) => one(Step::Gesture(row.to_owned(), n, Gesture::Click)),
+                None => Err(format!("`{raw}`: use hostweight:<up|down>:<n>")),
+            }
+        }
         "permissions" => one(Step::Permissions),
         "permissionscope" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::PermissionScope(n)),
@@ -2120,6 +2182,41 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             };
             one(Step::Gesture(class.to_owned(), 1, Gesture::Click))
         }
+        "pairaccess" => match arg.parse::<usize>() {
+            Ok(n @ 1..=3) => one(Step::Gesture(
+                "[data-row=devices-pair-access] .seg".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!(
+                "`{raw}`: pick the new device's access by its position, 1 (Read-only) to 3 (Full)"
+            )),
+        },
+        "approverequest" => match arg.parse::<usize>() {
+            Ok(n @ 1..) => one(Step::Gesture(
+                "[data-testid=access-request] .ws-inline button:first-child".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!(
+                "`{raw}`: press Approve on the nth \"wants access\" card in Settings › Devices"
+            )),
+        },
+        "testconnection" => one(Step::Gesture(
+            "[data-row=devices-test-connection] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "relay" => one(Step::Gesture(
+            "[data-row=relay] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "phoneaccess" => one(Step::Gesture(
+            "[data-row=phone-access] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "autoresume" => one(Step::Gesture(
             "[data-row=threads-auto-resume] .ws-switch".to_owned(),
             1,
@@ -2174,6 +2271,55 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 .ok_or_else(|| format!("`{raw}`: no plan tab `{arg}`"))?,
         )),
         "docksend" if !arg.is_empty() => one(Step::DockSend(arg.to_owned())),
+        "renameenvironment" if !arg.is_empty() => one(Step::RenameEnvironment(arg.to_owned())),
+        "forwardport" if !arg.is_empty() => one(Step::ForwardPort(arg.to_owned())),
+        "forwardstop" => one(Step::StopForward(arg.parse().unwrap_or(1))),
+        "linkmachine" => match arg.split_once('=') {
+            Some((name, target)) if !target.is_empty() => one(Step::LinkMachine {
+                name: name.to_owned(),
+                target: target.to_owned(),
+            }),
+            _ => Err(format!(
+                "`{raw}`: use linkmachine:<name>=<pairing code>, the name may be empty"
+            )),
+        },
+        "renamemachine" => match arg.split_once('=') {
+            Some((name, new_name)) if !name.is_empty() && !new_name.is_empty() => {
+                one(Step::RenameMachine {
+                    name: name.to_owned(),
+                    new_name: new_name.to_owned(),
+                })
+            }
+            _ => Err(format!("`{raw}`: use renamemachine:<name>=<new name>")),
+        },
+        "unlinkmachine" if !arg.is_empty() => one(Step::UnlinkMachine(arg.to_owned())),
+        "testssh" if !arg.is_empty() => one(Step::TestSshHost(arg.to_owned())),
+        "environmentall" => one(Step::Gesture(
+            "[data-row=environment-all]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "environmentpick" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-row=environment-choice] .env-choice".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: environmentpick takes a number from 1")),
+        },
+        "environmentstar" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(
+                "[data-row=environment-star]".to_owned(),
+                n,
+                Gesture::Click,
+            )),
+            _ => Err(format!("`{raw}`: environmentstar takes a number from 1")),
+        },
+        "favoriteenvironment" => one(Step::Gesture(
+            "[data-row=environment-favorite] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "task" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Task(n)),
             _ => Err(format!("`{raw}`: task takes a number from 1")),
@@ -2913,6 +3059,39 @@ impl Step {
                     })
                 } else {
                     Act::NotYet("a visual in the open thread".to_owned())
+                }
+            }
+            Self::ContinueOn => {
+                if open_thread(view).is_some_and(|chat| chat.can_continue_on) {
+                    Act::Send(
+                        vec![Intent::ContinueOn {
+                            input: crate::continue_on::ContinueOnInput::Open,
+                        }],
+                        None,
+                    )
+                } else {
+                    Act::NotYet("an idle thread that can continue on another machine".to_owned())
+                }
+            }
+            Self::ContinuePick(n) => {
+                let listed = open_thread(view)
+                    .and_then(|chat| chat.continue_on.as_ref())
+                    .map_or(0, |picker| picker.targets.len());
+                if listed >= *n {
+                    Act::Page(PageStep::Gesture {
+                        selector: ".continue-target".to_owned(),
+                        nth: *n,
+                        gesture: Gesture::Click,
+                    })
+                } else {
+                    Act::NotYet(format!("{n} machines in the picker (there are {listed})"))
+                }
+            }
+            Self::Continued => {
+                if open_thread(view).is_some_and(|chat| chat.continued.is_some()) {
+                    Act::Done
+                } else {
+                    Act::NotYet("the Continued banner".to_owned())
                 }
             }
             Self::AttachPick(n) => {
@@ -3691,6 +3870,28 @@ impl Step {
                 _ => not_yet("no plan on screen"),
             },
             Self::NewThread => Act::Send(vec![Intent::OpenChat { chat_id: None }], None),
+            Self::OpenFirstRepository => match &view.screen {
+                ScreenView::Repositories { view } => match view.rows.first() {
+                    Some(row) => Act::Send(
+                        vec![Intent::OpenRepository {
+                            repository_id: row.id.clone(),
+                        }],
+                        None,
+                    ),
+                    None => not_yet("no repository is listed yet"),
+                },
+                _ => not_yet("the repositories list is not on screen"),
+            },
+            Self::NewThreadInShown => match &view.screen {
+                ScreenView::RepositoryDetail { view } => Act::Send(
+                    vec![Intent::NewThreadIn {
+                        repository_id: Some(view.repository_id.clone()),
+                        project_id: None,
+                    }],
+                    None,
+                ),
+                _ => not_yet("a repository's page is not on screen"),
+            },
             Self::Permissions => Act::Send(
                 vec![Intent::OpenSettingsPage {
                     page: SettingsPage::Permissions,
@@ -3733,6 +3934,97 @@ impl Step {
                     }],
                     None,
                 )
+            }
+            Self::RenameEnvironment(name) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if view.environment.is_none() {
+                    return not_yet("the computer's name is not loaded");
+                }
+                Act::Send(vec![Intent::RenameEnvironment { name: name.clone() }], None)
+            }
+            Self::ForwardPort(port) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if view.forwards.is_none() {
+                    return not_yet("the Ports list is not shown");
+                }
+                Act::Send(
+                    vec![Intent::ForwardPort {
+                        port: port.clone(),
+                        chat_id: None,
+                    }],
+                    None,
+                )
+            }
+            Self::StopForward(n) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                match view.forwards.as_ref().and_then(|f| f.rows.get(n - 1)) {
+                    Some(row) => Act::Send(
+                        vec![Intent::StopForward {
+                            local_port: row.local_port,
+                        }],
+                        None,
+                    ),
+                    None => not_yet("that forward is not listed"),
+                }
+            }
+            Self::LinkMachine { name, target } => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.machines.can_manage {
+                    return not_yet("Machines is not loaded");
+                }
+                Act::Send(
+                    vec![Intent::LinkMachine {
+                        target: target.clone(),
+                        name: name.clone(),
+                    }],
+                    None,
+                )
+            }
+            Self::RenameMachine { name, new_name } => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.machines.rows.iter().any(|row| row.name == *name) {
+                    return not_yet("the machine is not listed yet");
+                }
+                Act::Send(
+                    vec![Intent::RenameMachine {
+                        name: name.clone(),
+                        new_name: new_name.clone(),
+                    }],
+                    None,
+                )
+            }
+            Self::TestSshHost(target) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.machines.can_manage {
+                    return not_yet("Machines is not loaded");
+                }
+                Act::Send(
+                    vec![Intent::TestSshHost {
+                        target: target.clone(),
+                    }],
+                    None,
+                )
+            }
+            Self::UnlinkMachine(name) => {
+                let ScreenView::Settings { view } = &view.screen else {
+                    return not_yet("Settings is not on screen");
+                };
+                if !view.machines.rows.iter().any(|row| row.name == *name) {
+                    return not_yet("the machine is not listed yet");
+                }
+                Act::Send(vec![Intent::UnlinkMachine { name: name.clone() }], None)
             }
             Self::DockSend(text) => {
                 let dock = match &view.screen {

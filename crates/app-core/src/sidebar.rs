@@ -21,6 +21,7 @@ use ot_client::domain::{
 use crate::chat_list::{ChatRowState, row_state, row_summary};
 use crate::common::{Clock, Tone};
 use crate::effect::Effect;
+use crate::environment_set::Listed;
 use crate::plan_state::{PlanGroup, PlanStateKind, plan_state};
 use crate::plans::PlanSnapshot;
 
@@ -292,6 +293,11 @@ pub struct LiveThreadView {
     pub needs_you: bool,
     /// This is the thread open on screen.
     pub selected: bool,
+    /// The environment the thread lives on, when it is not this app's own daemon (plan
+    /// 01a2a1cb, R12): drawn as a label beside the title.
+    pub environment: Option<String>,
+    /// Why that environment does not answer: the row is greyed out and says it.
+    pub offline: Option<String>,
 }
 
 /// What can happen to the live threads.
@@ -371,6 +377,11 @@ impl LiveThreads {
             self.loading = false;
             self.dirty = false;
         }
+    }
+
+    /// How many live threads this daemon lists.
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
     }
 
     pub(crate) fn set_resting(&mut self, resting: Vec<ChatId>) {
@@ -461,25 +472,46 @@ impl LiveThreads {
     /// first; at most [`LIVE_THREADS_SHOWN`]. `selected` is the thread open on screen.
     #[must_use]
     pub fn view(&self, selected: Option<ChatId>) -> Vec<LiveThreadView> {
+        self.view_merged(selected, true, &[])
+    }
+
+    /// [`Self::view`] over this daemon's threads (when `own`) and the linked environments' `other`
+    /// ones, each of those labelled with its environment (plan 01a2a1cb, R12).
+    #[must_use]
+    pub(crate) fn view_merged(
+        &self,
+        selected: Option<ChatId>,
+        own: bool,
+        other: &[Listed<'_>],
+    ) -> Vec<LiveThreadView> {
         let now = self.clock.now_ms();
         let mut live: Vec<_> = self
             .rows
             .iter()
+            .filter(|_| own)
             .filter(|row| !self.resting.contains(&row.chat.id))
-            .filter_map(|row| live_state(row).map(|state| (row, state)))
+            .filter_map(|row| live_state(row).map(|state| (row, state, None, None)))
             .collect();
-        live.sort_by_key(|(row, state)| {
+        live.extend(other.iter().filter_map(|listed| {
+            live_state(listed.item)
+                .map(|state| (listed.item, state, Some(listed.environment), listed.offline))
+        }));
+        live.sort_by_key(|(row, state, _, offline)| {
             (
+                offline.is_some(),
                 *state != ChatRowState::NeedsYou,
                 std::cmp::Reverse((row.chat.updated_at, row.chat.id)),
             )
         });
         live.into_iter()
             .take(LIVE_THREADS_SHOWN)
-            .map(|(row, state)| {
+            .map(|(row, state, environment, offline)| {
                 let summary = row_summary(row, state);
-                let needs_you = state == ChatRowState::NeedsYou;
-                let note = if needs_you {
+                // A thread on a machine that does not answer cannot need anything from here.
+                let needs_you = state == ChatRowState::NeedsYou && offline.is_none();
+                let note = if offline.is_some() {
+                    "Offline".to_owned()
+                } else if needs_you {
                     match (row.attention, row.detail.activity.as_ref()) {
                         (ChatAttention::NeedsInput, _) => "Asks".to_owned(),
                         (ChatAttention::NeedsApproval, _) => "Approve".to_owned(),
@@ -497,11 +529,17 @@ impl LiveThreads {
                 LiveThreadView {
                     id: row.chat.id.to_string(),
                     title: row.chat.title.clone(),
-                    tone: summary.tone,
+                    tone: if offline.is_some() {
+                        Tone::Neutral
+                    } else {
+                        summary.tone
+                    },
                     note,
                     detail,
                     needs_you,
                     selected: selected == Some(row.chat.id),
+                    environment: environment.map(str::to_owned),
+                    offline: offline.map(str::to_owned),
                 }
             })
             .collect()

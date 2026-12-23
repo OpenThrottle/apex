@@ -3,28 +3,91 @@
 //!
 //! The child works in that machine's checkout of the parent's repository (matched by the
 //! repository's remote, else its name). Its access never exceeds the parent's. The daemons do not
-//! talk to each other, so a remote child is not listed among the parent's children, does not stop
-//! with it, and asks its own approvals on its own machine: its chat is opened there.
+//! talk to each other, so a remote child does not stop with its parent and asks its own approvals
+//! on its own machine: its chat is opened there. The parent records it (`chat.recordRemoteChild`),
+//! so `get_chat` lists it after a restart, and `send_chat_message`, `wait_for_chat`, `get_events`
+//! and `get_chat` take a `machine` to reach it.
+
+use std::sync::Arc;
 
 use ot_client::domain::{ChatAccess, ChatId, CheckoutKind, Repository};
-pub(crate) use ot_client::machines::{Machine, load, machines_dir};
+pub(crate) use ot_client::machines::{Machine, load};
 use ot_client::{ChatSent, Client, OtApiClient, TurnSettings, machines};
 
 use crate::state::Shared;
 use crate::support::ToolError;
 
 /// A connection to the machine's daemon.
-pub(crate) async fn connect(machine: &Machine) -> Result<Client, ToolError> {
-    machines::connect(machine)
+pub(crate) async fn connect(local: &Client, machine: &Machine) -> Result<Client, ToolError> {
+    machines::connect(local, machine)
         .await
         .map_err(|err| ToolError::new(err.to_string()))
 }
 
-/// The machine `name`, connected.
-pub(crate) async fn open(name: &str) -> Result<Client, ToolError> {
-    let dir = machines_dir().ok_or_else(|| ToolError::new("no machines folder"))?;
-    let machine = load(&dir, name).map_err(|err| ToolError::new(err.to_string()))?;
-    connect(&machine).await
+/// The variable a chat turn's agent gets with its chat's id (`ot_chat::CHAT_ID_ENV`).
+const CHAT_ID_ENV: &str = "OT_CHAT_ID";
+
+/// The daemon a tool call is for: the linked machine `machine` names, else the local one. Also
+/// answers the machine's own name for it.
+pub(crate) async fn client_for(
+    shared: &Shared,
+    machine: Option<&str>,
+) -> Result<(Arc<Client>, Option<String>), ToolError> {
+    let local = shared.client().await?;
+    let Some(name) = machine.map(str::trim).filter(|name| !name.is_empty()) else {
+        return Ok((local, None));
+    };
+    let linked = load(&local, name)
+        .await
+        .map_err(|err| ToolError::new(err.to_string()))?;
+    let remote = connect(&local, &linked).await?;
+    Ok((Arc::new(remote), Some(linked.name)))
+}
+
+/// The machine a call names, from its `machine` argument and a `?machine=` link: they must agree.
+pub(crate) fn named<'a>(
+    arg: Option<&'a str>,
+    link: Option<&'a str>,
+) -> Result<Option<&'a str>, ToolError> {
+    let arg = arg.map(str::trim).filter(|name| !name.is_empty());
+    match (arg, link) {
+        (Some(a), Some(l)) if !a.eq_ignore_ascii_case(l) => Err(ToolError::new(format!(
+            "`machine` is {a:?} but the link names {l:?}"
+        ))),
+        (a, l) => Ok(a.or(l)),
+    }
+}
+
+/// Refuse a remote chat that allows more than the calling agent's own chat does: what an agent
+/// reaches on another machine is capped at what it may do here, as a delegated child's is. With no
+/// calling chat (a plain MCP client) the token's tier is the only limit.
+pub(crate) async fn within_caller(
+    local: &Client,
+    remote: &Client,
+    machine: &str,
+    chat: ChatId,
+) -> Result<(), ToolError> {
+    let Some(caller) = std::env::var(CHAT_ID_ENV)
+        .ok()
+        .and_then(|id| id.trim().parse::<ChatId>().ok())
+    else {
+        return Ok(());
+    };
+    let Some(mine) = local.chat_get(caller).await? else {
+        return Ok(());
+    };
+    let theirs = remote
+        .chat_get(chat)
+        .await?
+        .ok_or_else(|| ToolError::new(format!("chat not found on {machine}: {chat}")))?;
+    if theirs.chat.access.exceeds(mine.chat.access) {
+        return Err(ToolError::new(format!(
+            "that chat on {machine} allows more ({}) than this chat does ({})",
+            theirs.chat.access.as_str(),
+            mine.chat.access.as_str()
+        )));
+    }
+    Ok(())
 }
 
 /// Whether `there` is the same repository as `here`: the same remote, or with no remote on either
@@ -87,7 +150,7 @@ pub(crate) async fn delegate(
         .find(|r| r.id == checkout.repository_id)
         .ok_or_else(|| ToolError::new("the parent's repository is gone"))?;
 
-    let remote = connect(machine).await?;
+    let remote = connect(&local, machine).await?;
     let there = remote
         .repository_list(None)
         .await?

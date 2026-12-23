@@ -52,7 +52,7 @@ How it works: [docs/browser.md](docs/browser.md).
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `schedule`, `guard`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `browser`, `cookie-import`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
@@ -75,6 +75,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
 domain ← git ← {loop, chat, import}      (running git and creating worktrees, plan 9be2c046)
           schedule ← git            (a verify command is checked as an allowed command, plan 01a26879)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
+client ← service                   (linking another machine: its pairing and route connector, plan 01a2a1cb)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 session-import ← service          (past agent sessions as chats: a reader per agent, one writer; needs store and git to place a session at its checkout, plan 01a29eb2)
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
@@ -84,6 +85,7 @@ permissions ← {service, loop, cli} (Screen Recording status in otd; its fix te
 browser ← service                  (the dedicated browser profile: find a Chromium-family browser, own its one process, plan 01a25310)
 cookie-import ← service            (a one-time copy of sign-ins from the user's own browsers, plan 01a27bad)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)
+ssh ← {client, service}            (SSH hosts: the system ssh, a ControlMaster, a managed otd and a forward; the `ssh` route kind, plan 01a2a1cb)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 git ← textgen                      (background titles, branch names, commit and PR text, plan 01a23a7f)
 file-drop ← {app-core, ui, chat}    (a dropped file judged by its bytes; `decode` for ui and for chat, which scales a large attachment, plans 01a26736, 01a29437)

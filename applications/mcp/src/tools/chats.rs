@@ -47,8 +47,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Fetch an OpenThrottle chat by id or by its link (openthrottle://chat/<uuid>, as \
              pasted into a prompt). Returns its title, driver and settings, and its latest turns \
              (up to `turns`, default 5, at most 20): each turn's prompt and the agent's reply \
-             text. A link ending `?machine=<name>` is a chat on that linked machine: pass the whole \
-             link, and it is read from there.",
+             text. A chat on a linked machine is read from there: pass `machine`, or a link ending \
+             `?machine=<name>`. A chat that delegated to linked machines lists those children \
+             (`remoteChildren`: machine and chat id).",
             get_chat,
         ),
     ]
@@ -256,6 +257,9 @@ struct Get {
     /// The chat's UUID or its openthrottle://chat/<uuid> link (with `?machine=<name>` for a
     /// chat on a linked machine).
     id: String,
+    /// A linked machine's name: the chat is on that machine.
+    #[serde(default)]
+    machine: Option<String>,
     #[serde(default)]
     turns: Option<u32>,
     /// A previous result's `earlier`: read the turns before that turn number.
@@ -279,7 +283,7 @@ struct TurnSummary {
 }
 
 /// The chat an argument names, and the linked machine a `?machine=<name>` link says it is on.
-fn chat_on(arg: &str) -> Result<(ChatId, Option<&str>), ToolError> {
+pub(super) fn chat_on(arg: &str) -> Result<(ChatId, Option<&str>), ToolError> {
     let (bare, machine) = match arg.trim().split_once("?machine=") {
         Some((bare, machine)) => (bare, Some(machine.trim_end_matches('/'))),
         None => (arg, None),
@@ -298,19 +302,11 @@ pub(super) fn chat_id(arg: &str) -> Result<ChatId, ToolError> {
 }
 
 async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
-    let (chat_id, machine) = chat_on(&args.id)?;
-    let remote;
-    let local;
-    let client: &Client = match machine {
-        Some(name) => {
-            remote = super::machine::open(name).await?;
-            &remote
-        }
-        None => {
-            local = shared.client().await?;
-            &local
-        }
-    };
+    let (chat_id, link) = chat_on(&args.id)?;
+    let name = super::machine::named(args.machine.as_deref(), link)?;
+    let (client, machine) = super::machine::client_for(&shared, name).await?;
+    let client: &Client = &client;
+    let machine = machine.as_deref();
     let on = machine.map_or_else(String::new, |name| format!(" on {name}"));
     let item = client
         .chat_get(chat_id)
@@ -365,6 +361,21 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
             .map(|m| format!(" · {m}"))
             .unwrap_or_default(),
     );
+    // What this chat delegated to linked machines; the children live there.
+    let remote_children = if machine.is_none() {
+        client
+            .chat_remote_children(chat_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for child in &remote_children {
+        text.push_str(&format!(
+            "Remote child on {}: {} ({CHAT_LINK_PREFIX}{}?machine={})\n",
+            child.machine, child.title, child.chat_id, child.machine
+        ));
+    }
     if let Some(earlier) = page.earlier {
         text.push_str(&format!(
             "(earlier turns omitted: pass before={earlier} for the turns before these)\n"
@@ -391,6 +402,7 @@ async fn get_chat(shared: Arc<Shared>, args: Get) -> ToolResult {
             "turns": to_json(&turns)?,
             "hasEarlierTurns": page.earlier.is_some(),
             "earlier": page.earlier,
+            "remoteChildren": to_json(&remote_children)?,
         }),
     ))
 }

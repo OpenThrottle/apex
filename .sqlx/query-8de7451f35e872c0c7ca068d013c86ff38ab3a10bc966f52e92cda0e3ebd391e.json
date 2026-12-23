@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT direction AS \"direction!\", machine AS \"machine!\",\n                      environment AS \"environment!\", other_chat_id AS \"other!\", at AS \"at!\"\n               FROM chat_continuations WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "direction!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_continuations",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "name": "machine!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_continuations",
+            "name": "machine"
+          }
+        }
+      },
+      {
+        "name": "environment!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_continuations",
+            "name": "environment"
+          }
+        }
+      },
+      {
+        "name": "other!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_continuations",
+            "name": "other_chat_id"
+          }
+        }
+      },
+      {
+        "name": "at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_continuations",
+            "name": "at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8de7451f35e872c0c7ca068d013c86ff38ab3a10bc966f52e92cda0e3ebd391e"
+}

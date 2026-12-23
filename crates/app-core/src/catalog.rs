@@ -20,6 +20,10 @@ pub struct CatalogSnapshot {
     /// loaded, and when the daemon could not say.
     #[serde(default)]
     pub activity: Vec<RepositoryActivity>,
+    /// The daemon's name as every device shows it; `None` until it has said (or from an older
+    /// daemon).
+    #[serde(default)]
+    pub environment: Option<ot_client::Environment>,
 }
 
 /// What can happen to the catalog.
@@ -32,6 +36,10 @@ pub enum Event {
     /// `repository.activity` answered; empty when it failed (the catalog itself loaded).
     ActivityLoaded {
         activity: Vec<RepositoryActivity>,
+    },
+    /// `environment.get` answered (plan 01a2a1cb, R10); not sent when it failed.
+    EnvironmentLoaded {
+        environment: ot_client::Environment,
     },
     LoadFailed {
         failure: ClientFailure,
@@ -68,11 +76,13 @@ impl Catalog {
                     projects,
                     repositories,
                     activity: std::mem::take(&mut self.data.activity),
+                    environment: self.data.environment.take(),
                 };
                 self.fresh = true;
                 self.error = None;
             }
             Event::ActivityLoaded { activity } => self.data.activity = activity,
+            Event::EnvironmentLoaded { environment } => self.data.environment = Some(environment),
             Event::LoadFailed { failure } => self.error = failure.display(),
         }
     }
@@ -89,6 +99,11 @@ impl Catalog {
 
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// This daemon's name as every device shows it, once known.
+    pub(crate) const fn environment(&self) -> Option<&ot_client::Environment> {
+        self.data.environment.as_ref()
     }
 
     pub(crate) fn projects(&self) -> &[ProjectSummary] {

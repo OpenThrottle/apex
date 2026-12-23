@@ -3011,6 +3011,7 @@ impl ComposerScreen {
                         goal,
                     },
                     attachments: self.send_attachments(),
+                    environment: None,
                 });
                 self.attachment_error = None;
                 effects
@@ -5134,6 +5135,7 @@ mod tests {
                     goal: None,
                 },
                 attachments: Vec::new(),
+                environment: None,
             }]
         );
         assert!(screen.view(false).sending && !screen.view(false).can_send);

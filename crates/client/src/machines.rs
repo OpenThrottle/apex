@@ -1,17 +1,17 @@
-//! Linked machines (plan 01a2344c): another machine's `otd`, reached the way a phone reaches it,
-//! with the daemon's existing pairing (ADR-10, ADR-15). `ot-mcp` delegates to one and reads its
-//! chats; the app lists their threads in the composer's `@` menu.
+//! Linked machines (plan 01a2344c, R11 of plan 01a2a1cb): another machine's `otd`, reached the way
+//! a phone reaches it, with the daemon's existing pairing (ADR-10, ADR-15). `ot-mcp` delegates to
+//! one and reads its chats; the app lists their threads in the composer's `@` menu.
 //!
-//! A linked machine is a paired-device credentials file in the machines folder
-//! (`~/.openthrottle/apex/machines/<name>.json`, or `$OT_MACHINES_DIR`), in the format the app's
-//! remote source saves (`remote.json`): the device token, the pinned certificate fingerprint and the
-//! addresses to try. Like that file it must be readable by its owner only.
+//! The local daemon owns the links: it keeps each machine's device token (the Keychain on a Mac)
+//! and lists them with `machines.list`. A client asks it for a machine's credentials with
+//! `machines.credentials` (only a local client or an agent's tool server may) and connects with the
+//! R7 connector, then tells the daemon which addresses the machine now advertises.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use serde::Deserialize;
+use ot_api::{LinkedMachine, OtApiClient as _};
 
-use crate::{Client, connect_tcp};
+use crate::Client;
 
 /// Why a linked machine could not be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -24,16 +24,14 @@ impl MachineError {
     }
 }
 
-/// Overrides the machines folder (tests, or a non-default data folder).
+/// Overrides the folder hand-made machine files were kept in (tests, or a non-default data
+/// folder). The daemon imports what it finds there and deletes it.
 const MACHINES_DIR_ENV: &str = "OT_MACHINES_DIR";
-/// The machines folder under the home folder.
+/// That folder under the home folder.
 const MACHINES_DIR: &str = ".openthrottle/apex/machines";
 
-/// A paired machine, as its credentials file holds it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A linked machine's credentials, as the daemon hands them out.
 pub struct Machine {
-    #[serde(skip)]
     pub name: String,
     token: String,
     fingerprint: String,
@@ -50,7 +48,8 @@ impl std::fmt::Debug for Machine {
     }
 }
 
-/// The machines folder: `$OT_MACHINES_DIR`, else `~/.openthrottle/apex/machines`.
+/// The folder hand-made machine files are imported from: `$OT_MACHINES_DIR`, else
+/// `~/.openthrottle/apex/machines`.
 pub fn machines_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(MACHINES_DIR_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
@@ -58,135 +57,72 @@ pub fn machines_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(MACHINES_DIR))
 }
 
-/// The names of the machines in `dir`, sorted: its `<name>.json` files. None when there is no
-/// folder.
-#[must_use]
-pub fn names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file = entry.file_name();
-            let name = file.to_str()?.strip_suffix(".json")?;
-            plain_name(name).then(|| name.to_owned())
-        })
-        .collect();
-    names.sort_unstable();
-    names
+/// The machines the daemon `local` is linked to, by name.
+pub async fn list(local: &Client) -> Result<Vec<LinkedMachine>, MachineError> {
+    local
+        .machines_list()
+        .await
+        .map_err(|err| MachineError::new(format!("could not list linked machines: {err}")))
 }
 
-/// Whether `name` is a plain file name, as a machine's is.
+/// Whether `name` is a plain name, as a machine's is.
 #[must_use]
 pub fn plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    ot_api::clean_machine_name(name).is_ok_and(|clean| clean == name)
 }
 
-/// The machine `name` from `dir`. Refused when the name is not a plain file name, the file is
-/// missing or readable by others, or it does not hold credentials.
-pub fn load(dir: &Path, name: &str) -> Result<Machine, MachineError> {
+/// The machine `name`, from the daemon `local`. Refused when the name is not a plain name or no
+/// such machine is linked.
+pub async fn load(local: &Client, name: &str) -> Result<Machine, MachineError> {
     if !plain_name(name) {
         return Err(MachineError::new(format!(
-            "{name:?} is not a machine name: use the name of its credentials file in {}",
-            dir.display()
+            "{name:?} is not a machine name: use the name Settings › Machines shows"
         )));
     }
-    let path = dir.join(format!("{name}.json"));
-    let meta = std::fs::metadata(&path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            MachineError::new(format!(
-                "no linked machine {name:?}: pair this machine with it (on {name}: `ot phone-access \
-                 on`, then `ot pair --payload-only`) and save the credentials as {}",
-                path.display()
-            ))
-        } else {
-            MachineError::new(format!("cannot read {}: {err}", path.display()))
-        }
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(MachineError::new(format!(
-                "{} is readable by others (mode {mode:o}); run `chmod 600` on it first",
-                path.display()
-            )));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = meta;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|err| MachineError::new(format!("cannot read {}: {err}", path.display())))?;
-    let mut machine: Machine = serde_json::from_str(&text).map_err(|err| {
+    let credentials = local.machines_credentials(name.to_owned()).await.map_err(|err| {
         MachineError::new(format!(
-            "{} does not hold machine credentials: {err}",
-            path.display()
+            "no linked machine {name:?} ({err}): link it in Settings › Machines, or with `ot pair --request`"
         ))
     })?;
-    if machine.addresses.is_empty() {
+    if credentials.addresses.is_empty() {
         return Err(MachineError::new(format!(
-            "{} lists no address to reach {name} at",
-            path.display()
+            "{name} lists no address to reach it at"
         )));
     }
-    machine.name = name.to_owned();
-    Ok(machine)
+    Ok(Machine {
+        name: name.to_owned(),
+        token: credentials.token,
+        fingerprint: credentials.fingerprint,
+        addresses: credentials.addresses,
+    })
 }
 
-/// A connection to the machine's daemon: the first of its addresses that answers.
-pub async fn connect(machine: &Machine) -> Result<Client, MachineError> {
-    let mut last = String::new();
-    for address in &machine.addresses {
-        match connect_tcp(address, &machine.fingerprint, &machine.token).await {
-            Ok(client) => return Ok(client),
-            Err(err) => last = format!("{address}: {err}"),
-        }
+/// A connection to the machine's daemon: its routes raced, the first to finish its handshake kept
+/// (plan 01a2a1cb, R7). `local` is told what the machine now advertises.
+pub async fn connect(local: &Client, machine: &Machine) -> Result<Client, MachineError> {
+    let routes = crate::route::routes(&machine.addresses);
+    let raced = crate::route::connect_routes(
+        &routes,
+        &machine.fingerprint,
+        &machine.token,
+        crate::route::STAGGER,
+    )
+    .await;
+    if let Some(won) = raced.won {
+        let client = won.value;
+        // Follow the machine from network to network: keep what it says now (best effort).
+        let fresh = crate::fresh_addresses(&client).await.unwrap_or_default();
+        let _ = local.machines_seen(machine.name.clone(), fresh).await;
+        return Ok(client);
     }
+    let last = raced
+        .errors
+        .iter()
+        .map(|(route, err)| format!("{}: {err}", route.address))
+        .collect::<Vec<_>>()
+        .join("; ");
     Err(MachineError::new(format!(
         "could not reach {} ({last}). Is phone access on there (`ot phone-access status`)?",
         machine.name
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn a_machine_is_a_private_credentials_file() -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("studio.json");
-        std::fs::write(
-            &path,
-            r#"{"token":"t.x","deviceId":"d","deviceName":"Desktop","fingerprint":"ab","addresses":["studio.ts.net:7420"]}"#,
-        )?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
-        assert!(load(dir.path(), "studio").is_err(), "readable by others");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let machine = load(dir.path(), "studio")
-            .ok()
-            .ok_or("a private file loads")?;
-        assert_eq!(machine.name, "studio");
-        assert_eq!(names(dir.path()), ["studio"]);
-        assert_eq!(machine.addresses, ["studio.ts.net:7420"]);
-        assert!(
-            !format!("{machine:?}").contains("t.x"),
-            "the token stays out of logs"
-        );
-        for bad in ["", "..", "../studio", "a/b"] {
-            assert!(load(dir.path(), bad).is_err(), "{bad:?}");
-        }
-        assert!(load(dir.path(), "missing").is_err());
-        Ok(())
-    }
 }

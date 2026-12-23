@@ -69,6 +69,8 @@ pub enum Change {
     /// A task's commits or its review comments changed (plan 01a263bd); refetch `task.changes`
     /// and `taskReview.get`.
     TaskReviewChanged(TaskId),
+    /// The daemon was renamed (plan 01a2a1cb, R10); refetch `environment.get`.
+    EnvironmentChanged,
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

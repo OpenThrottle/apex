@@ -6,6 +6,8 @@
 //! gets a per-device token back.
 
 use ot_domain::{Device, UnixMillis};
+
+use crate::endpoints::{Endpoint, EndpointKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -45,6 +47,10 @@ pub struct PairingPayload {
     pub fingerprint: String,
     /// `host:port` addresses to try, in order.
     pub addresses: Vec<String>,
+    /// The kind of each address, in the same order. A URL without kinds (an older one) has each
+    /// worked out from its address.
+    #[serde(default)]
+    pub kinds: Vec<EndpointKind>,
 }
 
 // The secret is a credential until it is used or expires: keep it out of logs.
@@ -59,7 +65,8 @@ impl std::fmt::Debug for PairingPayload {
 }
 
 impl PairingPayload {
-    /// `ot-pair://<secret>/<fingerprint>?addr=<host:port>&addr=...`
+    /// `ot-pair://<secret>/<fingerprint>?addr=<host:port>&kind=<kind>&addr=...`. Each `kind` names
+    /// the `addr` before it; one without a kind (an older URL) is classified from its host.
     #[must_use]
     pub fn encode(&self) -> String {
         let mut text = format!("{SCHEME}{}/{}", self.secret, self.fingerprint);
@@ -67,8 +74,40 @@ impl PairingPayload {
             text.push(if n == 0 { '?' } else { '&' });
             text.push_str("addr=");
             text.push_str(address);
+            if let Some(kind) = self.kinds().get(n) {
+                text.push_str("&kind=");
+                text.push_str(kind.as_str());
+            }
         }
         text
+    }
+
+    /// The kinds, when there is one per address; a list that does not line up (the addresses were
+    /// edited) is ignored rather than put on the wrong address.
+    fn kinds(&self) -> &[EndpointKind] {
+        if self.kinds.len() == self.addresses.len() {
+            &self.kinds
+        } else {
+            &[]
+        }
+    }
+
+    /// The addresses with their kinds, as the client keeps them.
+    #[must_use]
+    pub fn endpoints(&self) -> Vec<Endpoint> {
+        self.addresses
+            .iter()
+            .enumerate()
+            .map(|(n, address)| Endpoint {
+                kind: self
+                    .kinds()
+                    .get(n)
+                    .copied()
+                    .unwrap_or_else(|| EndpointKind::of_address(address)),
+                address: address.clone(),
+                https: false,
+            })
+            .collect()
     }
 
     /// Read a payload; surrounding whitespace is ignored (a pasted code often has some).
@@ -88,8 +127,18 @@ impl PairingPayload {
         let fingerprint = normalize_fingerprint(fingerprint).ok_or(PayloadError::Malformed(
             "the fingerprint is not 64 hex digits",
         ))?;
-        let mut addresses = Vec::new();
+        let mut addresses: Vec<String> = Vec::new();
+        let mut named: Vec<Option<EndpointKind>> = Vec::new();
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            if let Some(kind) = pair.strip_prefix("kind=") {
+                let kind = EndpointKind::parse(kind)
+                    .ok_or(PayloadError::Malformed("an address kind is unknown"))?;
+                *named
+                    .last_mut()
+                    .ok_or(PayloadError::Malformed("a kind comes before its address"))? =
+                    Some(kind);
+                continue;
+            }
             let address = pair
                 .strip_prefix("addr=")
                 .ok_or(PayloadError::Malformed("unknown field"))?;
@@ -97,7 +146,13 @@ impl PairingPayload {
                 return Err(PayloadError::Malformed("an address is not host:port"));
             }
             addresses.push(address.to_owned());
+            named.push(None);
         }
+        let kinds = addresses
+            .iter()
+            .zip(&named)
+            .map(|(address, kind)| kind.unwrap_or_else(|| EndpointKind::of_address(address)))
+            .collect();
         if addresses.is_empty() {
             return Err(PayloadError::Malformed("no address to connect to"));
         }
@@ -105,6 +160,7 @@ impl PairingPayload {
             secret,
             fingerprint,
             addresses,
+            kinds,
         })
     }
 }
@@ -196,6 +252,60 @@ impl std::fmt::Debug for PairedDevice {
     }
 }
 
+/// A device asking to be let in, as an admin sees it (plan 01a2a1cb, R4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessRequest {
+    /// Names the request for `pairing.deny`. Not secret.
+    pub id: String,
+    /// What the device calls itself.
+    pub name: String,
+    /// The 8-character code the device shows, as `ABCD-EFGH`: the approver checks it matches.
+    pub code: String,
+    pub created_at: UnixMillis,
+    pub expires_at: UnixMillis,
+    /// The certificate this daemon showed the device. The device shows it too, so the approver can
+    /// tell a request that came through someone else's connection.
+    pub fingerprint: String,
+}
+
+/// What `pairing.request` returns to the device that asked. `secret` is for `pairing.poll` only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessTicket {
+    pub id: String,
+    /// Proves the poller is the requester. Never shown.
+    pub secret: String,
+    /// The code to show the user, as `ABCD-EFGH`.
+    pub code: String,
+    pub expires_at: UnixMillis,
+    pub fingerprint: String,
+}
+
+impl std::fmt::Debug for AccessTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccessTicket")
+            .field("id", &self.id)
+            .field("secret", &"<redacted>")
+            .field("code", &self.code)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// How an access request stands, from `pairing.poll`. The token comes once, on `approved`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum AccessOutcome {
+    Pending,
+    Approved {
+        paired: PairedDevice,
+    },
+    Denied,
+    /// Not found, or past its ten minutes.
+    Expired,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,7 +315,29 @@ mod tests {
             secret: "ab".repeat(32),
             fingerprint: "cd".repeat(32),
             addresses: vec!["192.168.1.5:7420".to_owned(), "[fd7a::1]:7420".to_owned()],
+            kinds: vec![EndpointKind::Lan, EndpointKind::Vpn],
         }
+    }
+
+    #[test]
+    fn an_old_url_without_kinds_still_parses() {
+        let old = format!(
+            "ot-pair://{}/{}?addr=192.168.1.5:7420&addr=mac.tail1.ts.net:7420",
+            "ab".repeat(32),
+            "cd".repeat(32)
+        );
+        let parsed = PairingPayload::parse(&old).expect("an old URL parses");
+        assert_eq!(parsed.addresses.len(), 2);
+        assert_eq!(parsed.kinds, [EndpointKind::Lan, EndpointKind::Tailscale]);
+        let kinds: Vec<_> = parsed.endpoints().iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, parsed.kinds);
+    }
+
+    #[test]
+    fn kinds_ride_in_the_url() {
+        let text = payload().encode();
+        assert!(text.contains("addr=192.168.1.5:7420&kind=lan&addr=[fd7a::1]:7420&kind=vpn"));
+        assert!(PairingPayload::parse(&text.replace("kind=lan", "kind=moon")).is_err());
     }
 
     #[test]

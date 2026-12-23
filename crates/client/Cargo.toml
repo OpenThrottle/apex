@@ -14,7 +14,10 @@ workspace = true
 http.workspace = true
 jsonrpsee = { workspace = true, features = ["async-client", "client-ws-transport-no-tls"] }
 ot-api.workspace = true
+ot-ssh.workspace = true
+ring.workspace = true
 rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -22,6 +25,11 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+rcgen.workspace = true

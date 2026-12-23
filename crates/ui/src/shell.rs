@@ -2,9 +2,10 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, BannerAction, ChangesInput, ConnectionAction, ConnectionView, Control, Intent,
-    LivePlanView, LiveThreadView, PrimaryActionView, RouteToolbarView, ScreenProblem, ScreenView,
-    StepDirection, Tab, TabEntry, ToolbarActionView, ToolbarMenuView, WidthClass,
+    AppView, BannerAction, ChangesInput, ConnectionAction, ConnectionView, Control,
+    EnvironmentSwitcherView, Intent, LivePlanView, LiveThreadView, PrimaryActionView,
+    RouteToolbarView, ScreenProblem, ScreenView, StepDirection, Tab, TabEntry, ToolbarActionView,
+    ToolbarMenuView, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -867,6 +868,7 @@ pub fn Shell(view: AppView) -> Element {
                 tabs: view.tabs.clone(),
                 live_plans: view.live_plans.clone(),
                 live_threads: view.live_threads.clone(),
+                environments: view.environments.clone(),
                 connection: view.connection.clone(),
                 sidebar_width: view.sidebar_width,
             }
@@ -1398,6 +1400,7 @@ fn TabBar(
     tabs: Vec<TabEntry>,
     live_plans: Vec<LivePlanView>,
     live_threads: Vec<LiveThreadView>,
+    environments: Option<EnvironmentSwitcherView>,
     connection: ConnectionView,
     sidebar_width: Option<u32>,
 ) -> Element {
@@ -1441,6 +1444,9 @@ fn TabBar(
                 span { class: "tab-jump-label", "Search" }
                 span { class: "tab-jump-key mono", "{jump_hint()}" }
             }
+            if let Some(switcher) = environments {
+                EnvironmentSwitcher { view: switcher }
+            }
             // The middle scrolls; the brand and search field above and the foot below stay put.
             div { class: "tab-scroll",
                 div { class: "tab-section",
@@ -1480,7 +1486,12 @@ fn TabBar(
                 {button(Tab::Settings)}
                 div { class: "tab-connection", title: connection.detail.clone().unwrap_or_default(),
                     Dot { tone: connection.tone, active: false }
-                    span { "{connection.label}" }
+                    span {
+                        if let Some(environment) = &connection.environment {
+                            span { class: "tab-environment", title: "This computer's name", "{environment} · " }
+                        }
+                        "{connection.label}"
+                    }
                 }
             }
             MoreTab { selected, tabs: tabs.clone() }
@@ -1702,6 +1713,51 @@ fn LivePlanButton(plan: LivePlanView) -> Element {
     }
 }
 
+/// The environments this window shows together: All, then each one (favorites first) with a dot
+/// for whether it answers and a star to pin it. Choosing one lists only its threads.
+#[component]
+fn EnvironmentSwitcher(view: EnvironmentSwitcherView) -> Element {
+    rsx! {
+        div { class: "env-switcher", role: "group", aria_label: "Environments",
+            button {
+                class: if view.all_selected { "env-choice selected" } else { "env-choice" },
+                "data-row": "environment-all",
+                aria_pressed: "{view.all_selected}",
+                onclick: move |_| send(Intent::SelectEnvironment { id: None }),
+                span { class: "env-name", "All" }
+            }
+            for choice in view.choices {
+                {
+                    let (pick, star) = (choice.id.clone(), choice.id.clone());
+                    let tone = if choice.online { ot_app_core::Tone::Success } else { ot_app_core::Tone::Warning };
+                    rsx! {
+                        div { key: "{choice.id}", class: "env-row", "data-row": "environment-choice",
+                            button {
+                                class: if choice.selected { "env-choice selected" } else { "env-choice" },
+                                "data-tip": "{choice.status}",
+                                aria_pressed: "{choice.selected}",
+                                onclick: move |_| send(Intent::SelectEnvironment { id: Some(pick.clone()) }),
+                                Dot { tone, active: false }
+                                span { class: "env-name", "{choice.name}" }
+                                span { class: "env-count", "{choice.threads}" }
+                            }
+                            button {
+                                class: if choice.favorite { "env-star on" } else { "env-star" },
+                                "data-row": "environment-star",
+                                "data-tip": if choice.favorite { "Unpin" } else { "Pin to the top" },
+                                aria_label: if choice.favorite { "Unpin {choice.name}" } else { "Pin {choice.name}" },
+                                aria_pressed: "{choice.favorite}",
+                                onclick: move |_| send(Intent::FavoriteEnvironment { id: star.clone() }),
+                                if choice.favorite { "★" } else { "☆" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One live thread under Threads: a tone dot, the title and a short note. It opens the thread.
 #[component]
 fn LiveThreadButton(thread: LiveThreadView, online: bool) -> Element {
@@ -1711,11 +1767,16 @@ fn LiveThreadButton(thread: LiveThreadView, online: bool) -> Element {
     } else {
         "live-note"
     };
-    let class = zone.class(if thread.selected {
-        "live-plan selected"
-    } else {
-        "live-plan"
+    let class = zone.class(match (thread.selected, thread.offline.is_some()) {
+        (true, true) => "live-plan selected offline",
+        (true, false) => "live-plan selected",
+        (false, true) => "live-plan offline",
+        (false, false) => "live-plan",
     });
+    let tip = match &thread.offline {
+        Some(reason) => format!("{}: {reason}", thread.title),
+        None => format!("{}: {}", thread.title, thread.detail),
+    };
     let id = thread.id.clone();
     rsx! {
         button {
@@ -1730,12 +1791,15 @@ fn LiveThreadButton(thread: LiveThreadView, online: bool) -> Element {
                     }
                 }
             },
-            "data-tip": "{thread.title}: {thread.detail}",
+            "data-tip": "{tip}",
             "data-tab": tab_attr(&Intent::OpenChat { chat_id: Some(id.clone()) }),
             aria_current: if thread.selected { "page" } else { "false" },
             onclick: move |_| send(Intent::OpenChat { chat_id: Some(id.clone()) }),
             Dot { tone: thread.tone, active: false }
             span { class: "live-title", "{thread.title}" }
+            if let Some(environment) = &thread.environment {
+                span { class: "live-env", "data-row": "live-environment", "{environment}" }
+            }
             span { class: "{note_class}", "{thread.note}" }
         }
     }

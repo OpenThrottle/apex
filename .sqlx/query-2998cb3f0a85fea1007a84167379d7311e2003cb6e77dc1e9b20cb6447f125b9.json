@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_continuations (chat_id, direction, machine, environment,\n                                             other_chat_id, at)\n             VALUES (?1, 'to', ?2, ?3, ?4, ?5)\n             ON CONFLICT (chat_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "2998cb3f0a85fea1007a84167379d7311e2003cb6e77dc1e9b20cb6447f125b9"
+}

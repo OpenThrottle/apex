@@ -642,6 +642,29 @@ const INDEX: &[Indexed] = &[
         "Pair a phone",
         "Show a one-time code to pair a phone. QR code.",
     ),
+    // Machines
+    card(
+        P::Machines,
+        "Linked machines",
+        "The computers this one is linked to, and removing one.",
+    ),
+    card(
+        P::Machines,
+        "Link a machine",
+        "Link another computer by its pairing code or a short code.",
+    ),
+    row(
+        P::Machines,
+        "Link a machine",
+        "With its pairing code",
+        "Paste the pairing code another computer shows to link it.",
+    ),
+    row(
+        P::Machines,
+        "Link a machine",
+        "With a short code",
+        "Ask another computer to let this one in, and check the code on its screen.",
+    ),
 ];
 
 /// The key a settings card or row is found by on its page: `setting-` and its title, lower case,

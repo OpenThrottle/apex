@@ -73,7 +73,7 @@ async fn each_tier_reaches_only_its_methods() -> anyhow::Result<()> {
     as_full.plan_delete(made.id).await?;
 
     // No tier reaches what only the user may do.
-    assert!(as_full.pairing_begin().await.is_err());
+    assert!(as_full.pairing_begin(None).await.is_err());
     assert!(as_full.agent_client_list().await.is_err());
     // Nor when a thread leaves and comes back to the user's list.
     let thread: ChatId = "01a2344c-9c46-7d8e-8b63-3a266532109f".parse()?;

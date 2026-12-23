@@ -55,6 +55,7 @@ use crate::chat_ref::{self, CopyActionView};
 use crate::client::{ClientFailure, FailureKind};
 use crate::composer::{RecallSource, without_repeats};
 use crate::context_chips::ReviewNote;
+use crate::continue_on::{self, ContinueOnModel, ContinueOnView, ContinuedBarView};
 use crate::rewind::{self, RewindModel, RewindSubject, RewindView};
 use crate::step_diff;
 use crate::thread_repositories::{self, ThreadRepositories, ThreadRepositoriesView};
@@ -452,6 +453,12 @@ pub enum Event {
     AttachVisual {
         chat_id: Option<ChatId>,
         event: attach_visual::Event,
+    },
+    /// The "Continue on another machine…" picker (plan 01a2a1cb, R13), asked by the user
+    /// (`chat_id` `None`) or answered by the daemon.
+    ContinueOn {
+        chat_id: Option<ChatId>,
+        event: continue_on::Event,
     },
     /// The repositories of the thread: adding more, and the queued ones.
     ThreadRepositories {
@@ -1010,6 +1017,15 @@ pub struct ChatView {
     /// The plan picker of a visual's Attach to plan, while one is open. Send
     /// `Intent::AttachVisual`.
     pub attach_visual: Option<AttachVisualView>,
+    /// The picker of "Continue on another machine…", while one is open. Send
+    /// `Intent::ContinueOn`.
+    pub continue_on: Option<ContinueOnView>,
+    /// A thread that was moved: this banner replaces its composer ("Continued on Studio"), with a
+    /// link to the new thread (`Intent::OpenLink`).
+    pub continued: Option<ContinuedBarView>,
+    /// The thread's menu and ⌘K offer "Continue on another machine…": the thread is idle and
+    /// a machine is linked.
+    pub can_continue_on: bool,
     /// The thread's repositories: add more, and the queued ones. Send
     /// `Intent::ThreadRepositories`.
     pub thread_repositories: ThreadRepositoriesView,
@@ -1801,6 +1817,7 @@ pub struct ConversationScreen {
     /// Open the Changes view when a turn that edited files finishes (a device pref).
     auto_open_changes: bool,
     attach_visual: AttachVisualModel,
+    continue_on: ContinueOnModel,
     /// The local time zone, seconds east of UTC, for the times drawn in the thread.
     utc_offset_secs: i32,
     thread_repositories: ThreadRepositories,
@@ -1965,6 +1982,7 @@ impl ConversationScreen {
                     .and_then(|item| item.detail.place.as_ref())
                     .and_then(|place| place.project.clone()),
             ),
+            continue_on: ContinueOnModel::new(chat_id),
             utc_offset_secs: 0,
             thread_repositories: ThreadRepositories::new(chat_id),
             approved: HashSet::new(),
@@ -2213,6 +2231,7 @@ impl ConversationScreen {
         self.changes.set_online(online);
         self.rewind.set_online(online);
         self.attach_visual.set_online(online);
+        self.continue_on.set_online(online);
         self.thread_repositories.set_online(online);
     }
 
@@ -2485,10 +2504,14 @@ impl ConversationScreen {
             self.changes.set_chat(chat_id);
             self.rewind.set_chat(chat_id);
             self.attach_visual.set_chat(chat_id);
+            self.continue_on.set_chat(chat_id);
             self.thread_repositories.set_chat(chat_id);
         }
         if reads_again {
             effects.extend(self.changes.update(chat_changes::Event::Opened));
+            if let Some(chat_id) = self.chat_id.filter(|_| self.online) {
+                effects.push(Effect::LoadContinuation { chat_id });
+            }
         } else if !open_before.is_empty() && self.any_settled(open_before) {
             effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
             if self.auto_open_changes
@@ -2871,6 +2894,14 @@ impl ConversationScreen {
             Event::AttachVisual { chat_id, event } => {
                 if self.is_mine(chat_id) {
                     self.attach_visual.update(event)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::ContinueOn { chat_id, event } => {
+                if self.is_mine(chat_id) {
+                    let idle = self.can_continue_on_now();
+                    self.continue_on.update(event, idle)
                 } else {
                     Vec::new()
                 }
@@ -3544,6 +3575,7 @@ impl ConversationScreen {
                     },
                     // An image belongs to the turn that sent it: a retry runs without it.
                     attachments: Vec::new(),
+                    environment: None,
                 };
                 self.retrying = true;
                 vec![effect]
@@ -4214,6 +4246,25 @@ impl ConversationScreen {
         self.archived_seen || self.chat.as_ref().is_some_and(|c| c.archived_at.is_some())
     }
 
+    /// The thread can be moved to another machine now: nothing is running or queued in it, it
+    /// is not archived, and it is not a subagent's.
+    fn can_continue_on_now(&self) -> bool {
+        !self.has_open_turn()
+            && !self.archived()
+            && !self.turns.is_empty()
+            && self.chat.as_ref().is_none_or(|chat| !chat.native_subagent)
+    }
+
+    /// The link of the thread a move just made, once: the app opens it.
+    pub(crate) fn take_continue_open(&mut self) -> Option<String> {
+        self.continue_on.take_open_link()
+    }
+
+    /// The linked machines this device starred, by name: the picker lists them first.
+    pub(crate) fn set_favorite_machines(&mut self, favorites: Vec<String>) {
+        self.continue_on.set_favorites(favorites);
+    }
+
     fn can_retry(&self, state: &TurnState) -> bool {
         !self.archived()
             && self.online
@@ -4290,6 +4341,7 @@ impl ConversationScreen {
                         goal: None,
                     },
                     attachments: Vec::new(),
+                    environment: None,
                 };
                 self.retrying = true;
                 vec![effect]
@@ -5117,14 +5169,23 @@ impl ConversationScreen {
             message: ARCHIVED_BAR_TEXT.to_owned(),
             action_label: "Unarchive".to_owned(),
         });
+        let continued = self
+            .continue_on
+            .bar()
+            .filter(|_| native_subagent.is_none() && archived.is_none());
         let history_only = self
             .chat
             .as_ref()
             .and_then(|chat| chat.imported.as_ref())
             .and_then(|imported| imported.history_reason)
             .map(HistoryOnlyBarView::of)
-            .filter(|_| native_subagent.is_none() && archived.is_none());
-        if let Some(bar) = &history_only {
+            .filter(|_| native_subagent.is_none() && archived.is_none() && continued.is_none());
+        if let Some(bar) = &continued {
+            composer.can_send = false;
+            composer.can_edit = false;
+            composer.send_disabled_reason = Some(bar.message.clone());
+            composer.error = None;
+        } else if let Some(bar) = &history_only {
             composer.can_send = false;
             composer.can_edit = false;
             composer.send_disabled_reason = Some(bar.message.clone());
@@ -5330,6 +5391,9 @@ impl ConversationScreen {
             agent_tabs: crate::agent_preview::AgentTabsView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
             attach_visual: self.attach_visual.view(),
+            continue_on: self.continue_on.view(),
+            continued: self.continue_on.bar(),
+            can_continue_on: self.continue_on.available(self.can_continue_on_now()),
             thread_repositories: self.thread_repositories_view(&Catalog::default(), &[], None),
             worktree_prompts: self.worktree_prompts(),
             status: thread_status.map(|status| status.view(self.clock.now_ms())),
@@ -5582,6 +5646,7 @@ fn app_message(chat_id: ChatId, text: String) -> Effect {
         driver: None,
         settings: TurnSettings::default(),
         attachments: Vec::new(),
+        environment: None,
     }
 }
 
@@ -6055,7 +6120,9 @@ pub(crate) mod tests {
         let mut screen = online(&chat);
         let opened = screen.update(Event::Opened);
         assert!(
-            matches!(opened.last(), Some(Effect::LoadChatChanges { .. })),
+            opened
+                .iter()
+                .any(|effect| matches!(effect, Effect::LoadChatChanges { .. })),
             "the changes are read with the thread"
         );
         assert_eq!(
@@ -7259,6 +7326,7 @@ pub(crate) mod tests {
                     goal: None,
                 },
                 attachments: Vec::new(),
+                environment: None,
             }]
         );
         assert_eq!(
@@ -8081,6 +8149,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn continue_on_is_offered_to_an_idle_thread_with_a_linked_machine_and_a_move_makes_it_read_only()
+     {
+        use ot_client::{ChatContinuation, ContinuationDirection, ContinueResult};
+        let chat = chat("c", 1, false);
+        let known = |machines: &[&str]| Event::ContinueOn {
+            chat_id: None,
+            event: continue_on::Event::Known(Ok(continue_on::Known {
+                continuation: None,
+                machines: machines.iter().map(|m| (*m).to_owned()).collect(),
+            })),
+        };
+
+        // A running turn: not offered.
+        let mut running = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(&mut running, page(vec![(t, vec![])], Some(1), 2));
+        started(&mut running);
+        running.update(known(&["studio"]));
+        assert!(!view(&running).can_continue_on, "a running thread");
+
+        // An idle thread with no linked machine: not offered.
+        let mut idle = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        open(&mut idle, page(vec![(t, vec![])], Some(1), 2));
+        started(&mut idle);
+        idle.update(known(&[]));
+        assert!(!view(&idle).can_continue_on, "no linked machine");
+
+        // With one, it is; the picker asks the daemon, and a move turns the composer into the
+        // banner and opens the new thread.
+        idle.update(known(&["studio"]));
+        assert!(view(&idle).can_continue_on);
+        let effects = idle.update(Event::ContinueOn {
+            chat_id: None,
+            event: continue_on::Event::Input(continue_on::ContinueOnInput::Open),
+        });
+        assert_eq!(effects, [Effect::LoadContinueTargets { chat_id: chat.id }]);
+        assert!(view(&idle).continue_on.is_some());
+        let new_chat = ChatId::new_v7();
+        idle.update(Event::ContinueOn {
+            chat_id: Some(chat.id),
+            event: continue_on::Event::Moved {
+                machine: "studio".to_owned(),
+                outcome: Ok(ContinueResult {
+                    continuation: ChatContinuation {
+                        chat_id: chat.id,
+                        direction: ContinuationDirection::To,
+                        machine: "studio".to_owned(),
+                        environment: "Studio".to_owned(),
+                        other_chat_id: new_chat,
+                        at: ot_client::domain::UnixMillis(1),
+                    },
+                    new_chat_id: new_chat,
+                    link: format!("openthrottle://chat/{new_chat}?machine=studio"),
+                }),
+            },
+        });
+        let v = view(&idle);
+        assert!(v.continue_on.is_none() && !v.can_continue_on);
+        let bar = v.continued.expect("the banner");
+        assert_eq!(bar.message, "Continued on Studio");
+        assert!(bar.url.contains(&new_chat.to_string()));
+        assert!(!v.composer.can_send, "the old thread takes no message");
+        assert!(idle.take_continue_open().is_some());
+    }
+
+    #[test]
     fn offline_the_conversation_keeps_its_thread_and_refuses_actions() {
         let chat = chat("c", 1, false);
         let mut screen = online(&chat);
@@ -8097,8 +8232,8 @@ pub(crate) mod tests {
         screen.set_online(true);
         assert_eq!(
             screen.update(Event::Refresh).len(),
-            2,
-            "the thread and its changes"
+            3,
+            "the thread, its changes and where it was moved"
         );
     }
 
