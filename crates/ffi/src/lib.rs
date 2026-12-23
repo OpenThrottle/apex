@@ -209,14 +209,14 @@ use ot_app_core::{
     DiffLineKindView, DiffLineView, DiffOptions, DiffPalette, EditUndoView, FindHighlightView,
     FindLocationView, FindRangeView, FindSpan, FolderInput, FolderRefusalView,
     FolderRemoveConfirmView, FolderResultView, FolderRowView, GoalView, GroupResultView,
-    LineCommentView, PickedCommitView, ProjectFoldersView, PullRequestLinkView, PushConfirmView,
-    ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView, ReviewRepositoryView,
-    ReviewSelectedView, ReviewTabView, RewindEditView, RewindInput, RewindRepoView,
-    RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView, RewoundRepoView,
-    SidePane, ThreadPane, ThreadRepositoriesInput, ThreadRepositoriesView,
-    ThreadRepositoryChipView, ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
-    WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView, WorktreePromptView,
-    WorktreeRepositoryView,
+    LineCommentView, McpSkippedLineView, McpSkippedServerView, PickedCommitView,
+    ProjectFoldersView, PullRequestLinkView, PushConfirmView, ReviewCommentView, ReviewDirView,
+    ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
+    RewindEditView, RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage,
+    RewindUndoRowView, RewindView, RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput,
+    ThreadRepositoriesView, ThreadRepositoryChipView, ThreadRepositoryChoiceView,
+    ThreadRepositoryPickerView, WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView,
+    WorktreePromptView, WorktreeRepositoryView,
 };
 use ot_app_core::{
     ChatRangeInput, ChatRangeView, RowQuickActionView, SnoozeDialogView, SnoozeInput,
@@ -269,6 +269,7 @@ use ot_app_core::{
     McpTransportOverrideView, mcp_name_problem as core_mcp_name_problem,
 };
 use ot_app_core::{McpImportInput, McpImportRenameView, McpImportRowView, McpImportView};
+use ot_app_core::{McpMergeInput, McpMergeSetView, McpMergeView};
 use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
@@ -1646,6 +1647,18 @@ pub struct WorktreeRepositoryView {
 }
 
 #[uniffi::remote(Record)]
+pub struct McpSkippedLineView {
+    pub text: String,
+    pub servers: Vec<McpSkippedServerView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpSkippedServerView {
+    pub name: String,
+    pub repository_id: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct WorktreePromptView {
     pub repository_id: String,
     pub repository_name: String,
@@ -1889,6 +1902,9 @@ pub enum Intent {
         seed: u64,
     },
     OpenRepository {
+        repository_id: String,
+    },
+    OpenRepositoryAgentSetup {
         repository_id: String,
     },
     SetUsageRange {
@@ -4209,6 +4225,10 @@ pub enum TurnItemView {
     },
     Warning {
         message: String,
+    },
+    McpSkipped {
+        summary: String,
+        lines: Vec<McpSkippedLineView>,
     },
     Visual {
         id: String,
@@ -14079,6 +14099,7 @@ pub enum McpInput {
         client: McpOAuthClientEntry,
     },
     Import(McpImportInput),
+    Merge(McpMergeInput),
     SetRepositoryTransport {
         instance_id: String,
         repository_id: String,
@@ -14183,6 +14204,35 @@ pub enum McpImportInput {
     Import,
 }
 
+#[uniffi::remote(Enum)]
+pub enum McpMergeInput {
+    Open,
+    Close,
+    Confirm,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpMergeSetView {
+    pub kept: String,
+    pub removes: String,
+    pub carries: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpMergeView {
+    pub available: bool,
+    pub action_label: String,
+    pub open: bool,
+    pub hint: String,
+    pub sets: Vec<McpMergeSetView>,
+    pub differing: Vec<String>,
+    pub confirm_label: String,
+    pub cancel_label: String,
+    pub merging: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct McpImportRenameView {
     pub text: String,
@@ -14196,6 +14246,7 @@ pub struct McpImportRowView {
     pub source: String,
     pub key: String,
     pub title: String,
+    pub sources: Option<String>,
     pub transport: String,
     pub secrets: Vec<String>,
     pub env_note: Option<String>,
@@ -14414,6 +14465,7 @@ pub struct McpSettingsView {
     pub connect: Option<McpConnectView>,
     pub manage: Option<McpManageView>,
     pub open_url: Option<McpOpenUrlView>,
+    pub merge: McpMergeView,
     pub skills: SkillsView,
 }
 
@@ -14432,6 +14484,7 @@ pub struct McpRepositoryView {
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
     pub import: McpImportView,
+    pub merge: McpMergeView,
     pub skills: SkillsRepositoryView,
     pub add_by_url: McpAddByUrlView,
 }

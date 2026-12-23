@@ -81,6 +81,13 @@ pub struct McpImportRow {
     pub row: NewMcpRow,
 }
 
+/// One set of copies to merge: the instance kept and the copies removed into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpMerge {
+    pub keep: McpInstanceId,
+    pub remove: Vec<McpInstanceId>,
+}
+
 /// An `mcp_instances` row as SQLite returns it.
 struct InstanceRow {
     id: String,
@@ -661,6 +668,61 @@ impl Store {
         Ok(instance)
     }
 
+    /// Merge sets of copies in one transaction (OT plan 01a29ee7). For each set a repository's On
+    /// override on any copy, and a global On, carry over to the kept instance; then the copies
+    /// go, with their enablements and repository transports (cascading), and the names in the
+    /// import records that listed a copy now list the kept instance. Returns the removed
+    /// instances, so the caller can delete their secrets once this has committed. A missing or
+    /// built-in instance fails the whole merge.
+    pub async fn merge_mcp_copies(
+        &self,
+        merges: &[McpMerge],
+    ) -> Result<Vec<McpInstance>, StoreError> {
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let mut removed = Vec::new();
+        for merge in merges {
+            let kept = get_in(&mut tx, &McpLookup::Id(merge.keep)).await?;
+            let rows = enablement_rows(&mut tx).await?;
+            let mut copies = Vec::with_capacity(merge.remove.len());
+            for id in &merge.remove {
+                let copy = get_in(&mut tx, &McpLookup::Id(*id)).await?;
+                if copy.builtin || copy.id == kept.id {
+                    return Err(StoreError::Invalid(format!(
+                        "{} cannot be merged away",
+                        copy.name
+                    )));
+                }
+                copies.push(copy);
+            }
+            let on = |row: &(McpInstanceId, Option<RepositoryId>, bool)| {
+                row.2 && (row.0 == kept.id || merge.remove.contains(&row.0))
+            };
+            if rows.iter().any(|row| row.1.is_none() && on(row)) {
+                set_enabled_in(&mut tx, kept.id, McpScope::Global, Some(true), now).await?;
+            }
+            for row in rows.iter().filter(|row| on(row)) {
+                if let Some(repository_id) = row.1 {
+                    let scope = McpScope::Repository(repository_id);
+                    set_enabled_in(&mut tx, kept.id, scope, Some(true), now).await?;
+                }
+            }
+            let names: Vec<&str> = copies.iter().map(|copy| copy.name.as_str()).collect();
+            for copy in &copies {
+                let id = copy.id.to_string();
+                sqlx::query!("DELETE FROM mcp_instances WHERE id = ?1", id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            rename_in_imports(&mut tx, &names, kept.name.as_str()).await?;
+            removed.extend(copies);
+        }
+        let event = record_change(&mut tx, Change::McpServersChanged, now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(removed)
+    }
+
     /// Turn an instance on or off for a scope, and record a change event. For a repository,
     /// `None` clears its override so it follows the global setting again; for the global scope
     /// `None` is off. A repository that does not exist is [`StoreError::NotFound`].
@@ -907,6 +969,44 @@ async fn insert_in(conn: &mut SqliteConnection, instance: &McpInstance) -> Resul
     .execute(conn)
     .await
     .map_err(|err| or_name_taken(err, &instance.name))?;
+    Ok(())
+}
+
+/// In every import record, replace each of `old` with `kept`, once.
+async fn rename_in_imports(
+    conn: &mut SqliteConnection,
+    old: &[&str],
+    kept: &str,
+) -> Result<(), StoreError> {
+    let rows = sqlx::query!("SELECT id, instance_names_json FROM mcp_imports")
+        .fetch_all(&mut *conn)
+        .await?;
+    for row in rows {
+        let names: Vec<String> =
+            serde_json::from_str(&row.instance_names_json).map_err(StoreError::corrupt)?;
+        if !names.iter().any(|name| old.contains(&name.as_str())) {
+            continue;
+        }
+        let mut merged: Vec<String> = Vec::with_capacity(names.len());
+        for name in names {
+            let name = if old.contains(&name.as_str()) {
+                kept.to_owned()
+            } else {
+                name
+            };
+            if !merged.contains(&name) {
+                merged.push(name);
+            }
+        }
+        let json = serde_json::to_string(&merged).map_err(StoreError::corrupt)?;
+        sqlx::query!(
+            "UPDATE mcp_imports SET instance_names_json = ?2 WHERE id = ?1",
+            row.id,
+            json,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 

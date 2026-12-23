@@ -1078,6 +1078,31 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "earlier" => one(Step::Earlier),
         "modelpicker" => one(Step::ModelPicker),
         "shipall" => one(Step::ShipAll),
+        // A repository's screen with its "Import from .mcp.json" list open (`mcpimport:<id>`).
+        "mcpimport" if !arg.is_empty() => one(Step::Model(vec![
+            crate::app::Intent::OpenRepository {
+                repository_id: arg.to_owned(),
+            },
+            crate::app::Intent::Mcp {
+                input: crate::McpInput::Import(crate::McpImportInput::Open {
+                    repository_id: arg.to_owned(),
+                }),
+            },
+        ])),
+        // A repository's screen, where "Merge N duplicate servers" shows (`mcpdupes:<id>`), and
+        // that action's list (`mcpmerge:open`) and its button (`mcpmerge:go`).
+        "mcpdupes" if !arg.is_empty() => one(Step::Model(vec![crate::app::Intent::OpenRepository {
+            repository_id: arg.to_owned(),
+        }])),
+        "mcpmerge" if matches!(arg, "open" | "go") => one(Step::Model(vec![
+            crate::app::Intent::Mcp {
+                input: crate::McpInput::Merge(if arg == "open" {
+                    crate::McpMergeInput::Open
+                } else {
+                    crate::McpMergeInput::Confirm
+                }),
+            },
+        ])),
         // Settings › Models › Agent models, and each place a model is picked.
         "modelagent" | "modeladd" | "modelrename" | "modelreset" | "choosemodel" | "planagent"
         | "planmodel" | "newschedule" | "schedagent" | "schedmodel"
@@ -1277,6 +1302,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         // The goal strip's Pause or Resume, and the status strip's Stop.
         "goaltoggle" => one(Step::Gesture(
             "button.goal-toggle".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        // The skipped-servers notice, opened.
+        "mcpskipped" => one(Step::Gesture(
+            ".mcp-skipped > summary".to_owned(),
             1,
             Gesture::Click,
         )),

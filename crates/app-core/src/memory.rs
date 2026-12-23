@@ -35,8 +35,8 @@ use ot_client::domain::{ArtifactId, WorkArtifact};
 use ot_client::{
     AgentSessionChange, AttachmentData, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent,
     ChatSession, ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind,
-    FileMatch, FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    FileMatch, FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpDuplicates,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page,
     Permission, PermissionState, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanPage,
     ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm,
@@ -2858,6 +2858,17 @@ impl AppClient for MemoryDaemon {
     async fn mcp_import_scan(&self, repository: RepositoryId) -> Fallible<McpImportScan> {
         self.reach()?;
         self.mcp_import_scan_now(repository)
+    }
+
+    async fn mcp_find_duplicates(&self) -> Fallible<McpDuplicates> {
+        self.reach()?;
+        // The pretend machine never has copies.
+        Ok(McpDuplicates::default())
+    }
+
+    async fn mcp_merge_duplicates(&self) -> Fallible<McpDuplicates> {
+        self.reach()?;
+        Ok(McpDuplicates::default())
     }
 
     async fn mcp_import_servers(

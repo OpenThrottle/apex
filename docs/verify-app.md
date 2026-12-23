@@ -19,6 +19,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   script starts it): its card with Always allow in this repository, the scopes that row opens
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
+- `mcp-skipped-notice`: a thread (`{mcpskipchat}` starts it) in a repository with five enabled MCP servers that
+  cannot run: one collapsed "5 MCP servers were left out of this run" notice, opened (`mcpskipped`) to its two
+  grouped lines with a link to each server's Agent setup.
 - `activity-visibility`: a thread with a thought, commands (one failing) and text between them
   (`{stepschat}` starts it) under each activity choice (`activity:<show-all|hide-successful|hide-all|zen>`):
   the header's View menu (`viewmenu`, `viewmenuitem:<n>`), Hide successful with its hidden-steps line opened

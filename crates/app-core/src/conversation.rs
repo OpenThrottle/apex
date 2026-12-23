@@ -19,11 +19,11 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountRecord, AgentSession, Attachment, AttachmentId, CHILD_REQUEST_EVENT, Chat,
     ChatAgentEvent, ChatChild, ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRuleId,
-    ChatRunOutcome, ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, OutputTail,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers,
-    QuestionAttachments, QuestionFiles, RepositoryId, RuleSpec, SUBAGENT_ENDED_EVENT,
-    SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus, Visual, is_visual_tool,
-    mcp_tool_parts, visual_record_ref,
+    ChatRunOutcome, ChatTurn, ChatTurnId, ChatTurnKind, ChildRequest, ChildState, McpSkipped,
+    OutputTail, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
+    QuestionAnswers, QuestionAttachments, QuestionFiles, RepositoryId, RuleSpec,
+    SUBAGENT_ENDED_EVENT, SUBAGENT_STARTED_EVENT, SubagentEnded, SubagentStarted, TurnStatus,
+    Visual, is_visual_tool, mcp_tool_parts, visual_record_ref,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResolution, ChatSent, ChatSession,
@@ -559,6 +559,14 @@ pub enum TurnItemView {
     /// A notice from the daemon, not the agent: an MCP server left out of the turn, say.
     Warning {
         message: String,
+    },
+    /// Every MCP server left out of the turn, as one collapsed notice: `summary` ("3 MCP servers
+    /// were left out of this run") is the header, and `lines` expand under it, one per reason.
+    /// Shown on a thread's first turn and later only when the set changes. A single server is a
+    /// plain [`Self::Warning`] instead.
+    McpSkipped {
+        summary: String,
+        lines: Vec<McpSkippedLineView>,
     },
     /// A visual the agent published with ot-mcp's `show_visual` (plan 01a2344c), in place of the
     /// tool call: draw `html` in the sandboxed surface (`sandbox::document`). It stays where the
@@ -1116,6 +1124,25 @@ impl HistoryOnlyBarView {
 /// The composer's reason it cannot send on an archived chat, and the bar's text.
 pub const ARCHIVED_BAR_TEXT: &str = "Archived · Unarchive to reply";
 
+/// One line of the skipped-servers notice: servers that share a reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSkippedLineView {
+    /// "MCP servers `github`, `github-2` were left out of this run: …".
+    pub text: String,
+    /// The servers on the line, each with its link.
+    pub servers: Vec<McpSkippedServerView>,
+}
+
+/// A skipped server and where to fix it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSkippedServerView {
+    pub name: String,
+    /// The repository whose Agent setup holds the server: send
+    /// `Intent::OpenRepositoryAgentSetup { repository_id }`. Empty when the turn had none (no
+    /// link).
+    pub repository_id: String,
+}
+
 /// A worktree create command waiting for approval, as the thread reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreePromptView {
@@ -1169,6 +1196,11 @@ enum Item {
         event_id: i64,
         tool: String,
         message: String,
+    },
+    McpSkipped {
+        event_id: i64,
+        servers: Vec<McpSkipped>,
+        repository_id: Option<RepositoryId>,
     },
     Warning {
         event_id: i64,
@@ -1239,6 +1271,7 @@ impl Item {
             | Self::Tool { event_id, .. }
             | Self::Denied { event_id, .. }
             | Self::Warning { event_id, .. }
+            | Self::McpSkipped { event_id, .. }
             | Self::Permission { event_id, .. }
             | Self::Question { event_id, .. }
             | Self::Steered { event_id, .. }
@@ -1461,6 +1494,17 @@ impl TurnState {
                     },
                 );
             }
+            ChatAgentEvent::McpSkipped {
+                servers,
+                repository_id,
+            } => self.items.insert(
+                at,
+                Item::McpSkipped {
+                    event_id,
+                    servers,
+                    repository_id,
+                },
+            ),
             ChatAgentEvent::Steered {
                 text, attachments, ..
             } => {
@@ -4547,6 +4591,62 @@ impl ConversationScreen {
         view
     }
 
+    /// The skipped-servers notice of the turn `turn_id`: `None` when the turn before it was left
+    /// out of the same set of servers for the same reasons (shown once, then only on a change).
+    fn mcp_skipped_view(
+        &self,
+        turn_id: &ChatTurnId,
+        servers: &[McpSkipped],
+        repository_id: Option<RepositoryId>,
+    ) -> Option<TurnItemView> {
+        let key = |servers: &[McpSkipped]| {
+            let mut key: Vec<(String, String)> = servers
+                .iter()
+                .map(|s| (s.name.to_string(), s.reason.to_string()))
+                .collect();
+            key.sort();
+            key
+        };
+        let index = self.turns.iter().position(|t| t.turn.id == *turn_id)?;
+        let before = index.checked_sub(1).and_then(|i| self.turns.get(i));
+        let previous = before.and_then(|t| {
+            t.items.iter().rev().find_map(|item| match item {
+                Item::McpSkipped { servers, .. } => Some(servers),
+                _ => None,
+            })
+        });
+        if previous.is_some_and(|previous| key(previous) == key(servers)) {
+            return None;
+        }
+        let lines = McpSkipped::grouped_warnings(servers);
+        if let [message] = lines.as_slice()
+            && servers.len() == 1
+        {
+            return Some(TurnItemView::Warning {
+                message: message.clone(),
+            });
+        }
+        let link = repository_id.map(|id| id.to_string()).unwrap_or_default();
+        let lines = McpSkipped::grouped(servers)
+            .into_iter()
+            .zip(lines)
+            .map(|((_, names), text)| McpSkippedLineView {
+                text,
+                servers: names
+                    .into_iter()
+                    .map(|name| McpSkippedServerView {
+                        name: name.to_string(),
+                        repository_id: link.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        Some(TurnItemView::McpSkipped {
+            summary: format!("{} MCP servers were left out of this run", servers.len()),
+            lines,
+        })
+    }
+
     /// The turn under `mode`, and what that left out.
     fn turn_view_in(&self, state: &TurnState, mode: ActivityVisibility) -> (TurnView, Hidden) {
         let turn = &state.turn;
@@ -4729,6 +4829,15 @@ impl ConversationScreen {
                 Item::Warning { message, .. } => items.push(TurnItemView::Warning {
                     message: message.clone(),
                 }),
+                Item::McpSkipped {
+                    servers,
+                    repository_id,
+                    ..
+                } => {
+                    if let Some(view) = self.mcp_skipped_view(&turn.id, servers, *repository_id) {
+                        items.push(view);
+                    }
+                }
                 Item::Permission {
                     event_id,
                     request_id,
@@ -9658,6 +9767,84 @@ pub(crate) mod tests {
             approved: false,
         });
         assert_eq!(view(&screen).worktree_prompts.len(), 1);
+    }
+
+    fn skipped_event(id: i64, turn: &ChatTurn, servers: &[(&str, &str)]) -> ChatEvent {
+        let servers: Vec<Value> = servers
+            .iter()
+            .map(|(name, var)| json!({"name": name, "reason": {"kind": "missingEnv", "var": var}}))
+            .collect();
+        event(
+            id,
+            turn,
+            "mcpSkipped",
+            json!({"kind": "mcpSkipped", "servers": servers}),
+        )
+    }
+
+    #[test]
+    fn skipped_servers_are_one_collapsed_notice_shown_again_only_when_the_set_changes() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let first = turn(chat.id, 1, TurnStatus::Completed, "one");
+        let same = turn(chat.id, 2, TurnStatus::Completed, "two");
+        let changed = turn(chat.id, 3, TurnStatus::Completed, "three");
+        let five = [
+            ("github", "GITHUB_TOKEN"),
+            ("github-2", "GITHUB_TOKEN"),
+            ("github-3", "GITHUB_TOKEN"),
+            ("maestro", "MAESTRO"),
+            ("maestro-2", "MAESTRO"),
+        ];
+        open(
+            &mut screen,
+            page(
+                vec![
+                    (first.clone(), vec![skipped_event(1, &first, &five)]),
+                    (same.clone(), vec![skipped_event(2, &same, &five)]),
+                    (
+                        changed.clone(),
+                        vec![skipped_event(3, &changed, &[("github", "GITHUB_TOKEN")])],
+                    ),
+                ],
+                None,
+                3,
+            ),
+        );
+        let v = view(&screen);
+        let notice = |i: usize| {
+            v.turns[i]
+                .items
+                .iter()
+                .find(|item| {
+                    matches!(
+                        item,
+                        TurnItemView::McpSkipped { .. } | TurnItemView::Warning { .. }
+                    )
+                })
+                .cloned()
+        };
+        let Some(TurnItemView::McpSkipped { summary, lines }) = notice(0) else {
+            panic!("the first turn shows the notice");
+        };
+        assert_eq!(summary, "5 MCP servers were left out of this run");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].text,
+            "MCP servers `github`, `github-2`, `github-3` were left out of this run: \
+             `GITHUB_TOKEN` is not set in the daemon's environment."
+        );
+        assert_eq!(lines[1].servers.len(), 2);
+        assert_eq!(notice(1), None, "the same set shows nothing new");
+        // One server keeps today's sentence.
+        assert_eq!(
+            notice(2),
+            Some(TurnItemView::Warning {
+                message: "MCP server `github` was left out of this run: `GITHUB_TOKEN` is not \
+                          set in the daemon's environment."
+                    .to_owned()
+            })
+        );
     }
 
     #[test]

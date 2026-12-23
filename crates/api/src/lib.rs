@@ -174,9 +174,10 @@ pub use machines::{
     machine_name_from,
 };
 pub use mcp::{
-    McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpRepositoryOverride, McpRepositoryTransport, McpResolved, McpSecretSaved, NewMcpInstance,
+    McpCatalogEntry, McpCopy, McpDifferingSet, McpDuplicateSet, McpDuplicates,
+    McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride,
+    McpRepositoryTransport, McpResolved, McpSecretSaved, NewMcpInstance,
 };
 pub use model::{
     ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
@@ -4242,6 +4243,23 @@ pub trait OtApi {
         repository_id: RepositoryId,
         picks: Vec<McpImportPick>,
     ) -> RpcResult<Vec<McpImported>>;
+
+    /// Instances that are copies of one another (OT plan 01a29ee7): the same command or URL, the
+    /// same env or headers, and equal secret values read from the secret store, such as the
+    /// `datadog`, `datadog-2` and `datadog-3` earlier imports left. Each set names the instance a
+    /// merge keeps (the shortest name, the oldest on a tie) and the ones it removes. Copies that
+    /// differ in anything are listed in `differing` and never merged. Reads only. Local clients
+    /// only.
+    #[method(name = "mcp.findDuplicates")]
+    async fn mcp_find_duplicates(&self) -> RpcResult<McpDuplicates>;
+
+    /// Merge every set `mcp.findDuplicates` finds, in one transaction: a repository's On
+    /// override on any copy, and a global On, carry over to the kept instance; then the copies,
+    /// their overrides, their import records' names and their secrets are removed (the secrets
+    /// only after the transaction commits). Returns what was merged. Nothing merges by itself.
+    /// Local clients only; records a change event.
+    #[method(name = "mcp.mergeDuplicates")]
+    async fn mcp_merge_duplicates(&self) -> RpcResult<McpDuplicates>;
 
     /// Every skill someone hid or showed (OT plan 01a23a7f), by name, with whether it is hidden
     /// globally and the repositories that override that. A skill not listed is shown everywhere.

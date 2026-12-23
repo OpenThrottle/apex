@@ -48,14 +48,11 @@ impl PreparedMcp {
         expand_with(text, &self.env)
     }
 
-    /// One warning per skipped server, for the run's output and events.
+    /// One warning per reason the servers were skipped, for the run's output. The full
+    /// per-server list stays in [`Self::record`] and the chat's events.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
-        self.resolution
-            .skipped
-            .iter()
-            .map(McpSkipped::warning)
-            .collect()
+        McpSkipped::grouped_warnings(&self.resolution.skipped)
     }
 
     /// Every server by name, with `None` when included or the reason it was skipped: the rows
@@ -743,6 +740,27 @@ mod tests {
         assert_eq!(
             prepared.warnings(),
             ["MCP server `pg` was left out of this run: `uvx` is not installed."]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn servers_that_share_a_reason_go_on_one_line() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let servers = [
+            instance("pg", "postgres")?,
+            instance("pg-2", "postgres")?,
+            instance("pg-3", "postgres")?,
+        ];
+        let prepared = prepare(&servers, &store, &|program| program != "uvx");
+        assert_eq!(
+            prepared.resolution.skipped.len(),
+            3,
+            "the events keep each one"
+        );
+        assert_eq!(
+            prepared.warnings(),
+            ["MCP servers `pg`, `pg-2`, `pg-3` were left out of this run: `uvx` is not installed."]
         );
         Ok(())
     }

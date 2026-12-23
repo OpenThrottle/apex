@@ -46,18 +46,18 @@ use ot_client::{
     ContextItemSummary, Cursor, DirectoryListing, EditFromResult, EntityChanged, FieldError,
     FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
     IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated,
-    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
-    Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
-    RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SettingEntry, ShipMessages, SkillEntry,
-    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
-    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance,
+    OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus,
+    PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary,
+    RepoActionResult, RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview,
+    RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData, SettingEntry,
+    ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalForeground, TerminalId, TerminalOutput, TerminalSearchResult,
+    TerminalSummary, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
@@ -1387,6 +1387,10 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         repository: RepositoryId,
     ) -> impl Future<Output = Fallible<McpImportScan>> + Send;
+    /// Copies of one MCP server (`mcp.findDuplicates`, OT plan 01a29ee7).
+    fn mcp_find_duplicates(&self) -> impl Future<Output = Fallible<McpDuplicates>> + Send;
+    /// Merge them (`mcp.mergeDuplicates`).
+    fn mcp_merge_duplicates(&self) -> impl Future<Output = Fallible<McpDuplicates>> + Send;
     /// Import the picked servers from a repository's MCP config files (`mcp.import`).
     fn mcp_import_servers(
         &self,
@@ -4318,6 +4322,18 @@ impl AppClient for ot_client::Client {
 
     async fn mcp_import_scan(&self, repository: RepositoryId) -> Fallible<McpImportScan> {
         OtApiClient::mcp_import_scan(self, repository)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_find_duplicates(&self) -> Fallible<McpDuplicates> {
+        OtApiClient::mcp_find_duplicates(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_merge_duplicates(&self) -> Fallible<McpDuplicates> {
+        OtApiClient::mcp_merge_duplicates(self)
             .await
             .map_err(failure)
     }

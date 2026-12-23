@@ -1075,6 +1075,34 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                 span { "{message}" }
             }
         },
+        TurnItemView::McpSkipped { summary, lines } => rsx! {
+            details { class: "denied mcp-skipped", role: "note",
+                summary {
+                    Icon { d: ICON_WARN }
+                    span { "{summary}" }
+                }
+                for line in lines {
+                    div { class: "mcp-skipped-line",
+                        span { "{line.text}" }
+                        for server in line.servers.iter().cloned() {
+                            if server.repository_id.is_empty() {
+                                span { class: "mcp-skipped-server", "{server.name}" }
+                            } else {
+                                button {
+                                    class: "link mcp-skipped-server",
+                                    aria_label: "Open the settings of {server.name}",
+                                    onclick: {
+                                        let repository_id = server.repository_id.clone();
+                                        move |_| send(Intent::OpenRepositoryAgentSetup { repository_id: repository_id.clone() })
+                                    },
+                                    "{server.name}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         TurnItemView::Visual {
             id,
             label,

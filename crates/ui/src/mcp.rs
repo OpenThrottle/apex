@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::prelude::*;
 use ot_app_core::{
     Intent, McpAddByUrlView, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm,
-    McpImportInput, McpImportRowView, McpImportView, McpInput, McpManageView, McpOAuthClientEntry,
-    McpOAuthView, McpOpenUrlView, McpOverrideRowView, McpPresetView, McpRepositoryView,
-    McpSecretEntry, McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView,
-    McpTransportKind, McpTransportOverrideView, Tone, mcp_name_problem,
+    McpImportInput, McpImportRowView, McpImportView, McpInput, McpManageView, McpMergeInput,
+    McpMergeView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
+    McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretRowView, McpServerRowView,
+    McpSettingsView, McpToolsView, McpTransportKind, McpTransportOverrideView, Tone,
+    mcp_name_problem,
 };
 
 use crate::common::{Banner, Icon, Pill, Segmented, Switch, send};
@@ -97,6 +98,10 @@ pub fn McpSection(view: McpSettingsView) -> Element {
                     div { class: "subtitle", "{view.intro}" }
                     div { class: "subtitle", "{message}" }
                 } else {
+                    div { class: "mcp-merge-bar",
+                        MergeButton { view: view.merge.clone() }
+                    }
+                    MergeList { view: view.merge.clone() }
                     SettingsSection {
                         title: view.servers_heading.clone(),
                         description: Some(view.intro.clone()),
@@ -1084,7 +1089,9 @@ pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
                 if !view.summary.is_empty() {
                     span { class: "pg-card-count", "{view.summary}" }
                 }
+                MergeButton { view: view.merge.clone() }
             }
+            MergeList { view: view.merge.clone() }
             if let Some(error) = &view.error {
                 div { class: "pg-card-body",
                     Banner { text: error.clone(), tone: Tone::Danger }
@@ -1200,6 +1207,93 @@ fn AddByUrl(
     }
 }
 
+fn merge(input: McpMergeInput) {
+    mcp(McpInput::Merge(input));
+}
+
+/// "Merge N duplicate servers": drawn only while the daemon finds copies to merge (OT plan
+/// 01a29ee7). It opens the list of what a merge keeps and removes; nothing merges by itself.
+#[component]
+fn MergeButton(view: McpMergeView) -> Element {
+    if !view.available {
+        return rsx! {};
+    }
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn mcp-merge-action",
+            "data-merge": "action",
+            aria_expanded: "{view.open}",
+            onclick: move |_| {
+                merge(if view.open { McpMergeInput::Close } else { McpMergeInput::Open });
+            },
+            "{view.action_label}"
+        }
+    }
+}
+
+/// What a merge would do, listed before it runs: each server kept and the copies removed, and the
+/// servers left alone because they differ.
+#[component]
+fn MergeList(view: McpMergeView) -> Element {
+    if let Some(notice) = &view.notice
+        && !view.available
+    {
+        return rsx! {
+            Banner { text: notice.clone(), tone: Tone::Success }
+        };
+    }
+    if !view.available || !view.open {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "pg-import mcp-merge", "data-merge": "list",
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-desc", "{view.hint}" }
+                }
+            }
+            for set in view.sets.iter() {
+                div { class: "ws-row mcp-merge-row", "data-kept": "{set.kept}",
+                    div { class: "ws-row-text",
+                        div { class: "title-row",
+                            span { class: "ws-row-title", "Keeps {set.kept}" }
+                        }
+                        div { class: "ws-row-desc", "{set.removes}" }
+                        if let Some(carries) = &set.carries {
+                            div { class: "ws-row-desc", "{carries}" }
+                        }
+                    }
+                }
+            }
+            for line in view.differing.iter() {
+                div { class: "ws-note mcp-warn", "{line}" }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text" }
+                div { class: "ws-row-control",
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| merge(McpMergeInput::Close),
+                        "{view.cancel_label}"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn primary",
+                        disabled: view.merging,
+                        onclick: move |_| merge(McpMergeInput::Confirm),
+                        "{view.confirm_label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn import(input: McpImportInput) {
     mcp(McpInput::Import(input));
 }
@@ -1303,6 +1397,9 @@ fn ImportRow(row: McpImportRowView) -> Element {
                     if let Some(existing) = &row.existing {
                         Pill { label: existing.clone(), tone: Tone::Neutral }
                     }
+                }
+                if let Some(sources) = &row.sources {
+                    div { class: "ws-row-desc mcp-sources", "{sources}" }
                 }
                 div { class: "ws-row-desc mcp-transport", "{row.transport}" }
                 for secret in row.secrets.iter() {

@@ -182,10 +182,11 @@ pub use mcp::{
     oauth_needs_refresh, oauth_secret_ref, resolve_instance, same_origin, secret_ref, secret_var,
 };
 pub use mcp_import::{
-    McpImportCandidate, McpImportError, McpImportField, McpImportProblem, McpImportSource,
-    McpImportValueKind, McpParsedFile, McpParsedServer, TransportText, classify_value, env_refs,
-    has_env_ref, looks_like_token, map_transport_texts, parse_mcp_file, rewrite_env_refs,
-    same_server, slug_name, transport_env_refs, transport_required_env, unique_name,
+    McpImportCandidate, McpImportError, McpImportField, McpImportGroup, McpImportProblem,
+    McpImportSource, McpImportValueKind, McpParsedFile, McpParsedServer, TransportText,
+    classify_value, env_refs, group_mcp_servers, has_env_ref, looks_like_token,
+    map_transport_texts, parse_mcp_file, rewrite_env_refs, same_server, slug_name,
+    transport_env_refs, transport_required_env, unique_name,
 };
 pub use mcp_toolsets::{McpToolset, McpToolsets, known_mcp_toolsets};
 pub use message::{MessageKind, MessageStatus, PlanMessage};

@@ -109,7 +109,9 @@ pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
 pub use loops::{INTERRUPTED_REASON, LoopChildren, NewLoop};
-pub use mcp::{McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpRowPatch, NewMcpRow};
+pub use mcp::{
+    McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpMerge, McpRowPatch, NewMcpRow,
+};
 pub use oauth_clients::OauthClient;
 pub use ot_api::domain;
 pub use ot_api::{

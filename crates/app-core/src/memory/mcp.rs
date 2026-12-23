@@ -10,8 +10,8 @@ use ot_client::domain::{
     BUILTIN_MCP_NAME, McpAuth, McpField, McpImportSource, McpInstance, McpInstanceId, McpName,
     McpOAuth, McpOAuthStatus, McpOwnClient, McpPreset, McpRuntime, McpScope, McpTransport,
     McpValue, RepositoryId, UnixMillis, check_allowed_tools, check_auth, default_allowed_tools,
-    mask_secret, mcp_preset, mcp_presets, parse_mcp_file, same_server, transport_env_refs,
-    unique_name,
+    group_mcp_servers, mask_secret, mcp_preset, mcp_presets, parse_mcp_file, same_server,
+    transport_env_refs, unique_name,
 };
 use ot_client::domain::{SkillName, SkillRepositoryOverride, SkillScope, SkillVisibility};
 use ot_client::{
@@ -265,8 +265,9 @@ impl MemoryDaemon {
         match parse_mcp_file(McpImportSource::ClaudeCode, &text) {
             Ok(parsed) => {
                 file.problems = parsed.problems;
-                for server in parsed.servers {
-                    let candidate = server.candidate;
+                for group in group_mcp_servers(parsed.servers) {
+                    let sources = group.sources();
+                    let candidate = group.server.candidate;
                     let named = state
                         .mcp
                         .entries
@@ -284,6 +285,7 @@ impl MemoryDaemon {
                         name_taken: named.is_some(),
                         existing,
                         candidate,
+                        sources,
                     });
                 }
             }
@@ -334,13 +336,22 @@ impl MemoryDaemon {
             .iter()
             .map(|e| e.instance.name.clone())
             .collect();
+        let groups = group_mcp_servers(parsed.servers);
         let mut chosen = Vec::new();
+        let mut used: Vec<usize> = Vec::new();
         for pick in &picks {
-            let server = parsed
-                .servers
+            let index = groups
                 .iter()
-                .find(|s| pick.source == McpImportSource::ClaudeCode && s.candidate.key == pick.key)
+                .position(|g| {
+                    pick.source == McpImportSource::ClaudeCode && g.has(pick.source, &pick.key)
+                })
                 .ok_or_else(|| invalid(format!("{} has no server {:?}", pick.source, pick.key)))?;
+            // One group is one instance, however many of its members are picked.
+            if used.contains(&index) {
+                continue;
+            }
+            used.push(index);
+            let server = &groups[index].server;
             let name = match &pick.name {
                 Some(name) if taken.contains(name) => {
                     return Err(invalid(format!(

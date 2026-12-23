@@ -397,6 +397,10 @@ pub enum Intent {
     OpenRepository {
         repository_id: String,
     },
+    /// Push a repository's detail on its Agent setup tab: where a skipped MCP server is fixed.
+    OpenRepositoryAgentSetup {
+        repository_id: String,
+    },
     /// On the usage screen: the window to summarise (fetches).
     SetUsageRange {
         range: UsageRange,
@@ -5632,6 +5636,19 @@ impl App {
                 Ok(id) => {
                     self.tab.stack.push(Route::Repository(id));
                     self.enter()
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::OpenRepositoryAgentSetup { repository_id } => match repository_id.parse() {
+                Ok(id) => {
+                    self.tab.stack.push(Route::Repository(id));
+                    let mut effects = self.enter();
+                    if let Some(screen) =
+                        self.repository.as_mut().filter(|r| r.repository_id() == id)
+                    {
+                        effects.extend(screen.set_tab(repositories::RepositoryTab::AgentSetup));
+                    }
+                    effects
                 }
                 Err(_) => Vec::new(),
             },

@@ -1105,6 +1105,43 @@ impl McpSkipped {
     }
 }
 
+impl McpSkipped {
+    /// The warnings a run shows, one line per reason: servers that share a reason go on one line,
+    /// in the order their reason first appears. One server keeps [`Self::warning`]'s sentence.
+    #[must_use]
+    pub fn grouped_warnings(skipped: &[Self]) -> Vec<String> {
+        Self::grouped(skipped)
+            .into_iter()
+            .map(|(reason, names)| match names.as_slice() {
+                [one] => format!("MCP server `{one}` was left out of this run: {reason}."),
+                _ => {
+                    let list: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+                    format!(
+                        "MCP servers {} were left out of this run: {reason}.",
+                        list.join(", ")
+                    )
+                }
+            })
+            .collect()
+    }
+
+    /// The skipped servers by reason, in the order each reason first appears.
+    #[must_use]
+    pub fn grouped(skipped: &[Self]) -> Vec<(&McpSkipReason, Vec<&McpName>)> {
+        let mut groups: Vec<(&McpSkipReason, Vec<&McpName>)> = Vec::new();
+        for item in skipped {
+            match groups
+                .iter_mut()
+                .find(|(reason, _)| **reason == item.reason)
+            {
+                Some((_, names)) => names.push(&item.name),
+                None => groups.push((&item.reason, vec![&item.name])),
+            }
+        }
+        groups
+    }
+}
+
 /// The servers a run gets, and the enabled ones it cannot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

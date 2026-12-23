@@ -140,6 +140,7 @@ pub mod local_models_settings;
 pub mod loop_validation;
 pub mod loops;
 pub mod mcp_import;
+pub mod mcp_merge;
 pub mod mcp_settings;
 pub mod memory;
 pub mod missing_thread;
@@ -331,13 +332,13 @@ pub use conversation::{
     ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView,
     AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView,
     EditUndoView, FindHighlightView, FindLocationView, FindRangeView, GoalView, HiddenView,
-    HistoryOnlyBarView, LinkedIssueChipView, NativeSubagentBarView, OpenLinkView,
-    PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome,
-    QuestionReply, QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY, RuleScopeView,
-    SCHEDULE_KEY, ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView,
-    SteeredView, StepFileView, StripState, ThreadFindView, ToolCallView, ToolCategory,
-    TurnChangesLinkView, TurnItemView, TurnView, UsageView, WorktreePromptView, app_ask_card,
-    permission_card,
+    HistoryOnlyBarView, LinkedIssueChipView, McpSkippedLineView, McpSkippedServerView,
+    NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
+    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
+    QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
+    ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView, StepFileView, StripState,
+    ThreadFindView, ToolCallView, ToolCategory, TurnChangesLinkView, TurnItemView, TurnView,
+    UsageView, WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -401,6 +402,7 @@ pub use loops::{
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
 };
+pub use mcp_merge::{McpMergeEvent, McpMergeInput, McpMergeSetView, McpMergeView};
 pub use mcp_settings::{
     McpAddByUrlView, McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm,
     McpInput, McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
