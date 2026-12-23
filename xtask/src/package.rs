@@ -57,6 +57,13 @@ pub(crate) fn packaged(version: Option<String>) -> Packaged {
     }
 }
 
+/// Whether a release build should leave cargo's timing report (`--timings`, written to
+/// `<target-dir>/cargo-timings/`): only when `OT_CARGO_TIMINGS` is `1`. The release workflow sets
+/// it and uploads the reports, so a slow build can be read unit by unit.
+fn cargo_timings(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("1")
+}
+
 pub(crate) fn package_dir(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let dir = target_dir(root)?.join("package").join(name);
     if dir.exists() {
@@ -271,8 +278,23 @@ pub(crate) fn file_name(name: &str) -> String {
     name.replace(' ', "-")
 }
 
+/// Make cargo resolve one feature set for the whole workspace, whatever packages a build selects:
+/// Cargo's `feature-unification = "workspace"` (still `-Zfeature-unification`, so cargo is told it
+/// runs on the nightly channel). `dx bundle` and [`add_daemon`] both set it, so each third-party
+/// crate the app and the helpers share has the same features, and so the same unit, in both.
+/// Without it, `dx`'s `-p ot-app` and the helpers' `-p otd -p ot -p ot-mcp` disagree on the
+/// features of 55 crates (tokio, serde, libc, …) and of everything built on them (plan 01a2a19c).
+/// Only cargo reads the channel override; rustc and build scripts still see a stable toolchain.
+pub(crate) fn unify_features(cmd: &mut Command) -> &mut Command {
+    cmd.env("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly")
+        .env("CARGO_UNSTABLE_FEATURE_UNIFICATION", "true")
+        .env("CARGO_RESOLVER_FEATURE_UNIFICATION", "workspace")
+}
+
 /// Build `otd`, `ot` and `ot-mcp` for release, put them in `app`'s `Contents/MacOS` with `otd`'s
-/// login-item plist (ADR-12), and sign them. Sign the bundle afterwards: it seals them.
+/// login-item plist (ADR-12), strip and sign them. Run it right after `dx bundle` built the app
+/// into the same target dir: the build reuses every unit `dx` built that the helpers need. Sign the
+/// bundle afterwards: it seals them.
 pub(crate) fn add_daemon(
     root: &Path,
     signer: &Signer,
@@ -283,33 +305,44 @@ pub(crate) fn add_daemon(
     // The same deployment floor every other macOS build here uses. Without it two release builds
     // disagree on ring's C flags and each rebuilds what the other just built: minutes per package.
     //
-    // `dx bundle` builds the app with profile `desktop-release` (inheriting `release`) for an
-    // explicit target, in its own directory, and with the app's feature set (`proc-macro2` gets
-    // `span-locations`). Plain `cargo build --release` shares none of that, so it rebuilt all ~500
-    // units (30 min in CI). Build with the same profile, target and `ot-app` in the package set (so
-    // features unify as dx's did) and cargo reuses dx's third-party units; only the helpers compile.
+    // Reuse what `dx bundle` just built (plan 01a2a19c). A unit's hash covers its profile, features
+    // and, for a workspace crate, `RUSTC_WORKSPACE_WRAPPER`, so this build matches `dx`'s on each:
+    // - the profile: `dx` builds `desktop-release` (inheriting `release`) for an explicit target
+    //   and forces `strip=false`, stripping its binary itself; so do we, then strip the helpers;
+    // - the features: both builds unify them over the workspace ([`unify_features`]), so a crate
+    //   both use gets the same features whichever packages each selects. `ot-app` stays out of
+    //   this build: it never matched `dx`'s unit, which `cargo rustc` builds with extra link args;
+    // - the wrapper: `dx` wraps rustc for workspace crates (to capture their args), so this build
+    //   runs through the same `dx` binary, capturing into a folder of its own.
+    // Only the helpers and the crates only they use compile.
     let triple = format!("{}-apple-darwin", std::env::consts::ARCH);
+    let target = target_dir(root)?;
     cargo
         .current_dir(root)
         .env("MACOSX_DEPLOYMENT_TARGET", apple::MACOS_MIN)
         .env("OT_APP_SOURCE", "daemon")
-        .args([
-            "build",
-            "--config",
-            "profile.desktop-release.inherits=\"release\"",
-        ])
-        .args(["--profile", "desktop-release", "--target", &triple])
-        .args(["--package", "ot-app"]);
+        .env("RUSTC_WORKSPACE_WRAPPER", dx_path()?)
+        .env("DX_RUSTC", target.join("dx/.captured-args/helpers"))
+        .args(["build", "--config", "profile.desktop-release.strip=false"])
+        .args(["--config", "profile.desktop-release.inherits=\"release\""])
+        .args(["--profile", "desktop-release", "--target", &triple]);
+    unify_features(&mut cargo);
     for helper in HELPERS {
         cargo.args(["--package", helper]);
     }
+    if cargo_timings(std::env::var("OT_CARGO_TIMINGS").ok().as_deref()) {
+        cargo.arg("--timings");
+    }
     workspace::run(&mut cargo)?;
 
-    let target = target_dir(root)?.join(&triple).join("desktop-release");
+    let built = target.join(&triple).join("desktop-release");
     let macos_dir = app.join("Contents/MacOS");
     for helper in HELPERS {
-        fs::copy(target.join(helper), macos_dir.join(helper))
-            .with_context(|| format!("copying release {helper}"))?;
+        let dest = macos_dir.join(helper);
+        fs::copy(built.join(helper), &dest).with_context(|| format!("copying release {helper}"))?;
+        // `strip = "symbols"`, done after the build: every symbol but the imports goes, as rustc's
+        // `rust-objcopy --strip-all` does (which keeps one fewer undefined symbol).
+        workspace::run(Command::new("/usr/bin/strip").arg(&dest))?;
     }
     let agents = app.join("Contents/Library/LaunchAgents");
     fs::create_dir_all(&agents)?;
@@ -322,6 +355,17 @@ pub(crate) fn add_daemon(
         signer.sign(&macos_dir.join(helper), Some(&identifier), None)?;
     }
     Ok(())
+}
+
+/// The `dx` on `PATH`, as `dx` names itself to cargo (its canonical path), so the wrapper's value
+/// in each workspace unit's hash is the same as in `dx bundle`'s build.
+fn dx_path() -> anyhow::Result<PathBuf> {
+    let paths = std::env::var_os("PATH").context("PATH is not set")?;
+    let dx = std::env::split_paths(&paths)
+        .map(|dir| dir.join("dx"))
+        .find(|path| path.is_file())
+        .context("dx is not on PATH")?;
+    fs::canonicalize(&dx).with_context(|| format!("resolving {}", dx.display()))
 }
 
 /// The code-signing identifier for a helper in the bundle. `otd` carries the app's own: macOS
@@ -677,6 +721,15 @@ mod tests {
         assert_eq!(resolve_version(Some("v1.2.3".into())), "1.2.3");
         assert_eq!(resolve_version(Some("v1.2.3-rc.1".into())), "1.2.3");
         assert_eq!(resolve_version(Some("main".into())), "0.0.0");
+    }
+
+    #[test]
+    fn timings_are_asked_for_only_by_one() {
+        assert!(cargo_timings(Some("1")));
+        assert!(!cargo_timings(None));
+        assert!(!cargo_timings(Some("")));
+        assert!(!cargo_timings(Some("0")));
+        assert!(!cargo_timings(Some("true")));
     }
 
     #[test]

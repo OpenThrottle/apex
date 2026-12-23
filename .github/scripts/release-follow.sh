@@ -73,11 +73,13 @@ dispatch() {
     echo "::notice::Dispatched a release on $image for $SHA."
   fi
   # The run: the newest workflow_dispatch run on this commit created after the dispatch (for a
-  # retry, also named for its attempt, so a by-hand run in the same minute is not taken for it).
+  # retry, also named for its attempt, so a by-hand run in the same minute is not taken for it; a
+  # build-only run is never it).
   for _ in $(seq 1 30); do
     id="$(gh run list --workflow release.yml --event workflow_dispatch --commit "$SHA" \
       --limit 20 --json databaseId,displayTitle,createdAt \
       --jq "[.[] | select(.createdAt >= \"$started\")
+             | select(.displayTitle | startswith(\"Release build-only \") | not)
              | select($attempt == 0 or (.displayTitle | startswith(\"Release retry $attempt \")))]
             | sort_by(.createdAt) | last | .databaseId // empty")"
     [[ -n "$id" ]] && break

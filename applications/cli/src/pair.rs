@@ -175,8 +175,15 @@ pub(crate) fn pair(args: &PairArgs) -> anyhow::Result<()> {
 }
 
 /// The loopback port a host's daemon listens on for the machine that manages it over SSH (the sign-in
-/// server uses 7421; phone access 7420).
+/// server uses 7421; phone access 7420), or a free one when it is taken.
 const SSH_HOST_PORT: u16 = 7422;
+
+/// A loopback port nothing listens on now.
+fn free_loopback_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port())
+}
 
 /// `ot pair --local-token`: make a device token here and print it with where to reach the daemon.
 fn local_token(args: &PairArgs) -> anyhow::Result<()> {
@@ -202,14 +209,26 @@ fn local_token(args: &PairArgs) -> anyhow::Result<()> {
             .context("reading phone access")?;
         if state.listening.is_none() {
             // Only the loopback: reachable through SSH and nothing else.
-            state = client
-                .phone_access_set(PhoneAccessUpdate {
+            let listen = |port: u16| {
+                client.phone_access_set(PhoneAccessUpdate {
                     enabled: Some(true),
-                    bind: Some(format!("127.0.0.1:{SSH_HOST_PORT}")),
+                    bind: Some(format!("127.0.0.1:{port}")),
                     advertise: None,
                 })
-                .await
-                .context("turning on the loopback listener")?;
+            };
+            state = match listen(SSH_HOST_PORT).await {
+                Ok(state) => state,
+                // Something else holds the port (`ot-mcp --http` defaults to it too): take a free
+                // one. A fixed number, so the address the managing machine records survives a restart.
+                Err(taken) => {
+                    let port = free_loopback_port().with_context(|| {
+                        format!("{SSH_HOST_PORT} is taken ({taken}) and no other port is free")
+                    })?;
+                    listen(port).await.with_context(|| {
+                        format!("{SSH_HOST_PORT} is taken ({taken}), and so is {port}")
+                    })?
+                }
+            };
         }
         let listening = state.listening.clone().with_context(|| {
             format!(

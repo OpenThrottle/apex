@@ -8,7 +8,9 @@
 # after three retries for one commit and ends red, naming the commit and every run id.
 #
 # It retries only that case: a build that ran and failed (its job has a runner) is not retried, nor a
-# run whose commit is no longer main's head or already has a v* tag (the newer run releases).
+# run whose commit is no longer main's head or already has a v* tag (the newer run releases). A
+# build-only run (named `Release build-only …` by release.yml's run-name) is never retried or
+# counted: it publishes nothing.
 #
 # Once a day it also checks main for a release that was lost some other way (a watcher that failed,
 # a run dropped by concurrency, a cap reached): when main's head is unreleased, changed more than the
@@ -49,6 +51,7 @@ jobs:
       && github.event.workflow_run.head_branch == 'main'
       && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.conclusion != 'success'
+      && !startsWith(github.event.workflow_run.display_title, 'Release build-only ')
     runs-on: ubuntu-latest
     # Up to 3 rounds of (5 min pause + 15 min unacquired), then one full build (~120 min), plus slack.
     timeout-minutes: 240
@@ -103,7 +106,9 @@ jobs:
           fi
           busy=0
           for status in queued in_progress waiting pending requested; do
-            n="$(gh run list --workflow release.yml --status "$status" --limit 20 --json databaseId --jq 'length')"
+            # A build-only run publishes nothing, so it does not count as a release in progress.
+            n="$(gh run list --workflow release.yml --status "$status" --limit 20 --json displayTitle \
+              --jq '[.[] | select(.displayTitle | startswith("Release build-only ") | not)] | length')"
             busy=$((busy + n))
           done
           if (( busy > 0 )); then
