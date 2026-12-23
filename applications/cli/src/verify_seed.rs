@@ -31,6 +31,11 @@ const REPOSITORY: &str = "01a2b000-0000-7000-8000-000000000004";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake). A
 /// repository is one remote, so it pins the id.
 const REMOTE: &str = "https://github.com/ot-verify/fixture.git";
+/// A second repository on another forge, with no checkout: the Pull requests page lists the
+/// pull requests of more than one repository (the sandbox's forge is a fake, so nothing is read
+/// from this remote).
+const SECOND_REPOSITORY: &str = "01a2b000-0000-7000-8000-000000000005";
+const SECOND_REMOTE: &str = "https://gitlab.com/ot-verify/docs.git";
 /// How long the task has to reach its review.
 const REVIEW_WAIT: Duration = Duration::from_secs(90);
 
@@ -97,6 +102,16 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 added.repository.id
             );
         }
+
+        client
+            .repository_register(NewRepository {
+                id: Some(SECOND_REPOSITORY.parse()?),
+                name: "docs".to_owned(),
+                remote_url: Some(SECOND_REMOTE.to_owned()),
+                default_branch: Some("main".to_owned()),
+            })
+            .await
+            .context("registering the second repository")?;
 
         if client.project_get(project).await?.is_none() {
             client
@@ -459,4 +474,76 @@ async fn seed_race_output(
         }
     }
     Ok(())
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct LinkArgs {
+    #[command(flatten)]
+    at: Where,
+    /// The machines folder (`OT_MACHINES_DIR`) to save the credentials in.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The machine's name: its credentials are saved as `<name>.json`.
+    #[arg(long)]
+    name: String,
+}
+
+/// `ot verify-link`: pair a device with the daemon at `--socket` the way a phone does and save its
+/// credentials as a linked machine, so a sandbox app can reach it (plan 01a2a1b0's sharing of
+/// pull requests across machines).
+pub(crate) fn link(args: &LinkArgs) -> anyhow::Result<()> {
+    let socket = args.at.socket()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let client = connect(&socket).await?;
+        // The same repository as the sandbox's fixture (the same remote), with no checkout: the
+        // fake forge needs none.
+        client
+            .repository_register(NewRepository {
+                name: "fixture".to_owned(),
+                remote_url: Some(REMOTE.to_owned()),
+                ..NewRepository::default()
+            })
+            .await
+            .context("registering the fixture repository")?;
+        let invite = client
+            .pairing_begin(None)
+            .await
+            .context("starting a pairing")?;
+        let payload = ot_client::PairingPayload::parse(&invite.payload)
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        let address = invite
+            .addresses
+            .first()
+            .context("the daemon serves no phone address")?
+            .clone();
+        let pairing = ot_client::connect_pairing(&address, &payload.fingerprint)
+            .await
+            .context("connecting to pair")?;
+        let paired = pairing
+            .pairing_complete(payload.secret, "verify-app".to_owned())
+            .await
+            .context("completing the pairing")?;
+        std::fs::create_dir_all(&args.dir)?;
+        let path = args.dir.join(format!("{}.json", args.name));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "token": paired.token,
+                "deviceId": paired.device.id.to_string(),
+                "deviceName": "verify-app",
+                "fingerprint": payload.fingerprint,
+                "addresses": [address],
+            }))?,
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        println!("{}", path.display());
+        anyhow::Ok(())
+    })
 }

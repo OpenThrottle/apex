@@ -50,6 +50,8 @@ use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
 use crate::publish;
+use crate::pull_request_detail;
+use crate::pull_requests_page;
 use crate::repositories::{self, RepositoryWrite};
 use crate::repository_skills;
 use crate::run_config;
@@ -371,7 +373,7 @@ pub(crate) async fn perform<C: AppClient>(
     images: &AttachmentImages,
 ) {
     match effect {
-        Effect::LoadLivePlans { generation } => {
+        Effect::LoadLivePlans { generation } => Box::pin(async {
             let event = match client
                 .plan_page(
                     None,
@@ -392,8 +394,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::LivePlans(event));
-        }
-        Effect::LoadLiveThreads { generation } => {
+        })
+        .await,
+        Effect::LoadLiveThreads { generation } => Box::pin(async {
             let event = match read_live_threads(client).await {
                 Ok(items) => crate::sidebar::ThreadEvent::Loaded { generation, items },
                 Err(failure) => {
@@ -402,8 +405,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::LiveThreads(event));
-        }
-        Effect::LoadLoops { generation } => {
+        })
+        .await,
+        Effect::LoadLoops { generation } => Box::pin(async {
             let event = match client.loop_overview().await {
                 Ok(overview) => crate::loops::Event::Loaded {
                     generation,
@@ -415,8 +419,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Loops(event));
-        }
-        Effect::WriteLoops { write } => {
+        })
+        .await,
+        Effect::WriteLoops { write } => Box::pin(async {
             let outcome = if let crate::loops::LoopsWrite::QueueMany(plans) = &write {
                 // One call, one summary: the toast comes from what it answered.
                 match client
@@ -442,7 +447,8 @@ pub(crate) async fn perform<C: AppClient>(
                 write,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::LoadPlans {
             filter,
             project_id,
@@ -451,7 +457,7 @@ pub(crate) async fn perform<C: AppClient>(
             sort,
             after,
             generation,
-        } => {
+        } => Box::pin(async {
             let more = after.is_some();
             let event = match client
                 .plan_page(
@@ -481,8 +487,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Plans(event));
-        }
-        Effect::LoadPlan { plan_id } => {
+        })
+        .await,
+        Effect::LoadPlan { plan_id } => Box::pin(async {
             let (event, found) = match load_plan(client, plan_id).await {
                 Ok((plan, tasks, runs)) => {
                     let found = plan.is_some();
@@ -512,7 +519,8 @@ pub(crate) async fn perform<C: AppClient>(
                     Err(failure) => out.failed(&failure),
                 }
             }
-        }
+        })
+        .await,
         Effect::ResolveItems { plan_id, ids } => match client.resolve_items(ids).await {
             Ok(items) => out.send(Event::Detail(detail::Event::ItemsResolved {
                 plan_id,
@@ -524,7 +532,7 @@ pub(crate) async fn perform<C: AppClient>(
                 out.send(Event::Detail(detail::Event::ResolveFailed { plan_id }));
             }
         },
-        Effect::LoadRun { plan_id } => {
+        Effect::LoadRun { plan_id } => Box::pin(async {
             let event = match load_plan(client, plan_id).await {
                 Ok((Some(plan), tasks, runs)) => run_screen::Event::Loaded {
                     plan_id,
@@ -555,7 +563,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Run(event));
-        }
+        })
+        .await,
         Effect::StartRun { plan_id } => {
             // The plan's run configuration names the driver and model; a plan that cannot be read
             // does not start on the wrong driver.
@@ -626,7 +635,7 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Agents(event));
         }
-        Effect::SetExtraPath { add, remove } => {
+        Effect::SetExtraPath { add, remove } => Box::pin(async {
             let event = match client.path_set(PathUpdate { add, remove }).await {
                 Ok(path) => settings::Event::PathChanged(path),
                 Err(failure) => {
@@ -637,8 +646,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::CancelRun { plan_id, run_id } => {
+        })
+        .await,
+        Effect::CancelRun { plan_id, run_id } => Box::pin(async {
             let event = match client.run_request_cancel(run_id).await {
                 Ok(run) => Event::CancelRequested { run },
                 Err(failure) => {
@@ -647,8 +657,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(event);
-        }
-        Effect::CloseOutRun { run_id, status } => {
+        })
+        .await,
+        Effect::CloseOutRun { run_id, status } => Box::pin(async {
             let reason = Some("Closed out by hand from the app".to_owned());
             let event = match client.run_settle(run_id, status, reason).await {
                 Ok(run) => run_screen::Event::ClosedOut { run },
@@ -658,8 +669,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Run(event));
-        }
-        Effect::MarkRunRecovered { run_id, pr_number } => {
+        })
+        .await,
+        Effect::MarkRunRecovered { run_id, pr_number } => Box::pin(async {
             let event = match client.run_mark_recovered(run_id, pr_number).await {
                 Ok(settled) => run_screen::Event::Recovered {
                     run: settled.run,
@@ -671,7 +683,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Run(event));
-        }
+        })
+        .await,
         Effect::LoadTaskPanel {
             plan_id,
             task_id,
@@ -709,7 +722,7 @@ pub(crate) async fn perform<C: AppClient>(
             sha,
             ignore_whitespace,
             generation,
-        } => {
+        } => Box::pin(async {
             let outcome = tokio::try_join!(
                 client.task_changes(task_id, sha, ignore_whitespace),
                 client.task_review_get(task_id)
@@ -721,8 +734,9 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 outcome,
             }));
-        }
-        Effect::AddTaskComment { task_id, comment } => {
+        })
+        .await,
+        Effect::AddTaskComment { task_id, comment } => Box::pin(async {
             let outcome = client.task_review_add_comment(task_id, comment).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -731,8 +745,9 @@ pub(crate) async fn perform<C: AppClient>(
                 task_id,
                 outcome,
             }));
-        }
-        Effect::UpdateTaskComment { task_id, id, body } => {
+        })
+        .await,
+        Effect::UpdateTaskComment { task_id, id, body } => Box::pin(async {
             let outcome = client.task_review_update_comment(id, body).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -741,8 +756,9 @@ pub(crate) async fn perform<C: AppClient>(
                 task_id,
                 outcome,
             }));
-        }
-        Effect::SendTaskReview { task_id } => {
+        })
+        .await,
+        Effect::SendTaskReview { task_id } => Box::pin(async {
             let outcome = client.task_review_send(task_id).await.map(|_| ());
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -751,8 +767,9 @@ pub(crate) async fn perform<C: AppClient>(
                 task_id,
                 outcome,
             }));
-        }
-        Effect::ApproveTaskReview { task_id } => {
+        })
+        .await,
+        Effect::ApproveTaskReview { task_id } => Box::pin(async {
             let outcome = client.task_review_approve(task_id).await.map(|_| ());
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -761,8 +778,9 @@ pub(crate) async fn perform<C: AppClient>(
                 task_id,
                 outcome,
             }));
-        }
-        Effect::DeleteTaskComment { task_id, id } => {
+        })
+        .await,
+        Effect::DeleteTaskComment { task_id, id } => Box::pin(async {
             let outcome = client.task_review_delete_comment(id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -772,7 +790,8 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::SetTaskStatus {
             plan_id,
             task_id,
@@ -835,7 +854,7 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::Search {
             query,
             include_archived,
-        } => {
+        } => Box::pin(async {
             let search = |wait| client.search_query(query.clone(), wait, include_archived);
             search_then_refine(search, out, |answer| {
                 let query = query.clone();
@@ -845,7 +864,445 @@ pub(crate) async fn perform<C: AppClient>(
                 })
             })
             .await;
-        }
+        })
+        .await,
+        Effect::LoadPullRequestsPage { generation } => Box::pin(async {
+            Box::pin(async {
+                let filter = ot_client::domain::PullRequestFilter {
+                    state: ot_client::domain::PullRequestStateFilter::All,
+                    ..ot_client::domain::PullRequestFilter::default()
+                };
+                let event = match client
+                    .pull_request_search(
+                        filter,
+                        ot_client::domain::PullRequestSort::default(),
+                        ot_client::domain::PullRequestSortOrder::default(),
+                    )
+                    .await
+                {
+                    Ok(search) => pull_requests_page::Event::Loaded {
+                        generation,
+                        search: Box::new(search),
+                    },
+                    Err(failure) => {
+                        out.failed(&failure);
+                        pull_requests_page::Event::LoadFailed {
+                            generation,
+                            failure,
+                        }
+                    }
+                };
+                out.send(Event::PullRequests(event));
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestDetail {
+            repository_id,
+            number,
+            generation,
+        } => Box::pin(async {
+            Box::pin(async {
+                let read = client.pull_request_detail(repository_id, number).await;
+                let event = match read {
+                    Err(failure) => {
+                        // Boxed: this match is one huge future already.
+                        Box::pin(signed_out_or_failed(
+                            client,
+                            repository_id,
+                            number,
+                            generation,
+                            failure,
+                        ))
+                        .await
+                    }
+                    Ok(detail) => pull_request_detail::Event::Loaded {
+                        generation,
+                        detail: Box::new(detail),
+                        // What the forge allows is a second read; the page still shows without it.
+                        capabilities: client
+                            .pull_request_capabilities(repository_id)
+                            .await
+                            .ok()
+                            .map(Box::new),
+                    },
+                };
+                if let pull_request_detail::Event::LoadFailed { failure, .. } = &event {
+                    out.failed(failure);
+                }
+                let loaded = matches!(
+                    event,
+                    pull_request_detail::Event::Loaded { .. }
+                        | pull_request_detail::Event::LoadedVia { .. }
+                );
+                out.send(Event::PullRequest(event));
+                if loaded {
+                    // The drafts are otd's own, so they are read apart from the forge's detail.
+                    let outcome = client
+                        .pull_request_drafts(repository_id, number)
+                        .await
+                        .map_err(|failure| failure.message);
+                    out.send(Event::PullRequest(
+                        pull_request_detail::Event::DraftsLoaded {
+                            repository_id,
+                            number,
+                            outcome,
+                        },
+                    ));
+                    send_viewed(client, out, repository_id, number).await;
+                    send_guide(client, out, repository_id, number).await;
+                    let outcome = client
+                        .pull_request_stack(repository_id, number)
+                        .await
+                        .map_err(|failure| failure.message);
+                    out.send(Event::PullRequest(
+                        pull_request_detail::Event::StackLoaded {
+                            repository_id,
+                            number,
+                            outcome,
+                        },
+                    ));
+                    send_ci(client, out, repository_id, number).await;
+                }
+            })
+            .await
+        })
+        .await,
+        Effect::RunPullRequestStack {
+            repository_id,
+            number,
+            action,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .pull_request_stack_action(repository_id, number, action)
+                    .await
+                    .map_err(|failure| failure.message);
+                out.send(Event::PullRequest(pull_request_detail::Event::StackDone {
+                    merge: matches!(action, crate::client::StackActionKind::Merge { .. }),
+                    outcome,
+                }));
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestGuide {
+            repository_id,
+            number,
+        } => send_guide(client, out, repository_id, number).await,
+        Effect::GeneratePullRequestGuide {
+            repository_id,
+            number,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .generate_pull_request_guide(repository_id, number)
+                    .await
+                    .map_err(|failure| failure.message);
+                out.send(Event::PullRequest(
+                    pull_request_detail::Event::GuideWritten {
+                        repository_id,
+                        number,
+                        outcome,
+                    },
+                ));
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestViewed {
+            repository_id,
+            number,
+        } => send_viewed(client, out, repository_id, number).await,
+        Effect::MarkPullRequestViewed {
+            repository_id,
+            number,
+            path,
+            hash,
+        } => Box::pin(async {
+            Box::pin(async {
+                let done = client
+                    .mark_pull_request_viewed(repository_id, number, path, hash)
+                    .await;
+                viewed_done(client, out, repository_id, number, done.map(|_| ())).await;
+            })
+            .await
+        })
+        .await,
+        Effect::UnmarkPullRequestViewed {
+            repository_id,
+            number,
+            path,
+        } => Box::pin(async {
+            Box::pin(async {
+                let done = client
+                    .unmark_pull_request_viewed(repository_id, number, path)
+                    .await;
+                viewed_done(client, out, repository_id, number, done.map(|_| ())).await;
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestDrafts {
+            repository_id,
+            number,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .pull_request_drafts(repository_id, number)
+                    .await
+                    .map_err(|failure| failure.message);
+                out.send(Event::PullRequest(
+                    pull_request_detail::Event::DraftsLoaded {
+                        repository_id,
+                        number,
+                        outcome,
+                    },
+                ));
+            })
+            .await
+        })
+        .await,
+        Effect::AddPullRequestDraft { draft } => Box::pin(async {
+            Box::pin(async {
+                let (repository_id, number) = (draft.repository_id, draft.number);
+                let done = client
+                    .add_pull_request_draft(draft)
+                    .await
+                    .map(|_| ())
+                    .map_err(|failure| failure.message);
+                send_drafts(client, out, repository_id, number, done).await;
+            })
+            .await
+        })
+        .await,
+        Effect::EditPullRequestDraft {
+            repository_id,
+            number,
+            id,
+            body,
+        } => Box::pin(async {
+            Box::pin(async {
+                let done = client
+                    .edit_pull_request_draft(id, body)
+                    .await
+                    .map_err(|failure| failure.message);
+                send_drafts(client, out, repository_id, number, done).await;
+            })
+            .await
+        })
+        .await,
+        Effect::DeletePullRequestDraft {
+            repository_id,
+            number,
+            id,
+        } => Box::pin(async {
+            Box::pin(async {
+                let done = client
+                    .delete_pull_request_draft(id)
+                    .await
+                    .map_err(|failure| failure.message);
+                send_drafts(client, out, repository_id, number, done).await;
+            })
+            .await
+        })
+        .await,
+        Effect::SubmitPullRequestReview {
+            repository_id,
+            number,
+            verdict,
+            body,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .pull_request_submit_review(repository_id, number, verdict, body)
+                    .await
+                    .map_err(|failure| failure.message);
+                out.send(Event::PullRequest(pull_request_detail::Event::Written {
+                    outcome,
+                }));
+            })
+            .await
+        })
+        .await,
+        Effect::WritePullRequest {
+            repository_id,
+            number,
+            write,
+            via,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = match via {
+                    Some(machine) => Box::pin(client.linked_pull_request_write(
+                        machine,
+                        repository_id,
+                        number,
+                        write,
+                    ))
+                    .await
+                    .map_err(|failure| failure.message),
+                    None => client
+                        .pull_request_write(repository_id, number, write)
+                        .await
+                        .map_err(|failure| failure.message),
+                };
+                out.send(Event::PullRequest(pull_request_detail::Event::Written {
+                    outcome,
+                }));
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestCi {
+            repository_id,
+            number,
+        } => send_ci(client, out, repository_id, number).await,
+        Effect::LoadPullRequestCiLog {
+            repository_id,
+            number,
+            job_id,
+            after_ms,
+        } => Box::pin(async {
+            Box::pin(async {
+                if after_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(after_ms)).await;
+                }
+                let outcome = client
+                    .pull_request_ci(
+                        repository_id,
+                        number,
+                        ot_client::domain::CiAction::Log {
+                            job_id: job_id.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(|failure| failure.message)
+                    .and_then(|outcome| match outcome {
+                        ot_client::domain::CiOutcome::Log { log } => Ok(log),
+                        _ => Err("otd answered a log request with something else".to_owned()),
+                    });
+                out.send(Event::PullRequest(
+                    pull_request_detail::Event::CiLogLoaded {
+                        repository_id,
+                        number,
+                        job_id,
+                        outcome,
+                    },
+                ));
+            })
+            .await
+        })
+        .await,
+        Effect::RetryPullRequestCiJob {
+            repository_id,
+            number,
+            job_id,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .pull_request_ci(
+                        repository_id,
+                        number,
+                        ot_client::domain::CiAction::Retry {
+                            job_id: job_id.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(|failure| failure.message)
+                    .and_then(|outcome| match outcome {
+                        ot_client::domain::CiOutcome::Retried { job } => Ok(job),
+                        _ => Err("otd answered a retry with something else".to_owned()),
+                    });
+                out.send(Event::PullRequest(pull_request_detail::Event::CiRetried {
+                    repository_id,
+                    number,
+                    job_id,
+                    outcome,
+                }));
+            })
+            .await
+        })
+        .await,
+        Effect::RevertPullRequest {
+            repository_id,
+            number,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = client
+                    .pull_request_revert(repository_id, number)
+                    .await
+                    .map_err(|failure| failure.message);
+                out.send(Event::PullRequest(pull_request_detail::Event::Reverted {
+                    repository_id,
+                    outcome,
+                }));
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestViews => Box::pin(async {
+            Box::pin(async {
+                let event = match client.pull_request_views().await {
+                    Ok(views) => pull_requests_page::Event::ViewsLoaded(views),
+                    Err(failure) => {
+                        out.failed(&failure);
+                        pull_requests_page::Event::ViewsFailed(failure.message)
+                    }
+                };
+                out.send(Event::PullRequests(event));
+            })
+            .await
+        })
+        .await,
+        Effect::SavePullRequestView {
+            id,
+            name,
+            filter,
+            sort,
+            order,
+        } => Box::pin(async {
+            Box::pin(async {
+                let event = match client
+                    .save_pull_request_view(id, name, filter, sort, order)
+                    .await
+                {
+                    Ok(view) => pull_requests_page::Event::ViewSaved(Box::new(view)),
+                    // Shown by the name form, beside the field.
+                    Err(failure) => pull_requests_page::Event::ViewSaveFailed(failure.message),
+                };
+                out.send(Event::PullRequests(event));
+            })
+            .await
+        })
+        .await,
+        Effect::DeletePullRequestView { id } => Box::pin(async {
+            Box::pin(async {
+                let event = match client.delete_pull_request_view(id).await {
+                    Ok(()) => pull_requests_page::Event::ViewDeleted(id),
+                    Err(failure) => {
+                        out.failed(&failure);
+                        pull_requests_page::Event::ViewsFailed(failure.message)
+                    }
+                };
+                out.send(Event::PullRequests(event));
+            })
+            .await
+        })
+        .await,
+        Effect::ReorderPullRequestViews { ids } => Box::pin(async {
+            Box::pin(async {
+                let event = match client.reorder_pull_request_views(ids).await {
+                    Ok(views) => pull_requests_page::Event::ViewsReordered(views),
+                    Err(failure) => {
+                        out.failed(&failure);
+                        pull_requests_page::Event::ViewsFailed(failure.message)
+                    }
+                };
+                out.send(Event::PullRequests(event));
+            })
+            .await
+        })
+        .await,
         Effect::LoadUsage {
             range,
             provider,
@@ -869,7 +1326,7 @@ pub(crate) async fn perform<C: AppClient>(
             query,
             limit,
             generation,
-        } => {
+        } => Box::pin(async {
             let event = match client.resolve_ids(query, Some(limit)).await {
                 Ok(matches) => commander::Event::IdsResolved {
                     generation,
@@ -881,8 +1338,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Commander(event));
-        }
-        Effect::CommanderSearch { query, generation } => {
+        })
+        .await,
+        Effect::CommanderSearch { query, generation } => Box::pin(async {
             // ⌘K never shows an archived thread.
             let search = |wait| client.search_query(query.clone(), wait, false);
             search_then_refine(search, out, |answer| {
@@ -895,12 +1353,13 @@ pub(crate) async fn perform<C: AppClient>(
                 })
             })
             .await;
-        }
+        })
+        .await,
         Effect::SearchChats {
             query,
             generation,
             archived,
-        } => {
+        } => Box::pin(async {
             let search = |wait| client.search_chats(query.clone(), wait, archived);
             search_then_refine(search, out, |answer| {
                 let query = query.clone();
@@ -914,13 +1373,14 @@ pub(crate) async fn perform<C: AppClient>(
                 })
             })
             .await;
-        }
+        })
+        .await,
         Effect::LoadSkillText {
             request,
             checkout_ids,
             driver,
             slug,
-        } => {
+        } => Box::pin(async {
             let result = client.skills_read(checkout_ids, driver, slug).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -929,7 +1389,8 @@ pub(crate) async fn perform<C: AppClient>(
                 request,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::ForkFromComposer {
             chat_id,
             typed,
@@ -965,18 +1426,19 @@ pub(crate) async fn perform<C: AppClient>(
                 });
             }
         },
-        Effect::LoadParentChat { chat_id } => {
+        Effect::LoadParentChat { chat_id } => Box::pin(async {
             if let Ok(item) = client.chat_get(chat_id).await {
                 out.send(Event::ParentChatLoaded {
                     chat_id,
                     chat: item.map(|item| Box::new(item.chat)),
                 });
             }
-        }
+        })
+        .await,
         Effect::LoadSlashSkills {
             checkout_ids,
             driver,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .skills_available(checkout_ids.clone(), driver.clone())
                 .await;
@@ -988,11 +1450,12 @@ pub(crate) async fn perform<C: AppClient>(
                 driver,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::LoadAgentCommands {
             checkout_ids,
             driver,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .commands_available(checkout_ids.clone(), driver.clone())
                 .await;
@@ -1004,13 +1467,14 @@ pub(crate) async fn perform<C: AppClient>(
                 driver,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::SearchFiles {
             checkout_ids,
             query,
             limit,
             seq,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .search_files(ot_client::FileSearchParams {
                     checkout_ids,
@@ -1022,8 +1486,9 @@ pub(crate) async fn perform<C: AppClient>(
                 out.failed(failure);
             }
             out.send(Event::Composer(composer::Event::FilesFound { seq, result }));
-        }
-        Effect::LoadMentionThreads => {
+        })
+        .await,
+        Effect::LoadMentionThreads => Box::pin(async {
             let result = mention_threads(client).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -1031,11 +1496,12 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Composer(composer::Event::MentionThreadsLoaded(
                 result,
             )));
-        }
+        })
+        .await,
         Effect::LoadPullRequests {
             repository_id,
             query,
-        } => {
+        } => Box::pin(async {
             // A forge that cannot be asked says so in the menu, not as a failed connection.
             let result = client.pull_requests(repository_id, query.clone()).await;
             out.send(Event::Composer(composer::Event::PullRequestsFound {
@@ -1043,14 +1509,16 @@ pub(crate) async fn perform<C: AppClient>(
                 query,
                 result,
             }));
-        }
-        Effect::LoadLinkedThreads => {
+        })
+        .await,
+        Effect::LoadLinkedThreads => Box::pin(async {
             let linked = client.linked_threads().await;
             out.send(Event::Composer(composer::Event::LinkedThreadsLoaded(
                 linked,
             )));
-        }
-        Effect::Ping => {
+        })
+        .await,
+        Effect::Ping => Box::pin(async {
             let started = Instant::now();
             let event = match client.ping().await {
                 Ok(()) => settings::Event::Pinged {
@@ -1062,8 +1530,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadDevices { delay, generation } => {
+        })
+        .await,
+        Effect::LoadDevices { delay, generation } => Box::pin(async {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -1080,8 +1549,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::BeginPairing { preset } => {
+        })
+        .await,
+        Effect::BeginPairing { preset } => Box::pin(async {
             let event = match client.pairing_begin(preset).await {
                 Ok(invite) => settings::Event::PairingStarted(invite),
                 Err(failure) => {
@@ -1092,8 +1562,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::SetDeviceAccess { device_id, preset } => {
+        })
+        .await,
+        Effect::SetDeviceAccess { device_id, preset } => Box::pin(async {
             let event = match client.device_set_access(device_id, preset).await {
                 Ok(device) => settings::Event::DeviceAccessChanged(device),
                 Err(failure) => {
@@ -1104,8 +1575,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RenameDevice { device_id, name } => {
+        })
+        .await,
+        Effect::RenameDevice { device_id, name } => Box::pin(async {
             let event = match client.device_rename(device_id, name).await {
                 Ok(device) => settings::Event::DeviceRenamed(device),
                 Err(failure) => {
@@ -1116,8 +1588,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadMachines { delay, generation } => {
+        })
+        .await,
+        Effect::LoadMachines { delay, generation } => Box::pin(async {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -1136,8 +1609,9 @@ pub(crate) async fn perform<C: AppClient>(
                 },
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LinkMachine { target, name } => {
+        })
+        .await,
+        Effect::LinkMachine { target, name } => Box::pin(async {
             let event = match client.machine_link(target, name).await {
                 Ok(machine) => settings::Event::MachineActionDone {
                     notice: format!("Linked {}.", machine.name),
@@ -1152,8 +1626,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RequestMachineLink { address, name } => {
+        })
+        .await,
+        Effect::RequestMachineLink { address, name } => Box::pin(async {
             let event = match client.machine_request_link(address, name).await {
                 Ok(link) => settings::Event::MachineActionDone {
                     notice: format!("Read {} out on {}.", link.code, link.address),
@@ -1168,8 +1643,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RenameMachine { name, new_name } => {
+        })
+        .await,
+        Effect::RenameMachine { name, new_name } => Box::pin(async {
             let event = match client.machine_rename(name, new_name).await {
                 Ok(machine) => settings::Event::MachineActionDone {
                     notice: format!("Renamed to {}.", machine.name),
@@ -1184,8 +1660,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::UnlinkMachine { name } => {
+        })
+        .await,
+        Effect::UnlinkMachine { name } => Box::pin(async {
             let event = match client.machine_unlink(name.clone()).await {
                 Ok(true) => settings::Event::MachineActionDone {
                     notice: format!("Unlinked {name}, and its token no longer works there."),
@@ -1205,13 +1682,15 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadSshAliases => {
+        })
+        .await,
+        Effect::LoadSshAliases => Box::pin(async {
             if let Ok(aliases) = client.ssh_aliases().await {
                 out.send(Event::Settings(settings::Event::SshAliasesLoaded(aliases)));
             }
-        }
-        Effect::SshTest { target } => {
+        })
+        .await,
+        Effect::SshTest { target } => Box::pin(async {
             let outcome = match client.ssh_test(target.clone()).await {
                 Ok(test) => Ok(test),
                 Err(failure) => {
@@ -1225,7 +1704,8 @@ pub(crate) async fn perform<C: AppClient>(
                 target,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::SshLogin { target } => match client.ssh_login(target.clone()).await {
             // The sign-in is a terminal the daemon announced: show it like any other.
             Ok(summary) => out.send(Event::Terminal(crate::terminal::Event::Ran(Ok(summary)))),
@@ -1239,7 +1719,7 @@ pub(crate) async fn perform<C: AppClient>(
                 }));
             }
         },
-        Effect::SshAdd { target, name } => {
+        Effect::SshAdd { target, name } => Box::pin(async {
             let outcome = match client.ssh_add(target.clone(), name).await {
                 Ok(machine) => Ok(machine),
                 Err(failure) => {
@@ -1253,8 +1733,9 @@ pub(crate) async fn perform<C: AppClient>(
                 target,
                 outcome,
             }));
-        }
-        Effect::CancelMachineLink { id } => {
+        })
+        .await,
+        Effect::CancelMachineLink { id } => Box::pin(async {
             let event = match client.machine_cancel_link(id).await {
                 Ok(()) => settings::Event::MachineActionDone {
                     notice: "Stopped waiting.".to_owned(),
@@ -1269,8 +1750,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadAccessRequests { delay, generation } => {
+        })
+        .await,
+        Effect::LoadAccessRequests { delay, generation } => Box::pin(async {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -1283,13 +1765,15 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(_) => settings::Event::RequestsUnavailable { generation },
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadOffers => {
+        })
+        .await,
+        Effect::LoadOffers => Box::pin(async {
             // A local Mac or an older daemon has none to offer.
             let offers = client.machine_offers().await.unwrap_or_default();
             out.send(Event::Settings(settings::Event::OffersLoaded(offers)));
-        }
-        Effect::AcceptOffers { names } => {
+        })
+        .await,
+        Effect::AcceptOffers { names } => Box::pin(async {
             let event = match client.machine_accept_offers(names).await {
                 Ok(results) => {
                     let mut grants = Vec::new();
@@ -1333,8 +1817,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::DeclineOffers { names } => {
+        })
+        .await,
+        Effect::DeclineOffers { names } => Box::pin(async {
             let event = match client.machine_decline_offers(names).await {
                 Ok(()) => settings::Event::OffersAnswered {
                     notice: Some("Left the other machines out.".to_owned()),
@@ -1349,8 +1834,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::ApproveAccess { code, preset } => {
+        })
+        .await,
+        Effect::ApproveAccess { code, preset } => Box::pin(async {
             let event = match client.access_approve(code, preset).await {
                 Ok(device) => settings::Event::RequestApproved(device),
                 Err(failure) => {
@@ -1361,8 +1847,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::DenyAccess { request_id } => {
+        })
+        .await,
+        Effect::DenyAccess { request_id } => Box::pin(async {
             let event = match client.access_deny(request_id.clone()).await {
                 Ok(()) => settings::Event::RequestDenied { request_id },
                 Err(failure) => {
@@ -1373,8 +1860,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RenameEnvironment { name } => {
+        })
+        .await,
+        Effect::RenameEnvironment { name } => Box::pin(async {
             let event = match client.environment_rename(name).await {
                 Ok(environment) => settings::Event::EnvironmentRenamed(environment),
                 Err(failure) => {
@@ -1385,8 +1873,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RevokeDevice { device_id } => {
+        })
+        .await,
+        Effect::RevokeDevice { device_id } => Box::pin(async {
             let event = match client.device_revoke(device_id).await {
                 Ok(()) => settings::Event::Revoked { device_id },
                 Err(failure) => {
@@ -1397,8 +1886,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadPhoneAccess => {
+        })
+        .await,
+        Effect::LoadPhoneAccess => Box::pin(async {
             let event = match client.phone_access().await {
                 Ok(state) => settings::Event::PhoneAccessLoaded(state),
                 Err(failure) => {
@@ -1409,8 +1899,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::SetPhoneAccess { update } => {
+        })
+        .await,
+        Effect::SetPhoneAccess { update } => Box::pin(async {
             let event = match client.set_phone_access(update).await {
                 Ok(state) => settings::Event::PhoneAccessChanged(state),
                 Err(failure) => {
@@ -1421,8 +1912,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadRelay => {
+        })
+        .await,
+        Effect::LoadRelay => Box::pin(async {
             let event = match client.relay_access().await {
                 Ok(state) => settings::Event::RelayLoaded(state),
                 Err(failure) => {
@@ -1433,7 +1925,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
+        })
+        .await,
         Effect::SetRelay { update } => {
             let turning_on = update.enabled == Some(true);
             let event = match client.set_relay(update).await {
@@ -1462,14 +1955,15 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
-        Effect::LoadModelStatus => {
+        Effect::LoadModelStatus => Box::pin(async {
             // A failed read leaves what the screen knows; the connection says why.
             match client.model_status().await {
                 Ok(status) => out.send(Event::Model(model_fetch::Event::StatusLoaded(status))),
                 Err(failure) => out.failed(&failure),
             }
-        }
-        Effect::StartModelFetch => {
+        })
+        .await,
+        Effect::StartModelFetch => Box::pin(async {
             let event = match client.model_fetch().await {
                 Ok(start) => model_fetch::Event::Started(start),
                 Err(failure) => {
@@ -1478,12 +1972,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Model(event));
-        }
+        })
+        .await,
         Effect::CancelModelFetch => match client.model_fetch_cancel().await {
             Ok(status) => out.send(Event::Model(model_fetch::Event::StatusLoaded(status))),
             Err(failure) => out.failed(&failure),
         },
-        Effect::LoadTextGen => {
+        Effect::LoadTextGen => Box::pin(async {
             let event = match client.textgen().await {
                 Ok(state) => textgen_settings::Event::Loaded(state),
                 Err(failure) => {
@@ -1492,8 +1987,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::TextGen(event)));
-        }
-        Effect::SaveTextGen { update } => {
+        })
+        .await,
+        Effect::SaveTextGen { update } => Box::pin(async {
             let event = match client.set_textgen(update).await {
                 Ok(state) => textgen_settings::Event::Saved(state),
                 Err(failure) => {
@@ -1502,8 +1998,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::TextGen(event)));
-        }
-        Effect::TestTextGen { config } => {
+        })
+        .await,
+        Effect::TestTextGen { config } => Box::pin(async {
             let event = match client.test_textgen(config).await {
                 Ok(test) => textgen_settings::Event::Tested(test),
                 Err(failure) => {
@@ -1512,8 +2009,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::TextGen(event)));
-        }
-        Effect::LoadAgentClients { delay, generation } => {
+        })
+        .await,
+        Effect::LoadAgentClients { delay, generation } => Box::pin(async {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -1533,8 +2031,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
-        }
-        Effect::IssueAgentClient { client: new } => {
+        })
+        .await,
+        Effect::IssueAgentClient { client: new } => Box::pin(async {
             let event = match client.issue_agent_client(new).await {
                 Ok(issued) => agent_clients_settings::Event::Created(issued),
                 Err(failure) => {
@@ -1543,8 +2042,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
-        }
-        Effect::SetAgentClientTier { id, tier } => {
+        })
+        .await,
+        Effect::SetAgentClientTier { id, tier } => Box::pin(async {
             let event = match client.set_agent_client_tier(id, tier).await {
                 Ok(changed) => agent_clients_settings::Event::TierSet(changed),
                 Err(failure) => {
@@ -1556,8 +2056,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
-        }
-        Effect::RenewAgentClient { id } => {
+        })
+        .await,
+        Effect::RenewAgentClient { id } => Box::pin(async {
             let event = match client.renew_agent_client(id).await {
                 Ok(issued) => agent_clients_settings::Event::Renewed(issued),
                 Err(failure) => {
@@ -1569,8 +2070,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
-        }
-        Effect::RevokeAgentClient { id } => {
+        })
+        .await,
+        Effect::RevokeAgentClient { id } => Box::pin(async {
             let event = match client.revoke_agent_client(id).await {
                 Ok(()) => agent_clients_settings::Event::Revoked(id),
                 Err(failure) => {
@@ -1582,26 +2084,30 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentClients(event)));
-        }
-        Effect::CreateBrowserPage { url } => {
+        })
+        .await,
+        Effect::CreateBrowserPage { url } => Box::pin(async {
             let outcome = client.create_browser_page().await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
             out.send(Event::BrowserPageCreated { url, outcome });
-        }
-        Effect::RemoveBrowserPage { page_id } => {
+        })
+        .await,
+        Effect::RemoveBrowserPage { page_id } => Box::pin(async {
             if let Err(failure) = client.remove_browser_page(page_id).await {
                 out.failed(&failure);
             }
-        }
-        Effect::LoadBrowser => {
+        })
+        .await,
+        Effect::LoadBrowser => Box::pin(async {
             let event = match client.browser_status().await {
                 Ok(status) => browser_settings::Event::Loaded(status),
                 Err(failure) => browser_settings::Event::LoadFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
+        })
+        .await,
         Effect::LoadBrowserPages => {
             let mut entries = Vec::new();
             let mut failed = None;
@@ -1620,7 +2126,7 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
         }
-        Effect::WriteBrowserPageSetting { key, value } => {
+        Effect::WriteBrowserPageSetting { key, value } => Box::pin(async {
             let event = match client.set_setting(SettingsScope::Global, key, value).await {
                 Ok(entry) => browser_settings::Event::PageWritten(entry),
                 Err(failure) => {
@@ -1629,8 +2135,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::SaveBrowserLocation { value } => {
+        })
+        .await,
+        Effect::SaveBrowserLocation { value } => Box::pin(async {
             let scope = SettingsScope::Global;
             let key = SettingKey::BrowserLocation;
             let saved = match value {
@@ -1652,8 +2159,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::SaveBrowserSites { sites } => {
+        })
+        .await,
+        Effect::SaveBrowserSites { sites } => Box::pin(async {
             let scope = SettingsScope::Global;
             let key = SettingKey::BrowserAllowedSites;
             let saved = if sites.is_empty() {
@@ -1682,8 +2190,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::OpenBrowser { profile } => {
+        })
+        .await,
+        Effect::OpenBrowser { profile } => Box::pin(async {
             let event = match client.open_browser(Some(profile)).await {
                 Ok(opened) => browser_settings::Event::BrowserOpened {
                     id: profile,
@@ -1692,8 +2201,9 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => browser_settings::Event::OpenFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::ClearBrowserProfile { profile } => {
+        })
+        .await,
+        Effect::ClearBrowserProfile { profile } => Box::pin(async {
             let event = match client.clear_browser_profile(Some(profile)).await {
                 Ok(status) => browser_settings::Event::Cleared {
                     id: profile,
@@ -1702,28 +2212,31 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => browser_settings::Event::ClearFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::LoadImportSources => {
+        })
+        .await,
+        Effect::LoadImportSources => Box::pin(async {
             let event = match client.browser_import_sources().await {
                 Ok(sources) => browser_settings::Event::ImportSourcesLoaded(sources),
                 Err(failure) => browser_settings::Event::ImportSourcesFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::LoadImportSites { browser, profile } => {
+        })
+        .await,
+        Effect::LoadImportSites { browser, profile } => Box::pin(async {
             let key = format!("{browser}/{profile}");
             let event = match client.browser_import_sites(browser, profile).await {
                 Ok(sites) => browser_settings::Event::ImportSitesLoaded { key, sites },
                 Err(failure) => browser_settings::Event::ImportSitesFailed { key, failure },
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
+        })
+        .await,
         Effect::ImportSignIns {
             profile,
             browser,
             source_profile,
             hosts,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .browser_import_cookies(profile, browser, source_profile, hosts)
                 .await
@@ -1732,8 +2245,9 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => browser_settings::Event::ImportFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::LoadBrowserProfiles => {
+        })
+        .await,
+        Effect::LoadBrowserProfiles => Box::pin(async {
             let event = match browser_profiles_running(client).await {
                 Ok((profiles, running)) => {
                     browser_settings::Event::ProfilesLoaded { profiles, running }
@@ -1741,8 +2255,9 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => browser_settings::Event::ProfilesLoadFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::ChangeBrowserProfile { change } => {
+        })
+        .await,
+        Effect::ChangeBrowserProfile { change } => Box::pin(async {
             let changed = match client.change_browser_profile(change).await {
                 Ok(profiles) => Ok(with_running(client, profiles).await),
                 Err(failure) => Err(failure),
@@ -1757,8 +2272,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Browser(event)));
-        }
-        Effect::LoadAgentModels => {
+        })
+        .await,
+        Effect::LoadAgentModels => Box::pin(async {
             let event = match client.agent_models().await {
                 Ok(agents) => agent_models_settings::Event::Loaded(agents),
                 Err(failure) => {
@@ -1767,13 +2283,14 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentModels(event)));
-        }
+        })
+        .await,
         Effect::SaveAgentModel {
             driver,
             id,
             name,
             context_window,
-        } => {
+        } => Box::pin(async {
             let saved = client
                 .save_agent_model(driver, id, name, context_window)
                 .await;
@@ -1785,8 +2302,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentModels(event)));
-        }
-        Effect::RemoveAgentModel { driver, id } => {
+        })
+        .await,
+        Effect::RemoveAgentModel { driver, id } => Box::pin(async {
             let event = match client.remove_agent_model(driver, id).await {
                 Ok(agents) => agent_models_settings::Event::Saved(agents),
                 Err(failure) => {
@@ -1795,8 +2313,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::AgentModels(event)));
-        }
-        Effect::LoadLocalModels => {
+        })
+        .await,
+        Effect::LoadLocalModels => Box::pin(async {
             let event = match client.local_models().await {
                 Ok(state) => local_models_settings::Event::Loaded(state),
                 Err(failure) => {
@@ -1805,8 +2324,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::LocalModels(event)));
-        }
-        Effect::SaveLocalModels { update } => {
+        })
+        .await,
+        Effect::SaveLocalModels { update } => Box::pin(async {
             let event = match client.set_local_models(update).await {
                 Ok(state) => local_models_settings::Event::Saved(state),
                 Err(failure) => {
@@ -1815,8 +2335,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::LocalModels(event)));
-        }
-        Effect::TestLocalModels { config } => {
+        })
+        .await,
+        Effect::TestLocalModels { config } => Box::pin(async {
             let event = match client.test_local_models(config).await {
                 Ok(test) => local_models_settings::Event::Tested(test),
                 Err(failure) => {
@@ -1825,8 +2346,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::LocalModels(event)));
-        }
-        Effect::LoadWake => {
+        })
+        .await,
+        Effect::LoadWake => Box::pin(async {
             let event = match client.wake_setting().await {
                 Ok(state) => settings::Event::WakeLoaded(state),
                 Err(failure) => {
@@ -1837,8 +2359,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::SetWake { enabled } => {
+        })
+        .await,
+        Effect::SetWake { enabled } => Box::pin(async {
             let update = WakeSettingUpdate {
                 enabled: Some(enabled),
             };
@@ -1852,8 +2375,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::LoadPermissions => {
+        })
+        .await,
+        Effect::LoadPermissions => Box::pin(async {
             let event = match client.permissions().await {
                 Ok(statuses) => settings::Event::PermissionsLoaded(statuses),
                 Err(failure) => {
@@ -1864,8 +2388,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
-        Effect::RequestScreenRecording => {
+        })
+        .await,
+        Effect::RequestScreenRecording => Box::pin(async {
             let event = match client
                 .request_permission(ot_client::Permission::ScreenRecording)
                 .await
@@ -1879,7 +2404,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
-        }
+        })
+        .await,
         Effect::LoadPermissionSettings { scope } => {
             let key = ot_client::domain::SettingKey::ChatDefaultAccess;
             let loaded = async {
@@ -1902,14 +2428,15 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
         }
-        Effect::LoadSessionImportScan => {
+        Effect::LoadSessionImportScan => Box::pin(async {
             let event = match client.session_import_scan().await {
                 Ok(scan) => crate::session_import::Event::Scanned(Box::new(scan)),
                 Err(failure) => crate::session_import::Event::ScanFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Import(event)));
-        }
-        Effect::StartSessionImport { folders } => {
+        })
+        .await,
+        Effect::StartSessionImport { folders } => Box::pin(async {
             let request = ot_client::SessionImportRequest {
                 folders,
                 all: false,
@@ -1923,8 +2450,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Import(event)));
-        }
-        Effect::PollSessionImport { delay } => {
+        })
+        .await,
+        Effect::PollSessionImport { delay } => Box::pin(async {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -1933,19 +2461,22 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => crate::session_import::Event::ProgressFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Import(event)));
-        }
-        Effect::CancelSessionImport => {
+        })
+        .await,
+        Effect::CancelSessionImport => Box::pin(async {
             let event = match client.session_import_cancel().await {
                 Ok(progress) => crate::session_import::Event::Progress(Box::new(progress)),
                 Err(failure) => crate::session_import::Event::ProgressFailed(failure),
             };
             out.send(Event::Settings(settings::Event::Import(event)));
-        }
-        Effect::DismissSessionImportCard => {
+        })
+        .await,
+        Effect::DismissSessionImportCard => Box::pin(async {
             // Remembered here at once; a failure only means the card may come back next run.
             let _ = client.session_import_dismiss_card().await;
-        }
-        Effect::LoadThreadSettings => {
+        })
+        .await,
+        Effect::LoadThreadSettings => Box::pin(async {
             let event = match client
                 .get_setting(SettingsScope::Global, crate::thread_settings::KEY)
                 .await
@@ -1957,8 +2488,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Threads(event)));
-        }
-        Effect::WriteThreadSetting { auto_resume } => {
+        })
+        .await,
+        Effect::WriteThreadSetting { auto_resume } => Box::pin(async {
             let event = match client
                 .set_setting(
                     SettingsScope::Global,
@@ -1974,8 +2506,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Threads(event)));
-        }
-        Effect::WritePermissionSetting { scope, value } => {
+        })
+        .await,
+        Effect::WritePermissionSetting { scope, value } => Box::pin(async {
             let key = ot_client::domain::SettingKey::ChatDefaultAccess;
             let result = match value {
                 Some(value) => client.set_setting(scope, key, value).await,
@@ -1989,7 +2522,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
-        }
+        })
+        .await,
         Effect::LoadAccessDefaults => match client.chat_access_defaults().await {
             Ok(defaults) => out.send(Event::Composer(composer::Event::AccessDefaultsLoaded(
                 defaults,
@@ -1997,7 +2531,7 @@ pub(crate) async fn perform<C: AppClient>(
             // The composer keeps the last ones; the daemon applies the current ones anyway.
             Err(failure) => out.failed(&failure),
         },
-        Effect::LoadSettingsOverrides => {
+        Effect::LoadSettingsOverrides => Box::pin(async {
             match client.repository_overrides().await {
                 Ok(overrides) => {
                     out.send(Event::Settings(settings::Event::OverridesLoaded(overrides)))
@@ -2005,8 +2539,9 @@ pub(crate) async fn perform<C: AppClient>(
                 // The status line goes without its count; the page itself still works.
                 Err(failure) => out.failed(&failure),
             }
-        }
-        Effect::LoadWorktreeSettings { scope } => {
+        })
+        .await,
+        Effect::LoadWorktreeSettings { scope } => Box::pin(async {
             let event = match client.worktree_settings(scope).await {
                 Ok(state) => worktrees::Event::Loaded { state },
                 Err(failure) => {
@@ -2015,13 +2550,14 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
+        })
+        .await,
         Effect::SaveWorktreeSettings {
             scope,
             patch,
             field,
             token,
-        } => {
+        } => Box::pin(async {
             let event = match client.set_worktree_settings(scope, patch).await {
                 Ok(state) => worktrees::Event::Saved { token, state },
                 Err(failure) => {
@@ -2035,8 +2571,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
-        Effect::SaveRepositoriesLocation { value, token } => {
+        })
+        .await,
+        Effect::SaveRepositoriesLocation { value, token } => Box::pin(async {
             let scope = SettingsScope::Global;
             let key = SettingKey::RepositoriesLocation;
             let saved = match value {
@@ -2063,8 +2600,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
-        Effect::ResetWorktreeSettings { scope, token } => {
+        })
+        .await,
+        Effect::ResetWorktreeSettings { scope, token } => Box::pin(async {
             let event = match client.reset_worktree_settings(scope).await {
                 Ok(state) => worktrees::Event::Saved { token, state },
                 Err(failure) => {
@@ -2078,8 +2616,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
-        Effect::PreviewWorktreeCleanup { scope, token } => {
+        })
+        .await,
+        Effect::PreviewWorktreeCleanup { scope, token } => Box::pin(async {
             let event = match client.worktree_cleanup_preview(scope).await {
                 Ok(entries) => worktrees::Event::PreviewLoaded {
                     token,
@@ -2092,8 +2631,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
-        Effect::RunWorktreeCleanup { scope, token } => {
+        })
+        .await,
+        Effect::RunWorktreeCleanup { scope, token } => Box::pin(async {
             let event = match client.worktree_cleanup_now(scope).await {
                 Ok(entries) => worktrees::Event::CleanupRan {
                     token,
@@ -2106,12 +2646,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
+        })
+        .await,
         Effect::LoadWorktreeCleanupLog {
             scope,
             token,
             after,
-        } => {
+        } => Box::pin(async {
             let append = after.is_some();
             let event = match client.worktree_cleanup_log(scope, after, None).await {
                 Ok(page) => worktrees::Event::CleanupLogLoaded {
@@ -2126,8 +2667,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
-        }
-        Effect::LoadSourceControl { scope, refresh } => {
+        })
+        .await,
+        Effect::LoadSourceControl { scope, refresh } => Box::pin(async {
             let repository_id = match scope {
                 SettingsScope::Global => None,
                 SettingsScope::Repository(id) => Some(id),
@@ -2140,8 +2682,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
-        }
-        Effect::WriteSourceControl { scope, key, value } => {
+        })
+        .await,
+        Effect::WriteSourceControl { scope, key, value } => Box::pin(async {
             let result = match value {
                 Some(value) => client.set_setting(scope, key, value).await,
                 None => client.clear_setting(scope, key).await,
@@ -2158,8 +2701,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
-        }
-        Effect::SaveForgeCredential { scope, update } => {
+        })
+        .await,
+        Effect::SaveForgeCredential { scope, update } => Box::pin(async {
             let kind = update.kind;
             let event = match client.set_forge_credential(update).await {
                 Ok(status) => source_control::Event::CredentialChanged { scope, status },
@@ -2173,13 +2717,14 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
-        }
+        })
+        .await,
         Effect::ClearForgeCredential {
             scope,
             kind,
             host,
             repository_id,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .clear_forge_credential(kind, host, repository_id)
                 .await
@@ -2195,8 +2740,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
-        }
-        Effect::LoadScheduledWorktrees { token, scope } => {
+        })
+        .await,
+        Effect::LoadScheduledWorktrees { token, scope } => Box::pin(async {
             let event = match client.scheduled_worktrees().await {
                 Ok(rows) => scheduled_worktrees::Event::Loaded { token, rows },
                 Err(failure) => {
@@ -2205,8 +2751,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(scheduled_worktrees_event(scope, event));
-        }
-        Effect::LoadScheduledWorktreeSizes { token, ids, scope } => {
+        })
+        .await,
+        Effect::LoadScheduledWorktreeSizes { token, ids, scope } => Box::pin(async {
             // A size that cannot be had is just left as "Calculating".
             if let Ok(sizes) = client.scheduled_worktree_sizes(ids).await {
                 out.send(scheduled_worktrees_event(
@@ -2214,13 +2761,14 @@ pub(crate) async fn perform<C: AppClient>(
                     scheduled_worktrees::Event::SizesLoaded { token, sizes },
                 ));
             }
-        }
+        })
+        .await,
         Effect::RemoveScheduledWorktrees {
             token,
             ids,
             force,
             scope,
-        } => {
+        } => Box::pin(async {
             let event = match client.remove_scheduled_worktrees(ids, force).await {
                 Ok(report) => scheduled_worktrees::Event::Removed { token, report },
                 Err(failure) => {
@@ -2229,8 +2777,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(scheduled_worktrees_event(scope, event));
-        }
-        Effect::RemoveCleanScheduledWorktrees { token, scope } => {
+        })
+        .await,
+        Effect::RemoveCleanScheduledWorktrees { token, scope } => Box::pin(async {
             let event = match client.remove_clean_scheduled_worktrees(scope).await {
                 Ok(report) => scheduled_worktrees::Event::Removed { token, report },
                 Err(failure) => {
@@ -2239,8 +2788,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(scheduled_worktrees_event(scope, event));
-        }
-        Effect::PruneScheduleBranches { token } => {
+        })
+        .await,
+        Effect::PruneScheduleBranches { token } => Box::pin(async {
             let event = match client.prune_schedule_branches().await {
                 Ok(branches) => scheduled_worktrees::Event::Pruned { token, branches },
                 Err(failure) => {
@@ -2249,8 +2799,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
-        }
-        Effect::LoadMcpServers => {
+        })
+        .await,
+        Effect::LoadMcpServers => Box::pin(async {
             let event = match client.mcp_list_servers().await {
                 Ok(instances) => match client.mcp_list_catalog().await {
                     Ok(catalog) => mcp::Event::Loaded { instances, catalog },
@@ -2265,8 +2816,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::AddMcpServer { new, secrets } => {
+        })
+        .await,
+        Effect::AddMcpServer { new, secrets } => Box::pin(async {
             let event = match client.mcp_add_server(new).await {
                 Ok(state) => {
                     let id = McpInstanceRef::Id(state.instance.id);
@@ -2299,8 +2851,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::UpdateMcpServer { instance, patch } => {
+        })
+        .await,
+        Effect::UpdateMcpServer { instance, patch } => Box::pin(async {
             let event = match client.mcp_update_server(instance.into(), patch).await {
                 Ok(state) => mcp::Event::Written { state },
                 Err(failure) => {
@@ -2309,12 +2862,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
+        })
+        .await,
         Effect::SetMcpEnabled {
             instance,
             scope,
             enabled,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .mcp_set_server_enabled(instance.into(), scope, enabled)
                 .await
@@ -2326,12 +2880,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
+        })
+        .await,
         Effect::SaveMcpSecret {
             instance,
             field,
             value,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .mcp_save_secret(instance.into(), field.clone(), value.expose().to_owned())
                 .await
@@ -2350,8 +2905,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::StartMcpSignIn { instance } => {
+        })
+        .await,
+        Effect::StartMcpSignIn { instance } => Box::pin(async {
             let event = match client.mcp_start_sign_in(instance.into()).await {
                 Ok(started) => mcp::Event::SignInStarted {
                     instance_id: instance,
@@ -2366,8 +2922,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::SignOutMcp { instance } => {
+        })
+        .await,
+        Effect::SignOutMcp { instance } => Box::pin(async {
             let event = match client.mcp_sign_out(instance.into()).await {
                 Ok(state) => mcp::Event::Written { state },
                 Err(failure) => {
@@ -2376,12 +2933,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
+        })
+        .await,
         Effect::SaveMcpOAuthClient {
             instance,
             client_id,
             client_secret,
-        } => {
+        } => Box::pin(async {
             let secret = client_secret.map(|secret| secret.expose().to_owned());
             let event = match client
                 .mcp_set_oauth_client(instance.into(), client_id, secret)
@@ -2394,8 +2952,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::RemoveMcpServer { instance } => {
+        })
+        .await,
+        Effect::RemoveMcpServer { instance } => Box::pin(async {
             let event = match client.mcp_remove_server(instance.into()).await {
                 Ok(()) => mcp::Event::Removed {
                     instance_id: instance,
@@ -2406,12 +2965,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
+        })
+        .await,
         Effect::SetMcpRepositoryTransport {
             instance,
             repository,
             transport,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .mcp_set_repository_transport(instance.into(), repository, transport)
                 .await
@@ -2423,8 +2983,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::LoadSkillCatalog { generation } => {
+        })
+        .await,
+        Effect::LoadSkillCatalog { generation } => Box::pin(async {
             let outcome = client.skills_catalog().await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -2433,12 +2994,13 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::LoadSkillUsage {
             days,
             filter,
             generation,
-        } => {
+        } => Box::pin(async {
             let outcome = client
                 .usage_skills(days, filter.agent, filter.repository, filter.path)
                 .await;
@@ -2449,12 +3011,13 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::LoadSkillDetail {
             skill,
             days,
             generation,
-        } => {
+        } => Box::pin(async {
             let outcome = client.usage_skill(skill, days).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -2463,13 +3026,14 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::LoadSkillCalls {
             skill,
             days,
             after,
             generation,
-        } => {
+        } => Box::pin(async {
             let more = after.is_some();
             let outcome = client.usage_skill_calls(skill, days, after).await;
             if let Err(failure) = &outcome {
@@ -2480,14 +3044,15 @@ pub(crate) async fn perform<C: AppClient>(
                 more,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::CompareSkillCopies {
             skill,
             from,
             to,
             file,
             generation,
-        } => {
+        } => Box::pin(async {
             let outcome = client.skills_compare_copies(skill, from, to, file).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -2496,8 +3061,9 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 outcome,
             }));
-        }
-        Effect::LoadSkills => {
+        })
+        .await,
+        Effect::LoadSkills => Box::pin(async {
             let event = match client.skills_list().await {
                 Ok(skills) => mcp::Event::SkillsLoaded { skills },
                 Err(failure) => {
@@ -2506,12 +3072,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
+        })
+        .await,
         Effect::SetSkillHidden {
             name,
             scope,
             hidden,
-        } => {
+        } => Box::pin(async {
             let event = match client.skills_set_hidden(name, scope, hidden).await {
                 Ok(skills) => mcp::Event::SkillsLoaded { skills },
                 Err(failure) => {
@@ -2520,8 +3087,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
-        }
-        Effect::ScanMcpImport { repository } => {
+        })
+        .await,
+        Effect::ScanMcpImport { repository } => Box::pin(async {
             let event = match client.mcp_import_scan(repository).await {
                 Ok(scan) => McpImportEvent::Scanned {
                     repository_id: repository,
@@ -2538,8 +3106,9 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Import(
                 event,
             ))));
-        }
-        Effect::FindMcpDuplicates => {
+        })
+        .await,
+        Effect::FindMcpDuplicates => Box::pin(async {
             let event = match client.mcp_find_duplicates().await {
                 Ok(found) => McpMergeEvent::Found { found },
                 // Reading is quiet: the action simply does not show.
@@ -2548,8 +3117,9 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Merge(
                 event,
             ))));
-        }
-        Effect::MergeMcpDuplicates => {
+        })
+        .await,
+        Effect::MergeMcpDuplicates => Box::pin(async {
             let event = match client.mcp_merge_duplicates().await {
                 Ok(merged) => McpMergeEvent::Merged { merged },
                 Err(failure) => {
@@ -2560,8 +3130,9 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Merge(
                 event,
             ))));
-        }
-        Effect::ImportMcpServers { repository, picks } => {
+        })
+        .await,
+        Effect::ImportMcpServers { repository, picks } => Box::pin(async {
             let event = match client.mcp_import_servers(repository, picks).await {
                 Ok(imported) => McpImportEvent::Imported {
                     repository_id: repository,
@@ -2578,13 +3149,14 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Import(
                 event,
             ))));
-        }
+        })
+        .await,
         Effect::LoadChats {
             after,
             generation,
             view,
             filter,
-        } => {
+        } => Box::pin(async {
             let more = after.is_some();
             use ot_client::domain::ChatListView as View;
             let event = match (client.chat_list(after, None, view, filter).await, view) {
@@ -2625,31 +3197,35 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
-        }
+        })
+        .await,
         Effect::CountChatStates {
             token,
             title,
             project_id,
-        } => {
+        } => Box::pin(async {
             if let Ok(counts) = client.chat_counts(title, project_id, None).await {
                 out.send(Event::ChatList(chat_list::Event::StateCountsLoaded {
                     token,
                     counts,
                 }));
             }
-        }
-        Effect::CountChats { token } => {
+        })
+        .await,
+        Effect::CountChats { token } => Box::pin(async {
             if let Ok(total) = client.chat_count().await {
                 out.send(Event::ChatList(chat_list::Event::Counted { token, total }));
             }
-        }
-        Effect::RenameChat { chat_id, title } => {
+        })
+        .await,
+        Effect::RenameChat { chat_id, title } => Box::pin(async {
             let result = client.chat_rename(chat_id, title).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
-        Effect::RegenerateTitle { chat_id } => {
+        })
+        .await,
+        Effect::RegenerateTitle { chat_id } => Box::pin(async {
             let event = match client.chat_regenerate_title(chat_id).await {
                 Ok(chat) => chat_list::Event::TitleRegenerated { chat },
                 Err(failure) => {
@@ -2661,8 +3237,18 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::PinChat { chat_id, pinned } => {
+        })
+        .await,
+        Effect::UnlinkPullRequest { chat_id, url } => Box::pin(async {
+            // The daemon publishes the chat as changed; only a refusal needs saying.
+            if let Err(failure) = client.chat_unlink_pull_request(chat_id, url).await {
+                out.send(Event::ChatList(chat_list::Event::ActionFailed {
+                    message: failure.display(),
+                }));
+            }
+        })
+        .await,
+        Effect::PinChat { chat_id, pinned } => Box::pin(async {
             let result = client.chat_pin(chat_id, pinned).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 if pinned {
@@ -2671,7 +3257,8 @@ pub(crate) async fn perform<C: AppClient>(
                     chat_list::Event::Unpinned { chat }
                 }
             })));
-        }
+        })
+        .await,
         Effect::PlacePins { token, pin, ids } => {
             if let Some(chat_id) = pin
                 && let Err(failure) = client.chat_pin(chat_id, true).await
@@ -2685,7 +3272,7 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ChatList(event));
         }
-        Effect::RepinChat { chat_id, ids } => {
+        Effect::RepinChat { chat_id, ids } => Box::pin(async {
             let result = client.chat_pin(chat_id, true).await;
             let event = chat_action(out, result, |chat| chat_list::Event::Repinned { chat });
             let pinned = matches!(event, chat_list::Event::Repinned { .. });
@@ -2693,8 +3280,9 @@ pub(crate) async fn perform<C: AppClient>(
             if pinned && let Err(failure) = client.chat_pin_reorder(ids).await {
                 out.failed(&failure);
             }
-        }
-        Effect::LoadChatGroups => {
+        })
+        .await,
+        Effect::LoadChatGroups => Box::pin(async {
             let event = match client.chat_groups().await {
                 Ok(groups) => chat_list::Event::GroupsLoaded { groups },
                 Err(failure) => {
@@ -2703,66 +3291,73 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
-        }
+        })
+        .await,
         Effect::CreateChatGroup {
             token,
             name,
             then_move,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_group_create(name).await {
                 Ok(group) => chat_list::Event::GroupCreated { group, then_move },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
+        })
+        .await,
         Effect::RenameChatGroup {
             token,
             group_id,
             name,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_group_rename(group_id, name).await {
                 Ok(group) => chat_list::Event::GroupRenamed { token, group },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::DeleteChatGroup { token, group_id } => {
+        })
+        .await,
+        Effect::DeleteChatGroup { token, group_id } => Box::pin(async {
             let event = match client.chat_group_delete(group_id).await {
                 Ok(()) => chat_list::Event::GroupSettled { token },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::ReorderChatGroups { token, ids } => {
+        })
+        .await,
+        Effect::ReorderChatGroups { token, ids } => Box::pin(async {
             let event = match client.chat_group_reorder(ids).await {
                 Ok(groups) => chat_list::Event::GroupsReordered { token, groups },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
+        })
+        .await,
         Effect::PinChatGroup {
             token,
             group_id,
             pinned,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_group_pin(group_id, pinned).await {
                 Ok(group) => chat_list::Event::GroupPinned { token, group },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
+        })
+        .await,
         Effect::SetChatGroup {
             token,
             chat_id,
             group_id,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_set_group(chat_id, group_id).await {
                 Ok(chat) => chat_list::Event::ChatMoved { token, chat },
                 Err(failure) => group_failed(out, token, &failure),
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::DeleteChat { chat_id } => {
+        })
+        .await,
+        Effect::DeleteChat { chat_id } => Box::pin(async {
             let event = match client.chat_delete(chat_id).await {
                 Ok(chat) => chat_list::Event::Deleted { chat },
                 Err(failure) => {
@@ -2774,71 +3369,82 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::RestoreChat { chat_id } => {
+        })
+        .await,
+        Effect::RestoreChat { chat_id } => Box::pin(async {
             let result = client.chat_restore(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Restored { chat }
             })));
-        }
-        Effect::ArchiveChat { chat_id } => {
+        })
+        .await,
+        Effect::ArchiveChat { chat_id } => Box::pin(async {
             let result = client.chat_archive(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Archived { chat }
             })));
-        }
-        Effect::UnarchiveChat { chat_id } => {
+        })
+        .await,
+        Effect::UnarchiveChat { chat_id } => Box::pin(async {
             let result = client.chat_unarchive(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Unarchived { chat }
             })));
-        }
-        Effect::SettleChat { chat_id } => {
+        })
+        .await,
+        Effect::SettleChat { chat_id } => Box::pin(async {
             let result = client.chat_settle(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatSettled { chat }
             })));
-        }
-        Effect::UnsettleChat { chat_id } => {
+        })
+        .await,
+        Effect::UnsettleChat { chat_id } => Box::pin(async {
             let result = client.chat_unsettle(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatUnsettled { chat }
             })));
-        }
-        Effect::SnoozeChat { chat_id, until } => {
+        })
+        .await,
+        Effect::SnoozeChat { chat_id, until } => Box::pin(async {
             let result = client.chat_snooze(chat_id, until, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatSnoozed { chat }
             })));
-        }
-        Effect::WakeChat { chat_id } => {
+        })
+        .await,
+        Effect::WakeChat { chat_id } => Box::pin(async {
             let result = client.chat_wake(chat_id, None).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::ChatWoken { chat }
             })));
-        }
-        Effect::ResumeChatAtReset { chat_id } => {
+        })
+        .await,
+        Effect::ResumeChatAtReset { chat_id } => Box::pin(async {
             let result = client.chat_resume_at_reset(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
-        Effect::CancelChatResume { chat_id } => {
+        })
+        .await,
+        Effect::CancelChatResume { chat_id } => Box::pin(async {
             let result = client.chat_cancel_resume(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
+        })
+        .await,
         Effect::SetAutoSettle {
             chat_id,
             auto_settle,
-        } => {
+        } => Box::pin(async {
             let result = client.chat_set_auto_settle(chat_id, auto_settle).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
-        Effect::SetChatBrowserProfile { chat_id, profile } => {
+        })
+        .await,
+        Effect::SetChatBrowserProfile { chat_id, profile } => Box::pin(async {
             let event = match client.chat_set_browser_profile(chat_id, profile).await {
                 Ok(chat) => composer::Event::BrowserProfileSaved(chat),
                 Err(failure) => {
@@ -2847,8 +3453,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Composer(event));
-        }
-        Effect::SetChatBrowser { chat_id, browser } => {
+        })
+        .await,
+        Effect::SetChatBrowser { chat_id, browser } => Box::pin(async {
             let event = match client.chat_set_browser(chat_id, browser).await {
                 Ok(chat) => composer::Event::BrowserSaved(chat),
                 Err(failure) => {
@@ -2857,8 +3464,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Composer(event));
-        }
-        Effect::ResolveChatHits { ids } => {
+        })
+        .await,
+        Effect::ResolveChatHits { ids } => Box::pin(async {
             let mut chats = Vec::new();
             for id in ids {
                 if let Ok(Some(item)) = client.chat_get(id).await {
@@ -2866,20 +3474,22 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             }
             out.send(Event::ChatList(chat_list::Event::HitsResolved { chats }));
-        }
-        Effect::MarkChatRead { chat_id } => {
+        })
+        .await,
+        Effect::MarkChatRead { chat_id } => Box::pin(async {
             let result = client.chat_mark_read(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
+        })
+        .await,
         Effect::BulkChats {
             ids,
             action,
             group_id,
             until,
             from_group_id,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .chat_bulk(ids, action, group_id, until, from_group_id)
                 .await
@@ -2891,31 +3501,35 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ChatList(event));
-        }
-        Effect::RestoreChats { token, chats } => {
+        })
+        .await,
+        Effect::RestoreChats { token, chats } => Box::pin(async {
             let result = restore_chats(client, out, chats).await;
             out.send(Event::ChatList(chat_list::Event::BulkUndone {
                 token,
                 result,
             }));
-        }
-        Effect::MarkChatUnread { chat_id } => {
+        })
+        .await,
+        Effect::MarkChatUnread { chat_id } => Box::pin(async {
             let result = client.chat_mark_unread(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
-        }
-        Effect::ForkChat { chat_id } => {
+        })
+        .await,
+        Effect::ForkChat { chat_id } => Box::pin(async {
             let result = client.chat_fork(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Forked { chat }
             })));
-        }
+        })
+        .await,
         Effect::LoadConversation {
             chat_id,
             before,
             generation,
-        } => {
+        } => Box::pin(async {
             let loaded = async {
                 let row = async {
                     match before {
@@ -2942,13 +3556,14 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Conversation(event));
-        }
+        })
+        .await,
         Effect::LoadConversationPage {
             chat_id,
             before,
             limit,
             generation,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_turns(chat_id, Some(before), Some(limit)).await {
                 Ok(page) => conversation::Event::Loaded {
                     generation,
@@ -2965,18 +3580,20 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Conversation(event));
-        }
-        Effect::FindPause { generation, delay } => {
+        })
+        .await,
+        Effect::FindPause { generation, delay } => Box::pin(async {
             tokio::time::sleep(delay).await;
             out.send(Event::Conversation(conversation::Event::Find(
                 conversation::FindEvent::PauseDue { generation },
             )));
-        }
+        })
+        .await,
         Effect::FindInThread {
             chat_id,
             query,
             generation,
-        } => {
+        } => Box::pin(async {
             let event = match client.chat_find(chat_id, query).await {
                 Ok(result) => conversation::FindEvent::Answered {
                     chat_id,
@@ -2992,7 +3609,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Conversation(conversation::Event::Find(event)));
-        }
+        })
+        .await,
         Effect::LoadChatSession {
             chat_id,
             generation,
@@ -3015,19 +3633,21 @@ pub(crate) async fn perform<C: AppClient>(
             // The Agents list waits for the next child event or tick.
             Err(failure) => out.failed(&failure),
         },
-        Effect::TickChat { generation, delay } => {
+        Effect::TickChat { generation, delay } => Box::pin(async {
             tokio::time::sleep(delay).await;
             out.send(Event::Conversation(conversation::Event::Ticked {
                 generation,
             }));
-        }
-        Effect::AnnounceChat { generation, delay } => {
+        })
+        .await,
+        Effect::AnnounceChat { generation, delay } => Box::pin(async {
             tokio::time::sleep(delay).await;
             out.send(Event::Conversation(conversation::Event::AnnouncementDue {
                 generation,
             }));
-        }
-        Effect::RunSessionCommand { chat_id, command } => {
+        })
+        .await,
+        Effect::RunSessionCommand { chat_id, command } => Box::pin(async {
             let result = match command {
                 SessionCommand::Clear => client.chat_clear(chat_id).await.map(Some),
                 SessionCommand::Restart => client.chat_restart(chat_id).await.map(Some),
@@ -3042,7 +3662,8 @@ pub(crate) async fn perform<C: AppClient>(
                 )),
                 Err(failure) => out.send(conversation_failed(out, &failure)),
             }
-        }
+        })
+        .await,
         Effect::CancelChat { chat_id } => match client.chat_cancel(chat_id).await {
             Ok(Some(turn)) => out.send(Event::Conversation(conversation::Event::TurnChanged {
                 turn,
@@ -3050,7 +3671,7 @@ pub(crate) async fn perform<C: AppClient>(
             Ok(None) => {}
             Err(failure) => out.send(conversation_failed(out, &failure)),
         },
-        Effect::LoadNeedsYou { chat_id, token } => {
+        Effect::LoadNeedsYou { chat_id, token } => Box::pin(async {
             let event = match client.chat_turns(chat_id, None, Some(1)).await {
                 Ok(page) => needs_you::Event::Loaded {
                     chat_id,
@@ -3060,12 +3681,13 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(_) => needs_you::Event::LoadFailed { chat_id, token },
             };
             out.send(Event::ChatList(chat_list::Event::NeedsYou(event)));
-        }
+        })
+        .await,
         Effect::LoadScheduleOffer {
             chat_id,
             turn_id,
             request_id,
-        } => {
+        } => Box::pin(async {
             // A failed read offers nothing: the card keeps its other answers.
             let offer = client
                 .chat_permission_schedule_offer(chat_id, turn_id, request_id.clone())
@@ -3087,12 +3709,13 @@ pub(crate) async fn perform<C: AppClient>(
                     offer,
                 },
             ));
-        }
+        })
+        .await,
         Effect::LoadPushHooks {
             chat_id,
             turn_id,
             request_id,
-        } => {
+        } => Box::pin(async {
             // A failed read names no hook: the card is as it was.
             let hooks = client
                 .chat_permission_push_hooks(chat_id, turn_id, request_id.clone())
@@ -3111,12 +3734,13 @@ pub(crate) async fn perform<C: AppClient>(
                 request_id,
                 hooks,
             }));
-        }
+        })
+        .await,
         Effect::LoadRepositoryOffer {
             chat_id,
             turn_id,
             request_id,
-        } => {
+        } => Box::pin(async {
             // A failed read offers nothing: the card keeps its other answers.
             let offer = client
                 .chat_permission_repository_offer(chat_id, turn_id, request_id.clone())
@@ -3138,8 +3762,9 @@ pub(crate) async fn perform<C: AppClient>(
                     offer,
                 },
             ));
-        }
-        Effect::LoadRepositoryRules { repository_id } => {
+        })
+        .await,
+        Effect::LoadRepositoryRules { repository_id } => Box::pin(async {
             let event = match client.repository_rules_list(repository_id).await {
                 Ok(rules) => permission_settings::Event::RulesLoaded {
                     repository_id,
@@ -3154,11 +3779,12 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
-        }
+        })
+        .await,
         Effect::RevokeRepositoryRule {
             repository_id,
             rule_id,
-        } => {
+        } => Box::pin(async {
             let scope = ot_client::domain::SettingsScope::Repository(repository_id);
             let event = match client.repository_rules_revoke(repository_id, rule_id).await {
                 Ok(()) => permission_settings::Event::Written { scope },
@@ -3168,7 +3794,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Permissions(event)));
-        }
+        })
+        .await,
         Effect::RespondPermission {
             chat_id,
             turn_id,
@@ -3176,7 +3803,7 @@ pub(crate) async fn perform<C: AppClient>(
             choice,
             message,
             rule,
-        } => {
+        } => Box::pin(async {
             // On success the stored `permissionResolved` event arrives on the stream and settles
             // the prompt; only a failure needs reporting.
             if let Err(failure) = client
@@ -3206,20 +3833,22 @@ pub(crate) async fn perform<C: AppClient>(
                     },
                 ));
             }
-        }
-        Effect::RevokeChatRule { chat_id, rule_id } => {
+        })
+        .await,
+        Effect::RevokeChatRule { chat_id, rule_id } => Box::pin(async {
             // On success the thread's session arrives again without the rule.
             if let Err(failure) = client.chat_rules_revoke(chat_id, rule_id).await {
                 out.failed(&failure);
             }
-        }
+        })
+        .await,
         Effect::AnswerQuestion {
             chat_id,
             turn_id,
             request_id,
             answers,
             attachments,
-        } => {
+        } => Box::pin(async {
             // As with a permission answer, the stored `questionAnswered` event settles the card.
             if let Err(failure) = client
                 .chat_question_answer(chat_id, turn_id, request_id.clone(), answers, attachments)
@@ -3241,12 +3870,13 @@ pub(crate) async fn perform<C: AppClient>(
                     },
                 ));
             }
-        }
+        })
+        .await,
         Effect::ResolveApps {
             chat_id,
             calls,
             generation,
-        } => {
+        } => Box::pin(async {
             let asked: Vec<ot_client::ChatAppCall> = calls
                 .into_iter()
                 .map(|(turn_id, call_id)| ot_client::ChatAppCall { turn_id, call_id })
@@ -3271,7 +3901,8 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 answers,
             }));
-        }
+        })
+        .await,
         Effect::CallAppTool {
             chat_id,
             turn_id,
@@ -3279,7 +3910,7 @@ pub(crate) async fn perform<C: AppClient>(
             request_id,
             tool,
             arguments,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .chat_app_call_tool(chat_id, turn_id, call_id.clone(), tool, arguments)
                 .await
@@ -3292,13 +3923,14 @@ pub(crate) async fn perform<C: AppClient>(
                 request_id,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::SaveAppFile {
             call_id,
             request_id,
             name,
             bytes,
-        } => {
+        } => Box::pin(async {
             let result = match crate::downloads::downloads_dir() {
                 Some(dir) => tokio::task::spawn_blocking(move || {
                     crate::downloads::save(&dir, &name, &bytes)
@@ -3313,8 +3945,9 @@ pub(crate) async fn perform<C: AppClient>(
                 request_id,
                 result,
             }));
-        }
-        Effect::EditQueuedTurn { turn_id, prompt } => {
+        })
+        .await,
+        Effect::EditQueuedTurn { turn_id, prompt } => Box::pin(async {
             let edit = TurnEdit {
                 prompt: Some(prompt),
                 ..TurnEdit::default()
@@ -3323,32 +3956,37 @@ pub(crate) async fn perform<C: AppClient>(
                 Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
                 Err(failure) => conversation_failed(out, &failure),
             });
-        }
-        Effect::RemoveQueuedTurn { turn_id } => {
+        })
+        .await,
+        Effect::RemoveQueuedTurn { turn_id } => Box::pin(async {
             out.send(match client.chat_queue_remove(turn_id).await {
                 Ok(()) => Event::Conversation(conversation::Event::QueueRemoved { turn_id }),
                 Err(failure) => conversation_failed(out, &failure),
             });
-        }
-        Effect::SteerQueuedTurn { turn_id } => {
+        })
+        .await,
+        Effect::SteerQueuedTurn { turn_id } => Box::pin(async {
             out.send(match client.chat_steer(turn_id).await {
                 Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
                 Err(failure) => conversation_failed(out, &failure),
             });
-        }
-        Effect::SendQueuedTurnNow { turn_id } => {
+        })
+        .await,
+        Effect::SendQueuedTurnNow { turn_id } => Box::pin(async {
             out.send(match client.chat_queue_send_now(turn_id).await {
                 Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
                 Err(failure) => conversation_failed(out, &failure),
             });
-        }
-        Effect::LoadPlanChat { plan_id } => {
+        })
+        .await,
+        Effect::LoadPlanChat { plan_id } => Box::pin(async {
             let outcome = client.chat_for_plan(plan_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
             }
             out.send(Event::PlanChatLoaded { plan_id, outcome });
-        }
+        })
+        .await,
         Effect::LoadChatSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
@@ -3407,7 +4045,7 @@ pub(crate) async fn perform<C: AppClient>(
             settings,
             attachments,
             environment: _,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .chat_send(chat_id, prompt, driver, Some(settings), attachments)
                 .await;
@@ -3415,13 +4053,14 @@ pub(crate) async fn perform<C: AppClient>(
                 out.failed(failure);
             }
             out.send(Event::ChatSendFinished { token, result });
-        }
+        })
+        .await,
         Effect::EditFrom {
             chat_id,
             turn_id,
             stash,
             restore,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .chat_edit_from(chat_id, turn_id, stash, restore)
                 .await;
@@ -3441,8 +4080,9 @@ pub(crate) async fn perform<C: AppClient>(
                     outcome: result,
                 },
             }));
-        }
-        Effect::ControlGoal { chat_id, action } => {
+        })
+        .await,
+        Effect::ControlGoal { chat_id, action } => Box::pin(async {
             match client.chat_goal_control(chat_id, action).await {
                 Ok(goal) => out.send(Event::Conversation(conversation::Event::GoalControlled {
                     chat_id,
@@ -3450,8 +4090,9 @@ pub(crate) async fn perform<C: AppClient>(
                 })),
                 Err(failure) => out.send(conversation_failed(out, &failure)),
             }
-        }
-        Effect::UndoEdit { chat_id } => {
+        })
+        .await,
+        Effect::UndoEdit { chat_id } => Box::pin(async {
             let outcome = client.chat_undo_edit(chat_id).await;
             match &outcome {
                 Ok(()) => out.send(Event::Composer(composer::Event::EditUndone { chat_id })),
@@ -3461,13 +4102,15 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_id,
                 outcome,
             }));
-        }
-        Effect::SaveSentDraft { turn_id, content } => {
+        })
+        .await,
+        Effect::SaveSentDraft { turn_id, content } => Box::pin(async {
             // Best effort: without it an edit puts back the sent prompt as text.
             if let Err(failure) = client.composer_sent_save(turn_id, content).await {
                 out.failed(&failure);
             }
-        }
+        })
+        .await,
         Effect::LoadCatalog => {
             let loaded = async {
                 let projects = client.project_list().await?;
@@ -3507,7 +4150,7 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             }
         }
-        Effect::LoadCheckouts { repository_id } => {
+        Effect::LoadCheckouts { repository_id } => Box::pin(async {
             let event = match client.checkout_list(Some(repository_id)).await {
                 Ok(checkouts) => repositories::Event::CheckoutsLoaded {
                     repository_id,
@@ -3522,8 +4165,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Repository(event));
-        }
-        Effect::LoadRepositorySkills { repository_id } => {
+        })
+        .await,
+        Effect::LoadRepositorySkills { repository_id } => Box::pin(async {
             let outcome = client.repository_skills(repository_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -3532,12 +4176,13 @@ pub(crate) async fn perform<C: AppClient>(
                 repository_id,
                 outcome,
             }));
-        }
+        })
+        .await,
         Effect::ReadRepositorySkill {
             repository_id,
             skill_path,
             file,
-        } => {
+        } => Box::pin(async {
             let outcome = client
                 .repository_read_skill(repository_id, skill_path.clone(), file.clone())
                 .await;
@@ -3552,7 +4197,8 @@ pub(crate) async fn perform<C: AppClient>(
                     outcome,
                 },
             ));
-        }
+        })
+        .await,
         Effect::WriteRepository {
             repository_id,
             write,
@@ -3592,7 +4238,7 @@ pub(crate) async fn perform<C: AppClient>(
                 outcome,
             });
         }
-        Effect::LoadProjectPlans { project_id } => {
+        Effect::LoadProjectPlans { project_id } => Box::pin(async {
             let event = match client
                 .plan_page(None, None, None, Some(project_id), None, None, false, None)
                 .await
@@ -3610,8 +4256,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ProjectDetail(event));
-        }
-        Effect::LoadRepositoryPlans { repository_id } => {
+        })
+        .await,
+        Effect::LoadRepositoryPlans { repository_id } => Box::pin(async {
             let event = match client
                 .plan_page(
                     None,
@@ -3639,12 +4286,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Repository(event));
-        }
+        })
+        .await,
         Effect::LoadScopedChats {
             scope,
             token,
             after,
-        } => {
+        } => Box::pin(async {
             let kind = ot_client::domain::ChatListView::Active;
             let event = match after {
                 Some(after) => match client
@@ -3691,8 +4339,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(scope.route(event));
-        }
-        Effect::WriteProject { project_id, write } => {
+        })
+        .await,
+        Effect::WriteProject { project_id, write } => Box::pin(async {
             let outcome: Fallible<Option<ProjectSummary>> = match write {
                 ProjectWrite::Link(repository_id) => client
                     .project_link_repository(project_id, repository_id)
@@ -3711,8 +4360,9 @@ pub(crate) async fn perform<C: AppClient>(
                 project_id,
                 outcome,
             });
-        }
-        Effect::SaveProject { save, avatar } => {
+        })
+        .await,
+        Effect::SaveProject { save, avatar } => Box::pin(async {
             let event = match save_project(client, save, avatar).await {
                 Ok((summary, avatar_failure)) => {
                     if let Some(failure) = &avatar_failure {
@@ -3729,12 +4379,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Editor(event));
-        }
+        })
+        .await,
         Effect::UpdatePlanProject {
             plan_id,
             project_id,
             repository_id,
-        } => {
+        } => Box::pin(async {
             let patch = PlanPatch {
                 project_id: project_id.map_or(Patch::Clear, Patch::Set),
                 repository_id: repository_id.map_or(Patch::Clear, |id| Patch::Set(id.to_string())),
@@ -3748,8 +4399,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Detail(event));
-        }
-        Effect::LoadRecentPrompts => {
+        })
+        .await,
+        Effect::LoadRecentPrompts => Box::pin(async {
             let result = client.composer_prompts_recent().await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -3757,44 +4409,50 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Composer(composer::Event::RecentPromptsLoaded(
                 result,
             )));
-        }
-        Effect::SuggestNextPrompt { turn_id } => {
+        })
+        .await,
+        Effect::SuggestNextPrompt { turn_id } => Box::pin(async {
             // A suggestion that cannot be had is no error to show.
             let text = client.composer_suggest(turn_id).await.ok().flatten();
             out.send(Event::Composer(composer::Event::Suggested {
                 turn_id,
                 text,
             }));
-        }
-        Effect::ListStashes => {
+        })
+        .await,
+        Effect::ListStashes => Box::pin(async {
             let result = client.composer_stash_list().await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
             out.send(Event::Composer(composer::Event::StashesListed(result)));
-        }
-        Effect::AddStash { content } => {
+        })
+        .await,
+        Effect::AddStash { content } => Box::pin(async {
             let result = client.composer_stash_add(content).await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
             out.send(Event::Composer(composer::Event::StashAdded(result)));
-        }
-        Effect::TakeStash { id, replacement } => {
+        })
+        .await,
+        Effect::TakeStash { id, replacement } => Box::pin(async {
             let result = client.composer_stash_take(id, replacement).await;
             match &result {
                 Ok(stash) => cache_draft_images(client, images, out, &stash.items).await,
                 Err(failure) => out.failed(failure),
             }
             out.send(Event::Composer(composer::Event::StashTaken(result)));
-        }
-        Effect::DeleteStash { id } => {
+        })
+        .await,
+        Effect::DeleteStash { id } => Box::pin(async {
             if let Err(failure) = client.composer_stash_delete(id).await {
                 out.failed(&failure);
                 out.send(Event::Composer(composer::Event::StashDeleteFailed(failure)));
             }
-        }
-        Effect::LoadDraft { target } => {
+        })
+        .await,
+        Effect::LoadDraft { target } => Box::pin(async {
             let result = client.composer_draft_get(target).await;
             match &result {
                 // Its images are cached before the chips are drawn.
@@ -3806,12 +4464,13 @@ pub(crate) async fn perform<C: AppClient>(
                 target,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::SaveDraft {
             target,
             text,
             items,
-        } => {
+        } => Box::pin(async {
             if let Err(failure) = client
                 .composer_draft_save(target, text.clone(), items.clone())
                 .await
@@ -3823,7 +4482,8 @@ pub(crate) async fn perform<C: AppClient>(
                     items,
                 }));
             }
-        }
+        })
+        .await,
         Effect::UploadAttachment {
             local,
             file_name,
@@ -3840,7 +4500,7 @@ pub(crate) async fn perform<C: AppClient>(
         }
         // The driver holds the uploads and stops them itself.
         Effect::CancelAttachmentUpload { .. } => {}
-        Effect::LoadVisual { id } => {
+        Effect::LoadVisual { id } => Box::pin(async {
             let html = match client.visual_get(id.clone()).await {
                 Ok(html) => Some(html),
                 Err(failure) => {
@@ -3852,12 +4512,13 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 html,
             }));
-        }
+        })
+        .await,
         Effect::LoadAttachPlans {
             chat_id,
             call_id,
             project,
-        } => {
+        } => Box::pin(async {
             let outcome = attach_plans(client, project.as_deref()).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -3866,13 +4527,14 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_id,
                 attach_visual::Event::PlansLoaded { call_id, outcome },
             ));
-        }
+        })
+        .await,
         Effect::AttachVisual {
             chat_id,
             call_id,
             plan_id,
             plan_title,
-        } => {
+        } => Box::pin(async {
             let outcome = attach_visual(client, chat_id, &call_id, plan_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -3886,7 +4548,8 @@ pub(crate) async fn perform<C: AppClient>(
                     outcome,
                 },
             ));
-        }
+        })
+        .await,
         Effect::LoadContinuation { chat_id } => {
             let outcome = async {
                 let continuation = client.chat_continuation(chat_id).await?;
@@ -3908,7 +4571,7 @@ pub(crate) async fn perform<C: AppClient>(
                 crate::continue_on::Event::Known(outcome),
             ));
         }
-        Effect::LoadContinueTargets { chat_id } => {
+        Effect::LoadContinueTargets { chat_id } => Box::pin(async {
             let outcome = client.chat_continue_targets(chat_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -3917,8 +4580,9 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_id,
                 crate::continue_on::Event::TargetsLoaded(outcome),
             ));
-        }
-        Effect::ContinueOn { chat_id, machine } => {
+        })
+        .await,
+        Effect::ContinueOn { chat_id, machine } => Box::pin(async {
             let outcome = client.chat_continue_on(chat_id, machine.clone()).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -3927,8 +4591,9 @@ pub(crate) async fn perform<C: AppClient>(
                 chat_id,
                 crate::continue_on::Event::Moved { machine, outcome },
             ));
-        }
-        Effect::LoadAttachment { id } => {
+        })
+        .await,
+        Effect::LoadAttachment { id } => Box::pin(async {
             let key = id.to_string();
             let loaded = if images.contains(&key) {
                 true
@@ -3954,8 +4619,9 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 loaded,
             }));
-        }
-        Effect::LoadMarkupImage { id } => {
+        })
+        .await,
+        Effect::LoadMarkupImage { id } => Box::pin(async {
             let result = attachment_preview::load_whole(client, images, id).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -3964,8 +4630,9 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 result,
             }));
-        }
-        Effect::LoadPreview { generation, id } => {
+        })
+        .await,
+        Effect::LoadPreview { generation, id } => Box::pin(async {
             let result = attachment_preview::load(client, images, id).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -3974,25 +4641,27 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::PreviewChatFile {
             chat_id,
             checkout_id,
             path,
-        } => {
+        } => Box::pin(async {
             out.send(Event::Preview(crate::attachment_preview::Event::OpenFile {
                 chat_id,
                 checkout_id,
                 path,
             }));
-        }
+        })
+        .await,
         Effect::LoadFilePreview {
             generation,
             key,
             chat_id,
             checkout_id,
             path,
-        } => {
+        } => Box::pin(async {
             let result =
                 attachment_preview::load_file(client, images, key, chat_id, checkout_id, path)
                     .await;
@@ -4003,16 +4672,18 @@ pub(crate) async fn perform<C: AppClient>(
                 generation,
                 result,
             }));
-        }
-        Effect::OpenAttachment { id, reveal } => {
+        })
+        .await,
+        Effect::OpenAttachment { id, reveal } => Box::pin(async {
             if let Err(failure) = attachment_preview::open(client, id, reveal).await {
                 out.failed(&failure);
                 out.send(Event::Preview(
                     crate::attachment_preview::Event::ExternalFailed(failure),
                 ));
             }
-        }
-        Effect::LoadScreenshot { id } => {
+        })
+        .await,
+        Effect::LoadScreenshot { id } => Box::pin(async {
             let key = task_panel::screenshot_key(id);
             let loaded = if images.contains(&key) {
                 true
@@ -4038,7 +4709,8 @@ pub(crate) async fn perform<C: AppClient>(
                 id,
                 loaded,
             }));
-        }
+        })
+        .await,
         Effect::LoadAvatar {
             project_id,
             version,
@@ -4065,7 +4737,7 @@ pub(crate) async fn perform<C: AppClient>(
                 out.send(Event::Avatar(avatars::Event::Failed((project_id, version))));
             }
         },
-        Effect::LoadSchedules { generation } => {
+        Effect::LoadSchedules { generation } => Box::pin(async {
             let event = match client.scheduling_list().await {
                 Ok(items) => scheduled::Event::Loaded { generation, items },
                 Err(failure) => {
@@ -4077,8 +4749,9 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Scheduled(event));
-        }
-        Effect::LoadSchedule { schedule_id } => {
+        })
+        .await,
+        Effect::LoadSchedule { schedule_id } => Box::pin(async {
             let outcome = client.scheduling_get(schedule_id).await;
             if let Err(failure) = &outcome {
                 out.failed(failure);
@@ -4087,12 +4760,13 @@ pub(crate) async fn perform<C: AppClient>(
                 schedule_id,
                 outcome,
             });
-        }
+        })
+        .await,
         Effect::LoadScheduleRuns {
             schedule_id,
             after,
             generation,
-        } => {
+        } => Box::pin(async {
             let more = after.is_some();
             let event = match client.scheduling_runs(schedule_id, after, None).await {
                 Ok(page) => schedule_detail::Event::RunsLoaded {
@@ -4109,7 +4783,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ScheduleDetail(event));
-        }
+        })
+        .await,
         Effect::LoadScheduleSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
@@ -4128,7 +4803,7 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             });
         }
-        Effect::WriteSchedule { schedule_id, write } => {
+        Effect::WriteSchedule { schedule_id, write } => Box::pin(async {
             let outcome: Fallible<ScheduleWritten> = match write {
                 ScheduleWrite::SetEnabled(enabled) => client
                     .scheduling_set_enabled(schedule_id, enabled)
@@ -4158,12 +4833,13 @@ pub(crate) async fn perform<C: AppClient>(
                 schedule_id,
                 outcome,
             });
-        }
+        })
+        .await,
         Effect::PreviewSchedule {
             spec,
             timezone,
             generation,
-        } => {
+        } => Box::pin(async {
             let event = match client.scheduling_preview(spec, timezone).await {
                 Ok(preview) => schedule_editor::Event::PreviewLoaded {
                     generation,
@@ -4178,12 +4854,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ScheduleEditor(event));
-        }
+        })
+        .await,
         Effect::AllowedCommandForms {
             driver,
             commands,
             generation,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .scheduling_allowed_command_forms(driver, commands)
                 .await
@@ -4197,12 +4874,13 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ScheduleEditor(event));
-        }
+        })
+        .await,
         Effect::PreviewScheduleRuns {
             schedule_id: _,
             spec,
             timezone,
-        } => {
+        } => Box::pin(async {
             let event = match client
                 .scheduling_preview(spec.clone(), timezone.clone())
                 .await
@@ -4218,7 +4896,8 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::ScheduleDetail(event));
-        }
+        })
+        .await,
         Effect::SaveSchedule { save } => {
             let saved = match save {
                 ScheduleSave::Create(new) => client.scheduling_create(new).await,
@@ -4244,26 +4923,28 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ScheduleEditor(event));
         }
         // The driver's own: streams and files.
-        Effect::LoadForges { flow } => {
+        Effect::LoadForges { flow } => Box::pin(async {
             let result = client.source_control_status(None, false).await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
             out.send(forge_event(flow, ForgeEvent::Status(result)));
-        }
-        Effect::LoadOwners { flow, kind } => {
+        })
+        .await,
+        Effect::LoadOwners { flow, kind } => Box::pin(async {
             let result = client.list_owners(kind, None).await;
             if let Err(failure) = &result {
                 out.failed(failure);
             }
             out.send(forge_event(flow, ForgeEvent::Owners { kind, result }));
-        }
+        })
+        .await,
         Effect::ListRemoteRepositories {
             token,
             kind,
             owner,
             query,
-        } => {
+        } => Box::pin(async {
             let result = client
                 .list_remote_repositories(kind, None, owner, query)
                 .await;
@@ -4274,8 +4955,9 @@ pub(crate) async fn perform<C: AppClient>(
                 token,
                 result,
             }));
-        }
-        Effect::ListDirectories { token, path } => {
+        })
+        .await,
+        Effect::ListDirectories { token, path } => Box::pin(async {
             let result = client.list_directories(path).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4283,12 +4965,13 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::AddRepository(
                 add_repository::Event::DirectoryLoaded { token, result },
             ));
-        }
+        })
+        .await,
         Effect::AddFolder {
             token,
             path,
             initialise,
-        } => {
+        } => Box::pin(async {
             let result = client.repository_add_folder(path, initialise).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4297,12 +4980,13 @@ pub(crate) async fn perform<C: AppClient>(
                 token,
                 result,
             }));
-        }
+        })
+        .await,
         Effect::StartClone {
             token,
             source,
             destination,
-        } => {
+        } => Box::pin(async {
             let result = client.repository_clone(source, destination).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4311,8 +4995,9 @@ pub(crate) async fn perform<C: AppClient>(
                 token,
                 result,
             }));
-        }
-        Effect::LoadCloneStatus { job_id } => {
+        })
+        .await,
+        Effect::LoadCloneStatus { job_id } => Box::pin(async {
             let result = client.repository_clone_status(job_id).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4320,8 +5005,9 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::AddRepository(
                 add_repository::Event::CloneStatusLoaded { job_id, result },
             ));
-        }
-        Effect::CancelClone { job_id } => {
+        })
+        .await,
+        Effect::CancelClone { job_id } => Box::pin(async {
             let result = client.repository_clone_cancel(job_id).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4329,13 +5015,14 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::AddRepository(
                 add_repository::Event::CloneCancelled { job_id, result },
             ));
-        }
+        })
+        .await,
         Effect::CreateRepository {
             token,
             name,
             destination,
             remote,
-        } => {
+        } => Box::pin(async {
             let result = client.repository_create(name, destination, remote).await;
             if let Err(failure) = &result {
                 out.failed(failure);
@@ -4343,7 +5030,8 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::AddRepository(
                 add_repository::Event::ProjectCreated { token, result },
             ));
-        }
+        })
+        .await,
         Effect::PublishRepository {
             flow,
             token,
@@ -4482,6 +5170,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::ExpireUndo { .. }
         | Effect::ChangeOfflineQueue(_)
         | Effect::SendOfflineQueue { .. }
+        | Effect::SavePullRequestQueue(_)
+        | Effect::SendPullRequestQueue(_)
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeScheduleList { .. }
@@ -4523,6 +5213,113 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::RecordDictation { .. }
         | Effect::RouteChat { .. } => {}
     }
+}
+
+/// Read the review guide otd keeps for a pull request.
+/// The newest pipeline's CI jobs of a pull request, as the page's `CiLoaded`.
+async fn send_ci<C: AppClient>(
+    client: &C,
+    out: &Out,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+) {
+    let outcome = client
+        .pull_request_ci(repository_id, number, ot_client::domain::CiAction::Jobs)
+        .await
+        .map_err(|failure| failure.message)
+        .and_then(|outcome| match outcome {
+            ot_client::domain::CiOutcome::Jobs { pipeline } => Ok(pipeline),
+            _ => Err("otd answered a job list request with something else".to_owned()),
+        });
+    out.send(Event::PullRequest(pull_request_detail::Event::CiLoaded {
+        repository_id,
+        number,
+        outcome,
+    }));
+}
+
+async fn send_guide<C: AppClient>(
+    client: &C,
+    out: &Out,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+) {
+    let outcome = client
+        .pull_request_guide(repository_id, number)
+        .await
+        .map_err(|failure| failure.message);
+    out.send(Event::PullRequest(
+        pull_request_detail::Event::GuideLoaded {
+            repository_id,
+            number,
+            outcome,
+        },
+    ));
+}
+
+/// After a draft line comment was added, changed or deleted: read the drafts again. A refusal is
+/// shown as the page's error, and the drafts are read again by the page.
+async fn send_viewed<C: AppClient>(
+    client: &C,
+    out: &Out,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+) {
+    let outcome = client
+        .pull_request_viewed(repository_id, number)
+        .await
+        .map_err(|failure| failure.message);
+    out.send(Event::PullRequest(
+        pull_request_detail::Event::ViewedLoaded {
+            repository_id,
+            number,
+            outcome,
+        },
+    ));
+}
+
+/// A mark or unmark was answered: say so if it failed, and read the marks either way, so the page
+/// shows what otd holds.
+async fn viewed_done<C: AppClient>(
+    client: &C,
+    out: &Out,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+    done: Result<(), ClientFailure>,
+) {
+    if let Err(failure) = done {
+        out.failed(&failure);
+        out.send(Event::PullRequest(pull_request_detail::Event::Written {
+            outcome: Err(failure.message),
+        }));
+    }
+    send_viewed(client, out, repository_id, number).await;
+}
+
+async fn send_drafts<C: AppClient>(
+    client: &C,
+    out: &Out,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+    done: Result<(), String>,
+) {
+    if let Err(message) = done {
+        out.send(Event::PullRequest(pull_request_detail::Event::Written {
+            outcome: Err(message),
+        }));
+        return;
+    }
+    let outcome = client
+        .pull_request_drafts(repository_id, number)
+        .await
+        .map_err(|failure| failure.message);
+    out.send(Event::PullRequest(
+        pull_request_detail::Event::DraftsLoaded {
+            repository_id,
+            number,
+            outcome,
+        },
+    ));
 }
 
 /// Undo a batch: each chat's steps in order. A chat whose step fails is left there and named;
@@ -5014,4 +5811,44 @@ async fn mention_threads<C: AppClient>(client: &C) -> Fallible<Vec<composer::Men
         }
     }
     Ok(threads)
+}
+
+/// A pull request that could not be read here: when this machine holds no sign-in for its forge,
+/// read it through a linked machine that does (plan 01a2a1b0), or say how to sign in.
+async fn signed_out_or_failed<C: AppClient>(
+    client: &C,
+    repository_id: ot_client::domain::RepositoryId,
+    number: u64,
+    generation: u64,
+    failure: crate::client::ClientFailure,
+) -> pull_request_detail::Event {
+    let access = client.pull_request_access(repository_id).await;
+    let Ok(access) = access else {
+        return pull_request_detail::Event::LoadFailed {
+            generation,
+            failure,
+        };
+    };
+    if access.signed_in {
+        return pull_request_detail::Event::LoadFailed {
+            generation,
+            failure,
+        };
+    }
+    match client.linked_pull_request(repository_id, number).await {
+        Ok(Some(linked)) => pull_request_detail::Event::LoadedVia {
+            generation,
+            machine: linked.machine,
+            detail: Box::new(linked.detail),
+            capabilities: linked.capabilities.map(Box::new),
+        },
+        Ok(None) => pull_request_detail::Event::SignedOut {
+            generation,
+            hint: crate::pull_request_route::sign_in_hint(access.hint.as_deref()),
+        },
+        Err(failure) => pull_request_detail::Event::LoadFailed {
+            generation,
+            failure,
+        },
+    }
 }

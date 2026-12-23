@@ -461,13 +461,13 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "title-style",
-        about: "Settings › Models: the Title style field of Background text, empty",
+        about: "Settings › Models: the Title style and Commit and pull request instructions fields of Background text, empty",
         open_task: false,
         open_plan: false,
         window: None,
         remote: false,
         bundled: false,
-        script: "tab:settings,sleep:1500,settingspage:6,sleep:1500,shot:title-style",
+        script: "tab:settings,sleep:1500,settingspage:7,sleep:1500,reveal:#textgen-commit-instructions,sleep:500,shot:title-style",
     },
     Scenario {
         name: "sidebar-resize",
@@ -1343,6 +1343,197 @@ const SCENARIOS: &[Scenario] = &[
                  mentionfolder:/tmp/ot-verify/fixture,sleep:1500,shot:thread-and-folder,\
                  type:@fold,sleep:2000,shot:folder-entry,type:Ask @opus,sleep:2000,shot:model-search,mentionrow:1,sleep:1500,shot:model-chip,\
                  sendtap,sleep:5000,scroll:bottom,sleep:1000,shot:sent",
+    },
+    Scenario {
+        name: "pull-requests",
+        about: "the Pull requests page on the fake forge (plan 01a2a1b0): the pull requests of two repositories in one list with review and checks, narrowed by repository and sorted by number, saved as a view, a second view moved earlier and renamed, then the daemon restarted and the views read back with their filters",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:list,\
+                 prmenu:checks:3,sleep:500,shot:failing-checks,prmenu:checks:1,sleep:300,\
+                 prmenu:repository:2,sleep:300,prmenu:sort:3,sleep:500,shot:narrowed,\
+                 prsave,sleep:500,shot:name-form,prname:Fixture by number,sleep:1200,shot:saved,\
+                 prtab:1,sleep:500,prmenu:checks:3,sleep:300,prsave,sleep:300,prname:Failing checks,sleep:1200,shot:two-views,\
+                 prviewmenu:2,sleep:800,shot:moved-earlier,prviewmenu:1,sleep:500,prname:Needs a fix,sleep:1200,shot:renamed,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
+                 prtab:2,sleep:800,shot:restored-after-restart,prtab:3,sleep:800,shot:restored-second",
+    },
+    Scenario {
+        name: "pull-request-review",
+        about: "a pull request's Files tab on the fake forge (plan 01a2a1b0): line comments kept as drafts (`prdcomment:<hunk>:<line>:<text>`) with a pending-review bar counting them, one changed and one deleted, the daemon restarted and the drafts read back, a push to the branch (`prdpush`) marking them outdated, a new comment on the new head, then Submit review (`prdreview:<comment|approve|changes>:<summary>`, `prdsubmit`) as Request changes posting only the current draft in one review",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,prdtab:5,sleep:1000,shot:files,\
+                 prdcomment:1:2:This comment line is new; does it need a test?,sleep:1500,shot:first-draft,\
+                 prdcomment:1:3:Closing brace looks fine.,sleep:1500,shot:two-drafts,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
+                 prdrefresh,sleep:2500,shot:drafts-after-restart,\
+                 prdtab:2,sleep:600,prdpush,sleep:2500,prdtab:5,sleep:1000,shot:outdated,\
+                 prdcomment:1:2:Checking the new head.,sleep:1500,\
+                 prdreview:changes:Please add a test before merging.,sleep:800,shot:submit-ready,\
+                 prdsubmit,sleep:3000,shot:submitted,prdtab:2,sleep:800,shot:conversation",
+    },
+    Scenario {
+        name: "pull-request-shared",
+        about: "pull request sharing across machines (plan 01a2a1b0): a pull request's page read here, then this Mac's daemon restarted with no forge sign-in while a linked machine, `studio`, has one: Refresh reads the page through studio and says so, a comment (`prdnote:<text>`) and an approval (`prdsendreview:approve:<text>`) go through it, and merging is disabled saying only reviews go through studio",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:2,sleep:2500,shot:local,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
+                 prdrefresh,sleep:3500,shot:through-studio,\
+                 prdtab:2,sleep:800,prdnote:Looks right from here,sleep:2500,shot:comment-sent,\
+                 prdsendreview:approve:Approved through studio,sleep:2500,shot:review-sent,\
+                 prdtab:1,sleep:800,reveal:.pr-via,sleep:500,shot:merge-disabled",
+    },
+    Scenario {
+        name: "pull-request-offline",
+        about: "the Pull requests list and a pull request's page in a phone-sized window (plan 01a2a1b0): the list as cards, the page and its Files tab with a written review guide, then the daemon stopped: the list and the opened pull request, its guide included, still readable with when they were fetched; a comment (`prdnote:<text>`) and a review (`prdsendreview:<approve|changes|comment>:<text>`) written offline marked as waiting, then the daemon back: both sent",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:list,propen:1,sleep:2500,reveal:.pr-fetched,sleep:500,shot:overview,\
+                 prdtab:5,sleep:1000,prdguide,sleep:4000,reveal:.pr-guide,sleep:500,shot:files-and-guide,\
+                 tab:pullrequests,sleep:1000,daemon:stop,connwait:offline,sleep:800,shot:list-offline,\
+                 propen:1,sleep:1500,reveal:.pr-fetched,sleep:500,shot:overview-offline,\
+                 prdtab:5,sleep:1000,reveal:.pr-guide,sleep:500,shot:files-offline,\
+                 prdtab:2,sleep:800,prdnote:Looks good from the train,sleep:500,\
+                 prdsendreview:approve:Ship it,sleep:800,reveal:.pr-pending,sleep:500,shot:waiting,\
+                 daemon:start,connwait:online,sleep:4500,reveal:.pr-comment,sleep:500,shot:sent",
+    },
+    Scenario {
+        name: "pull-request-guide",
+        about: "a pull request's review guide on the fake forge (plan 01a2a1b0), written by the scripted driver as background text: Generate review guide on the Files tab (`prdguide`), its summary and ordered stops, Follow guide (`prdguidefollow`) bringing the first hunk into view with its Look closely flag, Next (`prdguidenext`) to the second file, the daemon restarted and the guide read back, then a push to the branch (`prdpush`) marking it stale with Regenerate, which writes it for the new head",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,prdtab:5,sleep:1000,shot:no-guide,\
+                 prdguide,sleep:4000,shot:written,\
+                 prdguidenext,sleep:1500,shot:second-stop,prdguidenext,sleep:1500,shot:third-stop,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
+                 prdrefresh,sleep:3000,shot:after-restart,prdguidestop,sleep:800,shot:stopped,prdguidefollow,sleep:1500,shot:following-again,\
+                 prdtab:2,sleep:600,prdpush,sleep:2500,prdtab:5,sleep:1500,shot:stale,\
+                 prdguide,sleep:4000,shot:regenerated",
+    },
+    Scenario {
+        name: "pull-request-viewed",
+        about: "a pull request's Files tab on the fake forge (plan 01a2a1b0): the first file marked viewed (`prdviewed`, key V) folding its diff with the Viewed count in the file list, the second file marked too, the daemon restarted and the marks read back, then a push to the branch (`prdpush`) that changes the second file's patch: it reopens unmarked while the first stays viewed",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,prdtab:5,sleep:1000,shot:files,\
+                 prdviewed,sleep:1500,shot:first-viewed,\
+                 prdfile:2,sleep:800,prdviewed,sleep:1500,shot:both-viewed,\
+                 daemon:stop,connwait:offline,sleep:500,daemon:start,connwait:online,sleep:3500,\
+                 prdrefresh,sleep:2500,shot:viewed-after-restart,\
+                 prdtab:2,sleep:600,prdpush,sleep:2500,prdtab:5,sleep:1000,shot:after-push,\
+                 prdfile:1,sleep:800,shot:first-still-viewed",
+    },
+    Scenario {
+        name: "pull-request-merge",
+        about: "a pull request's merge control on the fake forge (plan 01a2a1b0): the Overview tab's Merge section with only the methods the repository allows (the fake's repository has no rebase), the proposed squash message without the agent's Co-authored-by and Generated-with lines but with the human co-author and the Plan-Id and Task-Id footers, the title edited (`prdmergetitle`), another method picked (`prdmerge`), Auto-merge turned on (`prdautomerge:on`), then Settings › Threads' switch for leaving agent credits out (`settingspage:16`) turned off and the message back with the credits",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,shot:merge-control,\
+                 prdmergetitle:Fix the launch crash (#1),sleep:600,shot:title-edited,\
+                 prdmerge:merge,sleep:600,shot:merge-commit,prdmerge:squash,sleep:600,\
+                 prdautomerge:on,sleep:2500,shot:auto-merge-on,\
+                 tab:settings,sleep:1500,settingspage:16,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
+                 tab:pullrequests,sleep:2000,propen:1,sleep:2500,shot:credits-kept",
+    },
+    Scenario {
+        name: "pull-request-stack",
+        about: "a stacked pull request (plan 01a2a1b0) on the fake forge: #14 is stacked on #15's branch, so its Overview tab's Stack section lists both layers, bottom first, with Merge stack and Rebase stack; #14 is made to conflict (`prdconflict`) and Merge stack (`prdstack:merge`) lands #15 and stops at #14, naming it and why",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,shot:stack,\
+                 prdconflict,sleep:2500,shot:conflicting,\
+                 prdstack:merge,sleep:3500,shot:stopped",
+    },
+    Scenario {
+        name: "pull-request-stack-merge",
+        about: "the same stack with nothing in the way: Merge stack (`prdstack:merge`) lands #15, points #14 at the stack's base and lands it; every layer says Merged",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:2,sleep:2500,shot:stack,\
+                 prdstack:merge,sleep:3500,shot:merged",
+    },
+    Scenario {
+        name: "pull-request-work",
+        about: "Work on PR (plan 01a2a1b0) on the fake forge: from the Pull requests list's row menu (`prrowwork:1`), a draft thread whose chip names the pull request's branch and whose worktree is made on its head when sent; then from #11, a fork's pull request, which needs no remote of its own; and from a pull request's page (`prwork`) and a `#` chip (`chipwork`)",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:list,prrowwork:1,sleep:3500,shot:from-row,\
+                 tab:pullrequests,sleep:2500,propen:1,sleep:2500,prwork,sleep:3500,shot:from-page,\
+                 tab:chats,sleep:2500,chat:{visualchat},sleep:6000,type:See #,sleep:2000,mentionrow:1,sleep:1500,chipwork,sleep:3500,shot:from-chip",
+    },
+    Scenario {
+        name: "pull-request-ci",
+        about: "CI jobs on the Checks tab (plan 01a2a1b0), the fake forge standing in for GitLab's pipeline: the jobs by stage with status and duration, the failed unit job's log open (`prdcilog:901`, its tail only) and closed, the running job's log with its live note (`prdcilog:903`), then Retry on the failed job (`prdciretry:901`), whose new job shows running on the refreshed list",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,prdtab:3,sleep:1500,shot:jobs,\
+                 prdcilog:901,sleep:1500,shot:failed-log,prdcilog:901,sleep:500,\
+                 prdcilog:903,sleep:1500,shot:running-log,prdcilog:903,sleep:500,\
+                 prdciretry:901,sleep:3000,shot:retried",
+    },
+    Scenario {
+        name: "pull-request-revert",
+        about: "Revert PRs and Approve and run (plan 01a2a1b0) on the fake forge: the fork's pull request #11 on the Checks tab with its waiting runs and Approve and run (`prdapproveruns`), which starts them; then #15 merged from its page (`prdmergesubmit`) and its Revert (`prdrevert`), which opens a new pull request whose page the app then shows, titled for the revert",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,prquery:Translate,sleep:1000,propen:2,sleep:2500,prdtab:3,sleep:1000,shot:fork-checks,\
+                 prdapproveruns,sleep:3000,shot:approved,\
+                 tab:pullrequests,sleep:2500,prquery:Fix the crash,sleep:1000,propen:2,sleep:2500,shot:open,\
+                 prdmergesubmit,sleep:3500,shot:merged,prdrevert,sleep:4000,shot:reverted",
+    },
+    Scenario {
+        name: "pull-request-detail",
+        about: "a pull request's page (plan 01a2a1b0) on the fake forge: opened from a row of the Pull requests list, then its Overview, Conversation (a reply typed and the thread resolved), Checks, Commits and Files tabs, the Files tab's second file in the split layout; then opened from a thread's Open pull request button, which its details card row shares (`{prchat}`, a thread that names pull request 15), from ⌘K, and from a `#` chip in the composer",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:list,propen:1,sleep:2500,shot:overview,\
+                 prdtab:2,sleep:800,shot:conversation,prdthread:reply:Because the next reader will not know,sleep:600,shot:replying,\
+                 prdthread:resolve,sleep:2500,shot:resolved,prdtab:3,sleep:800,shot:checks,prdtab:4,sleep:800,shot:commits,\
+                 prdtab:5,sleep:1000,shot:files,prdfile:2,sleep:800,shot:files-second,diffoptions:split,sleep:800,shot:files-split,\
+                 tab:chats,sleep:2500,palettetype:Fix the crash,sleep:2500,shot:palette,palettekey:enter,sleep:2500,shot:from-palette,\
+                 tab:chats,sleep:2500,chat:{prchat},sleep:6000,shot:thread-with-pull-request,proplink:1,sleep:2500,shot:from-details-card,\
+                 tab:chats,sleep:2500,chat:{visualchat},sleep:6000,type:See #,sleep:2000,mentionrow:1,sleep:1500,shot:chip,chipopen,sleep:2500,shot:from-chip",
     },
     Scenario {
         name: "composer-pull-requests",
@@ -2255,6 +2446,7 @@ fn second_environment(root: &Path, sandbox: &Sandbox) -> anyhow::Result<Child> {
         &dir.join("otd.log"),
         "fake",
         &["--scripted-driver", "--tcp", "127.0.0.1:0"],
+        &[],
         true,
     )?;
     let run = |args: &[&str]| -> anyhow::Result<String> {
@@ -2674,6 +2866,16 @@ fn drive(
         scripted_chat(root, sandbox, false, "scripted-reply lexer")?;
         script = script.replace("{archivedchat}", "");
     }
+    if script.contains("{prchat}") {
+        // Its reply names pull request 15 of the fake forge, which otd records as its pull request.
+        let chat = scripted_chat(
+            root,
+            sandbox,
+            false,
+            "scripted-reply https://github.com/acme/fixture/pull/15",
+        )?;
+        script = script.replace("{prchat}", &chat);
+    }
     if script.contains("{findchat}") {
         find_chat(root, sandbox)?;
         script = script.replace("{findchat}", "");
@@ -2710,7 +2912,10 @@ fn drive(
              Review the change in three passes:\n\n1. Correctness\n2. Tests\n3. Naming\n",
         )?;
     }
-    if scenario.name == "composer-suggest" {
+    if matches!(
+        scenario.name,
+        "composer-suggest" | "pull-request-guide" | "pull-request-offline"
+    ) {
         // Background text from the scripted driver: the sandbox starts with it off.
         fs::write(
             sandbox.dir.join("data/textgen.json"),
@@ -2718,6 +2923,11 @@ fn drive(
         )?;
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
+    }
+    if scenario.name == "pull-request-shared" {
+        // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
+        sandbox.link_studio(&verify_sandbox::binaries(root, false)?)?;
+        sandbox.signed_out_on_restart = true;
     }
     if scenario.name == "composer-mentions" {
         unreachable_machine(&sandbox.dir.join("machines"))?;

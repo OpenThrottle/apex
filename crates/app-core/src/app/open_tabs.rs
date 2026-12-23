@@ -305,6 +305,7 @@ impl App {
                 } => self.catalog.repository(*id).map(|r| r.name.clone()),
                 Route::SkillPage(name) => Some(name.clone()),
                 Route::Issue { key, .. } => Some(key.clone()),
+                Route::PullRequest { number, .. } => Some(format!("PR #{number}")),
                 Route::ProjectEditor if active => self.editor.as_ref().map(|e| e.title()),
                 Route::ScheduleEditor if active => self.schedule_editor.as_ref().map(|e| e.title()),
                 Route::ProjectEditor | Route::ScheduleEditor => None,

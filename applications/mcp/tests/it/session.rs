@@ -49,6 +49,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "clone_repository",
     "close_issue",
     "comment_on_issue",
+    "comment_on_pull_request",
     "create_issue",
     "create_note",
     "create_plan",
@@ -84,6 +85,9 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "get_project",
     "get_project_context_item",
     "get_project_plans",
+    "get_pull_request",
+    "get_pull_request_diff",
+    "get_pull_request_threads",
     "get_remaining_tasks_for_plan",
     "get_skill_usage",
     "get_task",
@@ -103,10 +107,13 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "list_project_context",
     "list_project_folders",
     "list_projects",
+    "list_pull_requests",
     "list_repositories",
     "list_scheduled_jobs",
     "list_tasks_by_category",
     "list_terminals",
+    "merge_pull_request",
+    "open_pull_request",
     "post_plan_message",
     "promote_plan_context_item",
     "read_terminal",
@@ -117,6 +124,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "reopen_issue",
     "reorder_plan_tasks",
     "rescan_project_folders",
+    "review_pull_request",
     "rewind_chat",
     "rewind_chat_preview",
     "run_scheduled_job_now",
@@ -714,13 +722,14 @@ async fn every_tool() -> anyhow::Result<()> {
     }
 
     // Nothing here commits, pushes, approves or runs a worktree command: an agent reads changes
-    // and may rewind (behind a preview's token), and the user does the rest.
+    // and may rewind (behind a preview's token), and the user does the rest. The `pullrequests`
+    // toolset's `open_pull_request` (plan 01a2a1b0) pushes only through `chat.openPullRequest`,
+    // which asks about hooks below full access.
     for banned in [
         "remove_project_folder",
         "add_chat_repositories",
         "commit_chat",
         "push_chat",
-        "open_pull_request",
         "ship_chat",
         "list_worktree_commands",
         "approve_worktree_command",
@@ -2834,13 +2843,14 @@ async fn every_tool() -> anyhow::Result<()> {
 
     // --- coverage: every tool on the list was called -----------------------------------------
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
-    // The scheduling tools are exercised in `scheduling.rs`, against their own guardrails.
+    // The scheduling tools are exercised in `scheduling.rs`, against their own guardrails, and the
+    // pull request tools in `pull_requests.rs`, against the fake forge.
     assert_eq!(
         called,
         EXPECTED_TOOLS
             .iter()
             .copied()
-            .filter(|name| !name.contains("_scheduled_job"))
+            .filter(|name| !name.contains("_scheduled_job") && !name.contains("pull_request"))
             .collect::<BTreeSet<_>>(),
         "every tool was exercised"
     );

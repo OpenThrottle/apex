@@ -17,7 +17,7 @@ use ot_store::domain::{
 use crate::forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::jira::JiraTracker;
 use crate::linear::{LINEAR_API_URL, LinearTracker};
-use crate::{FakeTracker, IssueError, IssueTracker, PullRequestSource};
+use crate::{FakeTracker, IssueError, IssueTracker, PullRequestForge};
 
 /// Chooses and builds the tracker for a repository.
 #[derive(Debug)]
@@ -203,9 +203,9 @@ impl TrackerRegistry {
         &self,
         repository: &Repository,
         checkout: Option<&Path>,
-    ) -> Result<Arc<dyn PullRequestSource>, IssueError> {
+    ) -> Result<Arc<dyn PullRequestForge>, IssueError> {
         if let Some(fake) = &self.fake {
-            return Ok(Arc::clone(fake) as Arc<dyn PullRequestSource>);
+            return Ok(Arc::clone(fake) as Arc<dyn PullRequestForge>);
         }
         let kind = self.forge_tracker_kind(repository).await?;
         let remote = repository.remote_url.as_deref();

@@ -4,8 +4,8 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AppView, BannerAction, ChangesInput, ConnectionAction, ConnectionView, Control,
     EnvironmentSwitcherView, Intent, LivePlanView, LiveThreadView, PrimaryActionView,
-    RouteToolbarView, ScreenProblem, ScreenView, StepDirection, Tab, TabEntry, ToolbarActionView,
-    ToolbarMenuView, WidthClass,
+    PullRequestInput, RouteToolbarView, ScreenProblem, ScreenView, StepDirection, Tab, TabEntry,
+    ToolbarActionView, ToolbarMenuView, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -134,6 +134,14 @@ document.addEventListener('keydown', (event) => {
       dioxus.send('commit-' + commit);
       return;
     }
+  }
+  // A pull request's Files tab: V marks the file on show viewed.
+  const prReview = document.querySelector('[data-pr-review-keys]');
+  if (prReview && plain && !typing(event.target) && !document.querySelector('.cmd-panel')
+      && event.key.toLowerCase() === 'v' && prReview.dataset.canMark === 'true') {
+    event.preventDefault();
+    dioxus.send('pr-file-mark');
+    return;
   }
   // Esc in Settings goes back to the app, unless a field, a menu or the palette has it.
   if (plain && event.key === 'Escape' && document.querySelector('.settings-nav')
@@ -404,6 +412,11 @@ fn Hotkeys(
                     "file-mark" if flags.review_open => send(Intent::Changes {
                         input: ChangesInput::ToggleSelectedLookedAt,
                     }),
+                    "pr-file-mark" => send(Intent::PullRequest {
+                        input: PullRequestInput::Review {
+                            input: ChangesInput::ToggleSelectedLookedAt,
+                        },
+                    }),
                     "file-next" if flags.review_open => send(Intent::Changes {
                         input: ChangesInput::StepFile {
                             direction: StepDirection::Next,
@@ -547,7 +560,12 @@ fn Pane(
         ScreenView::ScheduleDetail { view, .. } => Some(view.inspector_open),
         _ => None,
     };
-    let on_issues = matches!(view.screen, ScreenView::Issues { .. });
+    let on_issues = matches!(
+        view.screen,
+        ScreenView::Issues { .. }
+            | ScreenView::PullRequests { .. }
+            | ScreenView::PullRequest { .. }
+    );
     let on_projects = matches!(
         view.screen,
         ScreenView::Projects { .. } | ScreenView::ProjectDetail { .. }
@@ -613,6 +631,8 @@ fn Pane(
                 ScreenView::Skills { view } => rsx! { crate::skill_library::SkillsScreen { view } },
                 ScreenView::SkillPage { view } => rsx! { crate::skill_library::SkillPageScreen { view } },
                 ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
+                ScreenView::PullRequests { view } => rsx! { crate::pull_requests::PullRequestsScreen { view } },
+                ScreenView::PullRequest { view } => rsx! { crate::pull_request::PullRequestScreen { view } },
                 ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                 ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
                 ScreenView::Loops => rsx! { crate::loops::LoopsScreen { view: loops.clone() } },
@@ -1376,7 +1396,7 @@ fn PrimaryButton(primary: PrimaryActionView) -> Element {
 }
 
 /// The tabs under the "Work" heading, in order.
-const WORK_TABS: [Tab; 3] = [Tab::Chats, Tab::Scheduled, Tab::Issues];
+const WORK_TABS: [Tab; 4] = [Tab::Chats, Tab::Scheduled, Tab::Issues, Tab::PullRequests];
 /// The tabs under the "Library" heading, in order. Search is not one (plan 01a25804): the sidebar's
 /// search field opens the commander instead, and the Search screen stays reachable from there, by
 /// deep link, and from the bottom bar of a narrow window, which has no search field.
@@ -1814,6 +1834,7 @@ const fn tab_label(tab: Tab) -> &'static str {
         Tab::Repositories => "Repositories",
         Tab::Skills => "Skills",
         Tab::Issues => "Issues",
+        Tab::PullRequests => "Pull requests",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
         Tab::Loops => "Loops",
@@ -1837,6 +1858,10 @@ pub(crate) const fn tab_icon(tab: Tab) -> &'static str {
         Tab::Skills => "M12 3l2 7l7 2l-7 2l-2 7l-2-7l-7-2l7-2z",
         // A circle holding an exclamation mark: an issue.
         Tab::Issues => "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 8v5M12 16h.01",
+        // A branch merging back: a pull request.
+        Tab::PullRequests => {
+            "M6 3v12M6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 15V9a3 3 0 0 0-3-3h-3M14 3l-2 3l2 3"
+        }
         Tab::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
         Tab::Usage => "M4 20V10M10 20V4M16 20v-8M22 20H2",
         // Two arrows chasing round a circle: work that goes round until it is done.

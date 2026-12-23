@@ -957,6 +957,7 @@ impl Tab {
             Self::Repositories => Route::Repositories,
             Self::Skills => Route::Skills,
             Self::Issues => Route::Issues,
+            Self::PullRequests => Route::PullRequests,
             Self::Search => Route::Search,
             Self::Usage => Route::Usage,
             Self::Loops => Route::Loops,

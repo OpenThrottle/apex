@@ -428,6 +428,20 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
+        // Background text writing a pull request's review guide (`pullRequests.generateGuide`): a
+        // sandbox that sets text generation to this driver gets a guide of the fake forge's pull
+        // request with no model.
+        if request.no_tools && request.prompt.contains(GUIDE_MARKER) {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("printf 'session {SESSION}\\nreviewguide\\ngoal-done\\n'").into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
         if request.prompt.trim() == PUSH_PROMPT {
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
@@ -630,6 +644,13 @@ impl AgentDriver for ScriptedDriver {
 /// What the prompt for a suggested next message holds.
 const SUGGEST_MARKER: &str = "The user's last message:";
 
+/// What the prompt for a pull request's review guide starts with.
+const GUIDE_MARKER: &str = "Write the review guide for pull request";
+
+/// The guide the scripted driver writes: for the fake forge's pull request, whose `src/main.rs` has
+/// one hunk and `docs/guide.md` two. The answer is one line, as a decoded line must be.
+const GUIDE: &str = r#"{"summary":"Stops the launch crash: the fix is in main, the docs follow it.","steps":[{"path":"src/main.rs","hunk":1,"why":"The launch path no longer panics: read this first, the rest follows from it.","lookClosely":"Only a comment is added here: check the panic is really gone and not just described."},{"path":"docs/guide.md","hunk":1,"why":"The install steps now name otd and ot-app.","lookClosely":null},{"path":"docs/guide.md","hunk":2,"why":"The closing lines of the notes.","lookClosely":"A new Thanks line is added to the notes: check it is meant."}]}"#;
+
 /// The next message the scripted driver suggests.
 const SUGGESTION: &str = "Add a test for the parser";
 
@@ -697,6 +718,7 @@ impl Decoder for ScriptedDecoder {
             }],
             // The turn's result is the generated text, so it ends with `goal-done`, which has none.
             Some("suggestion") => vec![AgentEvent::Text(SUGGESTION.to_owned())],
+            Some("reviewguide") => vec![AgentEvent::Text(GUIDE.to_owned())],
             Some("steer-reply") => vec![AgentEvent::Text(
                 "Noted: I will take that into account from here.".to_owned(),
             )],

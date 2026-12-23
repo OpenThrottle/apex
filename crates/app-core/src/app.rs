@@ -79,6 +79,8 @@ use crate::projects::{
     ProjectsView,
 };
 use crate::publish::{self, PublishInput};
+use crate::pull_request_detail::{self, PullRequestInput, PullRequestPage};
+use crate::pull_requests_page::{self, PullRequestsInput, PullRequestsPage};
 use crate::repositories::{
     self, RepositoriesInput, RepositoriesScreen, RepositoriesView, RepositoryDetailInput,
     RepositoryDetailScreen, RepositoryDetailView,
@@ -126,6 +128,7 @@ mod loop_wiring;
 mod open_beside;
 mod open_tabs;
 mod prompt_links;
+mod pull_requests_wiring;
 mod saved_tabs;
 mod schedules;
 mod side_chat;
@@ -158,6 +161,8 @@ pub enum Tab {
     Skills,
     /// A repository's issues, from its tracker (OT plan 01a2344c).
     Issues,
+    /// Pull requests of every repository, with saved views (OT plan 01a2a1b0).
+    PullRequests,
     Search,
     Usage,
     Settings,
@@ -165,7 +170,7 @@ pub enum Tab {
 
 impl Tab {
     /// Every tab, in the order the sidebar, the bottom bar and the palette list them.
-    pub const ORDER: [Self; 11] = [
+    pub const ORDER: [Self; 12] = [
         Self::Chats,
         Self::Plans,
         Self::Loops,
@@ -174,6 +179,7 @@ impl Tab {
         Self::Repositories,
         Self::Skills,
         Self::Issues,
+        Self::PullRequests,
         Self::Search,
         Self::Usage,
         Self::Settings,
@@ -229,6 +235,10 @@ pub enum Intent {
     Issues {
         input: IssuesInput,
     },
+    /// Something on the Pull requests page (see [`PullRequestsInput`]).
+    PullRequests {
+        input: PullRequestsInput,
+    },
     /// Something in Settings > Issues (see [`IssueSettingsInput`]).
     IssueSettings {
         input: IssueSettingsInput,
@@ -267,6 +277,31 @@ pub enum Intent {
     OpenLinkedIssue {
         repository_id: String,
         key: String,
+    },
+    /// A pull request's page over the Pull requests list: from a row, a chip, a thread's details
+    /// card or the palette.
+    OpenPullRequest {
+        repository_id: String,
+        number: u64,
+    },
+    /// Work on a pull request: a new thread in a new worktree on its head, the pull request
+    /// linked to it (from its page, a row of the list or a chip).
+    WorkOnPullRequest {
+        repository_id: String,
+        number: u64,
+    },
+    /// "Work on PR" for a pull request known by its address (a chip).
+    WorkOnPullRequestUrl {
+        url: String,
+    },
+    /// A pull request known by its address (a chip, a `#` reference): its page when a registered
+    /// repository's remote holds it, else the address in the browser.
+    OpenPullRequestUrl {
+        url: String,
+    },
+    /// Something on a pull request's page (see [`PullRequestInput`]).
+    PullRequest {
+        input: PullRequestInput,
     },
     /// Push the plan detail.
     OpenPlan {
@@ -495,6 +530,9 @@ pub enum Intent {
         abbreviation: String,
     },
     /// In the project editor: how generated titles of the project's threads read.
+    SetProjectCommitInstructions {
+        text: String,
+    },
     SetProjectTitleStyle {
         style: String,
     },
@@ -957,6 +995,10 @@ pub enum Intent {
     PinChat {
         chat_id: String,
         pinned: bool,
+    },
+    /// Unlink a pull request, by address, from the open thread; it stays unlinked.
+    UnlinkPullRequest {
+        url: String,
     },
     /// Delete a chat now; the list view's `undo` offers to bring it back for five seconds.
     DeleteChat {
@@ -1602,6 +1644,11 @@ pub enum Intent {
     SetAutoOpenChanges {
         on: bool,
     },
+    /// Leave credits to an agent out of the commit message proposed for a merge, on this device
+    /// (Settings › Threads, plan 01a2a1b0).
+    SetStripAgentCredits {
+        on: bool,
+    },
     /// Open the file at `path` (a link or a code span in a reply: absolute, or relative to the
     /// thread's checkout, with an optional `:line`) in the Files view of the thread on screen.
     OpenFilePath {
@@ -2101,6 +2148,10 @@ pub enum Event {
     TaskChanges(task_changes::Event),
     Search(search::Event),
     Usage(usage::Event),
+    /// The Pull requests page's answers (see [`crate::pull_requests_page`]).
+    PullRequests(pull_requests_page::Event),
+    /// A pull request page's answers (see [`crate::pull_request_detail`]).
+    PullRequest(pull_request_detail::Event),
     Settings(settings::Event),
     /// An issues call answered (see [`crate::issues`]).
     Issues(issues::Event),
@@ -2256,6 +2307,9 @@ pub struct AppConfig {
     pub daemon_key: String,
     /// What waits for the daemon, read by the driver at startup.
     pub offline_queue: Vec<QueuedAction>,
+    /// The pull request writes that wait for the daemon, read by the driver at startup
+    /// (`pull_request_offline`).
+    pub pull_request_queue: Vec<crate::pull_request_offline::QueuedWrite>,
     /// Where the offline cache lives, as settings shows it.
     pub cache_label: Option<String>,
     /// How often an open run's output is polled.
@@ -2326,6 +2380,7 @@ impl Default for AppConfig {
             socket_label: String::new(),
             daemon_key: String::new(),
             offline_queue: Vec::new(),
+            pull_request_queue: Vec::new(),
             cache_label: None,
             poll_interval: POLL_INTERVAL,
             debounce: DEBOUNCE,
@@ -2422,6 +2477,13 @@ enum Route {
     /// One skill of the Skills list over it, by name.
     SkillPage(String),
     Issues,
+    /// The Pull requests page (`PullRequestsView`).
+    PullRequests,
+    /// One pull request over the list (`PullRequestDetailView`).
+    PullRequest {
+        repository_id: RepositoryId,
+        number: u64,
+    },
     /// One issue over the list (`IssuesView::detail`).
     Issue {
         repository_id: RepositoryId,
@@ -2463,6 +2525,7 @@ impl Route {
             Self::Repositories | Self::Repository(_) | Self::Skill { .. } => Tab::Repositories,
             Self::Skills | Self::SkillPage(_) => Tab::Skills,
             Self::Issues | Self::Issue { .. } => Tab::Issues,
+            Self::PullRequests | Self::PullRequest { .. } => Tab::PullRequests,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
             Self::Loops | Self::LoopDetail(_) => Tab::Loops,
@@ -2518,6 +2581,12 @@ pub enum ScreenView {
     /// layout draws both, a narrow one the detail alone).
     Issues {
         view: IssuesView,
+    },
+    PullRequests {
+        view: pull_requests_page::PullRequestsView,
+    },
+    PullRequest {
+        view: pull_request_detail::PullRequestDetailView,
     },
     Search {
         view: SearchView,
@@ -2780,6 +2849,8 @@ pub struct App {
     preview: AttachmentPreview,
     search: SearchScreen,
     usage: UsageScreen,
+    pull_requests: PullRequestsPage,
+    pull_request: PullRequestPage,
     settings: SettingsScreen,
     /// Totals over the dictation log, for the settings debug line.
     dictation_usage: DictationUsage,
@@ -2822,6 +2893,8 @@ pub struct App {
     /// Prompt links (plan 01a29e9e) waiting for the composer's setup, which their parameters
     /// are matched against, in the order they came.
     prompt_links: Vec<crate::link_router::PromptLink>,
+    /// "Work on PR" asked before the composer's setup was read.
+    work_on_pulls: Vec<crate::prompt_link_resolve::PendingPullRequest>,
     /// The last link draft slot handed out (`ComposerDraftTarget::Link`).
     link_slot: u32,
     /// A thread link's prompt put under its draft, with the token its toast's Undo carries.
@@ -3020,6 +3093,19 @@ impl App {
         let mut app = Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
+            pull_requests: {
+                let mut page = PullRequestsPage::new();
+                page.restore(cache.pull_requests.list.clone());
+                page
+            },
+            pull_request: {
+                let mut page = PullRequestPage::new();
+                page.restore(
+                    cache.pull_requests.opened.clone(),
+                    std::mem::take(&mut config.pull_request_queue),
+                );
+                page
+            },
             issues: {
                 let mut issues = IssuesScreen::new(config.clock.clone());
                 issues.set_prefs(config.issues_prefs.clone());
@@ -3036,6 +3122,7 @@ impl App {
             discarded_draft: None,
             discard_token: 0,
             prompt_links: Vec::new(),
+            work_on_pulls: Vec::new(),
             link_slot: 0,
             link_undo: None,
             dock: None,
@@ -3146,6 +3233,10 @@ impl App {
         self.cache.worktree_settings = self.settings.worktrees_snapshot();
         self.cache.chats = self.chat_list.snapshot();
         self.cache.issues = self.issues.snapshot();
+        self.cache.pull_requests = crate::pull_request_offline::PullRequestsSnapshot {
+            list: self.pull_requests.saved(),
+            opened: self.pull_request.saved(),
+        };
         self.settings.set_cache_saved_at(Some(now_ms));
         self.cache.clone()
     }
@@ -3187,7 +3278,9 @@ impl App {
         self.link.online()
     }
 
-    fn set_online(&mut self, online: bool) {
+    fn set_online(&mut self, online: bool) -> Vec<Effect> {
+        let effects = self.pull_request.set_online(online);
+        self.pull_requests.set_online(online);
         self.plans.set_online(online);
         self.live_plans.set_online(online);
         self.live_threads.set_online(online);
@@ -3234,6 +3327,7 @@ impl App {
         if !online {
             self.catalog.mark_stale();
         }
+        effects
     }
 
     /// Apply an event and return the effects it calls for.
@@ -3454,6 +3548,8 @@ impl App {
                 self.settings.set_search_mode(self.search.last_mode());
                 effects
             }
+            Event::PullRequests(event) => self.pull_requests.update(event),
+            Event::PullRequest(event) => self.pull_request_event(event),
             Event::Usage(event) => {
                 // A rescan asked for on Usage can finish after the user moved on to Skills.
                 let scanned = matches!(event, usage::Event::Loaded { .. })
@@ -3948,9 +4044,10 @@ impl App {
             Event::Connection(ConnectionEvent::Connected) => {
                 self.link.connected();
                 self.avatars_asked.clear();
-                self.set_online(true);
+                let sent = self.set_online(true);
                 // What waited goes first: the lists are read once it is done.
                 let mut effects = self.chat_list.send_queue();
+                effects.extend(sent);
                 effects.push(Effect::Subscribe { since: self.cursor });
                 effects.extend(self.settings.import_card_check());
                 effects.extend(self.open_waiting_links());
@@ -4247,6 +4344,12 @@ impl App {
             effects.push(Effect::LoadScheduleSetup);
         }
         effects.extend(self.search.update(search::Event::Refresh));
+        if in_stack(&self.tab.stack, |route| *route == Route::PullRequests) {
+            effects.extend(
+                self.pull_requests
+                    .update(pull_requests_page::Event::Refresh),
+            );
+        }
         if in_stack(&self.tab.stack, |route| *route == Route::Usage) {
             effects.extend(self.usage.update(usage::Event::Refresh));
         }
@@ -5490,6 +5593,9 @@ impl App {
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
             Intent::Feedback { input } => self.feedback.input(input),
             Intent::Issues { input } => self.issues_intent(input),
+            Intent::PullRequests { input } => self
+                .pull_requests
+                .update(pull_requests_page::Event::Input(input)),
             Intent::LinkPastedIssue { url } => {
                 self.conversation_intent(conversation::Event::LinkIssue { reference: url })
             }
@@ -5511,6 +5617,24 @@ impl App {
             }
             Intent::OpenLinkedIssue { repository_id, key } => {
                 self.open_linked_issue(&repository_id, key)
+            }
+            Intent::OpenPullRequest {
+                repository_id,
+                number,
+            } => self.open_pull_request(&repository_id, number),
+            Intent::OpenPullRequestUrl { url } => self.open_pull_request_url(url),
+            Intent::WorkOnPullRequest {
+                repository_id,
+                number,
+            } => self.work_on_pull_request(&repository_id, number),
+            Intent::WorkOnPullRequestUrl { url } => match self.pull_request_of_url(&url) {
+                Some((repository_id, number)) => {
+                    self.work_on_pull_request(&repository_id.to_string(), number)
+                }
+                None => self.intent(crate::Intent::OpenUrl { url }),
+            },
+            Intent::PullRequest { input } => {
+                self.pull_request_event(pull_request_detail::Event::Input(input))
             }
             Intent::IssueSettings { input } => self.settings.update(settings::Event::Issues(
                 crate::issue_settings::Event::Input(input),
@@ -5853,6 +5977,9 @@ impl App {
             Intent::SetProjectDescription { description } => {
                 self.editor_intent(project_editor::Event::DescriptionChanged(description))
             }
+            Intent::SetProjectCommitInstructions { text } => {
+                self.editor_intent(project_editor::Event::CommitInstructionsChanged(text))
+            }
             Intent::SetProjectTitleStyle { style } => {
                 self.editor_intent(project_editor::Event::TitleStyleChanged(style))
             }
@@ -6180,6 +6307,10 @@ impl App {
                     .update(chat_list::Event::PinTapped { chat_id, pinned }),
                 Err(_) => Vec::new(),
             },
+            Intent::UnlinkPullRequest { url } => self
+                .open_chat_id()
+                .map(|chat_id| vec![Effect::UnlinkPullRequest { chat_id, url }])
+                .unwrap_or_default(),
             Intent::DeleteChat { chat_id } => match chat_id.parse() {
                 Ok(chat_id) => self.delete_chat(chat_id),
                 Err(_) => Vec::new(),
@@ -7033,6 +7164,7 @@ impl App {
                 }
                 effects
             }
+            Intent::SetStripAgentCredits { on } => self.composer.remember_keep_agent_credits(!on),
             Intent::SetAutoOpenChanges { on } => {
                 if let Some(conversation) = &mut self.conversation {
                     conversation.set_auto_open_changes(on);
@@ -7274,6 +7406,9 @@ impl App {
             sidebar_hidden: self.sidebar_hidden,
             visibility: self.composer.activity_visibility(),
             actions: self.action_commands(),
+            pull_requests: self
+                .pull_requests
+                .commands(&self.pull_request_repository_names()),
         })
     }
 
@@ -7316,7 +7451,12 @@ impl App {
         let intents = match row.target {
             RowTarget::Command(id) => {
                 effects.extend(self.commander.record_command(&id.0));
-                if let Some(action_id) = commander::run_action_id(&id.0) {
+                if let Some((repository_id, number)) = commander::pull_request_command(&id.0) {
+                    vec![Intent::OpenPullRequest {
+                        repository_id,
+                        number,
+                    }]
+                } else if let Some(action_id) = commander::run_action_id(&id.0) {
                     vec![Intent::RunAction {
                         action_id: action_id.to_owned(),
                     }]
@@ -8019,6 +8159,24 @@ impl App {
                 effects
             }
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
+            Some(Route::PullRequest {
+                repository_id,
+                number,
+            }) => {
+                let mut effects = self.load_catalog();
+                effects.extend(self.pull_request_event(pull_request_detail::Event::Opened {
+                    repository_id,
+                    number,
+                }));
+                effects
+            }
+            Some(Route::PullRequests) => {
+                // The rows name their repositories and the threads linked to them.
+                let mut effects = self.load_catalog();
+                effects.extend(self.chat_list.follow());
+                effects.extend(self.pull_requests.update(pull_requests_page::Event::Opened));
+                effects
+            }
             Some(route @ (Route::Loops | Route::LoopDetail(_))) => {
                 match route {
                     Route::LoopDetail(key) => self.loops.show_stack(key),
@@ -8688,7 +8846,12 @@ impl App {
                     .count(),
             ),
             Tab::Loops => self.loops.active_count(),
-            Tab::Skills | Tab::Issues | Tab::Search | Tab::Usage | Tab::Settings => None,
+            Tab::Skills
+            | Tab::Issues
+            | Tab::PullRequests
+            | Tab::Search
+            | Tab::Usage
+            | Tab::Settings => None,
         }
         .filter(|n| *n > 0)
     }
@@ -8749,6 +8912,12 @@ impl App {
                 self.skill_library_event(skill_library::Event::Refresh)
             }
             Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
+            Some(Route::PullRequests) => self
+                .pull_requests
+                .update(pull_requests_page::Event::Refresh),
+            Some(Route::PullRequest { .. }) => {
+                self.pull_request_event(pull_request_detail::Event::Refresh)
+            }
             Some(Route::Loops | Route::LoopDetail(_)) => {
                 let mut effects = self.loops.update(loops::Event::Refresh);
                 effects.extend(self.plans.update(plans::Event::Refresh));
@@ -9180,6 +9349,20 @@ impl App {
                 },
                 "Search".to_owned(),
             ),
+            Route::PullRequest {
+                repository_id,
+                number,
+            } => {
+                let view = self.pull_request_view(*repository_id, *number);
+                let title = format!("{} #{number}", view.repository);
+                (ScreenView::PullRequest { view }, title)
+            }
+            Route::PullRequests => (
+                ScreenView::PullRequests {
+                    view: self.pull_requests_view(),
+                },
+                "Pull requests".to_owned(),
+            ),
             Route::Usage => (
                 ScreenView::Usage {
                     view: self.usage.view(),
@@ -9204,6 +9387,7 @@ impl App {
                 view.suggest_prompts = self.composer.suggest_prompts();
                 view.steer_follow_ups = self.composer.steer_follow_ups();
                 view.threads.auto_open_changes = self.composer.auto_open_changes();
+                view.threads.strip_agent_credits = !self.composer.keep_agent_credits();
                 view.model = self.model.view(self.online());
                 (ScreenView::Settings { view }, "Settings".to_owned())
             }
@@ -9491,6 +9675,8 @@ mod tests {
             ScreenView::Issues { view } if view.detail.is_some() => "issue",
             ScreenView::Issues { .. } => "issues",
             ScreenView::Search { .. } => "search",
+            ScreenView::PullRequests { .. } => "pull requests",
+            ScreenView::PullRequest { .. } => "pull request",
             ScreenView::Usage { .. } => "usage",
             ScreenView::Skills { .. } => "skills",
             ScreenView::SkillPage { .. } => "skill",
@@ -10202,6 +10388,7 @@ mod tests {
                 Tab::Repositories,
                 Tab::Skills,
                 Tab::Issues,
+                Tab::PullRequests,
                 Tab::Search,
                 Tab::Usage,
                 Tab::Settings,
@@ -13324,6 +13511,7 @@ mod tests {
                 color: ot_client::domain::project_color_for("x"),
                 avatar_version: version,
                 title_style: None,
+                commit_instructions: None,
                 created_at: ot_client::domain::UnixMillis(0),
                 updated_at: ot_client::domain::UnixMillis(0),
             },

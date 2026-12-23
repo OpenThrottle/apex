@@ -32,6 +32,7 @@ mod loops;
 mod mcp;
 mod mcp_import;
 mod mcp_toolsets;
+mod merge_message;
 mod message;
 mod note;
 mod output;
@@ -48,6 +49,10 @@ mod project_context;
 mod project_folder;
 mod prompt;
 mod pull_request;
+mod pull_request_ci;
+mod pull_request_page;
+mod pull_request_stack;
+mod pull_request_write;
 mod push_command;
 mod remote_repository;
 mod reply;
@@ -144,9 +149,10 @@ pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, AgentClientId, ArtifactId, AttachmentId, BrowserProfileId, BrowserTabId,
     ChainId, ChatGroupId, ChatId, ChatRuleId, ChatTurnId, CheckoutId, ComposerStashId,
-    ContextItemId, DeviceId, IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId,
-    ProjectActionId, ProjectFolderId, ProjectId, RepositoryId, RepositoryRuleId, RunId, ScheduleId,
-    ScheduleRunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId,
+    ContextItemId, DeviceId, DraftReviewCommentId, IdParseError, JobId, LoopId, McpInstanceId,
+    MessageId, NoteId, PlanId, ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId,
+    RepositoryId, RepositoryRuleId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskCommitId,
+    TaskId, TaskReviewCommentId, TaskReviewId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -189,6 +195,9 @@ pub use mcp_import::{
     transport_env_refs, transport_required_env, unique_name,
 };
 pub use mcp_toolsets::{McpToolset, McpToolsets, known_mcp_toolsets};
+pub use merge_message::{
+    ProposedMerge, is_agent_credit, propose_merge_message, strip_agent_credits,
+};
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
@@ -209,8 +218,9 @@ pub use plan::{
 };
 pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{
-    Abbreviation, AvatarMime, MAX_AVATAR_BYTES, MAX_TITLE_STYLE, NewProject, Project, ProjectColor,
-    ProjectPatch, ProjectValueError, derive_abbreviation, project_color_for, project_palette,
+    Abbreviation, AvatarMime, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE,
+    NewProject, Project, ProjectColor, ProjectPatch, ProjectValueError, derive_abbreviation,
+    project_color_for, project_palette,
 };
 pub use project_action::{
     ACTION_NAME_MAX, APP_SHORTCUTS, ActionFieldError, ActionShortcut, ActionSuggestion,
@@ -236,8 +246,25 @@ pub use prompt::{
     prompt_length_label, prompt_length_refusal,
 };
 pub use pull_request::{
-    PULL_REQUEST_LIST_LIMIT, PullRequestQuery, RepositoryPullRequest, RepositoryPullRequestState,
-    newest_first, pull_request_rank, pull_request_url_number,
+    PULL_REQUEST_LIST_LIMIT, PullRequestCheck, PullRequestCheckState, PullRequestChecksState,
+    PullRequestComment, PullRequestCommit, PullRequestDetail, PullRequestFile,
+    PullRequestMergeability, PullRequestQuery, PullRequestRef, PullRequestReviewState,
+    PullRequestReviewThread, PullRequestReviewer, PullRequestVerdict, RepositoryPullRequest,
+    RepositoryPullRequestState, newest_first, pull_request_rank, pull_request_url_number,
+};
+pub use pull_request_ci::{CiAction, CiJob, CiJobLog, CiJobStatus, CiOutcome, CiPipeline, CiStage};
+pub use pull_request_page::{
+    DraftReviewComment, NewDraftReviewComment, PullRequestFilter, PullRequestSearch,
+    PullRequestSearchFailure, PullRequestSort, PullRequestSortOrder, PullRequestStateFilter,
+    ReviewGuide, ReviewGuideStep, SavedPullRequestView, ViewedFile, apply_pull_request_filter,
+};
+pub use pull_request_stack::{
+    PullRequestStack, StackActionResult, StackLayer, StackLayerResult, StackLayerStatus,
+};
+pub use pull_request_write::{
+    Capability, ForgeAccess, MergeMethod, MergeRequest, PullRequestCapabilities, PullRequestWrite,
+    RevertedPullRequest, ReviewLineComment, ReviewLineSide, ReviewSubmission, ReviewVerdict,
+    WriteKind,
 };
 pub use push_command::{PushCommand, git_pushes};
 pub use remote_repository::{

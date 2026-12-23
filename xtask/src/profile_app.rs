@@ -370,6 +370,7 @@ pub(crate) fn run(root: &Path, options: &Options) -> anyhow::Result<()> {
         &daemon_log,
         &options.forge,
         &[],
+        &[],
         false,
     )?;
     if let Err(err) = settle_index(&db, options.no_settle).and_then(|()| {
@@ -550,6 +551,7 @@ fn fill_script(script: &str, db: &Path, options: &Options) -> anyhow::Result<Str
 
 /// Start a sandboxed `otd` on `socket` over `sandbox/data/otd.db` and wait for the socket (shared
 /// with `verify-app`'s sandbox). `extra` is more daemon flags.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_daemon(
     otd: &Path,
     sandbox: &Path,
@@ -557,6 +559,7 @@ pub(crate) fn start_daemon(
     log: &Path,
     forge: &str,
     extra: &[&str],
+    env: &[(&str, &str)],
     own_group: bool,
 ) -> anyhow::Result<Child> {
     let output = fs::File::create(log).context("creating the daemon's log")?;
@@ -580,6 +583,7 @@ pub(crate) fn start_daemon(
         // No worktree cleanup pass during a capture.
         .args(["--reap-first-ms", "86400000"])
         .args(extra)
+        .envs(env.iter().copied())
         .env_remove("OTD_TCP")
         // Never the user's own linked-machine files: otd imports them and deletes them.
         .env("OT_MACHINES_DIR", sandbox.join("machines"))

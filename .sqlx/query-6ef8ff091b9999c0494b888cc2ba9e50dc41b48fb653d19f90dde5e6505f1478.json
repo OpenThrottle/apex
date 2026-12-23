@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_pull_request_unlinks (chat_id, url, created_at)\n         SELECT ?2, url, created_at FROM chat_pull_request_unlinks WHERE chat_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6ef8ff091b9999c0494b888cc2ba9e50dc41b48fb653d19f90dde5e6505f1478"
+}

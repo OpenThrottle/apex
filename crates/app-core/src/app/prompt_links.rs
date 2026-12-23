@@ -15,7 +15,7 @@ use crate::chat_list::UNDO_WINDOW;
 use crate::composer::{self, LinkChoice, LinkDraft};
 use crate::effect::Effect;
 use crate::link_router::{PromptLink, PromptTarget};
-use crate::prompt_link_resolve::{self, PromptLinkCatalog, RepoChoice};
+use crate::prompt_link_resolve::{self, PendingPullRequest, PromptLinkCatalog, RepoChoice};
 use ot_toast::ToastDuration;
 
 use crate::toasts::{Toast, ToastAction};
@@ -98,13 +98,59 @@ impl App {
 
     /// After an event: the new-thread links that waited for the composer's setup, once it is in.
     pub(super) fn prompt_links_due(&mut self) -> Vec<Effect> {
-        if self.prompt_links.is_empty() || !self.composer.setup_settled() {
+        if (self.prompt_links.is_empty() && self.work_on_pulls.is_empty())
+            || !self.composer.setup_settled()
+        {
             return Vec::new();
         }
-        std::mem::take(&mut self.prompt_links)
+        let mut effects: Vec<Effect> = std::mem::take(&mut self.prompt_links)
             .into_iter()
             .flat_map(|link| self.open_new_link_draft(&link))
-            .collect()
+            .collect();
+        for pull in std::mem::take(&mut self.work_on_pulls) {
+            effects.extend(self.open_work_on_draft(pull));
+        }
+        effects
+    }
+
+    /// Work on a pull request: a new tab on a new thread, empty, whose worktree is made on the
+    /// pull request's head when the first message is sent (the draft's `pr` chip does it).
+    pub(super) fn work_on_pull_request(&mut self, repository_id: &str, number: u64) -> Vec<Effect> {
+        let Ok(repository_id) = repository_id.parse() else {
+            return Vec::new();
+        };
+        let pull = PendingPullRequest {
+            repository_id,
+            number,
+        };
+        if self.composer.setup_settled() {
+            self.open_work_on_draft(pull)
+        } else {
+            self.work_on_pulls.push(pull);
+            self.composer.update(composer::Event::LoadSetup)
+        }
+    }
+
+    fn open_work_on_draft(&mut self, pull: PendingPullRequest) -> Vec<Effect> {
+        self.link_slot += 1;
+        let slot = self.link_slot;
+        self.composer.start_link_draft(
+            slot,
+            LinkDraft {
+                notice: Vec::new(),
+                prompt: String::new(),
+                choice: LinkChoice {
+                    driver: None,
+                    model: None,
+                    repository: Some(pull.repository_id),
+                },
+                pick_targets: None,
+                pull_request: Some(pull),
+            },
+        );
+        let mut effects = self.composer.read_link_pull(slot, Some(pull));
+        effects.extend(self.window_tab_intent(WindowTabInput::New));
+        effects
     }
 
     /// After the drafts are synced: a thread link's prompt goes under the thread's draft once

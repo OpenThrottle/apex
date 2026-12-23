@@ -149,7 +149,7 @@ struct Delegate {
     parent_chat_id: Option<String>,
     /// OpenThrottle toolsets the child gets besides its core tools (plans, tasks, output, runs,
     /// context, search, visuals), comma-separated: issues, projects, chats, delegation,
-    /// scheduling, notes, terminals, activity. Only sets this session has; none by default, so
+    /// scheduling, notes, terminals, activity, pullrequests. Only sets this session has; none by default, so
     /// a child cannot delegate further unless given `delegation`.
     #[serde(default)]
     toolsets: Option<String>,
@@ -198,7 +198,7 @@ struct DelegateTask {
     parent_chat_id: Option<String>,
     /// OpenThrottle toolsets the child gets besides its core tools (plans, tasks, output, runs,
     /// context, search, visuals), comma-separated: issues, projects, chats, delegation,
-    /// scheduling, notes, terminals, activity. Only sets this session has; none by default, so
+    /// scheduling, notes, terminals, activity, pullrequests. Only sets this session has; none by default, so
     /// a child cannot delegate further unless given `delegation`.
     #[serde(default)]
     toolsets: Option<String>,

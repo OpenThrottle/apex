@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pull_request_draft_comments WHERE repository_id = ?1 AND number = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "723bf262a0747cfd94cbcc27e8a0c7b3a74fc56f05dabee54e7bac7b972465cd"
+}

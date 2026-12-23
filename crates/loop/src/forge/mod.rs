@@ -260,6 +260,44 @@ pub struct PullRequest {
     pub url: String,
 }
 
+/// A check that failed on a pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedCheck {
+    pub name: String,
+    /// The check's own summary or conclusion line, when the forge gives one.
+    pub summary: Option<String>,
+    /// Where the check's run can be read.
+    pub url: Option<String>,
+}
+
+/// A review or a comment someone left on a pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewNote {
+    /// The forge's id for it, stable across reads: what makes it one event.
+    pub id: String,
+    pub author: String,
+    /// The verdict (`APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`), `None` for a plain comment.
+    pub verdict: Option<String>,
+    pub body: String,
+    pub url: Option<String>,
+}
+
+/// What a pull request's watch looks at: its head, failed checks, reviews and mergeability.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestActivity {
+    pub head_sha: String,
+    /// The signed-in user the forge acts as: the agent's reviews and comments carry this login,
+    /// so they are not news. `None` when the forge does not say.
+    pub viewer: Option<String>,
+    pub failed_checks: Vec<FailedCheck>,
+    pub reviews: Vec<PullRequestReviewNote>,
+    /// Whether the pull request conflicts with its base.
+    pub conflicting: bool,
+}
+
 /// The pull request for a branch: its state and the commit its head was on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +363,22 @@ pub trait Forge: Send + Sync + fmt::Debug {
         base: &'a str,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<(), ForgeError>>;
+
+    /// What pull request `number` shows now: failed checks, reviews and comments, conflicts
+    /// (OT plan 01a2a1b0: the watch wakes the thread on a change). A forge that cannot say so;
+    /// the watch then only records merges.
+    fn pull_request_activity<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _number: i64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestActivity, ForgeError>> {
+        Box::pin(async {
+            Err(ForgeError::Failed(
+                "this forge's adapter cannot read a pull request's activity".to_owned(),
+            ))
+        })
+    }
 
     /// Add a comment to pull request `number`. A forge that cannot says so; the caller then keeps
     /// the message on the run alone.

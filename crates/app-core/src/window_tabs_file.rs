@@ -210,6 +210,11 @@ pub enum SavedRoute {
         name: String,
     },
     Issues,
+    PullRequests,
+    PullRequest {
+        repository_id: String,
+        number: u64,
+    },
     Issue {
         repository_id: String,
         key: String,

@@ -61,23 +61,24 @@ pub use context::{CONTEXT_DIR, McpVisualRenderer, PromptContext, VisualRenderer}
 pub use context_file::{ContextFile, read_context_file};
 pub use forge::{
     Auth, AzureForge, AzureRepo, BITBUCKET_API_URL, BitbucketForge, BoxFuture, CACHE_TTL, CliInfo,
-    FakeForge, FakeForgeCall, FakePullRequest, Forge, ForgeAvailability, ForgeCredential,
-    ForgeError, ForgeProbe, ForgeRegistry, ForgeUnavailable, ForgejoForge, GhForge, GlabForge,
-    Probe, PullRequest, PullRequestRequest, PullRequestState, PullRequestStatus,
-    REMOTE_REPOSITORY_LIMIT_MAX, ResolvedForge, SystemProbe, credential_ref, probe,
-    read_credential, read_exact_credential,
+    FailedCheck, FakeForge, FakeForgeCall, FakePullRequest, Forge, ForgeAvailability,
+    ForgeCredential, ForgeError, ForgeProbe, ForgeRegistry, ForgeUnavailable, ForgejoForge,
+    GhForge, GlabForge, Probe, PullRequest, PullRequestActivity, PullRequestRequest,
+    PullRequestReviewNote, PullRequestState, PullRequestStatus, REMOTE_REPOSITORY_LIMIT_MAX,
+    ResolvedForge, SystemProbe, credential_ref, probe, read_credential, read_exact_credential,
 };
 pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
 pub use hooks::{HOOK_EVENTS, HookConfig, LOOP_ID_ENV, RUN_ID_ENV, SOCKET_ENV, hook_event};
 pub use ot_agents::Drivers;
 pub use ot_search::default_model_dir;
 pub use pr_watch::{
-    PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PullRequestWatcher, PullRequestWatches, WatchError,
-    WatchReport,
+    PR_WATCH, PR_WATCH_MAX_AGE, PrWatchConfig, PrWatchEvent, PrWatchEventKind, PrWatchSink,
+    PrWatchSubject, PullRequestWatcher, PullRequestWatches, WatchError, WatchReport,
 };
 pub use prompt::{CONTEXT_BUDGET, CONTEXT_SECTION_MAX, PromptInput, PromptVerify, build_prompt};
 pub use race::{RaceCandidate, RaceConfig, Tiebreak};
 pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
+pub use restack::{LayerRebase, StackRebaseLayer, rebase_stack};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use scripted::{FIX_LINE, SCRIPTED_FILE, ScriptedDriver};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};

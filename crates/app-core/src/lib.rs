@@ -171,6 +171,10 @@ pub mod projects;
 pub mod prompt_link_resolve;
 pub mod properties;
 pub mod publish;
+pub mod pull_request_detail;
+pub mod pull_request_offline;
+pub mod pull_request_route;
+pub mod pull_requests_page;
 pub mod race_view;
 pub mod rail;
 mod remote;
@@ -279,9 +283,10 @@ pub use changes_find::FindSpan;
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, CommitRowView, CommitsView, DiffHunkView, DiffLineKindView,
-    DiffLineView, GroupResultView, LineCommentView, PickedCommitView, PullRequestLinkView,
-    PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
-    ReviewRepositoryView, ReviewSelectedView, ReviewTabView, SidePane, ThreadPane,
+    DiffLineView, GroupResultView, HunkGuideView, LineCommentView, PickedCommitView,
+    PullRequestLinkView, PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView,
+    ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView, SidePane,
+    ThreadPane,
 };
 pub use chat_files::{
     FileBodyView, FileLineView, FileRowView, FileSpanView, FilesInput, FilesView, OpenFileView,
@@ -483,6 +488,22 @@ pub use projects::{
 };
 pub use properties::{PropertyPickerView, PropertyRowView};
 pub use publish::{PublishIncompleteView, PublishInput, PublishView};
+pub use pull_request_detail::{
+    OutdatedDraftView, PullRequestActionView, PullRequestCheckView, PullRequestChecksView,
+    PullRequestCiJobView, PullRequestCiLogView, PullRequestCiStageView, PullRequestCiView,
+    PullRequestCommentView, PullRequestCommitView, PullRequestConversationView,
+    PullRequestDetailView, PullRequestFactView, PullRequestFilesView, PullRequestGuideStepView,
+    PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView,
+    PullRequestNewCommentView, PullRequestOverviewView, PullRequestPage, PullRequestReplyView,
+    PullRequestReviewBarView, PullRequestReviewChoiceView, PullRequestReviewKind,
+    PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
+    PullRequestThreadItemView,
+};
+pub use pull_requests_page::{
+    LinkedThread, PullRequestBadgeView, PullRequestMenuOption, PullRequestMenuView,
+    PullRequestNameFormView, PullRequestRowView, PullRequestSaveView, PullRequestThreadView,
+    PullRequestsInput, PullRequestsPage, PullRequestsView, RepositoryName,
+};
 pub use race_view::{DriverStatView, RaceCandidateView, RaceView, RacesView};
 pub use rail::{RailGroupView, RailRowView, RailView};
 pub use repositories::{

@@ -86,6 +86,11 @@ pub(crate) const AGENT_READ: &[&str] = &[
     "terminals.readScreen",
     "scheduling.list",
     "scheduling.get",
+    // The pull requests toolset's reads (plan 01a2a1b0): search, one in full, what the forge can do.
+    "pullRequests.search",
+    "pullRequests.get",
+    "pullRequests.capabilities",
+    "pullRequests.access",
     // Loops and chains (OT plan 01a25266): an agent reads what it and others delegated.
     "loop.get",
     "loop.active",
@@ -161,6 +166,10 @@ pub(crate) const AGENT_LAUNCH: &[&str] = &[
     "issues.transition",
     "chat.delegate",
     "chat.send",
+    // The pull requests toolset (plan 01a2a1b0): opening a thread's pull request, and the writes
+    // an agent may make. A merge asks the user below full access inside the method itself.
+    "chat.openPullRequest",
+    "pullRequests.agentWrite",
     // A running loop's agent delegates child loops and chains (OT plan 01a25266, decisions
     // 8-11), from its own loop only; stopping, deleting and the rest stay the user's.
     "loop.delegate",
@@ -210,6 +219,10 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "machines.offers",
     "machines.acceptOffers",
     "machines.declineOffers",
+    // Unlinking a pull request from a thread is the user's choice, and it outlasts the agent.
+    "chat.unlinkPullRequest",
+    // The per-thread switch for waking on a watched pull request is the user's.
+    "chat.wakeOnPr",
     // Importing past agent sessions reads the user's agent folders: the user's to start.
     "sessionImport.cancel",
     "sessionImport.dismissCard",
@@ -371,7 +384,6 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.linkIssue",
     "chat.markRead",
     "chat.markUnread",
-    "chat.openPullRequest",
     // The repository choice is the user's own grant too.
     "chat.permission.pushHooks",
     "chat.permission.repositoryOffer",
@@ -397,6 +409,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "repository.rules.revoke",
     "chat.session",
     "chat.setAutoSettle",
+    // The user's switch for waking a thread on its pull request's activity.
+    "chat.setWakeOnPr",
     // Only the user turns the browser on for a thread.
     "chat.setBrowser",
     "chat.setBrowserProfile",
@@ -643,6 +657,28 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "worktrees.cleanupPreview",
     // The composer's `#` menu (plan 01a29437): agents ask their forge's CLI.
     "pullRequests.list",
+    // The Pull requests page's own state and writes (plan 01a2a1b0) are the user's: an agent
+    // writes through `pullRequests.agentWrite`, which asks before a merge.
+    "pullRequests.write",
+    "pullRequests.revert",
+    "pullRequests.ci",
+    "pullRequests.stack",
+    "pullRequests.mergeStack",
+    "pullRequests.rebaseStack",
+    "pullRequests.submitReview",
+    "pullRequests.views",
+    "pullRequests.saveView",
+    "pullRequests.deleteView",
+    "pullRequests.reorderViews",
+    "pullRequests.drafts",
+    "pullRequests.addDraft",
+    "pullRequests.editDraft",
+    "pullRequests.deleteDraft",
+    "pullRequests.viewed",
+    "pullRequests.markViewed",
+    "pullRequests.unmarkViewed",
+    "pullRequests.guide",
+    "pullRequests.generateGuide",
 ];
 
 // ── What a paired device may call, by scope (OT plan 01a2a1cb, R5) ───────────────────────────────
@@ -654,6 +690,15 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
 
 /// `read`: list and read everything. Every device has it.
 pub(crate) const DEVICE_READ: &[&str] = &[
+    "pullRequests.access",
+    "pullRequests.capabilities",
+    "pullRequests.drafts",
+    "pullRequests.get",
+    "pullRequests.guide",
+    "pullRequests.search",
+    "pullRequests.stack",
+    "pullRequests.viewed",
+    "pullRequests.views",
     "machines.list",
     // Linked machines offered to a device, and its answer (plan 01a2a1cb, R3).
     "machines.offers",
@@ -849,6 +894,18 @@ pub(crate) const DEVICE_READ: &[&str] = &[
 
 /// `operate`: send messages, answer approvals and questions, start and stop runs, settle threads.
 pub(crate) const DEVICE_OPERATE: &[&str] = &[
+    "chat.setWakeOnPr",
+    "chat.wakeOnPr",
+    "pullRequests.addDraft",
+    "pullRequests.deleteDraft",
+    "pullRequests.deleteView",
+    "pullRequests.editDraft",
+    "pullRequests.generateGuide",
+    "pullRequests.markViewed",
+    "pullRequests.reorderViews",
+    "pullRequests.saveView",
+    "pullRequests.unmarkViewed",
+    "pullRequests.write",
     "agents.refresh",
     "attachment.upload",
     "attachment.uploadBegin",
@@ -1056,6 +1113,13 @@ pub(crate) const DEVICE_TERMINAL: &[&str] = &[
 
 /// `admin`: settings, schedules and their approvals, pairing, devices, machines, folders, secrets.
 pub(crate) const DEVICE_ADMIN: &[&str] = &[
+    "chat.unlinkPullRequest",
+    "pullRequests.agentWrite",
+    "pullRequests.ci",
+    "pullRequests.mergeStack",
+    "pullRequests.rebaseStack",
+    "pullRequests.revert",
+    "pullRequests.submitReview",
     "environment.rename",
     "agentClient.current",
     "agentClient.issue",

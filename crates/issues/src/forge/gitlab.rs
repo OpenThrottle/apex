@@ -120,8 +120,24 @@ impl GlabTracker {
             .await
     }
 
+    /// GET `endpoint` asking for the byte range `range` (`Range: bytes=-65536`), for a body that
+    /// may be long.
+    pub(super) async fn glab_range(
+        &self,
+        endpoint: &str,
+        range: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
+        self.glab(
+            &["api", "--method", "GET", endpoint, "-H", range],
+            None,
+            cancel,
+        )
+        .await
+    }
+
     /// Send `body` (JSON, on stdin) with `method` to `endpoint`.
-    async fn send_json(
+    pub(super) async fn send_json(
         &self,
         method: &str,
         endpoint: &str,

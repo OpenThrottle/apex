@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pull_request_viewed_files (repository_id, number, path, hash, marked_at)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT (repository_id, number, path)\n             DO UPDATE SET hash = excluded.hash, marked_at = excluded.marked_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "c522c6673a09432ae5f07aadb3dbc73c64b4b204fa0117729f225c11ff5b16a4"
+}

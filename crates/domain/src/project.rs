@@ -31,12 +31,19 @@ pub struct Project {
     /// is in this project. Set, it replaces the global title style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_style: Option<String>,
+    /// What the user wants in generated commit messages and pull request text. Set, it replaces
+    /// the global instructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_instructions: Option<String>,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }
 
 /// The longest title style, in characters (global or a project's).
 pub const MAX_TITLE_STYLE: usize = 300;
+
+/// The longest commit and pull request instructions, in characters (global or a project's).
+pub const MAX_COMMIT_INSTRUCTIONS: usize = 1000;
 
 impl Project {
     /// The abbreviation the badge shows: the pinned one, else one derived from the name.
@@ -81,6 +88,9 @@ pub struct ProjectPatch {
     /// [`Patch::Clear`] returns the project's threads to the global title style.
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub title_style: Patch<String>,
+    /// [`Patch::Clear`] returns the project to the global commit and pull request instructions.
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub commit_instructions: Patch<String>,
 }
 
 /// A text value that is not valid for the type it was parsed as.
@@ -417,6 +427,7 @@ mod tests {
             color: project_color_for("x"),
             avatar_version: None,
             title_style: None,
+            commit_instructions: None,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
         };

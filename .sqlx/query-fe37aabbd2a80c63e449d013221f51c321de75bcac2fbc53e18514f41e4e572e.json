@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", filter AS \"filter!\", sort AS \"sort!\",\n                      sort_order AS \"sort_order!\", created_at AS \"created_at!\",\n                      updated_at AS \"updated_at!\"\n               FROM pull_request_views ORDER BY position, created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "filter!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "filter"
+          }
+        }
+      },
+      {
+        "name": "sort!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "sort"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fe37aabbd2a80c63e449d013221f51c321de75bcac2fbc53e18514f41e4e572e"
+}

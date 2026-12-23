@@ -1,0 +1,163 @@
+{
+ "view": {
+  "number": 293,
+  "title": "fix: point handoff at get_chat only with chats toolset",
+  "state": "OPEN",
+  "isDraft": true,
+  "labels": [{"name": "bug"}, {"name": "ui"}],
+  "baseRefName": "main",
+  "headRefName": "ot/handoff-followups",
+  "baseRefOid": "aaa111",
+  "headRefOid": "bbb222",
+  "author": {
+   "login": "visormatt",
+   "name": "Matt",
+   "is_bot": false
+  },
+  "body": "Points the handoff at `get_chat`.\n",
+  "url": "https://github.com/OpenThrottle/apex/pull/293",
+  "createdAt": "2026-12-21T11:09:01Z",
+  "updatedAt": "2026-12-21T12:00:00Z",
+  "mergeable": "CONFLICTING",
+  "mergeStateStatus": "DIRTY",
+  "reviewRequests": [
+   {
+    "__typename": "User",
+    "login": "carol"
+   },
+   {
+    "__typename": "Team",
+    "name": "core",
+    "slug": "core"
+   }
+  ],
+  "latestReviews": [
+   {
+    "author": {
+     "login": "bob"
+    },
+    "state": "CHANGES_REQUESTED"
+   },
+   {
+    "author": {
+     "login": "carol"
+    },
+    "state": "APPROVED"
+   }
+  ],
+  "comments": [
+   {
+    "id": "IC_1",
+    "author": {
+     "login": "bob"
+    },
+    "body": "Please add a test.",
+    "createdAt": "2026-12-21T11:30:00Z"
+   }
+  ],
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "name": "gate",
+    "status": "COMPLETED",
+    "conclusion": "FAILURE",
+    "detailsUrl": "https://github.com/OpenThrottle/apex/actions/runs/1"
+   },
+   {
+    "__typename": "CheckRun",
+    "name": "lint",
+    "status": "IN_PROGRESS",
+    "conclusion": "",
+    "detailsUrl": "https://github.com/OpenThrottle/apex/actions/runs/2"
+   },
+   {
+    "__typename": "StatusContext",
+    "context": "ci/legacy",
+    "state": "SUCCESS",
+    "targetUrl": "https://ci.example/1"
+   }
+  ],
+  "commits": [
+   {
+    "oid": "bbb222",
+    "messageHeadline": "fix: point handoff",
+    "authors": [
+     {
+      "login": "visormatt",
+      "name": "Matt"
+     }
+    ]
+   }
+  ],
+  "files": [
+   {
+    "path": "src/lib.rs",
+    "additions": 2,
+    "deletions": 1
+   },
+   {
+    "path": "README.md",
+    "additions": 1,
+    "deletions": 0
+   }
+  ]
+ },
+ "threads": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "reviewThreads": {
+      "nodes": [
+       {
+        "id": "PRT_1",
+        "isResolved": false,
+        "path": "src/lib.rs",
+        "line": 12,
+        "originalLine": 10,
+        "comments": {
+         "nodes": [
+          {
+           "id": "PRRC_1",
+           "body": "Why this?",
+           "createdAt": "2026-12-21T11:40:00Z",
+           "author": {
+            "login": "bob"
+           }
+          },
+          {
+           "id": "PRRC_2",
+           "body": "Because.",
+           "createdAt": "2026-12-21T11:45:00Z",
+           "author": {
+            "login": "visormatt"
+           }
+          }
+         ]
+        }
+       },
+       {
+        "id": "PRT_2",
+        "isResolved": true,
+        "path": "README.md",
+        "line": null,
+        "originalLine": 3,
+        "comments": {
+         "nodes": [
+          {
+           "id": "PRRC_3",
+           "body": "Typo",
+           "createdAt": "2026-12-21T11:41:00Z",
+           "author": {
+            "login": "carol"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
+}

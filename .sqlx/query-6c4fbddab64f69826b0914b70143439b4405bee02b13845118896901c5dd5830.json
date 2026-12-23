@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chats.id AS \"chat_id!\", repository_checkouts.repository_id AS \"repository_id!\",\n                      repository_checkouts.branch AS \"branch!\"\n               FROM chats\n               JOIN json_each(chats.targets) AS target\n               JOIN repository_checkouts ON repository_checkouts.id = target.value\n               WHERE chats.deleted_at IS NULL AND chats.archived_at IS NULL\n                 AND repository_checkouts.branch IS NOT NULL\n                 AND repository_checkouts.branch <> ''\n               GROUP BY chats.id, repository_checkouts.repository_id, repository_checkouts.branch\n               ORDER BY chats.id, repository_checkouts.repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "branch!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "branch"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6c4fbddab64f69826b0914b70143439b4405bee02b13845118896901c5dd5830"
+}

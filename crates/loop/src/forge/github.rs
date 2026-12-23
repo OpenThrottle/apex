@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::remote::{self, FALLBACK_BRANCH};
 use super::{
-    BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
-    PullRequestStatus,
+    BoxFuture, FailedCheck, Forge, ForgeError, PullRequest, PullRequestActivity,
+    PullRequestRequest, PullRequestReviewNote, PullRequestState, PullRequestStatus,
 };
 
 /// The host `gh` talks to when `GH_HOST` is not set.
@@ -100,6 +100,157 @@ struct View {
     #[serde(rename = "mergeCommit")]
     merge_commit: Option<MergeCommit>,
     url: String,
+}
+
+/// What `gh pr view --json headRefOid,mergeable,statusCheckRollup,reviews,comments` prints.
+#[derive(Deserialize)]
+struct ActivityView {
+    #[serde(rename = "headRefOid", default)]
+    head_ref_oid: String,
+    #[serde(default)]
+    mergeable: String,
+    #[serde(rename = "statusCheckRollup", default)]
+    checks: Vec<Rollup>,
+    #[serde(default)]
+    reviews: Vec<ReviewJson>,
+    #[serde(default)]
+    comments: Vec<CommentJson>,
+}
+
+/// A check run or a commit status in `statusCheckRollup`.
+#[derive(Deserialize)]
+struct Rollup {
+    name: Option<String>,
+    context: Option<String>,
+    conclusion: Option<String>,
+    state: Option<String>,
+    #[serde(rename = "detailsUrl")]
+    details_url: Option<String>,
+    #[serde(rename = "targetUrl")]
+    target_url: Option<String>,
+    #[serde(rename = "workflowName")]
+    workflow_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReviewJson {
+    id: String,
+    author: Option<Author>,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    body: String,
+}
+
+#[derive(Deserialize)]
+struct CommentJson {
+    id: String,
+    author: Option<Author>,
+    #[serde(default)]
+    body: String,
+    url: Option<String>,
+}
+
+/// An entry of `repos/{owner}/{repo}/pulls/{n}/comments`.
+#[derive(Deserialize)]
+struct LineComment {
+    id: i64,
+    user: Option<LineUser>,
+    #[serde(default)]
+    body: String,
+    html_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LineUser {
+    login: Option<String>,
+}
+
+impl ActivityView {
+    fn into_activity(self, viewer: Option<String>, lines: Vec<LineComment>) -> PullRequestActivity {
+        let failed_checks = self
+            .checks
+            .into_iter()
+            .filter(|check| {
+                matches!(
+                    check.conclusion.as_deref(),
+                    Some("FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE")
+                ) || matches!(check.state.as_deref(), Some("FAILURE" | "ERROR"))
+            })
+            .map(|check| {
+                let name = check.name.or(check.context).unwrap_or_default();
+                let name = match check.workflow_name.filter(|workflow| !workflow.is_empty()) {
+                    Some(workflow) => format!("{workflow} / {name}"),
+                    None => name,
+                };
+                FailedCheck {
+                    name,
+                    summary: check
+                        .conclusion
+                        .or(check.state)
+                        .map(|result| result.to_lowercase().replace('_', " ")),
+                    url: check
+                        .details_url
+                        .or(check.target_url)
+                        .filter(|url| !url.is_empty()),
+                }
+            })
+            .collect();
+        let login = |author: Option<Author>| {
+            author
+                .and_then(|author| author.login)
+                .unwrap_or_else(|| "someone".to_owned())
+        };
+        let mut reviews = Vec::new();
+        for review in self.reviews {
+            // A pending review is its author's draft; a comment-only review with no text is the
+            // wrapper of line comments, which are read apart.
+            if review.state == "PENDING" || (review.state == "COMMENTED" && review.body.is_empty())
+            {
+                continue;
+            }
+            reviews.push(PullRequestReviewNote {
+                id: format!("review:{}", review.id),
+                author: login(review.author),
+                verdict: Some(review.state),
+                body: review.body,
+                url: None,
+            });
+        }
+        for comment in self.comments {
+            reviews.push(PullRequestReviewNote {
+                id: format!("comment:{}", comment.id),
+                author: login(comment.author),
+                verdict: None,
+                body: comment.body,
+                url: comment.url,
+            });
+        }
+        for line in lines {
+            reviews.push(PullRequestReviewNote {
+                id: format!("line:{}", line.id),
+                author: line
+                    .user
+                    .and_then(|user| user.login)
+                    .unwrap_or_else(|| "someone".to_owned()),
+                verdict: None,
+                body: line.body,
+                url: line.html_url,
+            });
+        }
+        PullRequestActivity {
+            head_sha: self.head_ref_oid,
+            viewer,
+            failed_checks,
+            reviews,
+            conflicting: self.mergeable == "CONFLICTING",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -315,6 +466,41 @@ impl GhForge {
         })
     }
 
+    /// `gh pr view <number> --json headRefOid,mergeable,statusCheckRollup,reviews,comments`, the
+    /// signed-in login and the line comments, run in `dir`.
+    async fn activity(
+        &self,
+        dir: &Path,
+        number: i64,
+        cancel: &CancellationToken,
+    ) -> Result<PullRequestActivity, ForgeError> {
+        let dir = dir.to_path_buf();
+        let number = number.to_string();
+        let fields = "headRefOid,mergeable,statusCheckRollup,reviews,comments";
+        let json = run(
+            &self.gh,
+            &dir,
+            &["pr", "view", &number, "--json", fields],
+            cancel,
+        )
+        .await?;
+        let view: ActivityView = serde_json::from_str(json.trim())
+            .map_err(|err| ForgeError::Failed(format!("gh pr view printed odd JSON: {err}")))?;
+        // The login and the line comments are extras: a failure leaves them out.
+        let viewer = match run(&self.gh, &dir, &["api", "user", "--jq", ".login"], cancel).await {
+            Ok(login) => Some(login.trim().to_owned()).filter(|login| !login.is_empty()),
+            Err(ForgeError::Cancelled) => return Err(ForgeError::Cancelled),
+            Err(_) => None,
+        };
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments");
+        let lines = match run(&self.gh, &dir, &["api", &path, "--paginate"], cancel).await {
+            Ok(json) => serde_json::from_str::<Vec<LineComment>>(json.trim()).unwrap_or_default(),
+            Err(ForgeError::Cancelled) => return Err(ForgeError::Cancelled),
+            Err(_) => Vec::new(),
+        };
+        Ok(view.into_activity(viewer, lines))
+    }
+
     /// `gh pr view <branch> --json state,headRefOid`, run in `dir`.
     async fn status(
         &self,
@@ -416,6 +602,15 @@ impl Forge for GhForge {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequest, ForgeError>> {
         Box::pin(self.view(dir, number, cancel))
+    }
+
+    fn pull_request_activity<'a>(
+        &'a self,
+        dir: &'a Path,
+        number: i64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestActivity, ForgeError>> {
+        Box::pin(self.activity(dir, number, cancel))
     }
 
     fn update_pull_request_body<'a>(

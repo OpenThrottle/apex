@@ -393,6 +393,7 @@ fn start_intents() -> Vec<Intent> {
             "usage" => Tab::Usage,
             "loops" => Tab::Loops,
             "issues" => Tab::Issues,
+            "pullrequests" => Tab::PullRequests,
             _ => Tab::Plans,
         };
         intents.push(Intent::OpenTab { tab });

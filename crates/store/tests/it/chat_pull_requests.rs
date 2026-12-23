@@ -162,3 +162,83 @@ async fn a_detected_url_goes_to_the_target_whose_remote_it_sits_under() -> anyho
 fn chat_without_targets() -> NewChat {
     chat(vec![CheckoutId::new_v7()])
 }
+
+#[tokio::test]
+async fn branch_pull_requests_link_beside_the_ones_made_by_hand_and_an_unlink_sticks()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (app, app_checkout) = repository(&store, "app", "/w/app").await?;
+    let branch_checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: app.id,
+            kind: CheckoutKind::Worktree,
+            path: "/w/app-feat".to_owned(),
+            branch: Some("feat/x".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let chat = store
+        .create_chat(chat(vec![app_checkout, branch_checkout.id]))
+        .await?;
+    let by_hand = "https://github.com/acme/app/pull/1";
+    let found = "https://github.com/acme/app/pull/2";
+    store
+        .upsert_chat_pull_request(chat.id, app.id, by_hand, Some(1))
+        .await?;
+
+    let branches = store.chat_branches().await?;
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0].branch, "feat/x");
+
+    assert!(
+        store
+            .link_branch_pull_request(chat.id, app.id, "feat/x", found, Some(2))
+            .await?
+    );
+    // Again, and the by-hand address by branch: nothing new.
+    assert!(
+        !store
+            .link_branch_pull_request(chat.id, app.id, "feat/x", found, Some(2))
+            .await?
+    );
+    assert!(
+        !store
+            .link_branch_pull_request(chat.id, app.id, "feat/x", by_hand, Some(1))
+            .await?
+    );
+    let urls: Vec<_> = store
+        .chat_pull_requests(chat.id)
+        .await?
+        .into_iter()
+        .map(|pr| pr.url)
+        .collect();
+    assert_eq!(urls, [by_hand, found]);
+
+    assert!(store.unlink_chat_pull_request(chat.id, found).await?);
+    assert!(
+        !store
+            .link_branch_pull_request(chat.id, app.id, "feat/x", found, Some(2))
+            .await?
+    );
+    assert_eq!(store.chat_pull_requests(chat.id).await?.len(), 1);
+
+    // Linking it by hand again lifts the unlink (a by-hand link replaces the earlier one there).
+    store
+        .upsert_chat_pull_request(chat.id, app.id, found, Some(2))
+        .await?;
+    let urls: Vec<_> = store
+        .chat_pull_requests(chat.id)
+        .await?
+        .into_iter()
+        .map(|pr| pr.url)
+        .collect();
+    assert_eq!(urls, [found]);
+    assert!(
+        !store
+            .link_branch_pull_request(chat.id, app.id, "feat/x", found, Some(2))
+            .await?
+    );
+    Ok(())
+}

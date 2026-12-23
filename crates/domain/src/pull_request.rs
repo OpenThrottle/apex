@@ -17,6 +17,24 @@ pub enum RepositoryPullRequestState {
     Closed,
 }
 
+/// Where a listed pull request's checks stand, when the forge says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestChecksState {
+    Passing,
+    Failing,
+    Pending,
+}
+
+/// Where a listed pull request's review stands, when the forge says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestVerdict {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
 /// One of a repository's pull requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +48,9 @@ pub struct RepositoryPullRequest {
     pub author: Option<String>,
     /// The branch it asks to merge.
     pub branch: String,
+    /// The branch it asks to merge into, when the forge's listing says (a stack is found by it).
+    #[serde(default)]
+    pub base: Option<String>,
     /// Its web page.
     pub url: String,
     /// When it was opened, as the forge writes it (RFC 3339).
@@ -39,6 +60,27 @@ pub struct RepositoryPullRequest {
     /// False when the forge does not say.
     #[serde(default)]
     pub from_fork: bool,
+    /// The repository it was listed from, set by a search across repositories.
+    #[serde(default)]
+    pub repository_id: Option<crate::RepositoryId>,
+    /// Whether it is a draft, when the forge says.
+    #[serde(default)]
+    pub draft: Option<bool>,
+    /// Its labels' names, when the forge lists them.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The logins asked to review it, when the forge says.
+    #[serde(default)]
+    pub review_requested: Vec<String>,
+    /// When it last changed, as the forge writes it (RFC 3339).
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// Where its checks stand, when the forge's listing says.
+    #[serde(default)]
+    pub checks: Option<PullRequestChecksState>,
+    /// Where its review stands, when the forge's listing says.
+    #[serde(default)]
+    pub review: Option<PullRequestVerdict>,
 }
 
 /// What a listing is asked for.
@@ -46,6 +88,8 @@ pub struct RepositoryPullRequest {
 pub enum PullRequestQuery {
     /// The open ones.
     Open,
+    /// Every one, whatever its state, newest first.
+    All,
     /// The one with this number, whatever its state, and open ones whose number starts with it.
     Number(u64),
     /// Those whose title holds every word, whatever their state.
@@ -85,6 +129,7 @@ pub fn pull_request_rank(pull_request: &RepositoryPullRequest, query: &str) -> O
         PullRequestQuery::Open => {
             (pull_request.state == RepositoryPullRequestState::Open).then_some(0)
         }
+        PullRequestQuery::All => Some(0),
         PullRequestQuery::Number(number) => {
             let (own, wanted) = (pull_request.number.to_string(), number.to_string());
             if pull_request.number == number {
@@ -132,6 +177,195 @@ pub fn pull_request_url_number(url: &str) -> Option<u64> {
         return None;
     }
     number.parse().ok().filter(|number| *number > 0)
+}
+
+/// Where a pull request's mergeability stands, as its forge reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestMergeability {
+    /// It merges cleanly.
+    Mergeable,
+    /// Its branch conflicts with the base.
+    Conflicting,
+    /// The forge has not worked it out yet, or cannot say.
+    Unknown,
+}
+
+/// What one reviewer has said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestReviewState {
+    /// Asked to review; has not.
+    Requested,
+    Approved,
+    ChangesRequested,
+    /// Left comments without a verdict.
+    Commented,
+    /// A review that was withdrawn.
+    Dismissed,
+}
+
+/// A reviewer and where their review stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewer {
+    pub login: String,
+    pub state: PullRequestReviewState,
+}
+
+/// One comment, on a line of a diff or in the conversation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestComment {
+    /// The forge's id for it, when it names one.
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub body: String,
+    /// When it was written, as the forge writes it.
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
+/// A discussion on a line of the diff.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestReviewThread {
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The file it is on.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The line it is on, in the new version of the file (the old one for a removed line).
+    #[serde(default)]
+    pub line: Option<u32>,
+    /// Whether it is marked resolved; `None` when the forge has no such mark.
+    #[serde(default)]
+    pub resolved: Option<bool>,
+    pub comments: Vec<PullRequestComment>,
+}
+
+/// How one check or CI job ended up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestCheckState {
+    Pending,
+    Running,
+    Passed,
+    Failed,
+    /// Skipped, cancelled or neutral.
+    Skipped,
+}
+
+/// One check run or CI job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCheck {
+    pub name: String,
+    pub state: PullRequestCheckState,
+    /// Its page on the forge.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// One commit of a pull request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestCommit {
+    pub sha: String,
+    /// Its first line.
+    pub headline: String,
+    /// The rest of its message: prose and footers.
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+/// One file a pull request changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestFile {
+    pub path: String,
+    /// Where it was before a rename.
+    #[serde(default)]
+    pub old_path: Option<String>,
+    #[serde(default)]
+    pub additions: Option<u32>,
+    #[serde(default)]
+    pub deletions: Option<u32>,
+    /// Its unified diff, when the forge gives one.
+    #[serde(default)]
+    pub patch: Option<String>,
+}
+
+/// A branch of a pull request and the commit it is at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestRef {
+    pub name: String,
+    #[serde(default)]
+    pub sha: Option<String>,
+}
+
+/// Everything a forge says about one pull request (plan 01a2a1b0). A field the forge does not
+/// report is `None` (a list the forge has no way to read is `None` too, not empty).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestDetail {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: RepositoryPullRequestState,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    /// The branch it asks to merge into.
+    #[serde(default)]
+    pub base: Option<PullRequestRef>,
+    /// The branch it asks to merge.
+    #[serde(default)]
+    pub head: Option<PullRequestRef>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub mergeability: Option<PullRequestMergeability>,
+    /// The forge's own word for it (`BLOCKED`, `conflicts`), when it has one.
+    #[serde(default)]
+    pub merge_status: Option<String>,
+    /// The methods the repository's settings allow; `None` when the forge does not say.
+    #[serde(default)]
+    pub allowed_merge_methods: Option<Vec<crate::pull_request_write::MergeMethod>>,
+    /// Whether auto-merge is on now; `None` when the forge does not say.
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
+    #[serde(default)]
+    pub reviewers: Vec<PullRequestReviewer>,
+    /// The labels on it, by name.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// `None` when the forge has no way to read them.
+    #[serde(default)]
+    pub review_threads: Option<Vec<PullRequestReviewThread>>,
+    #[serde(default)]
+    pub comments: Vec<PullRequestComment>,
+    /// `None` when the forge has no way to read them.
+    #[serde(default)]
+    pub checks: Option<Vec<PullRequestCheck>>,
+    #[serde(default)]
+    pub commits: Vec<PullRequestCommit>,
+    #[serde(default)]
+    pub files: Vec<PullRequestFile>,
+    /// How many workflow runs wait for a maintainer to approve them (a fork's pull request on
+    /// GitHub); `None` when the forge does not say.
+    #[serde(default)]
+    pub awaiting_runs: Option<u32>,
 }
 
 #[cfg(test)]

@@ -350,6 +350,15 @@ pub fn without_pane_actions(toolbar: &RouteToolbarView) -> RouteToolbarView {
     }
 }
 
+/// Opening a thread's pull request: its page when its number is known, else its address.
+fn pull_request_intent(pr: &ChatPullRequest) -> Intent {
+    crate::pull_request_detail::open_intent(
+        Some(pr.repository_id),
+        pr.number.and_then(|n| u64::try_from(n).ok()),
+        &pr.url,
+    )
+}
+
 /// "Open pull request 96": the newest pull request still open, else the newest one.
 #[must_use]
 pub fn pull_request_action(pull_requests: &[ChatPullRequest]) -> Option<ToolbarActionView> {
@@ -362,12 +371,7 @@ pub fn pull_request_action(pull_requests: &[ChatPullRequest]) -> Option<ToolbarA
         || "Open pull request".to_owned(),
         |number| format!("Open pull request {number}"),
     );
-    Some(ToolbarActionView::new(
-        label,
-        Intent::OpenUrl {
-            url: pr.url.clone(),
-        },
-    ))
+    Some(ToolbarActionView::new(label, pull_request_intent(pr)))
 }
 
 /// Whether the strip under the toolbar shows: more than one repository (queued ones count), or
@@ -538,9 +542,11 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         if pr.merged_at.is_some() {
             text.push_str(" · merged");
         }
-        let mut row = PropertyRowView::new("Pull request", text).with_link(Intent::OpenUrl {
-            url: pr.url.clone(),
-        });
+        let mut row = PropertyRowView::new("Pull request", text)
+            .with_link(pull_request_intent(pr))
+            .with_unlink(Intent::UnlinkPullRequest {
+                url: pr.url.clone(),
+            });
         if pr.merged_at.is_some() {
             row = row.with_tone(Tone::Success);
         }
@@ -853,10 +859,12 @@ mod tests {
         i.pull_requests = &prs;
         let action = toolbar(&i).primary.expect("pull request").action;
         assert_eq!(action.label, "Open pull request 96");
+        // A pull request with a number opens its page in the app.
         assert_eq!(
             action.intent,
-            Intent::OpenUrl {
-                url: "https://github.com/o/r/pull/96".to_owned()
+            Intent::OpenPullRequest {
+                repository_id: prs[1].repository_id.to_string(),
+                number: 96,
             }
         );
         // Every one merged: the newest still opens.
@@ -869,10 +877,9 @@ mod tests {
         // A pull request known only by address.
         let bare = [pr(None, false)];
         i.pull_requests = &bare;
-        assert_eq!(
-            toolbar(&i).primary.expect("bare").action.label,
-            "Open pull request"
-        );
+        let bare_action = toolbar(&i).primary.expect("bare").action;
+        assert_eq!(bare_action.label, "Open pull request");
+        assert!(matches!(bare_action.intent, Intent::OpenUrl { .. }));
         // A running turn keeps Stop as the primary action.
         i.pull_requests = &prs;
         i.stop_visible = true;

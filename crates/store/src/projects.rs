@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AvatarMime, MAX_AVATAR_BYTES, MAX_TITLE_STYLE, NewProject, Project, ProjectId, ProjectPatch,
-    RepositoryId, UnixMillis, project_color_for,
+    AvatarMime, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE, NewProject, Project,
+    ProjectId, ProjectPatch, RepositoryId, UnixMillis, project_color_for,
 };
 use ot_api::{PlanActivity, ProjectSummary};
 use sqlx::SqliteConnection;
@@ -32,6 +32,7 @@ struct ProjectRow {
     /// NULL when the project has no avatar row.
     avatar_version: Option<i64>,
     title_style: Option<String>,
+    commit_instructions: Option<String>,
     created_at: i64,
     updated_at: i64,
     plan_count: i64,
@@ -67,6 +68,7 @@ impl ProjectRow {
                     .transpose()
                     .map_err(StoreError::corrupt)?,
                 title_style: self.title_style,
+                commit_instructions: self.commit_instructions,
                 created_at: UnixMillis(self.created_at),
                 updated_at: UnixMillis(self.updated_at),
             },
@@ -86,6 +88,17 @@ fn clean_title_style(style: &str) -> Result<Option<String>, StoreError> {
         )));
     }
     Ok((!style.is_empty()).then(|| style.to_owned()))
+}
+
+/// Commit and pull request instructions trimmed; `None` when blank, so a blank one clears them.
+fn clean_commit_instructions(text: &str) -> Result<Option<String>, StoreError> {
+    let text = text.trim();
+    if text.chars().count() > MAX_COMMIT_INSTRUCTIONS {
+        return Err(StoreError::Invalid(format!(
+            "commit instructions are at most {MAX_COMMIT_INSTRUCTIONS} characters"
+        )));
+    }
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
 fn clean_name(name: &str) -> Result<&str, StoreError> {
@@ -121,7 +134,7 @@ pub(crate) async fn get_project_in(
 ) -> Result<Option<ProjectSummary>, StoreError> {
     let Some(row) = sqlx::query_as!(
         ProjectRow,
-        r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style,
+        r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style, p.commit_instructions,
                   p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                   p.created_at AS "created_at!", p.updated_at AS "updated_at!",
@@ -210,7 +223,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let rows = sqlx::query_as!(
             ProjectRow,
-            r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style,
+            r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation, p.title_style, p.commit_instructions,
                       p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
                        THEN p.avatar_version END AS "avatar_version?: i64",
                       p.created_at AS "created_at!", p.updated_at AS "updated_at!",
@@ -273,6 +286,11 @@ impl Store {
             .map(|style| clean_title_style(&style))
             .transpose()?
             .flatten();
+        let (set_commit_instructions, commit_instructions) = patch.commit_instructions.into_parts();
+        let commit_instructions = commit_instructions
+            .map(|text| clean_commit_instructions(&text))
+            .transpose()?
+            .flatten();
         let id_text = id.to_string();
         let now = UnixMillis::now();
         let mut tx = self.begin().await?;
@@ -283,6 +301,7 @@ impl Store {
                  abbreviation = CASE WHEN ?5 THEN ?6 ELSE abbreviation END,
                  color = coalesce(?7, color),
                  title_style = CASE WHEN ?9 THEN ?10 ELSE title_style END,
+                 commit_instructions = CASE WHEN ?11 THEN ?12 ELSE commit_instructions END,
                  updated_at = ?8
              WHERE id = ?1",
             id_text,
@@ -295,6 +314,8 @@ impl Store {
             now.0,
             set_title_style,
             title_style,
+            set_commit_instructions,
+            commit_instructions,
         )
         .execute(&mut *tx)
         .await?;
@@ -332,6 +353,30 @@ impl Store {
         .await?
         .flatten();
         Ok(style)
+    }
+
+    /// The commit and pull request instructions of the first project (by name) holding the
+    /// repository of the chat's first checkout. `None` when the chat is in no project, or its
+    /// project has none of its own.
+    pub async fn chat_commit_instructions(
+        &self,
+        chat_id: ot_api::domain::ChatId,
+    ) -> Result<Option<String>, StoreError> {
+        let chat = chat_id.to_string();
+        let text = sqlx::query_scalar!(
+            r#"SELECT p.commit_instructions AS "commit_instructions?: String"
+               FROM chats c
+               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')
+               JOIN project_repositories pr ON pr.repository_id = k.repository_id
+               JOIN projects p ON p.id = pr.project_id
+               WHERE c.id = ?1
+               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1"#,
+            chat,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(text)
     }
 
     /// Delete a project. Its plans keep everything but the link to it (`SET NULL`); its

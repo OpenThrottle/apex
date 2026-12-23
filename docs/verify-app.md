@@ -319,6 +319,27 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `composer-mentions`: the composer's `@` menu: a bare `@` (with an unreachable linked machine
   said under it), a thread found by title and picked as a chip (`mentionrow:<n>`), a folder
   (`mentionfolder:<path>`), a model picked, and the sent message.
+- `pull-request-ci`: CI jobs on a pull request's Checks tab, the fake forge standing in for GitLab's pipeline: the jobs by stage with status and duration, the failed job's log opened (`prdcilog:901`, only its tail is read) and closed, the running job's log (`prdcilog:903`, read again every few seconds), then Retry on the failed job (`prdciretry:901`) and the refreshed list showing the new job running.
+- `pull-request-revert`: the fake forge's fork pull request #11 on the Checks tab with Approve and
+  run (`prdapproveruns`) starting its waiting workflow runs; then #15 merged from its page
+  (`prdmergesubmit`) and Revert (`prdrevert`), which opens the new pull request's page.
+- `pull-request-offline`: the Pull requests list and a pull request's page in a 390 × 844 window, as
+  on a phone: the list as cards, the page, its Files tab and a written review guide; then the daemon
+  stopped (`daemon:stop`): the list and the opened pull request with its guide stay readable and say
+  when they were fetched; a comment (`prdnote:<text>`) and a review
+  (`prdsendreview:<approve|changes|comment>:<text>`) written offline show as waiting, and are sent
+  when the daemon is back (`daemon:start`).
+- `pull-request-guide`: a pull request's Files tab on the fake forge, its review guide written by
+  the scripted driver as background text (`prdguide`): the summary and ordered stops, Follow guide
+  (`prdguidefollow`) bringing the first hunk into view with its Look closely flag, Next
+  (`prdguidenext`), the daemon restarted and the guide read back, then a push (`prdpush`) marking it
+  stale with Regenerate.
+- `pull-requests`: the Pull requests page on the fake forge, over the fixture and a second
+  repository: both repositories' pull requests in one list with review and checks, narrowed
+  (`prmenu:<state|author|reviewer|repository|checks|sort|order>:<n>` picks the nth option), saved
+  as a view (`prsave`, `prname:<text>`), a second view, the chosen view's menu
+  (`prviewmenu:<n>`: Rename, Move earlier, Delete), a tab (`prtab:<n>`, 1 is the default view) and
+  `prquery:<text>`; then the daemon restarted and the views read back with their filters.
 - `composer-pull-requests`: the composer's `#` menu on the fake forge: a pull request found by
   number and by title, its chip, a pasted URL (`pastepull:<n>`) making the same chip, the sent
   message and a heading. Run it with `OT_FAKE_ISSUES_UNREACHABLE=1` for the signed-out row.

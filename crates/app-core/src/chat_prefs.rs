@@ -156,6 +156,10 @@ pub struct ChatPrefs {
     /// Open the Changes view when a turn that edited files finishes (plan 01a29eaa).
     #[serde(default)]
     pub auto_open_changes: bool,
+    /// Keep credits to an agent in the commit message proposed for a merge (plan 01a2a1b0). Off
+    /// by default: they are stripped.
+    #[serde(default)]
+    pub keep_agent_credits: bool,
 }
 
 impl ChatPrefs {
@@ -316,6 +320,12 @@ impl ChatPrefs {
     pub fn set_auto_open_changes(&mut self, on: bool) {
         self.version = VERSION;
         self.auto_open_changes = on;
+    }
+
+    /// Remember whether a merge message keeps credits to an agent.
+    pub fn set_keep_agent_credits(&mut self, keep: bool) {
+        self.version = VERSION;
+        self.keep_agent_credits = keep;
     }
 
     /// Remember how much of a thread a screen reader is told.
@@ -479,6 +489,11 @@ pub fn merge(base: &ChatPrefs, mine: &ChatPrefs, theirs: &ChatPrefs) -> ChatPref
             &base.auto_open_changes,
             &mine.auto_open_changes,
             &theirs.auto_open_changes,
+        ),
+        keep_agent_credits: pick(
+            &base.keep_agent_credits,
+            &mine.keep_agent_credits,
+            &theirs.keep_agent_credits,
         ),
     }
 }

@@ -22,8 +22,8 @@ use ot_api::{FeedItem, FeedKind};
 use ot_store::domain::{
     AgentAccount, BranchNaming, CheckoutKind, ContextKind, ContextOverrideMode, NEEDS_REVIEW_TAG,
     NewCheckout, NewContextItem, NewContextSource, NewPlan, NewProject, NewRepository, NewTask,
-    Patch, PlanId, PlanPatch, RunStatus, SettingKey, SettingsScope, TaskPatch, UnattributedReason,
-    WorkSession, WorkStatus, WorktreeSettingsPatch,
+    Patch, PlanId, PlanPatch, ProjectPatch, RunStatus, SettingKey, SettingsScope, TaskPatch,
+    UnattributedReason, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 use ot_store::{FeedFilter, Store};
 use ot_textgen::{FakeGenerator, GenError, GenFuture, Generator, Prompt, TextGen, TextKind};
@@ -1293,6 +1293,115 @@ async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow:
     );
     assert!(user.contains("file changed"), "{user}");
     assert!(!user.contains("Build these pages"), "{user}");
+    Ok(())
+}
+
+/// The commit and pull request instructions reach the squash message and the pull request text of
+/// a loop run: the project's win over the global ones, which apply when the plan has no project's.
+#[tokio::test]
+async fn a_loop_runs_commit_and_pull_request_prompts_carry_the_instructions() -> anyhow::Result<()>
+{
+    for (own, expected) in [(true, "project rule"), (false, "global rule")] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan("chore", None).await?;
+        if own {
+            let repository_id = fx
+                .store
+                .list_repositories(false)
+                .await?
+                .first()
+                .context("no repository")?
+                .id;
+            let project = fx
+                .store
+                .create_project(NewProject {
+                    id: None,
+                    name: "Rules".to_owned(),
+                    description: None,
+                    abbreviation: None,
+                    color: None,
+                })
+                .await?;
+            fx.store
+                .link_repository(project.project.id, repository_id)
+                .await?;
+            fx.store
+                .update_project(
+                    project.project.id,
+                    ProjectPatch {
+                        commit_instructions: Patch::Set("project rule".to_owned()),
+                        ..ProjectPatch::default()
+                    },
+                )
+                .await?;
+            fx.store
+                .update_plan(
+                    plan,
+                    PlanPatch {
+                        project_id: Patch::Set(project.project.id),
+                        ..PlanPatch::default()
+                    },
+                )
+                .await?;
+        }
+        let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("codex".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+        let fake = Arc::new(FakeGenerator::new([
+            Ok("route-it".to_owned()),
+            Ok("chore(app): route every request\n\nAdds the routes.".to_owned()),
+            Ok("chore(app): route every request\n\n## Summary\n\nRoutes.".to_owned()),
+        ]));
+        let textgen = TextGen::new(fake.clone());
+        textgen.set_commit_instructions(Some("global rule".to_owned()));
+        let config = RunnerConfig {
+            textgen,
+            ..RunnerConfig::new(fx.worktrees())
+        };
+        let runner = PlanRunner::new(
+            fx.store.clone(),
+            config,
+            Drivers::default().with("codex", Fake::new("codex", None)),
+            Arc::new(ForgeRegistry::fake_with(
+                fx.store.clone(),
+                Arc::new(FakeForge::new(None)),
+            )),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )));
+        runner
+            .handle(lease.job, CancellationToken::new())
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        let run = fx.store.get_run(run.id).await?.context("run gone")?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        let prompts = fake.prompts();
+        for kind in [TextKind::CommitMessage, TextKind::PullRequest] {
+            let prompt = prompts
+                .iter()
+                .find(|p| p.kind == kind)
+                .with_context(|| format!("no {kind:?} prompt"))?;
+            assert!(prompt.system.ends_with(expected), "{}", prompt.system);
+            assert_eq!(
+                prompt.system.contains("global rule"),
+                !own,
+                "{}",
+                prompt.system
+            );
+        }
+        let branch = prompts.iter().find(|p| p.kind == TextKind::BranchName);
+        if let Some(branch) = branch {
+            assert!(!branch.system.contains(expected));
+        }
+    }
     Ok(())
 }
 

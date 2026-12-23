@@ -41,6 +41,7 @@ mod phone;
 mod preview_tunnel;
 mod project;
 mod project_context;
+mod pull_request_agent;
 mod relay;
 mod run;
 mod scheduled_worktrees;
@@ -80,25 +81,29 @@ use ot_domain::{
     ChatId, ChatIssueLink, ChatListItem, ChatListView, ChatRule, ChatRuleId, ChatSort, ChatState,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, Device, DeviceId,
-    DeviceScopes, DiscoveryReport, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction,
-    HideReason, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
-    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
-    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
-    LoopCommandsSetting, LoopId, LoopListKind, McpField, McpScope, McpTransport, MessageKind,
-    MessageStatus, NewCheckout, NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan,
+    DeviceScopes, DiscoveryReport, DraftReviewComment, DraftReviewCommentId, DriverCapabilities,
+    FiledFeedback, ForgeAccess, ForgeKind, GoalAction, HideReason, Issue, IssueComment,
+    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId,
+    LoopListKind, McpField, McpScope, McpTransport, MergeMethod, MessageKind, MessageStatus,
+    NewCheckout, NewContextItem, NewDraftReviewComment, NewFeedback, NewIssue, NewNote, NewPlan,
     NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
     NewTaskReviewComment, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
     PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
+    PublishedRepository, PullRequestCapabilities, PullRequestDetail, PullRequestFilter,
+    PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId,
+    PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
     Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest, RepositoryRule,
-    RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId,
-    TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
-    TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest,
+    ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    SavedPullRequestView, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
+    SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft,
+    TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound,
+    TurnEdit, UnixMillis, UsageRange, ViewedFile, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 pub use visual::RecordedVisual;
 
@@ -208,6 +213,7 @@ pub use project::{
 pub use project_context::{
     AgentWork, ContextImage, ContextItemSummary, ContextSourceSummary, PlanContext,
 };
+pub use pull_request_agent::AgentPullRequestWrite;
 pub use relay::{RelayAccess, RelayUpdate};
 pub use run::{NextTask, RunSettled};
 pub use scheduled_worktrees::{
@@ -2563,6 +2569,11 @@ pub trait OtApi {
     #[method(name = "chat.pin", param_kind = map)]
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
 
+    /// Unlink the pull request at `url` from a chat, and keep it unlinked: the pull request watch
+    /// does not link it to the chat again (plan 01a2a1b0). Answers the chat.
+    #[method(name = "chat.unlinkPullRequest", param_kind = map)]
+    async fn chat_unlink_pull_request(&self, id: ChatId, url: String) -> RpcResult<Chat>;
+
     /// Put the pinned chats in the order of `ids` (first is topmost). Ids that are unknown,
     /// repeated or no longer pinned are skipped and pinned chats left out follow in their
     /// existing order. Returns the pinned chats' ids in their new order; each chat whose place
@@ -2717,6 +2728,14 @@ pub trait OtApi {
     /// Turn a chat's automatic settling (after idle time or a merged pull request) on or off.
     #[method(name = "chat.setAutoSettle", param_kind = map)]
     async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat>;
+    /// Turn "Wake on PR activity" on or off for a thread (OT plan 01a2a1b0): while on, a failed
+    /// check, a review or comment from someone else, or a new conflict on its pull request sends
+    /// the thread a message. Returns the setting now.
+    #[method(name = "chat.setWakeOnPr", param_kind = map)]
+    async fn chat_set_wake_on_pr(&self, id: ChatId, wake_on_pr: bool) -> RpcResult<bool>;
+    /// Whether a thread wakes on its pull requests' activity. On unless switched off.
+    #[method(name = "chat.wakeOnPr", param_kind = map)]
+    async fn chat_wake_on_pr(&self, id: ChatId) -> RpcResult<bool>;
     /// Give a chat the browser toolset, or take it away. Off by default; only the user sets it.
     #[method(name = "chat.setBrowser", param_kind = map)]
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat>;
@@ -3787,6 +3806,237 @@ pub trait OtApi {
         repository_id: RepositoryId,
         query: Option<String>,
     ) -> RpcResult<Vec<RepositoryPullRequest>>;
+
+    /// Pull requests across every repository (plan 01a2a1b0), narrowed by `filter` (state, author,
+    /// review requested, repositories, labels, words) and ordered by `sort` and `order` (most
+    /// recently updated first by default), each one marked with its `repositoryId`. A repository
+    /// whose forge cannot be asked (CLI missing or signed out, no remote) is named under
+    /// `failures` with what to do; the others still answer. At most 100 per repository. A read, so
+    /// a phone may call it.
+    #[method(name = "pullRequests.search", param_kind = map)]
+    async fn pull_requests_search(
+        &self,
+        filter: Option<PullRequestFilter>,
+        sort: Option<PullRequestSort>,
+        order: Option<PullRequestSortOrder>,
+    ) -> RpcResult<PullRequestSearch>;
+
+    /// One pull request in full: branches, description, mergeability, reviewers, review threads,
+    /// conversation, checks, commits and files with their patches. Kept for 30 seconds, and
+    /// dropped when a write to it succeeds. `NOT_FOUND` for a number the forge does not have;
+    /// a forge that cannot be asked is `INVALID` with what to do. A read.
+    #[method(name = "pullRequests.get", param_kind = map)]
+    async fn pull_requests_get(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<PullRequestDetail>;
+
+    /// What the repository's forge can write to a pull request, each with the reason when it
+    /// cannot (a UI shows the action disabled with it). A read.
+    #[method(name = "pullRequests.capabilities", param_kind = map)]
+    async fn pull_requests_capabilities(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<PullRequestCapabilities>;
+
+    /// Whether this machine holds a sign-in for the repository's forge. A UI that finds it does
+    /// not may route the pull request through a linked machine that does. A read.
+    #[method(name = "pullRequests.access", param_kind = map)]
+    async fn pull_requests_access(&self, repository_id: RepositoryId) -> RpcResult<ForgeAccess>;
+
+    /// Do one write to a pull request as the signed-in forge account: a comment, a review, a reply
+    /// to or resolving of a review thread, a merge (with the commit message the caller chose),
+    /// auto-merge on or off, close or reopen. A write the forge cannot do is `INVALID` with
+    /// why. The cached detail of that pull request is dropped on success. Only a local client may.
+    #[method(name = "pullRequests.write", param_kind = map)]
+    async fn pull_requests_write(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> RpcResult<()>;
+
+    /// Open a pull request that reverts the merged pull request `number` and return it (GitHub
+    /// only: elsewhere `INVALID` with why). Its title and body are written by the text model, the
+    /// original's title in the forge's own words when none is set up. Only a local client may.
+    #[method(name = "pullRequests.revert", param_kind = map)]
+    async fn pull_requests_revert(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<RevertedPullRequest>;
+
+    /// A pull request's CI jobs (GitLab, plan 01a2a1b0): its newest pipeline by stage, the tail
+    /// of one job's log, or a retry of one failed or cancelled job. A forge without pipelines
+    /// answers `Jobs` with none. Only a local client may retry.
+    #[method(name = "pullRequests.ci", param_kind = map)]
+    async fn pull_requests_ci(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: ot_domain::CiAction,
+    ) -> RpcResult<ot_domain::CiOutcome>;
+
+    /// A pull request write made for an agent's tool server (`ot-mcp`), as the forge sign-in
+    /// otd holds: a comment, a review with line comments, a reply to or resolving of a thread, or
+    /// a merge. Anything else is `INVALID`. A merge below full access is never made on the
+    /// agent's word: it needs `chatId` (the agent's thread) and puts a permission card in that
+    /// thread's running turn, and waits for the user's answer; a decline writes nothing and is
+    /// the answer's `declined`. A thread at full access merges at once. Without a thread, or
+    /// without a running turn to ask in, a merge is refused (`declined`).
+    #[method(name = "pullRequests.agentWrite", param_kind = map)]
+    async fn pull_requests_agent_write(
+        &self,
+        chat_id: Option<ChatId>,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> RpcResult<AgentPullRequestWrite>;
+
+    /// The stack of pull requests `number` belongs to (each one's base is the head of the one under
+    /// it, bottom layer first), or `null` when it stands alone. Read from the forge's listing, so a
+    /// stack the loop made and one made by hand look the same. A read.
+    #[method(name = "pullRequests.stack", param_kind = map)]
+    async fn pull_requests_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Option<PullRequestStack>>;
+
+    /// Merge the whole stack `number` belongs to, bottom layer first: each next layer is pointed at
+    /// the stack's base once the one under it has landed. The first layer that cannot be merged
+    /// stops the rest and is named in `stoppedAt`; the answer has one entry per layer. `method`
+    /// defaults to squash. `strip_credits` leaves agent credits out of the merge messages. Only a
+    /// local client may.
+    #[method(name = "pullRequests.mergeStack", param_kind = map)]
+    async fn pull_requests_merge_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        method: Option<MergeMethod>,
+        strip_credits: Option<bool>,
+    ) -> RpcResult<StackActionResult>;
+
+    /// Rebase every layer of the stack `number` belongs to onto its base now, bottom first, pushing
+    /// each with `--force-with-lease`. A layer that conflicts is named with its files and the
+    /// layers above it are not touched. Only a local client may.
+    #[method(name = "pullRequests.rebaseStack", param_kind = map)]
+    async fn pull_requests_rebase_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<StackActionResult>;
+
+    /// Submit a pull request's draft line comments as one review with `verdict` and `body`, then
+    /// delete the drafts. `INVALID` with no drafts and no text, or when the drafts were written at
+    /// different head commits. The drafts stay when the forge refuses. Only a local client may.
+    #[method(name = "pullRequests.submitReview", param_kind = map)]
+    async fn pull_requests_submit_review(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: Option<String>,
+    ) -> RpcResult<()>;
+
+    /// The saved views, oldest first.
+    #[method(name = "pullRequests.views", param_kind = map)]
+    async fn pull_requests_views(&self) -> RpcResult<Vec<SavedPullRequestView>>;
+
+    /// Save a view under `name` (names are unique without regard to case); with `id`, replace
+    /// that view. `INVALID` for a bad or taken name.
+    #[method(name = "pullRequests.saveView", param_kind = map)]
+    async fn pull_requests_save_view(
+        &self,
+        id: Option<PullRequestViewId>,
+        name: String,
+        filter: PullRequestFilter,
+        sort: Option<PullRequestSort>,
+        order: Option<PullRequestSortOrder>,
+    ) -> RpcResult<SavedPullRequestView>;
+
+    #[method(name = "pullRequests.deleteView", param_kind = map)]
+    async fn pull_requests_delete_view(&self, id: PullRequestViewId) -> RpcResult<()>;
+
+    /// Put the saved views in the order `ids` gives (a view left out follows them), and answer
+    /// the views in that order.
+    #[method(name = "pullRequests.reorderViews", param_kind = map)]
+    async fn pull_requests_reorder_views(
+        &self,
+        ids: Vec<PullRequestViewId>,
+    ) -> RpcResult<Vec<SavedPullRequestView>>;
+
+    /// A pull request's draft line comments, oldest first: local until `pullRequests.submitReview`.
+    #[method(name = "pullRequests.drafts", param_kind = map)]
+    async fn pull_requests_drafts(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Vec<DraftReviewComment>>;
+
+    #[method(name = "pullRequests.addDraft", param_kind = map)]
+    async fn pull_requests_add_draft(
+        &self,
+        draft: NewDraftReviewComment,
+    ) -> RpcResult<DraftReviewComment>;
+
+    #[method(name = "pullRequests.editDraft", param_kind = map)]
+    async fn pull_requests_edit_draft(
+        &self,
+        id: DraftReviewCommentId,
+        body: String,
+    ) -> RpcResult<()>;
+
+    #[method(name = "pullRequests.deleteDraft", param_kind = map)]
+    async fn pull_requests_delete_draft(&self, id: DraftReviewCommentId) -> RpcResult<()>;
+
+    /// The files of a pull request marked viewed, each with the hash of its blob or patch when it
+    /// was marked: a client treats a file whose hash differs now as not viewed.
+    #[method(name = "pullRequests.viewed", param_kind = map)]
+    async fn pull_requests_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Vec<ViewedFile>>;
+
+    /// Mark `path` viewed at `hash`; marking again replaces the hash.
+    #[method(name = "pullRequests.markViewed", param_kind = map)]
+    async fn pull_requests_mark_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+        hash: String,
+    ) -> RpcResult<ViewedFile>;
+
+    /// Take the viewed mark off `path`; whether there was one.
+    #[method(name = "pullRequests.unmarkViewed", param_kind = map)]
+    async fn pull_requests_unmark_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+    ) -> RpcResult<bool>;
+
+    /// The review guide kept for a pull request: the newest, which may be for an older head commit
+    /// than the pull request is at now (the caller marks it stale). None before one is written.
+    #[method(name = "pullRequests.guide", param_kind = map)]
+    async fn pull_requests_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Option<ReviewGuide>>;
+
+    /// Have the saved background-text agent read the pull request and write its review guide, at
+    /// the head commit it is at now, and keep it. `INVALID` with the reason when no agent is set
+    /// up, the pull request has no diff to read or the agent's answer is unusable.
+    #[method(name = "pullRequests.generateGuide", param_kind = map)]
+    async fn pull_requests_generate_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<ReviewGuide>;
 
     /// A repository's issues, from the tracker it is bound to (`issues.tracker`, else its
     /// forge's), most recently updated first: by state (open by default), assignee (`@me` is the

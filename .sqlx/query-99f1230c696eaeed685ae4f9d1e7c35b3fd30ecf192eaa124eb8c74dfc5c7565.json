@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_pull_requests (chat_id, repository_id, branch, url, number, created_at, updated_at)\n         VALUES (?1, ?2, '', ?3, ?4, ?5, ?5)\n         ON CONFLICT (chat_id, repository_id, branch) DO UPDATE SET\n             merged_at = CASE WHEN url = excluded.url THEN merged_at END,\n             url = excluded.url,\n             number = excluded.number,\n             updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "99f1230c696eaeed685ae4f9d1e7c35b3fd30ecf192eaa124eb8c74dfc5c7565"
+}

@@ -6,7 +6,7 @@
 //! and never shown again, only whether one is saved. "Test" generates one title with the draft, so
 //! a choice can be tried before it is saved.
 
-use ot_client::domain::{AgentStatus, MAX_TITLE_STYLE};
+use ot_client::domain::{AgentStatus, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE};
 use ot_client::{TextGenConfig, TextGenKey, TextGenMode, TextGenState, TextGenTest, TextGenUpdate};
 
 use crate::client::ClientFailure;
@@ -41,6 +41,10 @@ pub enum TextGenInput {
     },
     /// The title style field changed (blank is none).
     SetTitleStyle {
+        text: String,
+    },
+    /// The commit and pull request instructions field changed (blank is none).
+    SetCommitInstructions {
         text: String,
     },
     /// The API key field changed.
@@ -133,6 +137,11 @@ pub struct TextGenSettingsView {
     pub title_style: String,
     /// The most characters it may have.
     pub title_style_max: u32,
+    /// What generated commit messages and pull request text should follow, for every project that
+    /// has no instructions of its own.
+    pub commit_instructions: String,
+    /// The most characters they may have.
+    pub commit_instructions_max: u32,
     /// The typed, unsaved key; never a saved one.
     pub key: String,
     /// "A key is saved in the Keychain", "No key saved", or "No key needed".
@@ -223,6 +232,7 @@ fn same(a: &TextGenConfig, b: &TextGenConfig) -> bool {
             c.base_url.as_deref().and_then(some),
             c.model.as_deref().and_then(some),
             c.title_style.as_deref().and_then(some),
+            c.commit_instructions.as_deref().and_then(some),
         )
     };
     norm(a) == norm(b)
@@ -335,6 +345,14 @@ impl TextGenSettings {
             TextGenInput::SetTitleStyle { text } => {
                 self.draft.title_style =
                     some(&text.chars().take(MAX_TITLE_STYLE).collect::<String>());
+            }
+            TextGenInput::SetCommitInstructions { text } => {
+                self.draft.commit_instructions = some(
+                    &text
+                        .chars()
+                        .take(MAX_COMMIT_INSTRUCTIONS)
+                        .collect::<String>(),
+                );
             }
             TextGenInput::SetKey { text } => self.key = text,
             TextGenInput::Revert => {
@@ -499,6 +517,8 @@ impl TextGenSettings {
             model_placeholder,
             title_style: draft.title_style.clone().unwrap_or_default(),
             title_style_max: u32::try_from(MAX_TITLE_STYLE).unwrap_or(300),
+            commit_instructions: draft.commit_instructions.clone().unwrap_or_default(),
+            commit_instructions_max: u32::try_from(MAX_COMMIT_INSTRUCTIONS).unwrap_or(1000),
             key: self.key.clone(),
             key_status,
             can_save_key: can_act && some(&self.key).is_some(),

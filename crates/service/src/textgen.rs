@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ot_agents::SecretValue;
-use ot_api::domain::{Chat, ChatId, MAX_TITLE_STYLE};
+use ot_api::domain::{Chat, ChatId, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE};
 use ot_api::{
     ApiError, TextGenConfig, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
     TextGenUpdate, TextGeneration,
@@ -61,6 +61,7 @@ impl TextGenSettings {
         };
         let textgen = TextGen::disabled();
         textgen.set_title_style(config.title_style.clone());
+        textgen.set_commit_instructions(config.commit_instructions.clone());
         Self {
             file,
             textgen,
@@ -172,6 +173,9 @@ impl Service {
         self.textgen_settings
             .textgen
             .set_title_style(config.title_style.clone());
+        self.textgen_settings
+            .textgen
+            .set_commit_instructions(config.commit_instructions.clone());
         self.textgen_settings.inner().error = error;
     }
 
@@ -248,6 +252,13 @@ impl Service {
             {
                 return Err(ApiError::Invalid(format!(
                     "a title style is at most {MAX_TITLE_STYLE} characters"
+                )));
+            }
+            if let Some(text) = trimmed(config.commit_instructions.as_ref())
+                && text.chars().count() > MAX_COMMIT_INSTRUCTIONS
+            {
+                return Err(ApiError::Invalid(format!(
+                    "commit instructions are at most {MAX_COMMIT_INSTRUCTIONS} characters"
                 )));
             }
             if let Some(url) = trimmed(config.base_url.as_ref()) {

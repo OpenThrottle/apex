@@ -15,6 +15,7 @@ mod plans;
 mod project_context;
 mod project_folders;
 mod projects;
+mod pull_requests;
 mod repositories;
 mod runs;
 mod scheduling;
@@ -65,6 +66,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (Some(Toolset::Activity), events::tools),
     (Some(Toolset::Activity), task_outcomes::tools),
     (Some(Toolset::Activity), skill_usage::tools),
+    (Some(Toolset::PullRequests), pull_requests::tools),
 ];
 
 /// Every core tool, and those of the optional `toolsets` that are on, in no particular order.

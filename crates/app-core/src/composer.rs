@@ -1539,6 +1539,22 @@ impl ComposerScreen {
         }]
     }
 
+    /// A merge message keeps credits to an agent, on this device.
+    pub(crate) const fn keep_agent_credits(&self) -> bool {
+        self.prefs.keep_agent_credits
+    }
+
+    /// Remember the choice; the effect saves the file.
+    pub(crate) fn remember_keep_agent_credits(&mut self, keep: bool) -> Vec<Effect> {
+        if self.prefs.keep_agent_credits == keep {
+            return Vec::new();
+        }
+        self.prefs.set_keep_agent_credits(keep);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
     /// How much of a thread a screen reader is told.
     pub(crate) fn announcements(&self) -> AnnouncementLevel {
         self.prefs.announcements

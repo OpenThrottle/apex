@@ -104,6 +104,8 @@ struct Inner {
     /// The global title style (`TextGenConfig::title_style`), for the caller that builds a title's
     /// context.
     title_style: RwLock<Option<String>>,
+    /// The global commit and pull request instructions, used when a context has none of its own.
+    commit_instructions: RwLock<Option<String>>,
 }
 
 impl fmt::Debug for TextGen {
@@ -141,6 +143,7 @@ impl TextGen {
                 recent: Mutex::new(VecDeque::with_capacity(RECENT_KEEP)),
                 timeout,
                 title_style: RwLock::new(None),
+                commit_instructions: RwLock::new(None),
             }),
         }
     }
@@ -185,6 +188,27 @@ impl TextGen {
             style.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     }
 
+    /// The global commit and pull request instructions, if any.
+    #[must_use]
+    pub fn commit_instructions(&self) -> Option<String> {
+        self.inner
+            .commit_instructions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Use `text` as the global commit and pull request instructions from now on. A context's own
+    /// instructions (a project's) win over it.
+    pub fn set_commit_instructions(&self, text: Option<String>) {
+        *self
+            .inner
+            .commit_instructions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            text.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    }
+
     /// Text of `kind` about `context`, or `None` when there is no generator or it failed: the
     /// caller then keeps the text it would have written anyway. Never errors, never panics.
     pub async fn generate(&self, kind: TextKind, context: &TextContext) -> Option<String> {
@@ -207,6 +231,16 @@ impl TextGen {
         limit: Duration,
     ) -> Option<String> {
         let generator = self.generator()?;
+        let global;
+        let context = if context.instructions.is_none() {
+            global = TextContext {
+                instructions: self.commit_instructions(),
+                ..context.clone()
+            };
+            &global
+        } else {
+            context
+        };
         match self.run(generator.as_ref(), kind, context, limit).await {
             Ok(text) => Some(text),
             Err(error) => {
@@ -367,6 +401,34 @@ mod tests {
             None
         );
         assert!(textgen.recent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_projects_instructions_win_over_the_global_ones() {
+        let fake = Arc::new(FakeGenerator::new([
+            Ok("feat: a".to_owned()),
+            Ok("feat: b".to_owned()),
+            Ok("feat: c".to_owned()),
+        ]));
+        let textgen = TextGen::new(fake.clone());
+        textgen.set_commit_instructions(Some(" global rule ".to_owned()));
+        let plain = TextContext::new("x");
+        textgen.generate(TextKind::CommitMessage, &plain).await;
+        textgen
+            .generate(
+                TextKind::PullRequest,
+                &plain
+                    .clone()
+                    .with_instructions(Some("project rule".to_owned())),
+            )
+            .await;
+        textgen.set_commit_instructions(None);
+        textgen.generate(TextKind::CommitMessage, &plain).await;
+        let prompts = fake.prompts();
+        assert!(prompts[0].system.ends_with("global rule"));
+        assert!(prompts[1].system.ends_with("project rule"));
+        assert!(!prompts[1].system.contains("global rule"));
+        assert_eq!(prompts[2].system, TextKind::CommitMessage.instructions());
     }
 
     #[tokio::test]

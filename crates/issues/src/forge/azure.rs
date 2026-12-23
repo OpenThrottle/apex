@@ -116,6 +116,16 @@ impl AzureTracker {
         args: &[&str],
         cancel: &CancellationToken,
     ) -> Result<String, IssueError> {
+        self.az_with_stdin(args, None, cancel).await
+    }
+
+    /// [`Self::az`] with `stdin` piped, for a request body (`--in-file /dev/stdin`).
+    pub(super) async fn az_with_stdin(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
         let mut full: Vec<&str> = args.to_vec();
         full.extend(["--org", &self.org_url, "--output", "json"]);
         let call = Call {
@@ -124,7 +134,7 @@ impl AzureTracker {
             dir: &self.dir,
             args: &full,
             env: &[],
-            stdin: None,
+            stdin,
         };
         run(&call, cancel).await
     }

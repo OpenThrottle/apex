@@ -47,6 +47,11 @@ pub struct ThreadSettingsView {
     pub auto_open_changes_label: String,
     pub auto_open_changes_description: String,
     pub auto_open_changes: bool,
+    /// "Leave agent credits out of merge messages": a per-device choice (`ChatPrefs`), on by
+    /// default, changed with `Intent::SetStripAgentCredits`; the app fills it in.
+    pub strip_agent_credits_label: String,
+    pub strip_agent_credits_description: String,
+    pub strip_agent_credits: bool,
     /// The switch can be used: online, read, not a phone and no write in flight.
     pub enabled: bool,
     pub disabled_reason: Option<String>,
@@ -141,6 +146,13 @@ impl ThreadSettings {
                 It never takes the keyboard from the composer. This device only."
                 .to_owned(),
             auto_open_changes: false,
+            strip_agent_credits_label: "Leave agent credits out of merge messages".to_owned(),
+            strip_agent_credits_description: "The commit message proposed when you merge a pull \
+                request drops Co-authored-by lines that name an agent and Generated with lines. \
+                Human co-authors and Plan-Id and Task-Id footers stay. Only the message changes, \
+                never the branch. This device only."
+                .to_owned(),
+            strip_agent_credits: true,
             enabled: disabled_reason.is_none() && self.auto_resume.is_some() && !self.writing,
             disabled_reason,
             error: self.error.clone(),

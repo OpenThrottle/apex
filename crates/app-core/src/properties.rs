@@ -45,6 +45,8 @@ pub struct PropertyRowView {
     pub at_ms: Option<i64>,
     /// Makes the value a link: clicking it sends this.
     pub link: Option<Intent>,
+    /// A small "Unlink" button after the value: clicking it sends this.
+    pub unlink: Option<Intent>,
     /// Makes the value a button that opens a picker.
     pub picker: Option<PropertyPickerView>,
 }
@@ -60,8 +62,16 @@ impl PropertyRowView {
             muted: false,
             at_ms: None,
             link: None,
+            unlink: None,
             picker: None,
         }
+    }
+
+    /// Adds an Unlink button after the value that sends `intent`.
+    #[must_use]
+    pub fn with_unlink(mut self, intent: Intent) -> Self {
+        self.unlink = Some(intent);
+        self
     }
 
     /// A row whose value is missing: "None" in muted text.

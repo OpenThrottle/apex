@@ -270,6 +270,7 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
 fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Element {
     let on = view.auto_resume;
     let auto_open = view.auto_open_changes;
+    let strip_credits = view.strip_agent_credits;
     rsx! {
         SettingsSection { title: view.heading.clone(),
             PlainRow {
@@ -306,6 +307,21 @@ fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Ele
                     aria_labelledby: "threads-auto-open-changes-title",
                     aria_describedby: "threads-auto-open-changes-desc",
                     onchange: move |event| send(Intent::SetAutoOpenChanges { on: event.checked() }),
+                }
+            }
+            PlainRow {
+                id: "threads-strip-agent-credits",
+                label: view.strip_agent_credits_label.clone(),
+                description: view.strip_agent_credits_description.clone(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: strip_credits,
+                    aria_checked: if strip_credits { "true" } else { "false" },
+                    aria_labelledby: "threads-strip-agent-credits-title",
+                    aria_describedby: "threads-strip-agent-credits-desc",
+                    onchange: move |event| send(Intent::SetStripAgentCredits { on: event.checked() }),
                 }
             }
             if let Some(error) = &view.error {
@@ -751,6 +767,18 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
                 oninput: |event| textgen(TextGenInput::SetTitleStyle { text: event.value() }),
             }
             div { class: "caption", "How new thread titles read. A project can set its own in its editor." }
+            label { class: "field-label", "Commit and pull request instructions" }
+            textarea {
+                id: "textgen-commit-instructions",
+                class: "field area",
+                rows: "3",
+                value: "{view.commit_instructions}",
+                placeholder: "e.g. mention the ticket number in the body",
+                maxlength: "{view.commit_instructions_max}",
+                disabled: !editable,
+                oninput: |event| textgen(TextGenInput::SetCommitInstructions { text: event.value() }),
+            }
+            div { class: "caption", "What generated commit messages and pull request text should follow. The repository's own commit style and commit-msg hook still apply after it. A project can set its own in its editor." }
             if view.show_provider {
                 label { class: "field-label", "API key" }
                 div { class: "caption", "{view.key_status}" }

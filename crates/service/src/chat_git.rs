@@ -916,12 +916,25 @@ impl Service {
         }
         let context = TextContext::new(chat.title.clone())
             .with_details(details)
-            .with_free_form(conventions.style == CommitStyle::FreeForm);
+            .with_free_form(conventions.style == CommitStyle::FreeForm)
+            .with_instructions(self.project_commit_instructions(chat).await);
         let text = textgen.generate(TextKind::CommitMessage, &context).await?;
         text.lines()
             .next()
             .is_some_and(|header| !header.trim().is_empty())
             .then_some(text)
+    }
+
+    /// The commit and pull request instructions of the chat's project, if it has its own; the
+    /// text generator falls back to the global ones.
+    async fn project_commit_instructions(&self, chat: &Chat) -> Option<String> {
+        match self.store.chat_commit_instructions(chat.id).await {
+            Ok(text) => text,
+            Err(err) => {
+                tracing::warn!(%err, chat = %chat.id, "could not read the commit instructions");
+                None
+            }
+        }
     }
 
     /// A pull request's title and body from the text model (when one is set up).
@@ -944,7 +957,9 @@ impl Service {
         )
         .await
         .ok()?;
-        let context = TextContext::new(chat.title.clone()).with_details(summary_of(&diff));
+        let context = TextContext::new(chat.title.clone())
+            .with_details(summary_of(&diff))
+            .with_instructions(self.project_commit_instructions(chat).await);
         let text = textgen.generate(TextKind::PullRequest, &context).await?;
         let pr = PullRequestText::split(&text);
         (!pr.title.is_empty()).then_some((pr.title, pr.body))
@@ -1712,6 +1727,79 @@ mod tests {
             "{}",
             prompts[0].user
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commit_instructions_reach_the_prompt_and_the_hook_still_checks() -> anyhow::Result<()>
+    {
+        use ot_api::domain::{NewProject, Patch, ProjectPatch};
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        free_form_history(&lib);
+        require_capital(&lib);
+        let (repository, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        service
+            .textgen_settings
+            .textgen
+            .set_commit_instructions(Some("global rule".to_owned()));
+        // The global instructions; the first message breaks the hook and is corrected, with the
+        // instructions on both prompts.
+        let prompts = script(&service, &["add the b file", "Add the b file"]);
+        write(&lib, "b.txt", "b\n");
+        let result = service.chat_commit(chat, checkout, None, None).await?;
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result.committed.as_ref().map(|c| c.subject.as_str()),
+            Some("Add the b file")
+        );
+        {
+            let prompts = prompts.lock().expect("lock");
+            assert_eq!(prompts.len(), 2);
+            for prompt in prompts.iter() {
+                assert!(prompt.system.ends_with("global rule"), "{}", prompt.system);
+            }
+            assert!(prompts[1].user.contains("subject must be capitalised"));
+        }
+        // The project's own instructions win.
+        let project = service
+            .store
+            .create_project(NewProject {
+                id: None,
+                name: "Rules".to_owned(),
+                description: None,
+                abbreviation: None,
+                color: None,
+            })
+            .await?;
+        service
+            .store
+            .link_repository(project.project.id, repository)
+            .await?;
+        service
+            .store
+            .update_project(
+                project.project.id,
+                ProjectPatch {
+                    commit_instructions: Patch::Set("project rule".to_owned()),
+                    ..ProjectPatch::default()
+                },
+            )
+            .await?;
+        let prompts = script(&service, &["Add the c file"]);
+        write(&lib, "c.txt", "c\n");
+        let result = service.chat_commit(chat, checkout, None, None).await?;
+        assert_eq!(result.error, None);
+        let prompts = prompts.lock().expect("lock");
+        assert!(
+            prompts[0].system.ends_with("project rule"),
+            "{}",
+            prompts[0].system
+        );
+        assert!(!prompts[0].system.contains("global rule"));
         Ok(())
     }
 

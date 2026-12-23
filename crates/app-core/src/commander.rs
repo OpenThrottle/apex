@@ -780,6 +780,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
         Tab::Repositories => "repositories",
         Tab::Skills => "skills",
         Tab::Issues => "issues",
+        Tab::PullRequests => "pull-requests",
         Tab::Search => "search",
         Tab::Usage => "usage",
         Tab::Loops => "loops",
@@ -796,6 +797,7 @@ pub(crate) const fn tab_title(tab: Tab) -> &'static str {
         Tab::Repositories => "Repositories",
         Tab::Skills => "Skills",
         Tab::Issues => "Issues",
+        Tab::PullRequests => "Pull requests",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
         Tab::Loops => "Loops",
@@ -812,6 +814,15 @@ const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
         Tab::Repositories => &["repos", "git", "checkouts"],
         Tab::Skills => &["skill", "slash commands", "library"],
         Tab::Issues => &["bugs", "tickets", "linear", "jira", "tracker"],
+        Tab::PullRequests => &[
+            "pr",
+            "prs",
+            "merge requests",
+            "review",
+            "github",
+            "gitlab",
+            "views",
+        ],
         Tab::Search => &["find", "notes", "query"],
         Tab::Usage => &["cost", "tokens", "spend", "stats"],
         Tab::Loops => &["chains", "slots", "runs", "queue", "delegate"],
@@ -921,6 +932,27 @@ pub(crate) struct Context<'a> {
     pub visibility: ActivityVisibility,
     /// The current repository's actions (plan 69db36ec), each a command of the Actions group.
     pub actions: Vec<ActionCommand>,
+    /// The pull requests the Pull requests page has listed: each opens its page.
+    pub pull_requests: Vec<PullRequestCommand>,
+}
+
+/// A pull request ⌘K can open (plan 01a2a1b0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestCommand {
+    pub repository_id: String,
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+}
+
+/// The id prefix of a pull request's command: `open-pull-request:<repository id>:<number>`.
+const OPEN_PULL_REQUEST_PREFIX: &str = "open-pull-request:";
+
+/// The repository and number inside a pull request command's id; `None` for any other command.
+pub(crate) fn pull_request_command(command_id: &str) -> Option<(String, u64)> {
+    let rest = command_id.strip_prefix(OPEN_PULL_REQUEST_PREFIX)?;
+    let (repository_id, number) = rest.rsplit_once(':')?;
+    Some((repository_id.to_owned(), number.parse().ok()?))
 }
 
 /// ⌘K's command for a standalone Browser page (plan 01a27bad).
@@ -1267,6 +1299,29 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             enabled: action.enabled.clone(),
         });
     }
+    for pull in &ctx.pull_requests {
+        out.push(Command {
+            id: CommandId(format!(
+                "{OPEN_PULL_REQUEST_PREFIX}{}:{}",
+                pull.repository_id, pull.number
+            )),
+            title: format!("Open pull request #{}: {}", pull.number, pull.title),
+            keywords: [
+                "pr",
+                "pull request",
+                "merge request",
+                "review",
+                pull.repository.as_str(),
+            ]
+            .iter()
+            .filter(|k| !k.is_empty())
+            .map(|k| (*k).to_owned())
+            .collect(),
+            section: Section::Navigate,
+            shortcut: None,
+            enabled: Ok(()),
+        });
+    }
     for command in &mut out {
         let hint = match Action::parse(&command.id.0) {
             Some(Action::Back) => Some("⌘←".to_owned()),
@@ -1386,6 +1441,7 @@ mod tests {
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
+            pull_requests: Vec::new(),
         })
     }
 
@@ -1401,6 +1457,7 @@ mod tests {
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
+            pull_requests: Vec::new(),
         })
         .into_iter()
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
@@ -1814,6 +1871,7 @@ mod tests {
             sidebar_hidden: false,
             visibility: ActivityVisibility::default(),
             actions: Vec::new(),
+            pull_requests: Vec::new(),
         });
         let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
         screen.set_online(true);
@@ -1896,6 +1954,7 @@ mod tests {
                 sidebar_hidden,
                 visibility: ActivityVisibility::default(),
                 actions: Vec::new(),
+                pull_requests: Vec::new(),
             })
             .into_iter()
             .find(|c| c.id.0 == "toggle-sidebar")

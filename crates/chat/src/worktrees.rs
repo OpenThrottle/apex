@@ -550,6 +550,11 @@ async fn resolve_base(
     cancel: &CancellationToken,
 ) -> Result<String, WorktreeError> {
     if let Some(named) = base.map(str::trim).filter(|b| !b.is_empty()) {
+        // A pull request's head (`refs/pull/<n>/head`), fetched from the forge's own ref: a fork's
+        // branch needs no remote of its own.
+        if let Some(number) = pull_request_ref_number(named) {
+            return fetch_pull_request_head(git, primary, number, cancel).await;
+        }
         // A branch of the remote (`origin/<branch>`, a pull request's head) is fetched first,
         // as the default branch is, so a branch this clone has never seen can be started from.
         if let Some(branch) = named
@@ -581,6 +586,45 @@ async fn resolve_base(
     } else {
         Ok(base_ref(git, primary, Some(&default), REMOTE, false, cancel).await?)
     }
+}
+
+/// The number in `refs/pull/<n>/head`, the base that asks for a pull request's head commit.
+#[must_use]
+pub fn pull_request_ref_number(base: &str) -> Option<u64> {
+    base.trim()
+        .strip_prefix("refs/pull/")?
+        .strip_suffix("/head")?
+        .parse()
+        .ok()
+}
+
+/// Fetch pull request `number`'s head from `origin` into `refs/remotes/origin/pr/<n>` and name
+/// it. GitHub and Forgejo/Gitea serve `refs/pull/<n>/head`, GitLab `refs/merge-requests/<n>/head`;
+/// both work for a fork's branch too. Unlike a branch, a failed fetch is an error: there is no
+/// last-fetched ref to fall back on.
+async fn fetch_pull_request_head(
+    git: &Git,
+    primary: &Path,
+    number: u64,
+    cancel: &CancellationToken,
+) -> Result<String, WorktreeError> {
+    let local = format!("refs/remotes/{REMOTE}/pr/{number}");
+    let mut last = None;
+    for served in [
+        format!("refs/pull/{number}/head"),
+        format!("refs/merge-requests/{number}/head"),
+    ] {
+        let refspec = format!("+{served}:{local}");
+        match git.run(primary, &["fetch", REMOTE, &refspec], cancel).await {
+            Ok(_) => return Ok(local),
+            Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(WorktreeError::Failed(format!(
+        "could not fetch the head of pull request #{number} from {REMOTE}: {}",
+        last.map_or_else(String::new, |err| err.to_string())
+    )))
 }
 
 /// `git fetch origin <branch>`, updating `origin/<branch>`. A failure is a warning: the

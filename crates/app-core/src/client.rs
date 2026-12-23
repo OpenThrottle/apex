@@ -2,6 +2,11 @@
 //! tested against a fake (see [`crate::memory::MemoryDaemon`]) and run against the real client.
 
 use ot_client::domain::{ChatGoal, GoalAction};
+use ot_client::domain::{
+    DraftReviewComment, DraftReviewCommentId, NewDraftReviewComment, PullRequestCapabilities,
+    PullRequestDetail, PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder,
+    PullRequestViewId, PullRequestWrite, ReviewVerdict, SavedPullRequestView, ViewedFile,
+};
 use ot_client::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
 };
@@ -376,6 +381,18 @@ pub enum BrowserTabAnswer {
 }
 
 mod linked;
+
+/// What a stack action does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackActionKind {
+    /// Merge every layer, bottom first.
+    Merge {
+        method: Option<ot_client::domain::MergeMethod>,
+        strip_credits: bool,
+    },
+    /// Rebase every layer onto its base and push.
+    Rebase,
+}
 
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
@@ -1086,6 +1103,165 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         query: String,
     ) -> impl Future<Output = Fallible<Vec<RepositoryPullRequest>>> + Send;
+    /// Pull requests across every repository (`pullRequests.search`): filtered, ordered, and
+    /// with the repositories that could not be read named.
+    fn pull_request_search(
+        &self,
+        filter: PullRequestFilter,
+        sort: PullRequestSort,
+        order: PullRequestSortOrder,
+    ) -> impl Future<Output = Fallible<PullRequestSearch>> + Send;
+    /// One pull request in full (`pullRequests.get`).
+    fn pull_request_detail(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<PullRequestDetail>> + Send;
+    /// What the repository's forge can write to a pull request (`pullRequests.capabilities`).
+    fn pull_request_capabilities(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<PullRequestCapabilities>> + Send;
+    /// Whether this machine holds a sign-in for the repository's forge (`pullRequests.access`).
+    fn pull_request_access(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ot_client::domain::ForgeAccess>> + Send;
+    /// A pull request read through the first linked machine that holds a sign-in for its
+    /// repository (`crate::pull_request_route`); `None` when no machine does.
+    fn linked_pull_request(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<Option<crate::pull_request_route::LinkedPullRequest>>> + Send;
+    /// A review action on a pull request, done through the linked machine `machine`.
+    fn linked_pull_request_write(
+        &self,
+        machine: String,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// One write to a pull request (`pullRequests.write`). Only a local client may.
+    fn pull_request_write(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Open a pull request that reverts a merged one (`pullRequests.revert`). Only a local client
+    /// may.
+    fn pull_request_revert(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<ot_client::domain::RevertedPullRequest>> + Send;
+    /// A pull request's CI jobs, one job's log or a retry (`pullRequests.ci`).
+    fn pull_request_ci(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: ot_client::domain::CiAction,
+    ) -> impl Future<Output = Fallible<ot_client::domain::CiOutcome>> + Send;
+    /// The newest review guide kept for a pull request (`pullRequests.guide`).
+    fn pull_request_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<Option<ot_client::domain::ReviewGuide>>> + Send;
+    /// Have the agent write the review guide at the head commit now (`pullRequests.generateGuide`).
+    fn generate_pull_request_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<ot_client::domain::ReviewGuide>> + Send;
+    /// The stack a pull request belongs to (`pullRequests.stack`); none when it stands alone.
+    fn pull_request_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<Option<ot_client::domain::PullRequestStack>>> + Send;
+    /// Merge the whole stack, or rebase it now (`pullRequests.mergeStack`, `pullRequests.rebaseStack`).
+    fn pull_request_stack_action(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: StackActionKind,
+    ) -> impl Future<Output = Fallible<ot_client::domain::StackActionResult>> + Send;
+    /// Submit the draft line comments as one review (`pullRequests.submitReview`).
+    fn pull_request_submit_review(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: Option<String>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// The saved views (`pullRequests.views`).
+    fn pull_request_views(
+        &self,
+    ) -> impl Future<Output = Fallible<Vec<SavedPullRequestView>>> + Send;
+    /// Save a view, or replace the one `id` names (`pullRequests.saveView`).
+    fn save_pull_request_view(
+        &self,
+        id: Option<PullRequestViewId>,
+        name: String,
+        filter: PullRequestFilter,
+        sort: PullRequestSort,
+        order: PullRequestSortOrder,
+    ) -> impl Future<Output = Fallible<SavedPullRequestView>> + Send;
+    /// Delete a saved view (`pullRequests.deleteView`).
+    fn delete_pull_request_view(
+        &self,
+        id: PullRequestViewId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Put the saved views in the given order (`pullRequests.reorderViews`); the views as ordered.
+    fn reorder_pull_request_views(
+        &self,
+        ids: Vec<PullRequestViewId>,
+    ) -> impl Future<Output = Fallible<Vec<SavedPullRequestView>>> + Send;
+    /// A pull request's draft line comments (`pullRequests.drafts`).
+    fn pull_request_drafts(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<Vec<DraftReviewComment>>> + Send;
+    /// Add a draft line comment (`pullRequests.addDraft`).
+    fn add_pull_request_draft(
+        &self,
+        draft: NewDraftReviewComment,
+    ) -> impl Future<Output = Fallible<DraftReviewComment>> + Send;
+    /// Change a draft's text (`pullRequests.editDraft`).
+    fn edit_pull_request_draft(
+        &self,
+        id: DraftReviewCommentId,
+        body: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Delete a draft (`pullRequests.deleteDraft`).
+    fn delete_pull_request_draft(
+        &self,
+        id: DraftReviewCommentId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// A pull request's viewed marks (`pullRequests.viewed`).
+    fn pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> impl Future<Output = Fallible<Vec<ViewedFile>>> + Send;
+    /// Mark a file viewed at a hash (`pullRequests.markViewed`).
+    fn mark_pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+        hash: String,
+    ) -> impl Future<Output = Fallible<ViewedFile>> + Send;
+    /// Take a viewed mark off (`pullRequests.unmarkViewed`); whether there was one.
+    fn unmark_pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+    ) -> impl Future<Output = Fallible<bool>> + Send;
     /// A repository's issues from its tracker (`issues.list`). A tracker that cannot be asked
     /// (not signed in, no login saved, no team or project bound) is `Invalid` with what to do.
     fn issues_list(
@@ -1645,6 +1821,12 @@ pub trait AppClient: Send + Sync + 'static {
     /// Write the chat's title again (`chat.regenerateTitle`); fails with why it could not.
     fn chat_regenerate_title(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Unlink a pull request from a chat for good (`chat.unlinkPullRequest`).
+    fn chat_unlink_pull_request(
+        &self,
+        id: ChatId,
+        url: String,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     /// Put the pinned chats in the order of `ids`; returns the pinned ids in their new order
     /// (`chat.pinReorder`).
     fn chat_pin_reorder(
@@ -2540,6 +2722,21 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
         ClientError::ParseError(err) => ClientFailure::new(FailureKind::Other, err.to_string()),
         other => ClientFailure::unreachable(other.to_string()),
     }
+}
+
+/// The normalized remote of a repository on this machine, which names it on another one.
+async fn remote_of(client: &ot_client::Client, repository_id: RepositoryId) -> Fallible<String> {
+    AppClient::repository_list(client, true)
+        .await?
+        .into_iter()
+        .find(|repository| repository.id == repository_id)
+        .and_then(|repository| repository.remote_url)
+        .ok_or_else(|| {
+            ClientFailure::new(
+                FailureKind::Invalid,
+                "This repository has no remote, so no other machine can share its pull requests",
+            )
+        })
 }
 
 impl AppClient for ot_client::Client {
@@ -3868,6 +4065,275 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn pull_request_search(
+        &self,
+        filter: PullRequestFilter,
+        sort: PullRequestSort,
+        order: PullRequestSortOrder,
+    ) -> Fallible<PullRequestSearch> {
+        OtApiClient::pull_requests_search(self, Some(filter), Some(sort), Some(order))
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_detail(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<PullRequestDetail> {
+        OtApiClient::pull_requests_get(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_capabilities(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<PullRequestCapabilities> {
+        OtApiClient::pull_requests_capabilities(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_ci(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: ot_client::domain::CiAction,
+    ) -> Fallible<ot_client::domain::CiOutcome> {
+        OtApiClient::pull_requests_ci(self, repository_id, number, action)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_revert(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<ot_client::domain::RevertedPullRequest> {
+        OtApiClient::pull_requests_revert(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_access(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::ForgeAccess> {
+        OtApiClient::pull_requests_access(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn linked_pull_request(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<Option<crate::pull_request_route::LinkedPullRequest>> {
+        let remote = remote_of(self, repository_id).await?;
+        let linked = crate::pull_request_route::connect(self, None).await;
+        crate::pull_request_route::read_through(&remote, number, &linked).await
+    }
+
+    async fn linked_pull_request_write(
+        &self,
+        machine: String,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> Fallible<()> {
+        let remote = remote_of(self, repository_id).await?;
+        let mut linked = crate::pull_request_route::connect(self, Some(&machine)).await;
+        let Some(linked) = linked.pop() else {
+            return Err(ClientFailure::unreachable(format!(
+                "{machine} did not answer"
+            )));
+        };
+        crate::pull_request_route::write_through(&remote, number, write, &linked).await
+    }
+
+    async fn pull_request_write(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> Fallible<()> {
+        OtApiClient::pull_requests_write(self, repository_id, number, write)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<Option<ot_client::domain::ReviewGuide>> {
+        OtApiClient::pull_requests_guide(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn generate_pull_request_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<ot_client::domain::ReviewGuide> {
+        OtApiClient::pull_requests_generate_guide(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<Option<ot_client::domain::PullRequestStack>> {
+        OtApiClient::pull_requests_stack(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_stack_action(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: StackActionKind,
+    ) -> Fallible<ot_client::domain::StackActionResult> {
+        match action {
+            StackActionKind::Merge {
+                method,
+                strip_credits,
+            } => OtApiClient::pull_requests_merge_stack(
+                self,
+                repository_id,
+                number,
+                method,
+                Some(strip_credits),
+            )
+            .await
+            .map_err(failure),
+            StackActionKind::Rebase => {
+                OtApiClient::pull_requests_rebase_stack(self, repository_id, number)
+                    .await
+                    .map_err(failure)
+            }
+        }
+    }
+
+    async fn pull_request_submit_review(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: Option<String>,
+    ) -> Fallible<()> {
+        OtApiClient::pull_requests_submit_review(self, repository_id, number, verdict, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_views(&self) -> Fallible<Vec<SavedPullRequestView>> {
+        OtApiClient::pull_requests_views(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn save_pull_request_view(
+        &self,
+        id: Option<PullRequestViewId>,
+        name: String,
+        filter: PullRequestFilter,
+        sort: PullRequestSort,
+        order: PullRequestSortOrder,
+    ) -> Fallible<SavedPullRequestView> {
+        OtApiClient::pull_requests_save_view(self, id, name, filter, Some(sort), Some(order))
+            .await
+            .map_err(failure)
+    }
+
+    async fn delete_pull_request_view(&self, id: PullRequestViewId) -> Fallible<()> {
+        OtApiClient::pull_requests_delete_view(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn reorder_pull_request_views(
+        &self,
+        ids: Vec<PullRequestViewId>,
+    ) -> Fallible<Vec<SavedPullRequestView>> {
+        OtApiClient::pull_requests_reorder_views(self, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_drafts(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<Vec<DraftReviewComment>> {
+        OtApiClient::pull_requests_drafts(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn add_pull_request_draft(
+        &self,
+        draft: NewDraftReviewComment,
+    ) -> Fallible<DraftReviewComment> {
+        OtApiClient::pull_requests_add_draft(self, draft)
+            .await
+            .map_err(failure)
+    }
+
+    async fn edit_pull_request_draft(
+        &self,
+        id: DraftReviewCommentId,
+        body: String,
+    ) -> Fallible<()> {
+        OtApiClient::pull_requests_edit_draft(self, id, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn delete_pull_request_draft(&self, id: DraftReviewCommentId) -> Fallible<()> {
+        OtApiClient::pull_requests_delete_draft(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Fallible<Vec<ViewedFile>> {
+        OtApiClient::pull_requests_viewed(self, repository_id, number)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mark_pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+        hash: String,
+    ) -> Fallible<ViewedFile> {
+        OtApiClient::pull_requests_mark_viewed(self, repository_id, number, path, hash)
+            .await
+            .map_err(failure)
+    }
+
+    async fn unmark_pull_request_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+    ) -> Fallible<bool> {
+        OtApiClient::pull_requests_unmark_viewed(self, repository_id, number, path)
+            .await
+            .map_err(failure)
+    }
+
     async fn issues_list(
         &self,
         repository_id: RepositoryId,
@@ -4720,6 +5186,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         OtApiClient::chat_pin(self, id, pinned)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_unlink_pull_request(&self, id: ChatId, url: String) -> Fallible<Chat> {
+        OtApiClient::chat_unlink_pull_request(self, id, url)
             .await
             .map_err(failure)
     }

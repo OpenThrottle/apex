@@ -68,6 +68,8 @@ mod project_context;
 mod project_folders;
 mod projects;
 mod properties;
+mod pull_request;
+mod pull_requests;
 mod repositories;
 mod repository_browser;
 mod repository_sheets;

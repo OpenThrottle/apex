@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.commit_instructions AS \"commit_instructions?: String\"\n               FROM chats c\n               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')\n               JOIN project_repositories pr ON pr.repository_id = k.repository_id\n               JOIN projects p ON p.id = pr.project_id\n               WHERE c.id = ?1\n               ORDER BY p.name COLLATE NOCASE, p.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "commit_instructions?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "commit_instructions"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "326c827c86f7aec187a11d92ca0d4a0b16cfd0db2ac1283e9d2b4bc636bec579"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE pull_request_views\n                     SET name = ?2, filter = ?3, sort = ?4, sort_order = ?5, updated_at = ?6\n                     WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "fbadff960d231c49f2c5e69ba6da5bdb0002a983c3875873dae39f05a471982f"
+}

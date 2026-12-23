@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pull_request_viewed_files\n             WHERE repository_id = ?1 AND number = ?2 AND path = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "af372fa7780a4f26836db521e7809cb94a94e54b60c009879794e3a6a394be79"
+}

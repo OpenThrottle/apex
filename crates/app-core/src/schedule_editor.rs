@@ -1930,6 +1930,7 @@ mod tests {
                 color: project_color_for("Apex"),
                 avatar_version: None,
                 title_style: None,
+                commit_instructions: None,
                 created_at: UnixMillis(1),
                 updated_at: UnixMillis(1),
             },

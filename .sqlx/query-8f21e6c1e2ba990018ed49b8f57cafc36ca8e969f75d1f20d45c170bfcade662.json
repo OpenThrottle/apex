@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT path AS \"path!\", hash AS \"hash!\", marked_at AS \"marked_at!\"\n               FROM pull_request_viewed_files\n               WHERE repository_id = ?1 AND number = ?2 ORDER BY path",
+  "describe": {
+    "columns": [
+      {
+        "name": "path!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_viewed_files",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "hash!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_viewed_files",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "name": "marked_at!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_viewed_files",
+            "name": "marked_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8f21e6c1e2ba990018ed49b8f57cafc36ca8e969f75d1f20d45c170bfcade662"
+}

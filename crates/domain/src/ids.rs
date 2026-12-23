@@ -56,6 +56,14 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// A saved pull request view's id.
+    PullRequestViewId
+);
+id_type!(
+    /// A draft review comment's id.
+    DraftReviewCommentId
+);
+id_type!(
     /// A stashed composer draft's id.
     ComposerStashId
 );
