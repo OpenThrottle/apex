@@ -29,15 +29,15 @@ pub use commit::{CommitOutcome, CommitRequest, commit};
 pub use commit_msg_hook::{HookCheck, check_commit_msg};
 pub use diff::{
     Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
-    diff_commit,
+    diff_commit, diff_commit_ignoring, diff_ignoring,
 };
-pub use files::{FileList, list_files};
+pub use files::{FileList, ignored_paths, list_files};
 pub use git::{Git, GitError, GitOutput};
 pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,
     remote_tracking_copies, submodule_paths, toplevel,
 };
-pub use log::{LoggedCommit, commits, commits_naming};
+pub use log::{CommitScope, LoggedCommit, branch_commits, commits, commits_naming};
 pub use push::{PushError, PushOutcome, push_upstream, push_upstream_detecting_rejection};
 pub use push_hooks::push_hooks;
 pub use repository_lock::{RepositoryGuard, lock_repository};

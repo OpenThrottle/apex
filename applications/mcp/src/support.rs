@@ -111,6 +111,8 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::AppUnavailable { .. }
         | Conflict::ChildrenRunning { .. }
         | Conflict::ChatBusy { .. }
+        | Conflict::TurnRunning { .. }
+        | Conflict::ChangedOnDisk { .. }
         | Conflict::ChatArchived { .. }
         | Conflict::ChatActiveSince { .. }
         | Conflict::PublishIncomplete { .. }

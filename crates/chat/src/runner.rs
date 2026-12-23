@@ -617,6 +617,13 @@ impl ChatRunner {
                 }
             }
         }
+        // The user's saves in the Files view since the last turn: told to the agent once, whatever
+        // its driver. The stored prompt stays as typed.
+        if !compacting
+            && let Some(line) = crate::user_edits::take_user_edits_line(&self.store, &chat).await
+        {
+            request.prompt = with_preamble(&line, &request.prompt);
+        }
         // A goal turn's reply decides whether the goal goes on (plan 01a29437): the agent is asked
         // to end it with the marker. The stored prompt (the transcript's) stays without it.
         if let Some(step) = started.goal_step {

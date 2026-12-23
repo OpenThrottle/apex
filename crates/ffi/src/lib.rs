@@ -36,6 +36,7 @@ use ot_app_core::domain::{
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
+use ot_app_core::markdown::CodeClass;
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
 };
@@ -153,14 +154,14 @@ use ot_app_core::{
     TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
     TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
     ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnAttachmentView, TurnItemView, TurnView, UnderlineTabView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView,
-    UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView,
-    UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass, WindowTabInput,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
-    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
-    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    ToolbarStepperView, TurnAttachmentView, TurnChangesLinkView, TurnItemView, TurnView,
+    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
+    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
+    WindowTabInput, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
+    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
     WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
     WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
@@ -199,9 +200,10 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
-    ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, EditUndoView,
-    FolderInput, FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView,
-    GoalView, GroupResultView, LineCommentView, ProjectFoldersView, PullRequestLinkView,
+    ChangesReviewView, ChangesView, CommitRowView, CommitsView, DiffHunkView, DiffLayout,
+    DiffLineKindView, DiffLineView, DiffOptions, DiffPalette, EditUndoView, FindSpan, FolderInput,
+    FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView, GoalView,
+    GroupResultView, LineCommentView, PickedCommitView, ProjectFoldersView, PullRequestLinkView,
     PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
     ReviewRepositoryView, ReviewSelectedView, ReviewTabView, RewindEditView, RewindInput,
     RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView,
@@ -227,6 +229,9 @@ use ot_app_core::{
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
+};
+use ot_app_core::{
+    FileBodyView, FileLineView, FileRowView, FileSpanView, FilesInput, FilesView, OpenFileView,
 };
 use ot_app_core::{FileIconKind, PromptSegment};
 use ot_app_core::{
@@ -826,29 +831,201 @@ pub struct ProjectFoldersView {
 #[uniffi::remote(Enum)]
 pub enum ChangesInput {
     Refresh,
-    SetBase { base: ChangesBaseChoice },
-    ToggleGroup { key: String },
-    ToggleFile { key: String, path: String },
-    SetOpen { open: bool },
-    SetPane { pane: ThreadPane },
-    Reveal { key: String, path: String },
-    RevealPath { path: String },
-    SelectFile { key: String, path: String },
-    StepFile { direction: StepDirection },
-    SetCommitMessage { key: String, text: String },
-    Commit { key: String },
-    Push { key: String },
-    OpenPullRequest { key: String },
-    SetDraft { draft: bool },
+    OpenFind,
+    SetFindQuery {
+        text: String,
+    },
+    FindNext,
+    FindPrevious,
+    CloseFind,
+    SetBase {
+        base: ChangesBaseChoice,
+    },
+    ToggleGroup {
+        key: String,
+    },
+    ToggleFile {
+        key: String,
+        path: String,
+    },
+    SetOpen {
+        open: bool,
+    },
+    SetPane {
+        pane: ThreadPane,
+    },
+    Reveal {
+        key: String,
+        path: String,
+    },
+    RevealPath {
+        path: String,
+        turn_id: Option<String>,
+    },
+    SelectFile {
+        key: String,
+        path: String,
+    },
+    StepFile {
+        direction: StepDirection,
+    },
+    PickCommit {
+        sha: String,
+    },
+    CloseCommit,
+    StepCommit {
+        direction: StepDirection,
+    },
+    SetCommitMessage {
+        key: String,
+        text: String,
+    },
+    Commit {
+        key: String,
+    },
+    Push {
+        key: String,
+    },
+    OpenPullRequest {
+        key: String,
+    },
+    SetDraft {
+        draft: bool,
+    },
     ShipAll,
     ConfirmPush,
     CancelPush,
-    DismissResult { key: String },
-    ToggleLookedAt { key: String, path: String },
+    DismissResult {
+        key: String,
+    },
+    ToggleLookedAt {
+        key: String,
+        path: String,
+    },
     ToggleSelectedLookedAt,
-    PickCommentLine { hunk: u32, line: u32 },
-    SetCommentText { text: String },
+    PickCommentLine {
+        hunk: u32,
+        line: u32,
+    },
+    SetCommentText {
+        text: String,
+    },
     SubmitComment,
+    SubmitFileComment,
+    QuoteFileSelection,
+    Files {
+        input: FilesInput,
+    },
+    OpenFile {
+        key: String,
+        path: String,
+    },
+    OpenFileDiff,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FilesInput {
+    ToggleDir { checkout: String, path: String },
+    OpenFile { checkout: String, path: String },
+    OpenPath { path: String },
+    SetFilter { text: String },
+    SetShowIgnored { show: bool },
+    Refresh,
+    CloseFile,
+    StartEdit,
+    StopEdit,
+    SetText { text: String },
+    Save,
+    Reload,
+    Overwrite,
+    CopyMine,
+    ConfirmDiscard,
+    KeepEditing,
+    Preview,
+    SelectLine { line: u32, extend: bool },
+    ClearSelection,
+    SetNote { text: String },
+    SaveCopy,
+    DownloadPath { path: String },
+}
+
+#[uniffi::remote(Enum)]
+pub enum CodeClass {
+    Plain,
+    Comment,
+    Text,
+    Number,
+    Keyword,
+}
+
+#[uniffi::remote(Record)]
+pub struct FileSpanView {
+    pub text: String,
+    pub class: CodeClass,
+}
+
+#[uniffi::remote(Record)]
+pub struct FileLineView {
+    pub number: u32,
+    pub spans: Vec<FileSpanView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FileRowView {
+    pub checkout: String,
+    pub path: String,
+    pub name: String,
+    pub depth: u32,
+    pub is_dir: bool,
+    pub heading: bool,
+    pub expanded: bool,
+    pub loading: bool,
+    pub ignored: bool,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FileBodyView {
+    Loading,
+    Failed(String),
+    Text { lines: Vec<FileLineView>, more: u32 },
+    Editor { text: String, lines: u32 },
+    Image { size_label: String },
+    NoPreview { size_label: String, note: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct OpenFileView {
+    pub checkout: String,
+    pub path: String,
+    pub name: String,
+    pub repository_name: String,
+    pub body: FileBodyView,
+    pub editing: bool,
+    pub dirty: bool,
+    pub saving: bool,
+    pub can_edit: bool,
+    pub save_disabled_reason: Option<String>,
+    pub conflict: bool,
+    pub error: Option<String>,
+    pub changed: bool,
+    pub focus_line: Option<u32>,
+    pub selection_start: Option<u32>,
+    pub selection_end: Option<u32>,
+    pub note: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilesView {
+    pub rows: Vec<FileRowView>,
+    pub filter: String,
+    pub show_ignored: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub empty_message: Option<String>,
+    pub file: Option<OpenFileView>,
+    pub discard_prompt: bool,
+    pub stale: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -856,6 +1033,7 @@ pub enum ThreadPane {
     Chat,
     Changes,
     Browser,
+    Files,
     Split { side: SidePane },
 }
 
@@ -863,12 +1041,15 @@ pub enum ThreadPane {
 pub enum SidePane {
     Changes,
     Browser,
+    Files,
 }
 
 #[uniffi::remote(Enum)]
 pub enum ChangesBaseChoice {
     MergeBase,
     Head,
+    Turn { turn_id: String },
+    Commits,
 }
 
 #[uniffi::remote(Record)]
@@ -912,6 +1093,8 @@ pub struct ChangesView {
     pub can_split: bool,
     pub review: Option<ChangesReviewView>,
     pub progress: ReviewProgressView,
+    pub read_only: bool,
+    pub files: FilesView,
 }
 
 #[uniffi::remote(Record)]
@@ -938,9 +1121,72 @@ pub struct ReviewCommentView {
 #[uniffi::remote(Record)]
 pub struct ChangesReviewView {
     pub tabs: Vec<ReviewTabView>,
+    pub turn_picks: Vec<ChangesBaseOptionView>,
     pub repositories: Vec<ReviewRepositoryView>,
     pub selected: Option<ReviewSelectedView>,
     pub progress: ReviewProgressView,
+    pub commits: Option<CommitsView>,
+    pub options: DiffOptions,
+    pub find: Option<BrowserFindView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FindSpan {
+    pub start: u32,
+    pub end: u32,
+    pub current: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct DiffOptions {
+    pub layout: DiffLayout,
+    pub palette: DiffPalette,
+    pub hide_whitespace: bool,
+    pub collapsed: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DiffLayout {
+    Unified,
+    Split,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DiffPalette {
+    Standard,
+    Colourblind,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommitRowView {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub committed_at_ms: i64,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PickedCommitView {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub committed_at_ms: i64,
+    pub position_label: String,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub loading: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommitsView {
+    pub heading: String,
+    pub repository_name: Option<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub rows: Vec<CommitRowView>,
+    pub empty_message: Option<String>,
+    pub picked: Option<PickedCommitView>,
 }
 
 #[uniffi::remote(Record)]
@@ -1004,6 +1250,8 @@ pub struct ReviewSelectedView {
     pub mark_shortcut: String,
     pub can_mark: bool,
     pub comment: ReviewCommentView,
+    pub path_find: Vec<FindSpan>,
+    pub find_opened: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1074,6 +1322,7 @@ pub struct DiffLineView {
     pub new_line: Option<u32>,
     pub picked: bool,
     pub comments: Vec<LineCommentView>,
+    pub find: Vec<FindSpan>,
 }
 
 #[uniffi::remote(Record)]
@@ -1428,6 +1677,21 @@ pub enum Intent {
     ToggleAllActivityGroups,
     SetActivityVisibility {
         visibility: ActivityVisibility,
+    },
+    SetDiffOptions {
+        options: DiffOptions,
+    },
+    SetShowIgnoredFiles {
+        show: bool,
+    },
+    SetAutoOpenChanges {
+        on: bool,
+    },
+    OpenFilePath {
+        path: String,
+    },
+    DownloadFilePath {
+        path: String,
     },
     SetAnnouncementLevel {
         level: AnnouncementLevel,
@@ -3739,6 +4003,7 @@ pub struct StepFileView {
     pub path: String,
     pub label: String,
     pub accessible_label: String,
+    pub turn_id: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -4042,6 +4307,13 @@ pub struct TurnView {
     pub attachments: Vec<TurnAttachmentView>,
     pub hidden: Option<HiddenView>,
     pub steered: Vec<SteeredView>,
+    pub changes_link: Option<TurnChangesLinkView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TurnChangesLinkView {
+    pub label: String,
+    pub base: ChangesBaseChoice,
 }
 
 #[uniffi::remote(Record)]
@@ -10481,6 +10753,9 @@ pub struct ThreadSettingsView {
     pub auto_resume_label: String,
     pub auto_resume_description: String,
     pub auto_resume: bool,
+    pub auto_open_changes_label: String,
+    pub auto_open_changes_description: String,
+    pub auto_open_changes: bool,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
     pub error: Option<String>,

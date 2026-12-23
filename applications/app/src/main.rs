@@ -150,7 +150,7 @@ use dioxus::prelude::*;
 use ot_ui::driver::Source;
 use ot_ui::{
     App, Credentials, Dictation, FolderPanel, ImageClipboard, Intent, Launch, NARROW_MAX_WIDTH,
-    OptionsSpec, PairingScreen, Tab, WidthClass, WorkspacePanel,
+    OptionsSpec, PairingScreen, SavePanel, Tab, WidthClass, WorkspacePanel,
 };
 
 /// The native folder panel behind Add folder, where the platform has one.
@@ -181,6 +181,34 @@ fn workspace_panel() -> Option<WorkspacePanel> {
                     .pick_file()
                     .await?;
                 Some(picked.path().to_string_lossy().into_owned())
+            })
+        })))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// The native save panel behind Save a copy. `OT_APP_SAVE_DIR=<folder>` stands in for it
+/// (screenshots, tests): every copy goes into that folder, with no panel.
+fn save_panel() -> Option<SavePanel> {
+    if let Some(dir) = std::env::var_os("OT_APP_SAVE_DIR") {
+        let dir = PathBuf::from(dir);
+        return Some(SavePanel(std::sync::Arc::new(move |name: String| {
+            let path = dir.join(name);
+            Box::pin(async move { Some(path) })
+        })));
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        Some(SavePanel(std::sync::Arc::new(|name: String| {
+            Box::pin(async move {
+                let picked = rfd::AsyncFileDialog::new()
+                    .set_file_name(name)
+                    .save_file()
+                    .await?;
+                Some(picked.path().to_path_buf())
             })
         })))
     }
@@ -799,6 +827,7 @@ fn main() {
             folder_panel: folder_panel(),
             workspace_panel: workspace_panel(),
             image_clipboard: image_clipboard(),
+            save_panel: save_panel(),
         },
         changes_open: std::env::var("OT_APP_CHANGES").as_deref() == Ok("open"),
         script: script(),

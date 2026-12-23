@@ -90,7 +90,9 @@ pub mod browser_settings;
 pub mod browser_viewport;
 pub mod cache;
 pub mod catalog;
+pub mod changes_find;
 pub mod chat_changes;
+pub mod chat_files;
 pub mod chat_list;
 pub mod chat_prefs;
 pub mod chat_ref;
@@ -113,6 +115,7 @@ pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
 pub mod dictation_usage;
+pub mod diff_options;
 pub mod dock;
 pub mod downloads;
 pub mod drawer;
@@ -120,6 +123,7 @@ pub mod driver;
 pub mod effect;
 mod effects;
 pub mod feedback;
+pub mod file_download;
 pub mod file_icon;
 pub mod forge_picker;
 pub mod issue_settings;
@@ -264,12 +268,17 @@ pub use browser_settings::{
     BrowserInput, BrowserPageRow, BrowserPagesView, BrowserProfileRowView, BrowserProfilesView,
     BrowserSettingsView, BrowserSitesView,
 };
+pub use changes_find::FindSpan;
 pub use chat_changes::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
-    ChangesReviewView, ChangesView, DiffHunkView, DiffLineKindView, DiffLineView, GroupResultView,
-    LineCommentView, PullRequestLinkView, PushConfirmView, ReviewCommentView, ReviewDirView,
-    ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
-    SidePane, ThreadPane,
+    ChangesReviewView, ChangesView, CommitRowView, CommitsView, DiffHunkView, DiffLineKindView,
+    DiffLineView, GroupResultView, LineCommentView, PickedCommitView, PullRequestLinkView,
+    PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
+    ReviewRepositoryView, ReviewSelectedView, ReviewTabView, SidePane, ThreadPane,
+};
+pub use chat_files::{
+    FileBodyView, FileLineView, FileRowView, FileSpanView, FilesInput, FilesView, OpenFileView,
+    looks_like_path,
 };
 pub use chat_list::{
     BulkAction, ChatBulkConfirmView, ChatBulkView, ChatDropTarget, ChatGrouping,
@@ -319,8 +328,8 @@ pub use conversation::{
     QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
     QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
     ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView, StepFileView, StripState,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
-    app_ask_card, permission_card,
+    ToolCallView, ToolCategory, TurnChangesLinkView, TurnItemView, TurnView, UsageView,
+    WorktreePromptView, app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -333,6 +342,7 @@ pub use dictation_model::{
 };
 pub use dictation_settings::DictationSettingsView;
 pub use dictation_usage::{DictationOutcome, DictationRecord, DictationUsage};
+pub use diff_options::{DiffLayout, DiffOptions, DiffPalette, SplitRow, split_rows};
 pub use dock::DockView;
 pub use drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow,
@@ -598,7 +608,8 @@ pub use thread_repositories::{
     ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
 };
 pub use toasts::{
-    Platform, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastTone, ToastView,
+    Platform, RetryTarget, SaveFuture, Toast, ToastAction, ToastActionView, ToastLink, ToastTone,
+    ToastView,
 };
 pub use tooltip::{Tip, TipClock};
 pub use usage::{

@@ -1271,6 +1271,34 @@ impl<K: Connector> Shared<K> {
                 }
             }
             Effect::AgentTabs { slot, command } => self.agent_tabs(slot, command),
+            Effect::DownloadChatFile {
+                chat_id,
+                checkout_id,
+                path,
+                name,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let platform = self.options.platform.clone();
+                tokio::spawn(async move {
+                    let outcome = crate::file_download::run(
+                        &*client,
+                        platform.as_deref(),
+                        chat_id,
+                        checkout_id,
+                        &path,
+                        &name,
+                    )
+                    .await;
+                    if let crate::file_download::Outcome::Failed(failure) = &outcome {
+                        out.failed(failure);
+                    }
+                    if let Some(toast) = outcome.toast(&name) {
+                        out.send(Event::Window(WindowEvent::ShowToast(toast)));
+                    }
+                    drop(refresh);
+                });
+            }
             other => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();

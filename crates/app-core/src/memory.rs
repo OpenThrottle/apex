@@ -239,6 +239,8 @@ struct Inner {
     rests: Mutex<Vec<(ChatId, RestAction)>>,
     /// The paths `files.search` serves, per checkout (a trailing `/` marks a folder).
     files: Mutex<HashMap<CheckoutId, Vec<String>>>,
+    /// The bytes `chat.files.bytes` serves, per checkout and path.
+    file_bytes: Mutex<HashMap<(CheckoutId, String), Vec<u8>>>,
     /// What `linked_threads` answers.
     linked_threads: Mutex<Vec<crate::composer::LinkedThreads>>,
     /// Every `files.search` answered: the checkouts and the query.
@@ -532,6 +534,7 @@ impl MemoryDaemon {
                 lose_rest_answer: AtomicBool::new(false),
                 rests: Mutex::new(Vec::new()),
                 files: Mutex::new(HashMap::new()),
+                file_bytes: Mutex::new(HashMap::new()),
                 linked_threads: Mutex::new(Vec::new()),
                 file_searches: Mutex::new(Vec::new()),
                 skills: Mutex::new(Vec::new()),
@@ -921,6 +924,15 @@ impl MemoryDaemon {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(checkout_id, paths);
+    }
+
+    /// The bytes `chat.files.bytes` serves for `path` of a checkout.
+    pub fn set_file_bytes(&self, checkout_id: CheckoutId, path: &str, bytes: Vec<u8>) {
+        self.inner
+            .file_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((checkout_id, path.to_owned()), bytes);
     }
 
     /// The `files.search` calls answered so far, oldest first: the checkouts and the query.
@@ -1985,7 +1997,12 @@ impl AppClient for MemoryDaemon {
             .collect())
     }
 
-    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> Fallible<TaskChanges> {
+    async fn task_changes(
+        &self,
+        id: TaskId,
+        sha: Option<String>,
+        _ignore_whitespace: bool,
+    ) -> Fallible<TaskChanges> {
         self.reach()?;
         self.task_changes_now(id, sha)
     }
@@ -5607,9 +5624,118 @@ impl AppClient for MemoryDaemon {
         &self,
         chat_id: ChatId,
         base: Option<ChangesBase>,
+        _ignore_whitespace: bool,
     ) -> Fallible<ChatChanges> {
         self.reach()?;
         self.chat_changes_now(chat_id, base)
+    }
+
+    async fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<ot_client::ChatCommits> {
+        self.reach()?;
+        self.chat_commits_now(chat_id, checkout_id)
+    }
+
+    async fn chat_files_list(
+        &self,
+        _chat_id: ChatId,
+        _checkout_id: CheckoutId,
+        dir: Option<String>,
+        _show_ignored: bool,
+    ) -> Fallible<ot_client::ChatFileList> {
+        use ot_client::{ChatFileEntry, FileKind};
+        self.reach()?;
+        let dir = dir.unwrap_or_default();
+        let entry = |name: &str, kind: FileKind| ChatFileEntry {
+            name: name.to_owned(),
+            path: if dir.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{dir}/{name}")
+            },
+            kind,
+            size: matches!(kind, FileKind::File).then_some(24),
+            ignored: false,
+        };
+        let entries = match dir.as_str() {
+            "" => vec![
+                entry("src", FileKind::Dir),
+                entry("README.md", FileKind::File),
+            ],
+            "src" => vec![entry("lib.rs", FileKind::File)],
+            _ => Vec::new(),
+        };
+        Ok(ot_client::ChatFileList { dir, entries })
+    }
+
+    async fn chat_files_read(
+        &self,
+        _chat_id: ChatId,
+        _checkout_id: CheckoutId,
+        path: String,
+    ) -> Fallible<ot_client::ChatFileContent> {
+        self.reach()?;
+        let text = format!("// {path}\n");
+        Ok(ot_client::ChatFileContent::Text {
+            size: text.len() as u64,
+            text,
+            fingerprint: "demo".to_owned(),
+        })
+    }
+
+    async fn chat_files_write(
+        &self,
+        _chat_id: ChatId,
+        _checkout_id: CheckoutId,
+        _path: String,
+        text: String,
+        _fingerprint: String,
+        _overwrite: bool,
+    ) -> Fallible<ot_client::ChatFileWritten> {
+        self.reach()?;
+        Ok(ot_client::ChatFileWritten {
+            fingerprint: "demo".to_owned(),
+            size: text.len() as u64,
+        })
+    }
+
+    async fn chat_files_bytes(
+        &self,
+        _chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        offset: u64,
+    ) -> Fallible<ot_client::ChatFileChunk> {
+        self.reach()?;
+        let served = self
+            .inner
+            .file_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(checkout_id, path))
+            .cloned()
+            .unwrap_or_default();
+        let start = usize::try_from(offset).map_or(served.len(), |o| o.min(served.len()));
+        let end = (start + ot_client::domain::ATTACHMENT_CHUNK_BYTES).min(served.len());
+        Ok(ot_client::ChatFileChunk {
+            size: served.len() as u64,
+            offset,
+            data: ot_client::Base64Bytes(served[start..end].to_vec()),
+        })
+    }
+
+    async fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        _ignore_whitespace: bool,
+    ) -> Fallible<ot_client::RepoDiff> {
+        self.reach()?;
+        self.chat_commit_changes_now(chat_id, checkout_id, &sha)
     }
 
     async fn chat_mark_file(

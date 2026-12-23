@@ -41,22 +41,22 @@ use ot_client::domain::{
 use ot_client::domain::{LoopCommands, LoopCommandsSetting, LoopListKind, SkillCallPath};
 use ot_client::{
     AgentSessionChange, AllowedCommandGrant, AttachmentData, Base64Bytes, ChainDetail,
-    ChainSettingsPatch, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges, ChatSent,
-    ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, ContextImage, ContextItemSummary,
-    Cursor, DirectoryListing, EditFromResult, EntityChanged, FieldError, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated, LoopSettingsPatch, LoopStarted,
-    LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent,
-    ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
-    PathUpdate, Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext,
-    PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, RepositoryOverrides, ResolvedItem,
-    RewindConfirm, RewindPreview, RewindResult, RunSettled, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
-    SettingEntry, ShipMessages, SkillEntry, SkillUsageSummary, SourceControlStatus,
-    TaskStatusChanged, TerminalEvent, TerminalForeground, TerminalId, TerminalOutput,
-    TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    ChainSettingsPatch, ChangesBase, ChatAppCall, ChatAppResolution, ChatChanges, ChatCommits,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, ContextImage,
+    ContextItemSummary, Cursor, DirectoryListing, EditFromResult, EntityChanged, FieldError,
+    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, LoopDelegated,
+    LoopSettingsPatch, LoopStarted, LoopsOverview, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, ModelFetchEvent, ModelFetchStart, ModelStatus, NewMcpInstance, OtApiClient,
+    Page, PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
+    RepositoryOverrides, ResolvedItem, RewindConfirm, RewindPreview, RewindResult, RunSettled,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScreenshotData, SettingEntry, ShipMessages, SkillEntry,
+    SkillUsageSummary, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalForeground,
+    TerminalId, TerminalOutput, TerminalSearchResult, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
     WorktreeSettingsState, codes,
 };
 use ot_client::{TaskChanges, TaskReview};
@@ -666,6 +666,7 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: TaskId,
         sha: Option<String>,
+        ignore_whitespace: bool,
     ) -> impl Future<Output = Fallible<TaskChanges>> + Send;
     /// A task's review comments (`taskReview.get`).
     fn task_review_get(&self, id: TaskId) -> impl Future<Output = Fallible<TaskReview>> + Send;
@@ -2121,7 +2122,56 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
         base: Option<ChangesBase>,
+        ignore_whitespace: bool,
     ) -> impl Future<Output = Fallible<ChatChanges>> + Send;
+    /// The commits of one checkout: the branch's own, or the newest of the default branch
+    /// (`chat.commits`).
+    fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> impl Future<Output = Fallible<ChatCommits>> + Send;
+    /// One folder of a checkout's files (`chat.files.list`).
+    fn chat_files_list(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        dir: Option<String>,
+        show_ignored: bool,
+    ) -> impl Future<Output = Fallible<ot_client::ChatFileList>> + Send;
+    /// A file of a checkout: its text, or what kind of file it is (`chat.files.read`).
+    fn chat_files_read(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> impl Future<Output = Fallible<ot_client::ChatFileContent>> + Send;
+    /// Save text over a file read at `fingerprint` (`chat.files.write`).
+    fn chat_files_write(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        text: String,
+        fingerprint: String,
+        overwrite: bool,
+    ) -> impl Future<Output = Fallible<ot_client::ChatFileWritten>> + Send;
+    /// A piece of a file from `offset` (`chat.files.bytes`).
+    fn chat_files_bytes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        offset: u64,
+    ) -> impl Future<Output = Fallible<ot_client::ChatFileChunk>> + Send;
+    /// What one commit changed, against its first parent (`chat.commitChanges`).
+    fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        ignore_whitespace: bool,
+    ) -> impl Future<Output = Fallible<ot_client::RepoDiff>> + Send;
     /// Mark a changed file looked at, at the version `fingerprint` names (`chat.changes.mark`).
     fn chat_mark_file(
         &self,
@@ -2806,8 +2856,13 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
-    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> Fallible<TaskChanges> {
-        OtApiClient::task_changes(self, id, sha)
+    async fn task_changes(
+        &self,
+        id: TaskId,
+        sha: Option<String>,
+        ignore_whitespace: bool,
+    ) -> Fallible<TaskChanges> {
+        OtApiClient::task_changes(self, id, sha, Some(ignore_whitespace))
             .await
             .map_err(failure)
     }
@@ -5300,8 +5355,88 @@ impl AppClient for ot_client::Client {
         &self,
         chat_id: ChatId,
         base: Option<ChangesBase>,
+        ignore_whitespace: bool,
     ) -> Fallible<ChatChanges> {
-        OtApiClient::chat_changes(self, chat_id, base)
+        OtApiClient::chat_changes(self, chat_id, base, Some(ignore_whitespace))
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<ChatCommits> {
+        OtApiClient::chat_commits(self, chat_id, checkout_id, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_files_list(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        dir: Option<String>,
+        show_ignored: bool,
+    ) -> Fallible<ot_client::ChatFileList> {
+        OtApiClient::chat_files_list(self, chat_id, checkout_id, dir, show_ignored)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_files_read(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> Fallible<ot_client::ChatFileContent> {
+        OtApiClient::chat_files_read(self, chat_id, checkout_id, path)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_files_write(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        text: String,
+        fingerprint: String,
+        overwrite: bool,
+    ) -> Fallible<ot_client::ChatFileWritten> {
+        OtApiClient::chat_files_write(
+            self,
+            chat_id,
+            checkout_id,
+            path,
+            text,
+            fingerprint,
+            Some(overwrite),
+        )
+        .await
+        .map_err(failure)
+    }
+
+    async fn chat_files_bytes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        offset: u64,
+    ) -> Fallible<ot_client::ChatFileChunk> {
+        OtApiClient::chat_files_bytes(self, chat_id, checkout_id, path, offset)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        ignore_whitespace: bool,
+    ) -> Fallible<ot_client::RepoDiff> {
+        OtApiClient::chat_commit_changes(self, chat_id, checkout_id, sha, Some(ignore_whitespace))
             .await
             .map_err(failure)
     }

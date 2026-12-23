@@ -103,6 +103,62 @@ pub async fn commits_naming(
     Ok(found)
 }
 
+/// Which history [`branch_commits`] listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitScope {
+    /// The commits after the merge base with the default branch.
+    Branch,
+    /// The newest commits of `HEAD`: the checkout is on the default branch, or it has none.
+    History,
+}
+
+/// The commits of `HEAD`, newest first, at most `limit`: those after its merge base with
+/// `default_branch` (origin's copy first, else the local branch), or, when `HEAD` is the default
+/// branch itself (no commits after the merge base) or there is no default branch to measure
+/// against, the newest from `HEAD`. A repository with no commits has none.
+///
+/// # Errors
+/// As [`commits`].
+pub async fn branch_commits(
+    git: &Git,
+    dir: &Path,
+    default_branch: &str,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<(CommitScope, Vec<LoggedCommit>), GitError> {
+    if !resolves(git, dir, "HEAD", cancel).await {
+        return Ok((CommitScope::History, Vec::new()));
+    }
+    let max = format!("--max-count={limit}");
+    let mut scope = CommitScope::History;
+    let mut range = "HEAD".to_owned();
+    for candidate in [
+        format!("refs/remotes/origin/{default_branch}"),
+        format!("refs/heads/{default_branch}"),
+    ] {
+        if default_branch.is_empty()
+            || default_branch.starts_with('-')
+            || !resolves(git, dir, &candidate, cancel).await
+        {
+            continue;
+        }
+        let base = git
+            .output(dir, &["merge-base", "HEAD", &candidate], cancel)
+            .await?;
+        let base = base.stdout.trim();
+        if !base.is_empty() {
+            let head = git.run(dir, &["rev-parse", "HEAD"], cancel).await?;
+            if base != head.trim() {
+                scope = CommitScope::Branch;
+                range = format!("{base}..HEAD");
+            }
+            break;
+        }
+    }
+    let found = log(git, dir, &[&max, "--end-of-options", &range], cancel).await?;
+    Ok((scope, found))
+}
+
 async fn log(
     git: &Git,
     dir: &Path,
@@ -208,5 +264,51 @@ mod tests {
         );
         assert_eq!(find("ot/x", Some("no-such-base")).await, [before, one, two]);
         assert!(find("gone", None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn branch_commits_list_the_branch_after_its_merge_base_newest_first() {
+        let dir = repo();
+        let p = dir.path();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let default = crate::inspect::current_branch(&git, p, &cancel)
+            .await
+            .expect("branch")
+            .expect("named");
+        let before = commit(p, "before", "feat: before");
+        sh(p, &["checkout", "-q", "-b", "ot/x"]);
+        let one = commit(p, "one", "feat: one");
+        let two = commit(p, "two", "feat: two");
+        let three = commit(p, "three", "feat: three");
+        let (scope, found) = branch_commits(&git, p, &default, 100, &cancel)
+            .await
+            .expect("log");
+        assert_eq!(scope, CommitScope::Branch);
+        let shas: Vec<&str> = found.iter().map(|c| c.sha.as_str()).collect();
+        assert_eq!(shas, [three.as_str(), two.as_str(), one.as_str()]);
+        let (_, limited) = branch_commits(&git, p, &default, 2, &cancel)
+            .await
+            .expect("log");
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].sha, three);
+        // On the default branch, the newest from HEAD.
+        sh(p, &["checkout", "-q", &default]);
+        let (scope, found) = branch_commits(&git, p, &default, 100, &cancel)
+            .await
+            .expect("log");
+        assert_eq!(scope, CommitScope::History);
+        assert_eq!(found[0].sha, before);
+        assert!(found.len() > 1, "the history goes below the newest commit");
+        let (_, limited) = branch_commits(&git, p, &default, 1, &cancel)
+            .await
+            .expect("log");
+        assert_eq!(limited.len(), 1);
+        // An unknown default branch: history too.
+        sh(p, &["checkout", "-q", "ot/x"]);
+        let (scope, found) = branch_commits(&git, p, "nope", 100, &cancel)
+            .await
+            .expect("log");
+        assert_eq!(scope, CommitScope::History);
+        assert_eq!(found[0].sha, three);
     }
 }

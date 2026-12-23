@@ -60,6 +60,16 @@ dark = "#0088FF"
 light = "#2A9D90"
 dark = "#2EB88A"
 
+# The colourblind diff palette (Okabe-Ito blue and orange): added and removed lines when
+# Diff display options picks it, apart for the common kinds of colour blindness.
+[color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [color.tone-warning]
 light = "#BA8D1C"
 dark = "#E88C30"
@@ -219,6 +229,14 @@ dark = "#0088FF"
 [palette.openthrottle.color.tone-success]
 light = "#2A9D90"
 dark = "#2EB88A"
+[palette.openthrottle.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.openthrottle.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.openthrottle.color.tone-warning]
 light = "#BA8D1C"
 dark = "#E88C30"
@@ -282,6 +300,14 @@ dark = "#61AFEF"
 [palette.one-dark-pro.color.tone-success]
 light = "#4FA14F"
 dark = "#98C379"
+[palette.one-dark-pro.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.one-dark-pro.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.one-dark-pro.color.tone-warning]
 light = "#B78901"
 dark = "#D19A66"
@@ -345,6 +371,14 @@ dark = "#BF95F9"
 [palette.dracula.color.tone-success]
 light = "#136F0B"
 dark = "#52FA7C"
+[palette.dracula.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.dracula.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.dracula.color.tone-warning]
 light = "#A65717"
 dark = "#FFB86B"
@@ -408,6 +442,14 @@ dark = "#87BFCF"
 [palette.nord.color.tone-success]
 light = "#648349"
 dark = "#A4BF8D"
+[palette.nord.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.nord.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.nord.color.tone-warning]
 light = "#AE7E1E"
 dark = "#EBCA89"
@@ -471,6 +513,14 @@ dark = "#81A5F3"
 [palette.tokyo-night.color.tone-success]
 light = "#465B2F"
 dark = "#97C464"
+[palette.tokyo-night.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.tokyo-night.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.tokyo-night.color.tone-warning]
 light = "#906014"
 dark = "#E1B060"
@@ -534,6 +584,14 @@ dark = "#CAA6F7"
 [palette.catppuccin.color.tone-success]
 light = "#3F9D2A"
 dark = "#A6E3A1"
+[palette.catppuccin.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.catppuccin.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.catppuccin.color.tone-warning]
 light = "#EF5801"
 dark = "#FAB285"
@@ -597,6 +655,14 @@ dark = "#A9E236"
 [palette.monokai.color.tone-success]
 light = "#628321"
 dark = "#A9E236"
+[palette.monokai.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.monokai.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.monokai.color.tone-warning]
 light = "#B86B14"
 dark = "#FD9621"
@@ -660,6 +726,14 @@ dark = "#2586CB"
 [palette.solarized.color.tone-success]
 light = "#299E94"
 dark = "#2AA298"
+[palette.solarized.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.solarized.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.solarized.color.tone-warning]
 light = "#809400"
 dark = "#859900"
@@ -723,6 +797,14 @@ dark = "#318DF6"
 [palette.github.color.tone-success]
 light = "#1B7E30"
 dark = "#47BD5B"
+[palette.github.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.github.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.github.color.tone-warning]
 light = "#997300"
 dark = "#D69D24"
@@ -786,6 +868,14 @@ dark = "#FE721B"
 [palette.gruvbox.color.tone-success]
 light = "#909216"
 dark = "#B8BA26"
+[palette.gruvbox.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.gruvbox.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.gruvbox.color.tone-warning]
 light = "#B1821B"
 dark = "#FBC02D"
@@ -849,6 +939,14 @@ dark = "#85A9FF"
 [palette.night-owl.color.tone-success]
 light = "#4B9172"
 dark = "#82DECB"
+[palette.night-owl.color.diff-added-alt]
+light = "#0072B2"
+dark = "#56B4E9"
+
+[palette.night-owl.color.diff-removed-alt]
+light = "#D55E00"
+dark = "#E69F00"
+
 [palette.night-owl.color.tone-warning]
 light = "#0A8F69"
 dark = "#C1DC6F"

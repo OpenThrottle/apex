@@ -173,6 +173,118 @@ const SCENARIOS: &[Scenario] = &[
                  stepdiff:2,sleep:1500,shot:diff-open",
     },
     Scenario {
+        name: "turn-changes",
+        about: "a thread whose agent edited files: the finished turn's View changes link, opening \
+                the changes beside the chat on that turn's base (This turn)",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,\
+                 shot:link,turnchanges:1,sleep:2500,shot:turn-diff",
+    },
+    Scenario {
+        name: "auto-open-changes",
+        about: "Open changes when a turn edits files: a thread on the chat alone, the setting \
+                turned on, then an edit turn finishing: the changes open beside the chat on \
+                that turn's base",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,shot:before,\
+                 autoopenchanges:on,send:scripted-edits,sleep:7000,shot:auto-opened",
+    },
+    Scenario {
+        name: "files-view",
+        about: "a thread's Files view beside the chat: the tree, a file opened highlighted with \
+                its line numbers, Edit with a changed line, Save, and Show ignored files",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:filessplit,sleep:2500,\
+                 shot:files-tree,fileopen:src/lib.rs,sleep:2500,shot:files-viewer,fileedit,\
+                 sleep:800,filetype:fn main() {}\\n// edited here,sleep:800,shot:files-editing,\
+                 filesave,sleep:2500,shot:files-saved,fileignored,sleep:2000,shot:files-ignored",
+    },
+    Scenario {
+        name: "file-download",
+        about: "a file opened in the Files view and saved with Save a copy: the copy is written \
+                to the sandbox's saved folder (OT_APP_SAVE_DIR stands in for the save panel) and \
+                the toast says so",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:filessplit,sleep:2500,\
+                 fileopen:src/lib.rs,sleep:2500,shot:download-viewer,filecopy,sleep:2500,\
+                 shot:download-saved",
+    },
+    Scenario {
+        name: "file-quote",
+        about: "a file's lines picked in the Files view beside the chat: Quote adds a chip with \
+                the path and range, a comment on a line adds a comment chip",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:filessplit,sleep:2500,\
+                 fileopen:src/lib.rs,sleep:2500,fileline:1,fileextend:2,sleep:800,\
+                 shot:file-picked,filequote,sleep:1000,shot:file-quoted,fileline:1,\
+                 filenote:Why is this here?,sleep:500,filecomment,sleep:1000,shot:file-commented",
+    },
+    Scenario {
+        name: "chat-commits",
+        about: "a thread's Changes view on the Commits tab: the list headed by its scope, one \
+                commit's read-only diff, and the next (older) commit",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:changes,sleep:1500,\
+                 commitstab,sleep:2000,shot:commit-list,commitpick:1,sleep:2000,shot:commit-diff,\
+                 commitstep:next,sleep:2000,shot:commit-next",
+    },
+    Scenario {
+        name: "changes-find",
+        about: "a thread's Changes view with the find bar (⌘F): a query over every file, the \
+                match counted and marked, stepped to the next file, in a folded file opened for \
+                its match, then closed",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:changes,sleep:1500,\
+                 changesfind,changesfindtype:r,sleep:1000,shot:find,\
+                 changesfindnext,sleep:800,shot:find-next,\
+                 diffoptions:collapsed,changesfindnext,sleep:800,shot:find-collapsed,\
+                 changesfindclose,sleep:800,shot:find-closed",
+    },
+    Scenario {
+        name: "diff-options",
+        about: "a thread's Changes view with View options: split beside unified, the colourblind \
+                palette, whitespace hidden, files folded, and split in a narrow window drawing \
+                unified",
+        open_task: false,
+        open_plan: false,
+        window: Some("1400x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:changes,sleep:1500,\
+                 shot:unified,diffoptions:split,sleep:1500,shot:split,\
+                 diffoptions:split+colourblind,sleep:1000,shot:split-colourblind,\
+                 diffoptions:split+hidewhitespace+collapsed,sleep:2000,shot:collapsed,\
+                 diffoptions:split,window:520x800,sleep:1500,shot:split-narrow",
+    },
+    Scenario {
         name: "model-picker",
         about: "the composer's model picker, opened from the model chip on the Threads tab",
         open_task: false,
@@ -2100,6 +2212,9 @@ fn drive(
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    if scenario.name == "file-download" {
+        launch.env("OT_APP_SAVE_DIR", sandbox.dir.join("saved"));
+    }
     if let Some(size) = scenario.window {
         launch.env("OT_APP_WINDOW_SIZE", size);
     }

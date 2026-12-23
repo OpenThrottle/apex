@@ -36,6 +36,7 @@ pub mod scheduled_worktrees;
 pub mod snapshots;
 mod text_attachments;
 mod turn_files;
+pub mod user_edits;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;

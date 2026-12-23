@@ -42,6 +42,11 @@ pub struct ThreadSettingsView {
     pub auto_resume_label: String,
     pub auto_resume_description: String,
     pub auto_resume: bool,
+    /// "Open changes when a turn edits files": a per-device choice (`ChatPrefs`), off by default,
+    /// changed with `Intent::SetAutoOpenChanges`; the app fills it in.
+    pub auto_open_changes_label: String,
+    pub auto_open_changes_description: String,
+    pub auto_open_changes: bool,
     /// The switch can be used: online, read, not a phone and no write in flight.
     pub enabled: bool,
     pub disabled_reason: Option<String>,
@@ -130,6 +135,12 @@ impl ThreadSettings {
                 message first, or Cancel on the thread, stops it. Weekly limits are left to you."
                 .to_owned(),
             auto_resume: self.auto_resume.unwrap_or(false),
+            auto_open_changes_label: "Open changes when a turn edits files".to_owned(),
+            auto_open_changes_description: "When a turn that changed files finishes in the thread \
+                you are looking at, show its Changes beside the chat, on what that turn changed. \
+                It never takes the keyboard from the composer. This device only."
+                .to_owned(),
+            auto_open_changes: false,
             enabled: disabled_reason.is_none() && self.auto_resume.is_some() && !self.writing,
             disabled_reason,
             error: self.error.clone(),

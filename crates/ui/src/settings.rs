@@ -257,6 +257,7 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
 #[component]
 fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Element {
     let on = view.auto_resume;
+    let auto_open = view.auto_open_changes;
     rsx! {
         SettingsSection { title: view.heading.clone(),
             PlainRow {
@@ -278,6 +279,21 @@ fn ThreadsSection(view: ot_app_core::thread_settings::ThreadSettingsView) -> Ele
                             on: event.checked(),
                         },
                     }),
+                }
+            }
+            PlainRow {
+                id: "threads-auto-open-changes",
+                label: view.auto_open_changes_label.clone(),
+                description: view.auto_open_changes_description.clone(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: auto_open,
+                    aria_checked: if auto_open { "true" } else { "false" },
+                    aria_labelledby: "threads-auto-open-changes-title",
+                    aria_describedby: "threads-auto-open-changes-desc",
+                    onchange: move |event| send(Intent::SetAutoOpenChanges { on: event.checked() }),
                 }
             }
             if let Some(error) = &view.error {

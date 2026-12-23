@@ -222,7 +222,7 @@ pub(crate) async fn changes(args: &ChangesArgs) -> anyhow::Result<u8> {
     let chat = chat_id(&args.chat)?;
     let client = connect(&args.at.socket()?).await?;
     let changes = client
-        .chat_changes(chat, args.base.map(ChangesBase::from))
+        .chat_changes(chat, args.base.map(ChangesBase::from), None)
         .await?;
     if args.json {
         print_json(&serde_json::to_value(&changes)?)?;

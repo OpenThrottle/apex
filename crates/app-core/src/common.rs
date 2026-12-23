@@ -313,6 +313,8 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ChatBusy { .. } => {
             "This chat has a turn queued or running. Wait for it or stop it first.".to_owned()
         }
+        Conflict::TurnRunning { .. } => "Wait for the turn to finish.".to_owned(),
+        Conflict::ChangedOnDisk { path } => format!("{path} changed on disk since you opened it."),
         Conflict::ChatArchived { .. } => {
             "This chat is archived. Unarchive it to send to it.".to_owned()
         }

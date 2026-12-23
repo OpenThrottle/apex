@@ -14,12 +14,12 @@ use std::sync::Arc;
 
 use ot_api::domain::{
     Chat, ChatAccess, ChatId, ChatPullRequest, ChatTurn, Checkout, CheckoutId, ForgeKind,
-    Repository, RepositoryId, SettingKey, ThreadCheckout, git_pushes,
+    Repository, RepositoryId, SettingKey, ThreadCheckout, TurnStatus, git_pushes,
 };
 use ot_api::{
-    ApiError, ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind,
-    FileChangeKind, FileDiff, GitActionError, GitActionStep, PushConfirmation, RepoActionResult,
-    RepoChanges, RepoDiff, RpcResult, ShipMessages,
+    ApiError, ChangesBase, ChatChanges, ChatCommit, ChatCommits, CommitsScope, CommittedChange,
+    DiffHunk, DiffLine, DiffLineKind, FileChangeKind, FileDiff, GitActionError, GitActionStep,
+    PushConfirmation, RepoActionResult, RepoChanges, RepoDiff, RpcResult, ShipMessages,
 };
 use ot_git::commit_conventions::{self, CommitConventions, CommitStyle, ConfigCommand};
 use ot_git::{ChangeKind, CommitRequest, DiffBase, Git, GitError, HookCheck, LineKind};
@@ -165,12 +165,50 @@ fn unreadable(group: &Group, pull_request: Option<ChatPullRequest>, why: String)
     }
 }
 
+/// What a [`ChangesBase::Turn`] read needs: the turn's snapshots, and whether it still runs.
+struct TurnRead {
+    snapshots: Vec<ot_store::TurnSnapshot>,
+    running: bool,
+}
+
+/// The note for a turn whose snapshot is gone.
+/// The most commits `chat.commits` answers.
+const MAX_COMMITS: u32 = 100;
+
+const SNAPSHOT_GONE: &str = "This turn's snapshot is no longer kept";
+
+/// How a turn is diffed in `group`: the revisions to compare, or the note saying why it cannot be.
+fn turn_base(group: &Group, turn: &TurnRead) -> Result<DiffBase, &'static str> {
+    let path = group.path.to_string_lossy();
+    let snapshot = turn
+        .snapshots
+        .iter()
+        .find(|one| match (one.checkout_id, group.checkout_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => one.path == path,
+        })
+        .ok_or(SNAPSHOT_GONE)?;
+    match &snapshot.end_commit_sha {
+        Some(end) => Ok(DiffBase::Trees {
+            from: snapshot.commit_sha.clone(),
+            to: Some(end.clone()),
+        }),
+        None if turn.running => Ok(DiffBase::Trees {
+            from: snapshot.commit_sha.clone(),
+            to: None,
+        }),
+        None => Err("This turn has no end snapshot"),
+    }
+}
+
 /// One group's status and diff. Never fails: a refusal from git is the group's `error`.
 async fn read_group(
     git: &Git,
     group: &Group,
     base: ChangesBase,
+    turn: Option<&TurnRead>,
     pull_request: Option<ChatPullRequest>,
+    ignore_whitespace: bool,
 ) -> RepoChanges {
     let cancel = CancellationToken::new();
     let status = match ot_git::status(git, &group.path, &cancel).await {
@@ -182,11 +220,27 @@ async fn read_group(
         ChangesBase::MergeBase => DiffBase::MergeBase {
             default_branch: default_branch_of(git, group, &cancel).await,
         },
+        ChangesBase::Turn { .. } => {
+            match turn.map_or(Err(SNAPSHOT_GONE), |turn| turn_base(group, turn)) {
+                Ok(base) => base,
+                Err(note) => {
+                    let mut changes = unreadable(group, pull_request, String::new());
+                    changes.error = None;
+                    changes.branch = status.branch;
+                    changes.upstream = status.upstream;
+                    changes.ahead = status.ahead;
+                    changes.behind = status.behind;
+                    changes.diff.note = Some(note.to_owned());
+                    return changes;
+                }
+            }
+        }
     };
-    let diff = match ot_git::diff(git, &group.path, &base, &cancel).await {
-        Ok(diff) => diff,
-        Err(err) => return unreadable(group, pull_request, err.to_string()),
-    };
+    let diff =
+        match ot_git::diff_ignoring(git, &group.path, &base, ignore_whitespace, &cancel).await {
+            Ok(diff) => diff,
+            Err(err) => return unreadable(group, pull_request, err.to_string()),
+        };
     RepoChanges {
         repository_id: group.repository.id,
         checkout_id: group.checkout_id,
@@ -488,16 +542,32 @@ impl Service {
             )
     }
 
-    /// `chat.changes`.
+    /// `chat.changes` with whitespace shown.
     pub(crate) async fn chat_changes(
         &self,
         chat_id: ChatId,
         base: Option<ChangesBase>,
     ) -> RpcResult<ChatChanges> {
+        self.chat_changes_ws(chat_id, base, false).await
+    }
+
+    /// `chat.changes`; `ignore_whitespace` is `git diff -w`.
+    pub(crate) async fn chat_changes_ws(
+        &self,
+        chat_id: ChatId,
+        base: Option<ChangesBase>,
+        ignore_whitespace: bool,
+    ) -> RpcResult<ChatChanges> {
         let chat = self.chat_for_git(chat_id).await?;
         let git = Git::new("git");
         let groups = self.chat_groups(&chat, &git).await?;
         let base = base.unwrap_or_default();
+        let turn = match base {
+            ChangesBase::Turn { turn_id } => {
+                Some(Arc::new(self.turn_read(chat_id, turn_id).await?))
+            }
+            _ => None,
+        };
         let permits = Arc::new(Semaphore::new(CHANGES_CONCURRENCY));
         let mut tasks = JoinSet::new();
         let pull_request_of = |group: &Group| {
@@ -511,9 +581,19 @@ impl Service {
         for (index, group) in groups.iter().enumerate() {
             let (permits, git, group) = (Arc::clone(&permits), git.clone(), group.clone());
             let pull_request = pull_request_of(&group);
+            let turn = turn.clone();
             tasks.spawn(async move {
                 let _permit = permits.acquire_owned().await;
-                (index, read_group(&git, &group, base, pull_request).await)
+                let read = read_group(
+                    &git,
+                    &group,
+                    base,
+                    turn.as_deref(),
+                    pull_request,
+                    ignore_whitespace,
+                )
+                .await;
+                (index, read)
             });
         }
         let mut read: Vec<Option<RepoChanges>> = vec![None; groups.len()];
@@ -535,9 +615,52 @@ impl Service {
                 })
             })
             .collect();
-        let mut changes = ChatChanges { groups };
+        let snapshot_turns = self.snapshot_turns(chat_id).await;
+        let mut changes = ChatChanges {
+            groups,
+            snapshot_turns,
+        };
         self.apply_review_marks(chat_id, base, &mut changes).await;
         Ok(changes)
+    }
+
+    /// The snapshots of one turn of the chat, and whether it still runs.
+    async fn turn_read(
+        &self,
+        chat_id: ChatId,
+        turn_id: ot_api::domain::ChatTurnId,
+    ) -> RpcResult<TurnRead> {
+        let mut snapshots = self
+            .store
+            .turn_snapshots(turn_id)
+            .await
+            .map_err(store_error)?;
+        snapshots.retain(|one| one.chat_id == chat_id);
+        let running = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .is_some_and(|turn| turn.chat_id == chat_id && turn.status == TurnStatus::Running);
+        Ok(TurnRead { snapshots, running })
+    }
+
+    /// The chat's turns that still have a snapshot, newest first. A store failure gives none.
+    async fn snapshot_turns(&self, chat_id: ChatId) -> Vec<ot_api::domain::ChatTurnId> {
+        let rows = match self.store.chat_snapshots(chat_id).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(%err, chat = %chat_id, "could not list the chat's snapshots");
+                return Vec::new();
+            }
+        };
+        let mut turns = Vec::new();
+        for row in rows {
+            if !turns.contains(&row.turn_id) {
+                turns.push(row.turn_id);
+            }
+        }
+        turns
     }
 
     /// Set each file's `looked_at` from the chat's marks, and (for the default merge-base view,
@@ -583,6 +706,17 @@ impl Service {
         }
     }
 
+    /// The folder of one of the chat's checkouts (a target or a registered submodule of one), for
+    /// the Files view.
+    pub(crate) async fn chat_checkout_dir(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<PathBuf> {
+        let chat = self.chat_for_git(chat_id).await?;
+        Ok(self.action_group(&chat, checkout_id).await?.path)
+    }
+
     /// `chat.changes.mark`.
     pub(crate) async fn chat_changes_mark(
         &self,
@@ -598,6 +732,89 @@ impl Service {
             .mark_chat_file(chat_id, checkout_id, path, fingerprint)
             .await
             .map_err(store_error)
+    }
+
+    /// `chat.commits`.
+    pub(crate) async fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        limit: Option<u32>,
+    ) -> RpcResult<ChatCommits> {
+        let chat = self.chat_for_git(chat_id).await?;
+        let group = self.action_group(&chat, checkout_id).await?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let default_branch = default_branch_of(&git, &group, &cancel).await;
+        let limit = limit.map_or(MAX_COMMITS, |limit| limit.clamp(1, MAX_COMMITS)) as usize;
+        let (scope, found) =
+            ot_git::branch_commits(&git, &group.path, &default_branch, limit, &cancel)
+                .await
+                .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        Ok(ChatCommits {
+            scope: match scope {
+                ot_git::CommitScope::Branch => CommitsScope::Branch,
+                ot_git::CommitScope::History => CommitsScope::History,
+            },
+            default_branch,
+            commits: found
+                .into_iter()
+                .map(|commit| ChatCommit {
+                    sha: commit.sha,
+                    subject: commit.subject,
+                    committed_at: commit.committed_at,
+                })
+                .collect(),
+        })
+    }
+
+    /// `chat.commitChanges`: refused for a sha that is not in the history of the checkout's `HEAD`.
+    pub(crate) async fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: &str,
+        ignore_whitespace: bool,
+    ) -> RpcResult<RepoDiff> {
+        if sha.len() < 4 || sha.len() > 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return invalid("a commit is named by its sha");
+        }
+        let chat = self.chat_for_git(chat_id).await?;
+        let group = self.action_group(&chat, checkout_id).await?;
+        let git = Git::new("git");
+        let cancel = CancellationToken::new();
+        let outside =
+            || ApiError::Invalid(format!("commit {sha} is not in this checkout's history"));
+        let full = git
+            .output(
+                &group.path,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    &format!("{sha}^{{commit}}"),
+                ],
+                &cancel,
+            )
+            .await
+            .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        let full = full.stdout.trim().to_owned();
+        if !full.is_empty()
+            && !ot_git::is_ancestor(&git, &group.path, &full, "HEAD", &cancel)
+                .await
+                .map_err(|err| ApiError::Invalid(err.to_string()))?
+        {
+            return Err(outside().into());
+        }
+        if full.is_empty() {
+            return Err(outside().into());
+        }
+        let diff =
+            ot_git::diff_commit_ignoring(&git, &group.path, &full, ignore_whitespace, &cancel)
+                .await
+                .map_err(|err| ApiError::Invalid(err.to_string()))?;
+        Ok(repo_diff(diff))
     }
 
     /// `chat.changes.unmark`.
@@ -1294,9 +1511,9 @@ mod tests {
     use jsonrpsee::core::params::ObjectParams;
     use ot_agents::secrets::{MemorySecretStore, SecretStore};
     use ot_api::domain::{
-        ChatAccess, CheckoutKind, NewChat, NewCheckout, NewRepository, RepositoryId,
+        ChatAccess, CheckoutKind, NewChat, NewChatTurn, NewCheckout, NewRepository, RepositoryId,
     };
-    use ot_api::{FileChangeKind, GitActionStep};
+    use ot_api::{ChatFileContent, ChatFileList, FileChangeKind, GitActionStep};
     use serde_json::{Value, json};
 
     use super::*;
@@ -1553,6 +1770,475 @@ mod tests {
             error.message
         );
         assert_eq!(again.lock().expect("lock").len(), 2);
+        Ok(())
+    }
+
+    fn head(dir: &Path) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// A started turn of `chat` with a snapshot of `dir` whose start commit is `start`.
+    async fn snapshotted_turn(
+        service: &Service,
+        chat: ChatId,
+        checkout: CheckoutId,
+        repository: RepositoryId,
+        dir: &Path,
+        start: &str,
+        end: Option<&str>,
+    ) -> anyhow::Result<ot_api::domain::ChatTurnId> {
+        let turn = service
+            .store
+            .send_chat_turn(ot_api::domain::NewChatTurn {
+                chat_id: chat,
+                prompt: "go".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+                enqueue: true,
+                subject: None,
+                attachments: Vec::new(),
+            })
+            .await?;
+        service.store.start_chat_turn(turn.id).await?;
+        service
+            .store
+            .record_turn_snapshots(&[ot_store::TurnSnapshot {
+                turn_id: turn.id,
+                chat_id: chat,
+                checkout_id: Some(checkout),
+                repository_id: repository,
+                path: dir.to_string_lossy().into_owned(),
+                ref_name: format!("refs/openthrottle/snapshots/{chat}/{}", turn.id),
+                commit_sha: start.to_owned(),
+                head_sha: Some(start.to_owned()),
+                branch: Some("main".to_owned()),
+                created_at: ot_api::domain::UnixMillis(1),
+                end_ref_name: end.map(|_| "refs/openthrottle/x-end".to_owned()),
+                end_commit_sha: end.map(str::to_owned),
+            }])
+            .await?;
+        Ok(turn.id)
+    }
+
+    #[tokio::test]
+    async fn a_turn_base_shows_what_the_turn_committed_and_leaves_to_review_alone()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let (repository, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        let before = head(&lib);
+        write(&lib, "turn.txt", "edited by the turn\n");
+        sh(&lib, &["add", "-A"]);
+        sh(&lib, &["commit", "-q", "-m", "the turn's commit"]);
+        let after = head(&lib);
+        let edited = snapshotted_turn(
+            &service,
+            chat,
+            checkout,
+            repository,
+            &lib,
+            &before,
+            Some(&after),
+        )
+        .await?;
+        let idle = snapshotted_turn(
+            &service,
+            chat,
+            checkout,
+            repository,
+            &lib,
+            &after,
+            Some(&after),
+        )
+        .await?;
+        let review_before = service.chat_changes(chat, None).await?;
+
+        let changes = service
+            .chat_changes(chat, Some(ChangesBase::Turn { turn_id: edited }))
+            .await?;
+        let files: Vec<_> = changes.groups[0]
+            .diff
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(files, ["turn.txt"]);
+        assert_eq!(changes.snapshot_turns.len(), 2);
+        let nothing = service
+            .chat_changes(chat, Some(ChangesBase::Turn { turn_id: idle }))
+            .await?;
+        assert!(nothing.groups[0].diff.files.is_empty());
+        assert_eq!(nothing.groups[0].diff.note, None);
+
+        // A turn view does not touch what To review records.
+        let review_after = service.chat_changes(chat, None).await?;
+        assert_eq!(review_before, review_after);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_snapshot_was_pruned_says_so_instead_of_failing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let (repository, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        let start = head(&lib);
+        let turn =
+            snapshotted_turn(&service, chat, checkout, repository, &lib, &start, None).await?;
+        // Pruned: its rows are gone.
+        service.store.prune_turn_snapshots(chat, 0).await?;
+
+        let changes = service
+            .chat_changes(chat, Some(ChangesBase::Turn { turn_id: turn }))
+            .await?;
+        let group = &changes.groups[0];
+        assert_eq!(group.error, None);
+        assert!(group.diff.files.is_empty());
+        assert_eq!(
+            group.diff.note.as_deref(),
+            Some("This turn's snapshot is no longer kept")
+        );
+        assert!(changes.snapshot_turns.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commits_are_listed_and_a_sha_outside_the_history_is_refused() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let repository = service
+            .store
+            .register_repository(NewRepository {
+                name: "lib".to_owned(),
+                default_branch: Some("main".to_owned()),
+                ..NewRepository::default()
+            })
+            .await?;
+        let checkout = service
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: lib.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?
+            .id;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        let main = head(&lib);
+        sh(&lib, &["checkout", "-q", "-b", "ot/feature"]);
+        write(&lib, "n.txt", "n\n");
+        sh(&lib, &["add", "-A"]);
+        sh(&lib, &["commit", "-q", "-m", "feat: n"]);
+        let mine = head(&lib);
+        sh(&lib, &["checkout", "-q", "-b", "elsewhere", &main]);
+        write(&lib, "o.txt", "o\n");
+        sh(&lib, &["add", "-A"]);
+        sh(&lib, &["commit", "-q", "-m", "feat: o"]);
+        let other = head(&lib);
+        sh(&lib, &["checkout", "-q", "ot/feature"]);
+
+        let listed = service.chat_commits(chat, checkout, None).await?;
+        assert_eq!(listed.scope, CommitsScope::Branch);
+        assert_eq!(listed.commits.len(), 1);
+        assert_eq!(listed.commits[0].sha, mine);
+        let diff = service
+            .chat_commit_changes(chat, checkout, &mine, false)
+            .await?;
+        assert_eq!(diff.files[0].path, "n.txt");
+        assert!(
+            service
+                .chat_commit_changes(chat, checkout, &other, false)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .chat_commit_changes(chat, checkout, "HEAD~1", false)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    async fn files_chat()
+    -> anyhow::Result<(tempfile::TempDir, Service, PathBuf, ChatId, CheckoutId)> {
+        let dir = tempfile::tempdir()?;
+        let service = open(dir.path()).await?;
+        let (_, lib, _) = workspace(dir.path());
+        let (_, checkout) = register(&service, "lib", &lib).await?;
+        let chat = chat_of(&service, vec![checkout]).await?;
+        Ok((dir, service, lib, chat, checkout))
+    }
+
+    fn code(err: &jsonrpsee::types::ErrorObjectOwned) -> i32 {
+        err.code()
+    }
+
+    #[tokio::test]
+    async fn file_paths_that_leave_the_checkout_are_refused() -> anyhow::Result<()> {
+        let (dir, service, lib, chat, checkout) = files_chat().await?;
+        std::fs::write(dir.path().join("secret.txt"), "outside")?;
+        std::os::unix::fs::symlink(dir.path().join("secret.txt"), lib.join("link.txt"))?;
+        std::os::unix::fs::symlink(dir.path(), lib.join("out"))?;
+        for path in [
+            "../secret.txt",
+            "a/../../secret.txt",
+            "/etc/passwd",
+            "link.txt",
+            "out/secret.txt",
+            ".git/config",
+        ] {
+            let read = service
+                .chat_files_read_now(chat, checkout, path.to_owned())
+                .await;
+            assert!(read.is_err(), "{path} was read");
+            let bytes = service
+                .chat_files_bytes_now(chat, checkout, path.to_owned(), 0)
+                .await;
+            assert!(bytes.is_err(), "{path} gave bytes");
+            let write = service
+                .chat_files_write_now(
+                    chat,
+                    checkout,
+                    path.to_owned(),
+                    "x".to_owned(),
+                    String::new(),
+                    true,
+                )
+                .await;
+            assert!(write.is_err(), "{path} was written");
+        }
+        assert!(
+            service
+                .chat_files_list_now(chat, checkout, Some("..".to_owned()), false)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .chat_files_list_now(chat, checkout, Some("out".to_owned()), false)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("secret.txt"))?,
+            "outside"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_save_needs_an_idle_chat_and_a_current_fingerprint() -> anyhow::Result<()> {
+        let (_dir, service, lib, chat, checkout) = files_chat().await?;
+        let ChatFileContent::Text {
+            text, fingerprint, ..
+        } = service
+            .chat_files_read_now(chat, checkout, "a.txt".to_owned())
+            .await?
+        else {
+            anyhow::bail!("a.txt is text");
+        };
+        assert_eq!(text, "a\n");
+
+        // A running turn refuses it.
+        let turn = service
+            .store
+            .send_chat_turn(NewChatTurn {
+                chat_id: chat,
+                prompt: "go".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: vec![checkout],
+                enqueue: true,
+                subject: None,
+                attachments: Vec::new(),
+            })
+            .await?;
+        service.store.start_chat_turn(turn.id).await?;
+        let err = service
+            .chat_files_write_now(
+                chat,
+                checkout,
+                "a.txt".to_owned(),
+                "b\n".to_owned(),
+                fingerprint.clone(),
+                false,
+            )
+            .await
+            .expect_err("turn running");
+        assert_eq!(code(&err), ot_api::codes::TURN_RUNNING);
+        assert_eq!(std::fs::read_to_string(lib.join("a.txt"))?, "a\n");
+        service
+            .store
+            .finish_chat_turn(turn.id, ot_api::domain::TurnStatus::Completed, None, None)
+            .await?;
+
+        // A file that changed since it was read is refused, unless overwritten.
+        write(&lib, "a.txt", "changed elsewhere\n");
+        let err = service
+            .chat_files_write_now(
+                chat,
+                checkout,
+                "a.txt".to_owned(),
+                "mine\n".to_owned(),
+                fingerprint.clone(),
+                false,
+            )
+            .await
+            .expect_err("changed");
+        assert_eq!(code(&err), ot_api::codes::CHANGED_ON_DISK);
+        let landed = service
+            .chat_files_write_now(
+                chat,
+                checkout,
+                "a.txt".to_owned(),
+                "mine\n".to_owned(),
+                fingerprint,
+                true,
+            )
+            .await?;
+        assert_eq!(std::fs::read_to_string(lib.join("a.txt"))?, "mine\n");
+
+        // A good write returns the new fingerprint, which the next save may use.
+        let ChatFileContent::Text {
+            fingerprint: read, ..
+        } = service
+            .chat_files_read_now(chat, checkout, "a.txt".to_owned())
+            .await?
+        else {
+            anyhow::bail!("text");
+        };
+        assert_eq!(landed.fingerprint, read);
+        let again = service
+            .chat_files_write_now(
+                chat,
+                checkout,
+                "a.txt".to_owned(),
+                "third\n".to_owned(),
+                read,
+                false,
+            )
+            .await?;
+        assert_ne!(again.fingerprint, landed.fingerprint);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn files_read_as_text_image_binary_or_too_large() -> anyhow::Result<()> {
+        let (_dir, service, lib, chat, checkout) = files_chat().await?;
+        std::fs::write(lib.join("big.txt"), "x\n".repeat(1024 * 1024))?;
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        png.extend([0; 32]);
+        std::fs::write(lib.join("pic.png"), &png)?;
+        std::fs::write(lib.join("blob.bin"), [0u8, 1, 2, 3, 255])?;
+        let read =
+            |path: &'static str| service.chat_files_read_now(chat, checkout, path.to_owned());
+        assert_eq!(
+            read("big.txt").await?,
+            ChatFileContent::TooLarge {
+                size: 2 * 1024 * 1024,
+                mime: ot_api::domain::AttachmentMime::Text
+            }
+        );
+        assert_eq!(
+            read("pic.png").await?,
+            ChatFileContent::Image {
+                size: png.len() as u64,
+                mime: ot_api::domain::AttachmentMime::Png
+            }
+        );
+        assert_eq!(
+            read("blob.bin").await?,
+            ChatFileContent::Binary {
+                size: 5,
+                mime: ot_api::domain::AttachmentMime::File
+            }
+        );
+        // Any size comes back in pieces.
+        let first = service
+            .chat_files_bytes_now(chat, checkout, "big.txt".to_owned(), 0)
+            .await?;
+        assert_eq!(first.size, 2 * 1024 * 1024);
+        assert_eq!(first.data.0.len(), ot_api::domain::ATTACHMENT_CHUNK_BYTES);
+        let rest = service
+            .chat_files_bytes_now(
+                chat,
+                checkout,
+                "big.txt".to_owned(),
+                ot_api::domain::ATTACHMENT_CHUNK_BYTES as u64,
+            )
+            .await?;
+        assert_eq!(rest.data.0.len(), first.data.0.len());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_file_list_hides_ignored_entries_unless_asked_and_shows_untracked()
+    -> anyhow::Result<()> {
+        let (_dir, service, lib, chat, checkout) = files_chat().await?;
+        write(&lib, ".gitignore", "*.log\nbuild/\n");
+        sh(&lib, &["add", ".gitignore"]);
+        sh(&lib, &["commit", "-q", "-m", "ignore"]);
+        write(&lib, "debug.log", "noise\n");
+        write(&lib, "build/out.o", "obj\n");
+        write(&lib, "src/new.rs", "fn main() {}\n");
+        let names = |list: &ChatFileList| {
+            list.entries
+                .iter()
+                .map(|entry| (entry.name.clone(), entry.ignored))
+                .collect::<Vec<_>>()
+        };
+
+        let shown = service
+            .chat_files_list_now(chat, checkout, None, false)
+            .await?;
+        assert_eq!(
+            names(&shown),
+            [
+                ("src".to_owned(), false),
+                (".gitignore".to_owned(), false),
+                ("a.txt".to_owned(), false)
+            ]
+        );
+        let all = service
+            .chat_files_list_now(chat, checkout, None, true)
+            .await?;
+        assert_eq!(
+            names(&all),
+            [
+                ("build".to_owned(), true),
+                ("src".to_owned(), false),
+                (".gitignore".to_owned(), false),
+                ("a.txt".to_owned(), false),
+                ("debug.log".to_owned(), true)
+            ]
+        );
+        // An untracked file in a folder, and what is inside an ignored folder.
+        let src = service
+            .chat_files_list_now(chat, checkout, Some("src".to_owned()), false)
+            .await?;
+        assert_eq!(src.entries[0].path, "src/new.rs");
+        let build = service
+            .chat_files_list_now(chat, checkout, Some("build".to_owned()), true)
+            .await?;
+        assert!(build.entries[0].ignored);
         Ok(())
     }
 

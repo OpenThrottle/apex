@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_user_edits WHERE chat_id = ?1\n               RETURNING checkout_id AS \"checkout_id!\", path AS \"path!\", edited_at AS \"edited_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "checkout_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_user_edits",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_user_edits",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "edited_at!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_user_edits",
+            "name": "edited_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3f4a99ecf9decee6e92738ee026075a669cfa46639fcdcc629f9baba86b7c488"
+}

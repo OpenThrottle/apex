@@ -12,7 +12,9 @@ use ot_api::domain::{
     TaskReviewRound, UnixMillis, parse_commit_footers,
 };
 use ot_api::{ApiError, RepoDiff, RpcResult, TaskChanges, TaskCommit, TaskReview};
-use ot_git::{Git, GitError, LoggedCommit, commits, commits_naming, diff_commit};
+use ot_git::{
+    Git, GitError, LoggedCommit, commits, commits_naming, diff_commit, diff_commit_ignoring,
+};
 use ot_store::StoreError;
 use tokio_util::sync::CancellationToken;
 
@@ -99,6 +101,7 @@ impl Service {
         &self,
         id: TaskId,
         sha: Option<String>,
+        ignore_whitespace: bool,
     ) -> RpcResult<TaskChanges> {
         let task = self.reviewed_task(id).await?;
         let (git, cancel) = (Git::new("git"), CancellationToken::new());
@@ -116,7 +119,7 @@ impl Service {
                 .ok_or_else(|| ApiError::NotFound("commit".to_owned()))?,
         };
         let diff: RepoDiff = repo_diff(
-            diff_commit(&git, &dir, &chosen.sha, &cancel)
+            diff_commit_ignoring(&git, &dir, &chosen.sha, ignore_whitespace, &cancel)
                 .await
                 .map_err(git_error)?,
         );
@@ -355,7 +358,7 @@ mod tests {
 
         async fn changes(&self, sha: Option<&str>) -> RpcResult<TaskChanges> {
             self.service
-                .task_changes(self.task.id, sha.map(str::to_owned))
+                .task_changes(self.task.id, sha.map(str::to_owned), false)
                 .await
         }
     }

@@ -35,6 +35,31 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `step-diff`: a thread whose agent edited files: the activity line opened (`activityline:1`) with
   Open diff on each edit step, one on a file left unchanged (`stepdiff:4`) saying so, then one of a
   two-file step's files (`stepdiff:2`) opening the changes at it.
+- `turn-changes`: the same thread's finished turn with its View changes (N files) link
+  (`turnchanges:1`), opening the changes beside the chat on that turn's base.
+- `auto-open-changes`: the edits thread on the chat alone, Settings › Threads' "Open changes when
+  a turn edits files" turned on (`autoopenchanges:on`), then a new edit turn (`send:scripted-edits`)
+  finishing: the changes open beside the chat on that turn.
+- `files-view`: a thread's Files view beside the chat (`pane:filessplit`): the tree of its checkout,
+  a file opened from a path (`fileopen:src/lib.rs`) highlighted with line numbers, Edit
+  (`fileedit`) with the text changed (`filetype:<text>`, `\n` for a new line), Save (`filesave`),
+  and Show ignored files (`fileignored`). `filedir:<n>` and `filepick:<n>` click the nth folder or
+  file row of the tree.
+- `file-download`: the Files view's Save a copy (`filecopy`) on an opened file: the copy lands in
+  the sandbox's `saved` folder (`OT_APP_SAVE_DIR` stands in for the native save panel) and the
+  toast says where.
+- `file-quote`: the same Files view with lines picked by their numbers (`fileline:<n>`,
+  `fileextend:<n>`): Quote (`filequote`) adds a path:range chip to the composer, and a comment
+  (`filenote:<text>`, `filecomment`) adds a comment chip naming the file and line.
+- `chat-commits`: a thread's Changes view on the Commits tab (`commitstab`): the list headed by its
+  scope, the first commit opened read only (`commitpick:1`), then the next, older one
+  (`commitstep:next`; `previous` goes back).
+- `changes-find`: a thread's Changes view with its find bar (`changesfind`, `changesfindtype:<text>`,
+  `changesfindnext`, `changesfindprev`, `changesfindclose`): matches marked across files, a folded
+  file (`diffoptions:collapsed`) opened for its match, then the bar closed.
+- `diff-options`: a thread's Changes view under View options (`diffoptions:<split|colourblind|hidewhitespace|collapsed>`,
+  joined by `+`): unified, split, split in the colourblind palette, whitespace hidden with files
+  folded, then split in a 520 px window, which draws unified.
 - `select-text`: everything selected (`selectpage`) on the seeded plan, then in a thread with an
   agent reply: the highlight shows what ⌘C copies, with app chrome left out.
 - `text-menu`: the text context menu in a thread: on a link in a reply (`linkmenu:2`), on a

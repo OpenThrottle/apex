@@ -287,6 +287,7 @@ pub enum Effect {
     LoadTaskChanges {
         task_id: TaskId,
         sha: Option<String>,
+        ignore_whitespace: bool,
         generation: u64,
     },
     /// Write a draft comment on a line (`taskReview.addComment`). Reports `CommentSaved`.
@@ -1560,6 +1561,15 @@ pub enum Effect {
     CopyImage {
         png: Vec<u8>,
     },
+    /// Save a copy of `path` of a thread's checkout: ask the platform where (a save panel, with
+    /// `name` as the file's name), then stream the bytes from otd to it. A panel that is
+    /// cancelled does nothing; a failure or a save raises a toast.
+    DownloadChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        name: String,
+    },
     /// Reveal `path` in the file manager (Finder). The driver does it on macOS and ignores it
     /// elsewhere.
     RevealPath {
@@ -1852,6 +1862,62 @@ pub enum Effect {
     LoadChatChanges {
         chat_id: ChatId,
         base: ChangesBase,
+        /// Leave whitespace-only changes out (`git diff -w`).
+        ignore_whitespace: bool,
+        generation: u64,
+    },
+    /// `chat.files.list`: one folder of a checkout (the Files view's tree). `generation` is
+    /// echoed back so a list of an earlier tree is dropped.
+    LoadChatFileList {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        dir: String,
+        show_ignored: bool,
+        generation: u64,
+    },
+    /// `chat.files.read`: the file the Files view opens.
+    ReadChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        generation: u64,
+    },
+    /// `chat.files.write`: save the Files view's edit over the file read at `fingerprint`.
+    WriteChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        text: String,
+        fingerprint: String,
+        overwrite: bool,
+        generation: u64,
+    },
+    /// Open a file of a checkout in the attachment previewer (an image of the Files view).
+    PreviewChatFile {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    },
+    /// Read the file (`chat.files.bytes`) for the previewer's cache under `key`.
+    LoadFilePreview {
+        generation: u64,
+        key: String,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    },
+    /// `chat.commits` for one checkout: `generation` is echoed back so an older answer is dropped.
+    LoadChatCommits {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        generation: u64,
+    },
+    /// `chat.commitChanges`: what the commit `sha` changed.
+    LoadChatCommit {
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        ignore_whitespace: bool,
         generation: u64,
     },
     /// `chat.changes.mark`: the file looked at, at the version `fingerprint` names.

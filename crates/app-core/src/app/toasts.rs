@@ -200,6 +200,7 @@ impl App {
                     .with_key("link-refused"),
             )],
             // In a window group the link goes to the window and tab that already show it.
+            ToastAction::Reveal { path } => vec![Effect::RevealPath { path }],
             ToastAction::Navigate(link) if self.window_group && tab_target(&link).is_some() => {
                 vec![Effect::OpenLink(link)]
             }

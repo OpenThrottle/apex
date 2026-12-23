@@ -224,6 +224,21 @@ impl App {
                 vec![Effect::OpenInPreviousBrowser { url }]
             }
             LinkDestination::Draft(link) => self.open_prompt_link(link, true),
+            // A path a reply wrote (`src/lib.rs:42`, `/work/repo/a.rs`) opens in the Files view of
+            // the thread on screen (plan 01a29eaa).
+            LinkDestination::Nothing
+                if self
+                    .conversation
+                    .as_ref()
+                    .is_some_and(|c| c.chat_id().is_some())
+                    && (url.starts_with('/')
+                        || url.starts_with("file://")
+                        || crate::chat_files::looks_like_path(url)) =>
+            {
+                self.intent(crate::Intent::OpenFilePath {
+                    path: url.to_owned(),
+                })
+            }
             LinkDestination::SystemBrowser { .. }
             | LinkDestination::PreviousBrowser { .. }
             | LinkDestination::Nothing => Vec::new(),

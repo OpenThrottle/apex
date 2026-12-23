@@ -15,6 +15,7 @@ mod chain;
 mod chat;
 mod chat_changes;
 mod chat_edit;
+mod chat_files;
 mod chat_rewind;
 mod cleanup;
 mod composer_draft;
@@ -115,11 +116,15 @@ pub use chat::{
     chat_page_limit, chat_turns_limit,
 };
 pub use chat_changes::{
-    ChangesBase, ChatChanges, CommittedChange, DiffHunk, DiffLine, DiffLineKind, FileChangeKind,
-    FileDiff, GitActionError, GitActionStep, PushConfirmation, RepoActionResult, RepoChanges,
-    RepoDiff, ShipMessages,
+    ChangesBase, ChatChanges, ChatCommit, ChatCommits, CommitsScope, CommittedChange, DiffHunk,
+    DiffLine, DiffLineKind, FileChangeKind, FileDiff, GitActionError, GitActionStep,
+    PushConfirmation, RepoActionResult, RepoChanges, RepoDiff, ShipMessages,
 };
 pub use chat_edit::EditFromResult;
+pub use chat_files::{
+    CHAT_FILE_TEXT_MAX, ChatFileChunk, ChatFileContent, ChatFileEntry, ChatFileList,
+    ChatFileWritten,
+};
 pub use chat_rewind::{RewindConfirm, RewindPreview, RewindRepo, RewindResult, RewoundRepo};
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use composer_draft::{
@@ -1018,7 +1023,12 @@ pub trait OtApi {
     /// before it recorded any, the commits on the plan's latest run's branch whose footers name
     /// this task and no other.
     #[method(name = "task.changes", param_kind = map)]
-    async fn task_changes(&self, id: TaskId, sha: Option<String>) -> RpcResult<TaskChanges>;
+    async fn task_changes(
+        &self,
+        id: TaskId,
+        sha: Option<String>,
+        ignore_whitespace: Option<bool>,
+    ) -> RpcResult<TaskChanges>;
 
     /// A task's review: its comments, drafts and those already sent to the agent, and its rounds.
     #[method(name = "taskReview.get", param_kind = map)]
@@ -2839,13 +2849,85 @@ pub trait OtApi {
     /// their own; the parent's diff shows only the pointer move). `base` is `head` (everything
     /// uncommitted) or `mergeBase` (everything on the branch against the repository's default
     /// branch; the default). A checkout git cannot read is a group with `error` and an empty diff;
-    /// the call itself never fails for one repository.
+    /// the call itself never fails for one repository. `ignoreWhitespace` (default false) is
+    /// `git diff -w`: a file whose only change is whitespace is left out.
     #[method(name = "chat.changes", param_kind = map)]
     async fn chat_changes(
         &self,
         chat_id: ChatId,
         base: Option<ChangesBase>,
+        ignore_whitespace: Option<bool>,
     ) -> RpcResult<ChatChanges>;
+
+    /// The commits of one of a chat's checkouts (`limit` at most 100, default 100), newest first:
+    /// the branch's own commits since its merge base with the default branch, or, on the default
+    /// branch itself, the newest from `HEAD` (`scope` says which).
+    #[method(name = "chat.commits", param_kind = map)]
+    async fn chat_commits(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        limit: Option<u32>,
+    ) -> RpcResult<ChatCommits>;
+
+    /// What one commit changed, against its first parent. `sha` must be in the history of the
+    /// checkout's `HEAD`, else `INVALID`.
+    #[method(name = "chat.commitChanges", param_kind = map)]
+    async fn chat_commit_changes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: String,
+        ignore_whitespace: Option<bool>,
+    ) -> RpcResult<RepoDiff>;
+
+    /// One folder of one of a chat's checkouts (`dir` empty for the root): folders first, then
+    /// files by name. Gitignored entries are left out unless `show_ignored`, and then flagged.
+    /// A `dir` that leaves the checkout (`..`, an absolute path, a symlink out) is `INVALID`.
+    #[method(name = "chat.files.list", param_kind = map)]
+    async fn chat_files_list(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        dir: Option<String>,
+        show_ignored: bool,
+    ) -> RpcResult<ChatFileList>;
+
+    /// A file of one of a chat's checkouts: its text (at most 1 MiB, UTF-8) with a fingerprint, or
+    /// what kind of file it is and its size. A path that leaves the checkout is `INVALID`.
+    #[method(name = "chat.files.read", param_kind = map)]
+    async fn chat_files_read(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+    ) -> RpcResult<ChatFileContent>;
+
+    /// Save text over a file the user read. Refused with `TURN_RUNNING` while a turn of the chat
+    /// is queued or running, and with `CHANGED_ON_DISK` when the file no longer has `fingerprint`
+    /// (unless `overwrite`). The agent is told about the edit at its next turn.
+    #[method(name = "chat.files.write", param_kind = map)]
+    async fn chat_files_write(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        text: String,
+        fingerprint: String,
+        overwrite: Option<bool>,
+    ) -> RpcResult<ChatFileWritten>;
+
+    /// A piece of a file of any type and size (an image to show, a download to save), at most
+    /// 1 MiB from `offset`; ask again at `offset + data.len()` until it is empty or `size` is
+    /// reached. The same mechanism as `attachment.read`.
+    #[method(name = "chat.files.bytes", param_kind = map)]
+    async fn chat_files_bytes(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        path: String,
+        offset: u64,
+    ) -> RpcResult<ChatFileChunk>;
 
     /// Mark a changed file of a chat "looked at" (the review's Mark looked at). `fingerprint` is the
     /// `FileDiff.fingerprint` of the version the user looked at: the mark holds only while the

@@ -822,6 +822,19 @@ pub struct TurnView {
     pub hidden: Option<HiddenView>,
     /// The messages sent into the turn while it ran, in the order the agent took them.
     pub steered: Vec<SteeredView>,
+    /// "View changes (3 files)" at the end of a finished turn that edited files and still has a
+    /// snapshot: open the changes on this turn's base.
+    pub changes_link: Option<TurnChangesLinkView>,
+}
+
+/// A finished turn's link to what it changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnChangesLinkView {
+    /// "View changes (3 files)".
+    pub label: String,
+    /// The base to open the changes on: send `ChangesInput::SetBase` and open the changes beside
+    /// the chat (`ChangesInput::SetPane`).
+    pub base: crate::chat_changes::ChangesBaseChoice,
 }
 
 /// A message the user sent into the running turn (`chat.steer`): a message of theirs among the
@@ -1773,6 +1786,8 @@ pub struct ConversationScreen {
     undoing: bool,
     /// Turns were hidden or brought back: read the thread again.
     history_stale: bool,
+    /// Open the Changes view when a turn that edited files finishes (a device pref).
+    auto_open_changes: bool,
     attach_visual: AttachVisualModel,
     /// The local time zone, seconds east of UTC, for the times drawn in the thread.
     utc_offset_secs: i32,
@@ -1929,6 +1944,7 @@ impl ConversationScreen {
             goal_busy: false,
             undoing: false,
             history_stale: false,
+            auto_open_changes: false,
             attach_visual: AttachVisualModel::new(
                 chat_id,
                 known
@@ -1963,6 +1979,21 @@ impl ConversationScreen {
             self.visibility = visibility;
             self.revealed_turns.clear();
         }
+    }
+
+    /// Draw diffs as `options` say. Hiding whitespace reads the changes again.
+    pub fn set_diff_options(&mut self, options: crate::diff_options::DiffOptions) -> Vec<Effect> {
+        self.changes.set_options(options)
+    }
+
+    /// The Files view lists gitignored files too (the device's choice).
+    pub fn set_files_show_ignored(&mut self, show: bool) -> Vec<Effect> {
+        self.changes.set_show_ignored(show)
+    }
+
+    /// Open the Changes view when a turn that edited files finishes (the device's choice).
+    pub fn set_auto_open_changes(&mut self, on: bool) {
+        self.auto_open_changes = on;
     }
 
     /// Tell a screen reader as much of what happens from now on as `level` says.
@@ -2180,6 +2211,26 @@ impl ConversationScreen {
     }
 
     /// Whether any of `turns` has ended (settled) by now.
+    /// The newest of `turns` that completed having written files through edit steps.
+    fn settled_edit_turn(&self, turns: &[ChatTurnId]) -> Option<ChatTurnId> {
+        self.turns
+            .iter()
+            .rev()
+            .filter(|t| {
+                turns.contains(&t.turn.id)
+                    && t.turn.status == TurnStatus::Completed
+                    && t.turn.kind == ChatTurnKind::Prompt
+            })
+            .find(|t| {
+                t.items.iter().any(|item| {
+                    matches!(item, Item::Tool { name, input, .. }
+                        if ToolCategory::of_tool(name) == ToolCategory::Edit
+                            && !step_diff::edited_paths(input).is_empty())
+                })
+            })
+            .map(|t| t.turn.id)
+    }
+
     pub(crate) fn any_settled(&self, turns: &[ChatTurnId]) -> bool {
         self.turns
             .iter()
@@ -2424,6 +2475,11 @@ impl ConversationScreen {
             effects.extend(self.changes.update(chat_changes::Event::Opened));
         } else if !open_before.is_empty() && self.any_settled(open_before) {
             effects.extend(self.changes.update(chat_changes::Event::TurnSettled));
+            if self.auto_open_changes
+                && let Some(turn_id) = self.settled_edit_turn(open_before)
+            {
+                effects.extend(self.changes.auto_open_turn(turn_id.to_string()));
+            }
         }
         let moved = self.rewind.take_applied();
         let edited = self.rewind.take_edited();
@@ -2705,6 +2761,14 @@ impl ConversationScreen {
         self.changes.take_comment()
     }
 
+    /// The Files view's picked lines, for a comment or quote chip.
+    pub(crate) fn take_file_note(
+        &mut self,
+        comment: bool,
+    ) -> Option<crate::chat_files::FileSelection> {
+        self.changes.take_file_note(comment)
+    }
+
     /// The prompt of the turn with this id, as sent.
     pub(crate) fn turn_prompt(&self, turn_id: &str) -> Option<&str> {
         let id = turn_id.parse::<ot_client::domain::ChatTurnId>().ok()?;
@@ -2750,6 +2814,7 @@ impl ConversationScreen {
             }
             Event::Changes { chat_id, event } => {
                 if self.is_mine(chat_id) {
+                    self.changes.set_turn_running(self.has_open_turn());
                     self.changes.update(event)
                 } else {
                     Vec::new()
@@ -4098,7 +4163,12 @@ impl ConversationScreen {
 
     /// The files an edit wrote that are in one of the thread's repositories, to open their diffs
     /// from the step. `base` is the working directory a relative path is taken from.
-    fn step_files(&self, input: &Value, base: Option<&str>) -> Vec<StepFileView> {
+    fn step_files(
+        &self,
+        input: &Value,
+        base: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Vec<StepFileView> {
         // The session's checkouts, and what only the changes know: submodules.
         let mut roots: Vec<(&str, &str)> = self
             .session
@@ -4126,6 +4196,7 @@ impl ConversationScreen {
                     path,
                     accessible_label: format!("Open diff of {label}"),
                     label,
+                    turn_id: turn_id.map(str::to_owned),
                 })
             })
             .collect()
@@ -4408,6 +4479,9 @@ impl ConversationScreen {
         };
         let base = self.working_directory();
         let base = base.as_deref();
+        // The turn's id while its snapshot is kept, so a step's diff can open on what it changed.
+        let snapshot_turn = Some(turn.id.to_string()).filter(|id| self.changes.has_snapshot(id));
+        let mut edited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut items: Vec<TurnItemView> = Vec::new();
         // Every thought and tool call of the turn, folded into one activity line at `slot`: where
         // the first of them happened.
@@ -4520,7 +4594,9 @@ impl ConversationScreen {
                     };
                     let at_ms = state.times.get(event_id).copied().unwrap_or(now);
                     let files = if category == ToolCategory::Edit {
-                        self.step_files(input, base)
+                        let files = self.step_files(input, base, snapshot_turn.as_deref());
+                        edited.extend(files.iter().map(|f| f.path.clone()));
+                        files
                     } else {
                         Vec::new()
                     };
@@ -4863,7 +4939,22 @@ impl ConversationScreen {
         } else {
             turn.prompt.clone()
         };
+        let changes_link = snapshot_turn
+            .clone()
+            .filter(|_| !state.is_open() && !edited.is_empty())
+            .map(|turn_id| TurnChangesLinkView {
+                label: format!(
+                    "View changes ({})",
+                    crate::common::count_of(
+                        u32::try_from(edited.len()).unwrap_or(u32::MAX),
+                        "file",
+                        "files"
+                    )
+                ),
+                base: crate::chat_changes::ChangesBaseChoice::Turn { turn_id },
+            });
         let view = TurnView {
+            changes_link,
             hidden: None,
             billed_account: turn.agent_account.as_ref().map(AgentAccountRecord::label),
             id: turn.id.to_string(),
@@ -5196,7 +5287,16 @@ impl ConversationScreen {
             session_actions: self.session_actions(),
             linked_issues_hint: linked_issues_hint(&linked_issues),
             linked_issues,
-            changes: self.changes.view(),
+            changes: {
+                let mut changes = self.changes.view_with(&|id| {
+                    self.turns
+                        .iter()
+                        .find(|t| t.turn.id.to_string() == id)
+                        .map(|t| t.turn.seq)
+                });
+                changes.files.turn_running(self.has_open_turn());
+                changes
+            },
             browser: crate::browser_pane::BrowserPaneView::default(),
             agent_tabs: crate::agent_preview::AgentTabsView::default(),
             rewind: self.rewind.view(self.rewind_subject().as_ref()),
@@ -9462,7 +9562,7 @@ pub(crate) mod tests {
             chat_id: Some(ChatId::new_v7()),
             event: chat_changes::Event::Loaded {
                 generation: 99,
-                outcome: Ok(ot_client::ChatChanges { groups: Vec::new() }),
+                outcome: Ok(ot_client::ChatChanges::default()),
             },
         });
         assert_eq!(view(&screen).changes, changes_before);
@@ -10337,6 +10437,161 @@ pub(crate) mod tests {
         assert_eq!(steps[1].files[0].path, "/work/web/a.ts");
         assert_eq!(steps[1].kind, ActivityKind::Edit);
         assert_eq!(steps[1].target, "/work/web/a.ts +2 more");
+    }
+
+    #[test]
+    fn a_finished_turn_that_edited_files_links_to_its_changes_only_with_a_snapshot() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let edited = turn(chat.id, 1, TurnStatus::Completed, "edit");
+        let quiet = turn(chat.id, 2, TurnStatus::Completed, "look");
+        let events = vec![
+            tool_call(
+                1,
+                &edited,
+                "c1",
+                "Edit",
+                json!({"file_path": "/work/api/a.rs"}),
+            ),
+            tool_call(
+                2,
+                &edited,
+                "c2",
+                "Edit",
+                json!({"file_path": "/work/api/b.rs"}),
+            ),
+        ];
+        open(
+            &mut screen,
+            page(
+                vec![(edited.clone(), events), (quiet.clone(), vec![])],
+                None,
+                2,
+            ),
+        );
+        let mut session = session_of(&chat);
+        session.targets[0].path = "/work/api".to_owned();
+        session.targets[0].is_working_directory = true;
+        screen.session = Some(session);
+        // No snapshot is known yet: no link, and the step opens the branch's diff.
+        assert!(view(&screen).turns.iter().all(|t| t.changes_link.is_none()));
+        let effects = screen.update(Event::Changes {
+            chat_id: None,
+            event: chat_changes::Event::Opened,
+        });
+        let Some(Effect::LoadChatChanges { generation, .. }) = effects.first() else {
+            panic!("no load: {effects:?}");
+        };
+        screen.update(Event::Changes {
+            chat_id: Some(chat.id),
+            event: chat_changes::Event::Loaded {
+                generation: *generation,
+                outcome: Ok(ot_client::ChatChanges {
+                    groups: Vec::new(),
+                    snapshot_turns: vec![quiet.id, edited.id],
+                }),
+            },
+        });
+        let v = view(&screen);
+        let link = v.turns[0].changes_link.as_ref().expect("a link");
+        assert_eq!(link.label, "View changes (2 files)");
+        assert_eq!(
+            link.base,
+            chat_changes::ChangesBaseChoice::Turn {
+                turn_id: edited.id.to_string()
+            }
+        );
+        assert!(v.turns[1].changes_link.is_none(), "no edits, no link");
+        let line_id = activity_of(&v).id.clone();
+        screen.update(Event::ToggleActivityGroup { group_id: line_id });
+        let v = view(&screen);
+        assert_eq!(
+            activity_of(&v).steps[0].files[0].turn_id,
+            Some(edited.id.to_string())
+        );
+    }
+
+    /// A thread with one running turn that wrote `file` (none when `None`), auto-open set to `on`,
+    /// and the turn then completed. Returns the screen and the effects of the finish.
+    fn finish_turn(on: bool, file: Option<&str>) -> (ConversationScreen, ChatTurn, Vec<Effect>) {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_auto_open_changes(on);
+        let running = turn(chat.id, 1, TurnStatus::Running, "edit");
+        let events = file
+            .map(|f| tool_call(1, &running, "c1", "Edit", json!({"file_path": f})))
+            .into_iter()
+            .collect();
+        open(&mut screen, page(vec![(running.clone(), events)], None, 1));
+        started(&mut screen);
+        let mut session = session_of(&chat);
+        session.targets[0].path = "/work/api".to_owned();
+        session.targets[0].is_working_directory = true;
+        screen.session = Some(session);
+        let mut done = running;
+        done.status = TurnStatus::Completed;
+        let effects = screen.update(Event::TurnChanged { turn: done.clone() });
+        (screen, done, effects)
+    }
+
+    #[test]
+    fn a_finishing_turn_that_edited_files_opens_the_split_on_its_base_when_the_setting_is_on() {
+        let (screen, turn, effects) = finish_turn(true, Some("/work/api/a.rs"));
+        assert_eq!(
+            screen.changes_pane(),
+            chat_changes::SidePane::Changes.split()
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChatChanges { .. })),
+            "{effects:?}"
+        );
+        assert_eq!(
+            screen.changes.base_choice(),
+            chat_changes::ChangesBaseChoice::Turn {
+                turn_id: turn.id.to_string()
+            }
+        );
+        // The composer keeps the keyboard: nothing here asks to focus anything.
+        assert!(
+            !effects.iter().any(|e| format!("{e:?}").contains("Focus")),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn auto_open_does_nothing_when_off_or_when_the_turn_changed_nothing() {
+        let (screen, _, _) = finish_turn(false, Some("/work/api/a.rs"));
+        assert_eq!(screen.changes_pane(), chat_changes::ThreadPane::Chat);
+        let (screen, _, _) = finish_turn(true, None);
+        assert_eq!(screen.changes_pane(), chat_changes::ThreadPane::Chat);
+    }
+
+    #[test]
+    fn auto_open_leaves_changes_already_showing_alone() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        screen.set_auto_open_changes(true);
+        let running = turn(chat.id, 1, TurnStatus::Running, "edit");
+        let events = vec![tool_call(
+            1,
+            &running,
+            "c1",
+            "Edit",
+            json!({"file_path": "/work/api/a.rs"}),
+        )];
+        open(&mut screen, page(vec![(running.clone(), events)], None, 1));
+        started(&mut screen);
+        screen.restore_changes_pane(chat_changes::ThreadPane::Changes);
+        let mut done = running;
+        done.status = TurnStatus::Completed;
+        screen.update(Event::TurnChanged { turn: done });
+        assert_eq!(screen.changes_pane(), chat_changes::ThreadPane::Changes);
+        assert_eq!(
+            screen.changes.base_choice(),
+            chat_changes::ChangesBaseChoice::default()
+        );
     }
 
     fn activity_of(view: &ChatView) -> &ActivityGroupView {

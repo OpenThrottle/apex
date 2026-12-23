@@ -126,6 +126,13 @@ document.addEventListener('keydown', (event) => {
       dioxus.send('file-' + step);
       return;
     }
+    // The Commits tab: [ and ] open the previous (newer) and next (older) commit.
+    const commit = { '[': 'previous', ']': 'next' }[event.key];
+    if (commit && review.dataset['commit' + commit[0].toUpperCase() + commit.slice(1)] === 'true') {
+      event.preventDefault();
+      dioxus.send('commit-' + commit);
+      return;
+    }
   }
   // Esc in Settings goes back to the app, unless a field, a menu or the palette has it.
   if (plain && event.key === 'Escape' && document.querySelector('.settings-nav')
@@ -381,6 +388,16 @@ fn Hotkeys(
                     "file-previous" if flags.review_open => send(Intent::Changes {
                         input: ChangesInput::StepFile {
                             direction: StepDirection::Previous,
+                        },
+                    }),
+                    "commit-previous" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::StepCommit {
+                            direction: StepDirection::Previous,
+                        },
+                    }),
+                    "commit-next" if flags.review_open => send(Intent::Changes {
+                        input: ChangesInput::StepCommit {
+                            direction: StepDirection::Next,
                         },
                     }),
                     "file-mark" if flags.review_open => send(Intent::Changes {

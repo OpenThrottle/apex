@@ -41,32 +41,33 @@ pub use ot_api::{
     BrowserInput, BrowserInstall, BrowserKeyKind, BrowserLocation, BrowserMouseButton,
     BrowserMouseKind, BrowserOpened, BrowserPickAction, BrowserPickHover, BrowserPicked,
     BrowserPickedElement, BrowserProfile, BrowserRecording, BrowserRecordingStarted, BrowserStatus,
-    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_PAGE_DEFAULT,
-    CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX, CHILD_STARTED_EVENT,
-    CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail, ChainItem, ChainPlan,
-    ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall, ChatAppResolution,
-    ChatAppResource, ChatChanges, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, CheckoutFiles, CheckoutProblem, ChildStarted, CleanupAction, CleanupPolicy,
-    CommittedChange, ComposerDraft, ComposerDraftEntry, ComposerDraftItem, ComposerDraftTarget,
-    ComposerStash, ComposerStashContent, Conflict, ContextImage, ContextItemSummary,
-    ContextSourceSummary, Cursor, DEFAULT_PHONE_BIND, DaemonInfo, DelegateTarget, DelegatedItem,
-    DelegatedWork, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry, DirectoryListing,
-    DiscoveredSkill, DraftContext, DraftMarkup, DraftMarkupEntry, EditFromResult, EntityChanged,
-    FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind, FeedPage, FieldError,
-    FileChangeKind, FileDiff, FileKind, FileMatch, FileSearchParams, FileSearchResult, ForgeAuth,
-    ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, GitActionError, GitActionStep,
-    ITEM_RESOLVE_MAX, IdMatch, InputKind, IssueCredentialStatus, IssueCredentialUpdate, IssueList,
-    IssuedAgentClient, IssuesStatus, KeptWorktree, LocalEndpointConfig, LocalEndpointKey,
-    LocalEndpointKind, LocalEndpointPreset, LocalEndpointState, LocalEndpointUpdate,
-    LocalModelsTest, LoopChildren, LoopDelegated, LoopItem, LoopSettingsPatch, LoopStartOutcome,
-    LoopStartResult, LoopStarted, LoopsOverview, MAX_COMPOSER_STASHES, MAX_RPC_MESSAGE_BYTES,
-    MAX_RUNNING_SHELLS, Mark, MarkColor, MarkShape, McpCatalogEntry, McpImportCandidateState,
-    McpImportFileState, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride,
-    McpRepositoryTransport, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent,
-    ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState, ModelStatus,
-    NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, OtApiClient, PAIR_PATH,
-    PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
+    BrowserTab, BrowserTabLive, BrowserTabStream, BrowserTabs, BrowserViewport, CHAT_FILE_TEXT_MAX,
+    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHECKOUT_FILES_MAX,
+    CHILD_STARTED_EVENT, CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, CatalogSkill, ChainDetail,
+    ChainItem, ChainPlan, ChainSettingsPatch, ChainTreeRow, Change, ChangesBase, ChatAppCall,
+    ChatAppResolution, ChatAppResource, ChatChanges, ChatCommit, ChatCommits, ChatFileChunk,
+    ChatFileContent, ChatFileEntry, ChatFileList, ChatFileWritten, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles, CheckoutProblem, ChildStarted,
+    CleanupAction, CleanupPolicy, CommitsScope, CommittedChange, ComposerDraft, ComposerDraftEntry,
+    ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent, Conflict,
+    ContextImage, ContextItemSummary, ContextSourceSummary, Cursor, DEFAULT_PHONE_BIND, DaemonInfo,
+    DelegateTarget, DelegatedItem, DelegatedWork, DiffHunk, DiffLine, DiffLineKind, DirectoryEntry,
+    DirectoryListing, DiscoveredSkill, DraftContext, DraftMarkup, DraftMarkupEntry, EditFromResult,
+    EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind, FeedPage,
+    FieldError, FileChangeKind, FileDiff, FileKind, FileMatch, FileSearchParams, FileSearchResult,
+    ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, GitActionError,
+    GitActionStep, ITEM_RESOLVE_MAX, IdMatch, InputKind, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, KeptWorktree,
+    LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
+    LoopItem, LoopSettingsPatch, LoopStartOutcome, LoopStartResult, LoopStarted, LoopsOverview,
+    MAX_COMPOSER_STASHES, MAX_RPC_MESSAGE_BYTES, MAX_RUNNING_SHELLS, Mark, MarkColor, MarkShape,
+    McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpRepositoryOverride, McpRepositoryTransport, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
+    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, OtApiClient,
+    PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
     PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission, PermissionState,
     PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext, PlanPage,
     ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RECENT_LOOPS_DEFAULT,
@@ -324,5 +325,30 @@ impl ServerCertVerifier for PinnedVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.algorithms.supported_schemes()
+    }
+}
+
+/// Read a whole file of a chat's checkout through `chat.files.bytes`, piece by piece: what a
+/// download saves or an image previews from.
+///
+/// # Errors
+/// The first error of a piece.
+pub async fn read_chat_file_bytes<C: OtApiClient + Sync>(
+    client: &C,
+    chat_id: ot_api::domain::ChatId,
+    checkout_id: ot_api::domain::CheckoutId,
+    path: &str,
+) -> Result<Vec<u8>, ClientError> {
+    let mut bytes = Vec::new();
+    loop {
+        let piece = client
+            .chat_files_bytes(chat_id, checkout_id, path.to_owned(), bytes.len() as u64)
+            .await?;
+        let done =
+            piece.data.0.is_empty() || bytes.len() as u64 + piece.data.0.len() as u64 >= piece.size;
+        bytes.extend(piece.data.0);
+        if done {
+            return Ok(bytes);
+        }
     }
 }

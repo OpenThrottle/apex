@@ -504,6 +504,81 @@ impl MemoryDaemon {
         files
     }
 
+    /// A few demo commits for the first checkout of the chat.
+    pub(super) fn chat_commits_now(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<ot_client::ChatCommits> {
+        let state = self.state();
+        state
+            .chat
+            .chats()
+            .iter()
+            .find(|c| c.id == chat_id && c.deleted_at.is_none())
+            .ok_or_else(|| not_found("chat"))?;
+        let _ = checkout_id;
+        let commit = |sha: &str, subject: &str, ago: i64| ot_client::ChatCommit {
+            sha: sha.to_owned(),
+            subject: subject.to_owned(),
+            committed_at: 1_700_000_000 - ago,
+        };
+        Ok(ot_client::ChatCommits {
+            scope: ot_client::CommitsScope::Branch,
+            default_branch: "main".to_owned(),
+            commits: vec![
+                commit(
+                    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+                    "fix: handle empty input",
+                    600,
+                ),
+                commit(
+                    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                    "feat: add the parser",
+                    7_200,
+                ),
+                commit(
+                    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                    "chore: set up the crate",
+                    90_000,
+                ),
+            ],
+        })
+    }
+
+    /// The demo files of a commit.
+    pub(super) fn chat_commit_changes_now(
+        &self,
+        chat_id: ChatId,
+        checkout_id: CheckoutId,
+        sha: &str,
+    ) -> Fallible<ot_client::RepoDiff> {
+        let state = self.state();
+        let chat = state
+            .chat
+            .chats()
+            .iter()
+            .find(|c| c.id == chat_id && c.deleted_at.is_none())
+            .ok_or_else(|| not_found("chat"))?;
+        let checkout = Self::target_checkouts(&state, chat)
+            .into_iter()
+            .find(|c| c.id == checkout_id)
+            .ok_or_else(|| not_found("checkout"))?;
+        let name = state
+            .repositories
+            .iter()
+            .find(|r| r.id == checkout.repository_id)
+            .map_or_else(|| checkout.display_name.clone(), |r| r.name.clone());
+        let mut files = Self::demo_files(&name);
+        files.truncate(1);
+        Ok(RepoDiff {
+            base_ref: format!("{sha}^"),
+            files,
+            truncated: false,
+            note: None,
+        })
+    }
+
     pub(super) fn chat_changes_now(
         &self,
         chat_id: ChatId,
@@ -532,7 +607,7 @@ impl MemoryDaemon {
                     .find(|r| r.id == checkout.repository_id);
                 let name = repo.map_or_else(|| checkout.display_name.clone(), |r| r.name.clone());
                 let mut files = match base {
-                    ChangesBase::MergeBase => Self::demo_files(&name),
+                    ChangesBase::MergeBase | ChangesBase::Turn { .. } => Self::demo_files(&name),
                     ChangesBase::Head if git.committed => Vec::new(),
                     ChangesBase::Head => Self::demo_files(&name),
                 };
@@ -557,6 +632,7 @@ impl MemoryDaemon {
                         base_ref: match base {
                             ChangesBase::Head => "HEAD".to_owned(),
                             ChangesBase::MergeBase => "9f8e7d6".to_owned(),
+                            ChangesBase::Turn { .. } => "5c4d3e2".to_owned(),
                         },
                         files,
                         truncated: false,
@@ -571,7 +647,10 @@ impl MemoryDaemon {
                 }
             })
             .collect();
-        Ok(ChatChanges { groups })
+        Ok(ChatChanges {
+            groups,
+            ..Default::default()
+        })
     }
 
     /// `chat.changes.mark` and `.unmark` (`fingerprint` none): the demo keeps the marks and tells the

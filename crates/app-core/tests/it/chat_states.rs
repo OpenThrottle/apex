@@ -113,7 +113,10 @@ async fn marking_every_file_of_the_demos_to_review_thread_takes_it_out_of_to_rev
     assert!(item.detail.unreviewed_files > 0);
     let chat_id = item.chat.id;
 
-    let changes = daemon.chat_changes(chat_id, None).await.expect("changes");
+    let changes = daemon
+        .chat_changes(chat_id, None, false)
+        .await
+        .expect("changes");
     for group in &changes.groups {
         let checkout = group.checkout_id.expect("checkout");
         for file in &group.diff.files {
@@ -129,7 +132,10 @@ async fn marking_every_file_of_the_demos_to_review_thread_takes_it_out_of_to_rev
                 .expect("mark");
         }
     }
-    let after = daemon.chat_changes(chat_id, None).await.expect("changes");
+    let after = daemon
+        .chat_changes(chat_id, None, false)
+        .await
+        .expect("changes");
     assert!(
         after
             .groups

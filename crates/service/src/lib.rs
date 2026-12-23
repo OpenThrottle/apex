@@ -20,6 +20,7 @@ mod browser_sites;
 mod browser_tabs;
 mod chain_runner;
 mod chat_edit;
+mod chat_files;
 mod chat_git;
 mod chat_repositories;
 mod chat_resume;
