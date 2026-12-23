@@ -158,6 +158,25 @@ pub struct ChatTurnEvents {
     pub events: Vec<ChatEvent>,
 }
 
+/// A turn that matches a `chat.find` query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatFindTurn {
+    pub seq: i64,
+    /// How many times the query matches in the turn.
+    pub matches: u32,
+}
+
+/// What `chat.find` returns: the turns of a thread that match, oldest first. No positions: the
+/// client works those out in the turns it has loaded, with `ot_domain::find_in_text`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatFindResult {
+    pub turns: Vec<ChatFindTurn>,
+    /// The sum of the turns' matches.
+    pub total: u32,
+}
+
 /// What `chat.turns` returns: a window of a chat's turns, for the thread and "load earlier".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

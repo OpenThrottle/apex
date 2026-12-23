@@ -1490,6 +1490,20 @@ pub enum Intent {
     SetAnnouncementLevel {
         level: conversation::AnnouncementLevel,
     },
+    /// ⌘F in a thread (Ctrl+F off macOS), the palette's "Find in thread", or the header's search
+    /// button on iOS: open the find bar over the thread on screen, or put the keyboard back in
+    /// its field.
+    OpenThreadFind,
+    /// The find field's text.
+    SetThreadFindQuery {
+        text: String,
+    },
+    /// Return in the find bar: the next older match, wrapping to the newest.
+    NextThreadFindMatch,
+    /// ⇧Return in the find bar: the next newer match, wrapping to the oldest.
+    PreviousThreadFindMatch,
+    /// Esc in the find bar: close it and fold back what it opened.
+    CloseThreadFind,
     /// On a conversation: a turn's "12 steps hidden" line.
     ToggleHiddenSteps {
         turn_id: String,
@@ -6721,6 +6735,20 @@ impl App {
                     conversation.set_announcement_level(level);
                 }
                 self.composer.remember_announcements(level)
+            }
+            Intent::OpenThreadFind => {
+                self.conversation_intent(conversation::Event::Find(conversation::FindEvent::Open))
+            }
+            Intent::SetThreadFindQuery { text } => self.conversation_intent(
+                conversation::Event::Find(conversation::FindEvent::SetQuery { text }),
+            ),
+            Intent::NextThreadFindMatch => {
+                self.conversation_intent(conversation::Event::Find(conversation::FindEvent::Next))
+            }
+            Intent::PreviousThreadFindMatch => self
+                .conversation_intent(conversation::Event::Find(conversation::FindEvent::Previous)),
+            Intent::CloseThreadFind => {
+                self.conversation_intent(conversation::Event::Find(conversation::FindEvent::Close))
             }
             Intent::ToggleHiddenSteps { turn_id } => {
                 self.conversation_intent(conversation::Event::ToggleHiddenSteps { turn_id })

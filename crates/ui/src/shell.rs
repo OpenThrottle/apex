@@ -519,11 +519,16 @@ fn Pane(
             .map(|detail| rsx! { issues::StatusMenu { menu: detail.status_menu.clone() } }),
         // A started thread's Chat / Changes / Terminal switch and its split button.
         ScreenView::Chat { view: chat, .. } if chat.changes.visible => Some(rsx! {
+            ThreadFindButton { shown: chat.chat_id.is_some() }
             crate::changes::PaneSwitch {
                 view: chat.changes.clone(),
                 terminal_open: view.terminal_panel.open,
                 terminal_running: view.terminal_panel.running_count,
             }
+        }),
+        // A thread without the switch still has the search button on iOS.
+        ScreenView::Chat { view: chat, .. } if cfg!(target_os = "ios") => Some(rsx! {
+            ThreadFindButton { shown: chat.chat_id.is_some() }
         }),
         _ => None,
     };
@@ -1067,6 +1072,24 @@ fn Header(
             if let Some(id) = pane_actions {
                 crate::window_tabs::PaneActions { id, maximized: pane_maximized }
             }
+        }
+    }
+}
+
+/// The thread header's search button (iOS, where there is no ⌘F): opens the find bar over the
+/// thread (plan 01a29e9f). Nothing elsewhere.
+#[component]
+fn ThreadFindButton(shown: bool) -> Element {
+    if !shown || !cfg!(target_os = "ios") {
+        return rsx! {};
+    }
+    rsx! {
+        button {
+            class: "icon-btn thread-find-button",
+            aria_label: "Find in thread",
+            "data-tip": "Find in thread",
+            onclick: move |_| send(Intent::OpenThreadFind),
+            crate::common::Icon { d: crate::thread_find::ICON_SEARCH }
         }
     }
 }

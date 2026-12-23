@@ -42,31 +42,31 @@ use ot_api::{
     BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened,
     BrowserProfile, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
     ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
-    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    CheckoutFiles, ChildStarted, Conflict, ContextImage, ContextItemSummary, Cursor, DaemonInfo,
-    DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams, FileSearchResult,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
-    LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewBrowserProfile, NewMcpInstance, NewWorktree, NextTask,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual,
-    RepositoryActivity, RepositoryGrantOffer, RepositoryOverrides, RepositorySkills, ResolvedItem,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, ScreenshotData, SessionActivity, SessionContext, SessionCost,
-    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, SkillCatalog, SkillFileComparison, SkillFolder,
-    SkillUsageDetail, SkillUsageSummary, SourceControlStatus, TerminalForeground, TerminalId,
-    TerminalScreenText, TerminalSearchResult, TerminalSummary, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
-    item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
+    ChatAppResource, ChatFindResult, ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, Conflict, ContextImage,
+    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage,
+    FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
+    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
+    LocalEndpointConfig, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren,
+    LoopDelegated, LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
+    NewMcpInstance, NewWorktree, NextTask, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
+    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    PushConfirmation, RecordedVisual, RepositoryActivity, RepositoryGrantOffer,
+    RepositoryOverrides, RepositorySkills, ResolvedItem, RpcResult, RunSettled, RunTarget,
+    SKILL_USAGE_MAX_DAYS, ScheduleGrantOffer, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, ScreenshotData,
+    SessionActivity, SessionContext, SessionCost, SessionImportProgress, SessionImportRequest,
+    SessionImportScan, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit, skill_calls_limit,
 };
 use ot_api::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
@@ -88,6 +88,9 @@ use crate::{Caller, Service};
 
 /// The reason `loop.stop` records.
 const STOPPED_BY_USER: &str = "stopped by the user";
+
+/// How many turns `chat.find` reads at a time.
+const FIND_BATCH_TURNS: u32 = 50;
 
 /// How many events one replay query reads.
 const REPLAY_PAGE: i64 = 500;
@@ -4179,6 +4182,45 @@ impl OtApiServer for Service {
             last_event_id,
             agent_sessions,
         })
+    }
+
+    async fn chat_find(&self, chat_id: ChatId, query: String) -> RpcResult<ChatFindResult> {
+        self.require_chat(chat_id).await?;
+        let mut result = ChatFindResult::default();
+        if query.is_empty() {
+            return Ok(result);
+        }
+        // Newest page first, a batch at a time, so a long thread is never held whole.
+        let mut before = None;
+        loop {
+            let page = self
+                .store
+                .page_chat_turns(chat_id, before, FIND_BATCH_TURNS)
+                .await
+                .map_err(store_error)?;
+            let mut found: Vec<ChatFindTurn> = page
+                .turns
+                .iter()
+                .filter_map(|(turn, events)| {
+                    let matches = ot_api::domain::count_turn_matches(&turn.prompt, events, &query);
+                    (matches > 0).then(|| ChatFindTurn {
+                        seq: turn.seq,
+                        matches: u32::try_from(matches).unwrap_or(u32::MAX),
+                    })
+                })
+                .collect();
+            found.extend(std::mem::take(&mut result.turns));
+            result.turns = found;
+            match page.earlier {
+                Some(earlier) => before = Some(earlier),
+                None => break,
+            }
+        }
+        result.total = result
+            .turns
+            .iter()
+            .fold(0_u32, |sum, turn| sum.saturating_add(turn.matches));
+        Ok(result)
     }
 
     async fn chat_send(

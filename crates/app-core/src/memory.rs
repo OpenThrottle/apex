@@ -4957,6 +4957,11 @@ impl AppClient for MemoryDaemon {
         self.chat_turns_now(chat_id, before, limit)
     }
 
+    async fn chat_find(&self, chat_id: ChatId, query: String) -> Fallible<ot_api::ChatFindResult> {
+        self.reach()?;
+        self.chat_find_now(chat_id, &query)
+    }
+
     async fn chat_send(
         &self,
         chat_id: Option<ChatId>,

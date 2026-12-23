@@ -2941,6 +2941,49 @@ impl MemoryDaemon {
         self.state().chat.composed.insert(turn_id, content);
     }
 
+    /// `chat.find`, by the shared matching rule.
+    pub(super) fn chat_find_now(
+        &self,
+        chat_id: ChatId,
+        query: &str,
+    ) -> Fallible<ot_api::ChatFindResult> {
+        let state = self.state();
+        if !state.chat.chats.iter().any(|c| c.id == chat_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "chat not found"));
+        }
+        let mut found = ot_api::ChatFindResult::default();
+        let mut turns: Vec<&ChatTurn> = state
+            .chat
+            .turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id)
+            .collect();
+        turns.sort_by_key(|t| t.seq);
+        for turn in turns {
+            let events: Vec<ChatEvent> = state
+                .chat
+                .events
+                .iter()
+                .filter(|e| e.turn_id == Some(turn.id))
+                .cloned()
+                .collect();
+            let matches = u32::try_from(ot_client::domain::count_turn_matches(
+                &turn.prompt,
+                &events,
+                query,
+            ))
+            .unwrap_or(u32::MAX);
+            if matches > 0 {
+                found.total = found.total.saturating_add(matches);
+                found.turns.push(ot_api::ChatFindTurn {
+                    seq: turn.seq,
+                    matches,
+                });
+            }
+        }
+        Ok(found)
+    }
+
     pub(super) fn chat_turns_now(
         &self,
         chat_id: ChatId,

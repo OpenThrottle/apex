@@ -1666,6 +1666,12 @@ pub trait AppClient: Send + Sync + 'static {
         before: Option<i64>,
         limit: Option<u32>,
     ) -> impl Future<Output = Fallible<ChatTurnsPage>> + Send;
+    /// The turns of a chat that match `query`, with their match counts (`chat.find`).
+    fn chat_find(
+        &self,
+        chat_id: ChatId,
+        query: String,
+    ) -> impl Future<Output = Fallible<ot_api::ChatFindResult>> + Send;
     fn chat_send(
         &self,
         chat_id: Option<ChatId>,
@@ -4605,6 +4611,12 @@ impl AppClient for ot_client::Client {
         limit: Option<u32>,
     ) -> Fallible<ChatTurnsPage> {
         OtApiClient::chat_turns(self, chat_id, before, limit)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_find(&self, chat_id: ChatId, query: String) -> Fallible<ot_api::ChatFindResult> {
+        OtApiClient::chat_find(self, chat_id, query)
             .await
             .map_err(failure)
     }

@@ -753,6 +753,8 @@ pub(crate) enum Action {
     NextTask,
     NewChat,
     ToggleSessionDetails,
+    /// Open the find bar over the thread (plan 01a29e9f).
+    FindInThread,
     ToggleSidebar,
     /// How much of a turn's work threads show.
     Activity(ActivityVisibility),
@@ -854,6 +856,7 @@ impl Action {
             Self::NextTask,
             Self::NewChat,
             Self::ToggleSessionDetails,
+            Self::FindInThread,
             Self::ToggleSidebar,
             Self::PairPhone,
             Self::NewTerminal,
@@ -880,6 +883,7 @@ impl Action {
             Self::NextTask => "next-task".to_owned(),
             Self::NewChat => "new-chat".to_owned(),
             Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
+            Self::FindInThread => "find-in-thread".to_owned(),
             Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::Activity(visibility) => format!("activity-{}", visibility.slug()),
             Self::PairPhone => "pair-phone".to_owned(),
@@ -1147,6 +1151,15 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Ok(()),
         );
     }
+    if thread.is_some() {
+        add(
+            Action::FindInThread,
+            "Find in thread".to_owned(),
+            &["search", "find", "match", "text", "look for", "in chat"],
+            Section::Chat,
+            Ok(()),
+        );
+    }
     for visibility in ActivityVisibility::ALL {
         add(
             Action::Activity(visibility),
@@ -1288,6 +1301,7 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         }],
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
+        Action::FindInThread => vec![Intent::OpenThreadFind],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::Activity(visibility) => vec![Intent::SetActivityVisibility { visibility }],
         Action::NewTerminal => vec![Intent::NewTerminal],

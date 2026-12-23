@@ -31,8 +31,9 @@ use ot_app_core::charts::{
 use ot_app_core::context_media::ContextPreviewView;
 use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::domain::{
-    ChatAccess, ChatSort, Destination, FeedbackKind, HideReason, IntervalUnit, IssuePriorityRank,
-    IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort, UsageRange, Weekday,
+    ChatAccess, ChatSort, Destination, FeedbackKind, FindPieceKind, HideReason, IntervalUnit,
+    IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice, PlanSort,
+    UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
@@ -152,18 +153,18 @@ use ot_app_core::{
     TaskPanelView, TaskRefView, TaskReviewBarView, TaskRowView, TaskScreenshotView, TaskTab,
     TerminalBytes, TerminalCloseConfirmView, TerminalPanelView, TerminalSearchHit,
     TerminalSearchView, TerminalTabView, TerminalView, TextGenChoiceView, TextGenInput,
-    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ToastActionView, ToastTone,
-    ToastView, TokenRow, Tone, ToolCallView, ToolCategory, ToolbarActionView, ToolbarMenuView,
-    ToolbarStepperView, TurnAttachmentView, TurnChangesLinkView, TurnItemView, TurnView,
-    UnderlineTabView, UndoView, UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView,
-    UsageChartTooltipView, UsageCostLegendView, UsageCostTooltipView, UsageHoverStep, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageTooltipRowView, UsageView, WakeView, WeekdayChipView, WidthClass,
-    WindowTabInput, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
-    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    TextGenRowView, TextGenSettingsView, TextGenTestView, TextScale, ThreadFindView,
+    ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
+    ToolbarActionView, ToolbarMenuView, ToolbarStepperView, TurnAttachmentView,
+    TurnChangesLinkView, TurnItemView, TurnView, UnderlineTabView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageChartTooltipView, UsageCostLegendView,
+    UsageCostTooltipView, UsageHoverStep, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageTooltipRowView, UsageView, WakeView,
+    WeekdayChipView, WidthClass, WindowTabInput, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView,
+    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
+    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
+    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, ThreadPropertiesView, ThreadStatusView,
@@ -201,13 +202,14 @@ use ot_app_core::{
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
     ChangesReviewView, ChangesView, CommitRowView, CommitsView, DiffHunkView, DiffLayout,
-    DiffLineKindView, DiffLineView, DiffOptions, DiffPalette, EditUndoView, FindSpan, FolderInput,
-    FolderRefusalView, FolderRemoveConfirmView, FolderResultView, FolderRowView, GoalView,
-    GroupResultView, LineCommentView, PickedCommitView, ProjectFoldersView, PullRequestLinkView,
-    PushConfirmView, ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView,
-    ReviewRepositoryView, ReviewSelectedView, ReviewTabView, RewindEditView, RewindInput,
-    RewindRepoView, RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView,
-    RewoundRepoView, SidePane, ThreadPane, ThreadRepositoriesInput, ThreadRepositoriesView,
+    DiffLineKindView, DiffLineView, DiffOptions, DiffPalette, EditUndoView, FindHighlightView,
+    FindLocationView, FindRangeView, FindSpan, FolderInput, FolderRefusalView,
+    FolderRemoveConfirmView, FolderResultView, FolderRowView, GoalView, GroupResultView,
+    LineCommentView, PickedCommitView, ProjectFoldersView, PullRequestLinkView, PushConfirmView,
+    ReviewCommentView, ReviewDirView, ReviewFileView, ReviewProgressView, ReviewRepositoryView,
+    ReviewSelectedView, ReviewTabView, RewindEditView, RewindInput, RewindRepoView,
+    RewindResultView, RewindScopeView, RewindStage, RewindUndoRowView, RewindView, RewoundRepoView,
+    SidePane, ThreadPane, ThreadRepositoriesInput, ThreadRepositoriesView,
     ThreadRepositoryChipView, ThreadRepositoryChoiceView, ThreadRepositoryPickerView,
     WorktreeCommandRowView, WorktreeCommandsView, WorktreePickerView, WorktreePromptView,
     WorktreeRepositoryView,
@@ -1696,6 +1698,13 @@ pub enum Intent {
     SetAnnouncementLevel {
         level: AnnouncementLevel,
     },
+    OpenThreadFind,
+    SetThreadFindQuery {
+        text: String,
+    },
+    NextThreadFindMatch,
+    PreviousThreadFindMatch,
+    CloseThreadFind,
     ToggleHiddenSteps {
         turn_id: String,
     },
@@ -4339,6 +4348,57 @@ pub enum AnnouncementLevel {
     Everything,
 }
 
+#[uniffi::remote(Enum)]
+pub enum FindPieceKind {
+    Prompt,
+    Reply,
+    Thought,
+    ToolName,
+    ToolInput,
+    ToolOutput,
+    Card,
+}
+
+#[uniffi::remote(Record)]
+pub struct FindRangeView {
+    pub start: u32,
+    pub end: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct FindHighlightView {
+    pub turn_id: String,
+    pub piece: u32,
+    pub kind: FindPieceKind,
+    pub owner: Option<String>,
+    pub ranges: Vec<FindRangeView>,
+    pub current: Option<u32>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FindLocationView {
+    pub turn_id: String,
+    pub piece: u32,
+    pub kind: FindPieceKind,
+    pub owner: Option<String>,
+    pub range: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct ThreadFindView {
+    pub query: String,
+    pub label: String,
+    pub can_step: bool,
+    pub focus: u64,
+    pub loading: bool,
+    pub current: Option<FindLocationView>,
+    pub highlights: Vec<FindHighlightView>,
+    pub placeholder: String,
+    pub next_label: String,
+    pub previous_label: String,
+    pub close_label: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct HiddenView {
     pub label: String,
@@ -4889,6 +4949,7 @@ pub struct ChatView {
     pub missing: Option<MissingThreadView>,
     pub side_chat_of: Option<SideChatOfView>,
     pub add_to_chat: Option<AddToChatView>,
+    pub find: Option<ThreadFindView>,
 }
 
 #[uniffi::remote(Record)]

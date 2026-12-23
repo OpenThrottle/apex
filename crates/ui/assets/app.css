@@ -2392,6 +2392,16 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .bp-find-input { width: calc(200px * var(--ot-text-scale)); font: inherit; color: var(--ot-color-text); background: var(--ot-color-input-background); border: 1px solid var(--ot-color-input-border); border-radius: var(--ot-radius-sm); padding: var(--ot-space-xxs) var(--ot-space-sm); }
 .bp-find-input:focus { outline: none; border-color: var(--ot-color-input-border-focus); }
 .bp-find-count { min-width: calc(64px * var(--ot-text-scale)); text-align: center; color: var(--ot-color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The find bar over a thread: the Browser pane's, over the transcript's top right. The scope
+   around the thread takes no box. */
+.thread-find-scope { display: contents; }
+.dock-thread, .plan-chat { position: relative; }
+.bp-find.thread-find { z-index: 3; }
+/* WebKit paints no highlight in a button's text unless it can be selected. */
+.act-target { -webkit-user-select: text; user-select: text; }
+.thread-find-loading { padding: 0 var(--ot-space-xs); white-space: nowrap; color: var(--ot-color-text-muted); }
+::highlight(thread-find) { background-color: color-mix(in srgb, var(--ot-color-tone-warning) 35%, transparent); color: inherit; }
+::highlight(thread-find-current) { background-color: color-mix(in srgb, var(--ot-color-tone-warning) 75%, transparent); color: inherit; }
 .bp-find-count.none { color: var(--ot-color-tone-danger); }
 .bp-find .icon-btn { border: 0; background: none; padding: var(--ot-space-xxs); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); }
 .bp-find .icon-btn:not(:disabled):hover { background: var(--ot-color-border); color: var(--ot-color-text); }

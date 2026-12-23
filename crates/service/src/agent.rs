@@ -311,6 +311,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     // "Looked at" is the user's own mark; an agent never sets it.
     "chat.changes.mark",
     // The Files view is the user's (plan 01a29eaa); an agent has the files themselves.
+    // Find in a thread (plan 01a29e9f) is the app's, not in `ot-mcp`.
+    "chat.find",
     "chat.files.bytes",
     "chat.files.list",
     "chat.files.read",

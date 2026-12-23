@@ -98,6 +98,7 @@ mod task_rail;
 mod terminal;
 mod text_menu;
 mod text_scale;
+mod thread_find;
 mod toasts;
 mod tooltip;
 mod usage;

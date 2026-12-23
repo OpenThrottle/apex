@@ -2573,6 +2573,56 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Conversation(event));
         }
+        Effect::LoadConversationPage {
+            chat_id,
+            before,
+            limit,
+            generation,
+        } => {
+            let event = match client.chat_turns(chat_id, Some(before), Some(limit)).await {
+                Ok(page) => conversation::Event::Loaded {
+                    generation,
+                    before: Some(before),
+                    chat: None,
+                    page,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    conversation::Event::LoadFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Conversation(event));
+        }
+        Effect::FindPause { generation, delay } => {
+            tokio::time::sleep(delay).await;
+            out.send(Event::Conversation(conversation::Event::Find(
+                conversation::FindEvent::PauseDue { generation },
+            )));
+        }
+        Effect::FindInThread {
+            chat_id,
+            query,
+            generation,
+        } => {
+            let event = match client.chat_find(chat_id, query).await {
+                Ok(result) => conversation::FindEvent::Answered {
+                    chat_id,
+                    generation,
+                    result,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    conversation::FindEvent::Failed {
+                        chat_id,
+                        generation,
+                    }
+                }
+            };
+            out.send(Event::Conversation(conversation::Event::Find(event)));
+        }
         Effect::LoadChatSession {
             chat_id,
             generation,

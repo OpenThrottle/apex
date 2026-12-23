@@ -65,6 +65,7 @@ mod status;
 mod task;
 mod task_review;
 mod task_usage;
+mod thread_find;
 mod time;
 mod usage;
 mod visual;
@@ -290,6 +291,10 @@ pub use task_usage::{
     AttemptEnding, GateCounts, GateShares, NewTaskAttempt, NewTaskTurn, TaskAttempt,
     TaskAttemptFinish, TaskAttemptKind, TaskOutcomeGroup, TaskOutcomeRow, TaskOutcomeSummary,
     TaskTurn, TaskTurnKind, TurnCheck, TurnOutcome, TurnTokens,
+};
+pub use thread_find::{
+    FIND_TOOL_TEXT_MAX, FindPiece, FindPieceKind, FindPieceMatches, count_turn_matches,
+    find_in_pieces, find_in_text, turn_pieces,
 };
 pub use time::UnixMillis;
 pub use usage::{

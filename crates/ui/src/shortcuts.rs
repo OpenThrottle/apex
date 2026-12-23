@@ -262,6 +262,16 @@ window.addEventListener('keydown', (event) => {
       if (!event.repeat) claim(event, 'terminal-find');
       return;
     }
+    // A thread (plan 01a29e9f): ⌘F opens its find bar while the keyboard is in the thread, its
+    // composer or nowhere in particular; the Browser pane, the terminal and the Changes view took
+    // theirs above.
+    if (!event.shiftKey && code === 'KeyF' && document.querySelector('[data-thread-find]')
+        && !within('.browser-pane') && !within('#term-panel') && !within('[data-find-scope]')
+        && (within('.chat, .dock, .plan-chat, .thread-find-scope') || !within('input, textarea, [contenteditable], aside, nav'))) {
+      if (!event.repeat) claim(event, 'thread-find');
+      else event.preventDefault();
+      return;
+    }
   }
   if (cmd && (ctrl || event.altKey || event.shiftKey)) {
     const key = chordKey(event);
@@ -573,6 +583,7 @@ pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
                 "pane-other" => focus_other_pane(),
                 "pane-maximize" => toggle_maximized_pane(),
                 "terminal-find" => send_outside(Intent::OpenTerminalSearch),
+                "thread-find" => send_outside(Intent::OpenThreadFind),
                 "terminal-previous" => send_outside(Intent::StepTerminal {
                     direction: ot_app_core::StepDirection::Previous,
                 }),
