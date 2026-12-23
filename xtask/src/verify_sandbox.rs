@@ -119,6 +119,9 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     let socket = dir.join("data/otd.sock");
     // The browsers Import sign-ins lists: seeded here, never the user's own (plan 01a27bad-f70c).
     import_sources(&dir.join("import-home"))?;
+    // The agents' past sessions Settings › Import lists: seeded in the same home, never the user's
+    // own (plan 01a29eb2).
+    session_sources(&dir.join("import-home"), &dir, &repo)?;
     let mut daemon = launch(&binaries.otd, &dir, &socket)?;
     match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
         Ok(seeded) => Ok(Sandbox {
@@ -158,6 +161,11 @@ fn launch(otd: &Path, dir: &Path, socket: &Path) -> anyhow::Result<Child> {
             "127.0.0.1:0",
             "--cookie-import-home",
             &import_home,
+            "--session-import-home",
+            &import_home,
+            // Slow enough for a screenshot to catch the import running.
+            "--session-import-pause-ms",
+            "700",
         ],
         true,
     )
@@ -220,6 +228,168 @@ fn import_sources(home: &Path) -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&cookies, fs::Permissions::from_mode(0o000))?;
     }
+    Ok(())
+}
+
+/// `secs` since the epoch as `YYYY-MM-DDTHH:MM:SS.000Z`.
+fn iso(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Set a file's modified time to `secs` since the epoch: the scan dates a session by its file.
+fn age(file: &Path, secs: i64) -> anyhow::Result<()> {
+    let stamp = iso(secs);
+    // `touch -t [[CC]YY]MMDDhhmm[.SS]`, in the local zone: a few hours off is no matter here.
+    let stamp = format!(
+        "{}{}{}{}{}.{}",
+        &stamp[0..4],
+        &stamp[5..7],
+        &stamp[8..10],
+        &stamp[11..13],
+        &stamp[14..16],
+        &stamp[17..19]
+    );
+    workspace::run(Command::new("touch").args(["-t", &stamp]).arg(file))
+}
+
+/// A folder that is a Git repository with one commit, for sessions of an unregistered repository.
+fn git_folder(path: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(path)?;
+    let git = |args: &[&str]| -> anyhow::Result<()> {
+        workspace::run(
+            Command::new("git")
+                .current_dir(path)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", FIXTURE_DATE)
+                .env("GIT_COMMITTER_DATE", FIXTURE_DATE)
+                .args(args),
+        )
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"])?;
+    git(&[
+        "-c",
+        "user.name=OT Verify",
+        "-c",
+        "user.email=verify@example.invalid",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "init",
+    ])
+}
+
+/// Past agent sessions for Settings › Import, under `home` (`otd --session-import-home`): Claude
+/// Code and Codex sessions of the fixture repository (registered) and of a repository that is not,
+/// a folder that is no Git repository and a folder that is gone. Recent, so the busy repositories
+/// are pre-selected. Made fresh each time.
+fn session_sources(home: &Path, dir: &Path, fixture: &Path) -> anyhow::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("reading the clock")?
+        .as_secs() as i64;
+    let day = 86_400;
+    let fixture = fixture.canonicalize().context("the fixture repository")?;
+    let fresh = dir.join("fresh-repo");
+    let older = dir.join("older-repo");
+    let scratch = dir.join("scratch-notes");
+    git_folder(&fresh)?;
+    git_folder(&older)?;
+    fs::create_dir_all(&scratch)?;
+    let (fresh, older, scratch) = (
+        fresh.canonicalize()?,
+        older.canonicalize()?,
+        scratch.canonicalize()?,
+    );
+    let gone = PathBuf::from("/tmp/ot-verify-gone/old-project");
+    let projects = home.join(".claude/projects");
+    let mut n = 0u32;
+    let mut claude = |folder: &Path, days_ago: i64, prompt: &str| -> anyhow::Result<()> {
+        n += 1;
+        let id = format!("00000000-0000-4000-8000-{n:012}");
+        let encoded: String = folder
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c == '/' || c == '.' { '-' } else { c })
+            .collect();
+        let at = now - days_ago * day;
+        let lines = [
+            serde_json::json!({"type":"user","sessionId":id,"cwd":folder,"timestamp":iso(at),
+                "message":{"role":"user","content":prompt}}),
+            serde_json::json!({"type":"assistant","sessionId":id,"cwd":folder,"timestamp":iso(at + 5),
+                "message":{"model":"claude-opus-5","content":[{"type":"text","text":"Done."}]}}),
+        ];
+        let text = lines.map(|line| line.to_string()).join("\n");
+        let target = projects.join(encoded);
+        fs::create_dir_all(&target)?;
+        let file = target.join(format!("{id}.jsonl"));
+        fs::write(&file, text)?;
+        age(&file, at)?;
+        Ok(())
+    };
+    for (days_ago, prompt) in [
+        (1, "Explain the greeting file"),
+        (2, "Add a farewell next to the greeting"),
+        (4, "Why does the fixture have a README?"),
+        (9, "Rename the greeting file"),
+    ] {
+        claude(&fixture, days_ago, prompt)?;
+    }
+    for (days_ago, prompt) in [
+        (1, "Sketch the settings page"),
+        (3, "Fix the flaky login test"),
+        (6, "Draft the release notes"),
+    ] {
+        claude(&fresh, days_ago, prompt)?;
+    }
+    claude(&older, 40, "Summarise last quarter's changes")?;
+    claude(&older, 55, "Tidy the changelog")?;
+    claude(&scratch, 12, "Brainstorm names for the project")?;
+    claude(&gone, 70, "Port the old parser")?;
+    claude(&gone, 80, "Why is the old build red?")?;
+    // One Codex rollout in the fixture repository, so a row has two agents.
+    let at = now - 2 * day;
+    let codex = home.join(".codex/sessions/2026/12/20");
+    fs::create_dir_all(&codex)?;
+    let id = "019b0000-aaaa-7bbb-8ccc-0123456789ab";
+    let line = |secs: i64, kind: &str, payload: serde_json::Value| {
+        serde_json::json!({"timestamp": iso(secs), "ordinal": 0, "type": kind, "payload": payload})
+            .to_string()
+    };
+    let rollout = [
+        line(at, "session_meta", serde_json::json!({"id": id, "cwd": fixture})),
+        line(
+            at + 1,
+            "response_item",
+            serde_json::json!({"type":"message","role":"user","content":[{"type":"input_text","text":"List the files"}]}),
+        ),
+        line(
+            at + 2,
+            "response_item",
+            serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Two files."}]}),
+        ),
+    ]
+    .join("\n");
+    let file = codex.join(format!("rollout-2026-12-20T10-00-00-{id}.jsonl"));
+    fs::write(&file, rollout)?;
+    age(&file, at)?;
     Ok(())
 }
 

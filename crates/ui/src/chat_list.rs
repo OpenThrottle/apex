@@ -1750,6 +1750,9 @@ pub(crate) fn ChatRowCells(row: ChatRowView, #[props(default)] hide_badge: bool)
                         }
                     }
                 }
+                if let Some(label) = &row.imported_label {
+                    span { class: "settled-badge chat-imported-badge", title: "{label}", "{label}" }
+                }
                 if let Some(branch) = &row.details.branch {
                     span { class: "chat-row-detail chat-row-branch", title: "Branch: {branch}", "{branch}" }
                 }

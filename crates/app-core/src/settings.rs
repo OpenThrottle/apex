@@ -51,6 +51,7 @@ use crate::permission_settings::{
     self, PermissionSettings, PermissionSettingsInput, PermissionSettingsView,
 };
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
+use crate::session_import::{self, SessionImport, SessionImportInput, SessionImportView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::terminal_settings::{self, TerminalSettings, TerminalSettingsView};
 use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
@@ -70,6 +71,8 @@ pub enum SettingsPage {
     Terminal,
     /// The speech model dictation runs on, its download and how dictation has been used.
     Dictation,
+    /// Past agent sessions as chats: the picker, its progress (plan 01a29eb2).
+    Import,
     /// The agent CLIs: versions, login and the billed account, and the folders agents are found
     /// in. Was "Agents".
     AgentClis,
@@ -151,11 +154,12 @@ impl SettingsGroup {
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
         Self::Dictation,
+        Self::Import,
         Self::AgentClis,
         Self::Models,
         Self::Mcp,
@@ -174,7 +178,7 @@ impl SettingsPage {
     #[must_use]
     pub const fn group(self) -> SettingsGroup {
         match self {
-            Self::General | Self::Appearance | Self::Terminal | Self::Dictation => {
+            Self::General | Self::Appearance | Self::Terminal | Self::Dictation | Self::Import => {
                 SettingsGroup::App
             }
             Self::AgentClis | Self::Models | Self::Mcp | Self::Browser | Self::ConnectedAgents => {
@@ -197,6 +201,7 @@ impl SettingsPage {
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
             Self::Dictation => "Dictation",
+            Self::Import => "Import",
             Self::AgentClis => "Agent CLIs",
             Self::Models => "Models",
             Self::Mcp => "MCP & Skills",
@@ -224,6 +229,7 @@ impl SettingsPage {
             }
             Self::Terminal => "The shell the integrated terminal runs, and how it looks.",
             Self::Dictation => "The speech model dictation runs on, and how much you have used it.",
+            Self::Import => "Bring past agent sessions in as chats you can search and resume.",
             Self::AgentClis => {
                 "The agent CLIs on this Mac: versions, logins and the account each one bills."
             }
@@ -264,6 +270,7 @@ impl SettingsPage {
             Self::Appearance => "appearance",
             Self::Terminal => "terminal",
             Self::Dictation => "dictation",
+            Self::Import => "import",
             Self::AgentClis => "agent-clis",
             Self::Models => "models",
             Self::Mcp => "mcp",
@@ -495,6 +502,8 @@ pub enum Event {
     Permissions(permission_settings::Event),
     /// Something on the Threads page (plan 01a29ab9).
     Threads(thread_settings::Event),
+    /// Something on the Import page, or the card that offers it (plan 01a29eb2).
+    Import(session_import::Event),
     /// Something in the shell rows (General page).
     Terminal(terminal_settings::Event),
     /// The agent CLIs arrived.
@@ -759,6 +768,8 @@ pub struct SettingsView {
     pub thread_permissions: PermissionSettingsView,
     /// Settings › Threads: automatic resume after a usage limit.
     pub threads: ThreadSettingsView,
+    /// Settings › Import: the picker, its progress (plan 01a29eb2).
+    pub import: SessionImportView,
     /// The shell terminals run and its arguments (Terminal page). The terminal's font, size and
     /// theme rows sit on the same page, from the device's prefs:
     /// [`crate::AppearancePrefs::terminal_page`].
@@ -860,6 +871,7 @@ pub struct SettingsScreen {
     issues: IssueSettings,
     thread_permissions: PermissionSettings,
     threads: ThreadSettings,
+    import: SessionImport,
     terminal: TerminalSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
@@ -930,6 +942,7 @@ impl SettingsScreen {
             issues: IssueSettings::new(),
             thread_permissions: PermissionSettings::new(),
             threads: ThreadSettings::new(),
+            import: SessionImport::new(),
             terminal: TerminalSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
@@ -1121,12 +1134,23 @@ impl SettingsScreen {
         self.mcp.repository_view(repository)
     }
 
+    /// The one-time "Found N sessions" card, while there is one to show.
+    pub(crate) fn import_card(&self) -> Option<session_import::SessionImportCardView> {
+        self.import.card(&self.capabilities)
+    }
+
+    /// Scan once per run for the card, as soon as the daemon is reachable.
+    pub(crate) fn import_card_check(&mut self) -> Vec<Effect> {
+        self.import.card_check()
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
         self.issues.set_online(online);
         self.thread_permissions.set_online(online);
         self.threads.set_online(online);
+        self.import.set_online(online);
         self.terminal.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.textgen.set_online(online);
@@ -1448,6 +1472,10 @@ impl SettingsScreen {
                 self.issues.set_overrides(&overrides);
                 Vec::new()
             }
+            Event::Import(event) => {
+                let on_page = self.showing && self.page == SettingsPage::Import;
+                self.import.update(event, on_page)
+            }
             Event::Terminal(event) => self.terminal.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::TextGen(event) => self.textgen.update(event),
@@ -1551,6 +1579,9 @@ impl SettingsScreen {
             SettingsPage::Threads => self
                 .threads
                 .update(thread_settings::Event::Input(ThreadSettingsInput::Open)),
+            SettingsPage::Import => self
+                .import
+                .update(session_import::Event::Input(SessionImportInput::Open), true),
             // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
             // The shell is the daemon's; the font, size and theme are held on the device.
@@ -1949,6 +1980,7 @@ impl SettingsScreen {
             issues: self.issues.view(),
             thread_permissions: self.thread_permissions.view(),
             threads: self.threads.view(),
+            import: self.import.view(&self.capabilities),
             terminal: self.terminal.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
@@ -2391,7 +2423,7 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_pages_are_listed_in_five_groups_in_order() {
+    fn seventeen_pages_are_listed_in_five_groups_in_order() {
         let listed: Vec<(&str, Vec<&str>)> = SettingsGroup::ALL
             .into_iter()
             .map(|group| {
@@ -2406,7 +2438,7 @@ mod tests {
             [
                 (
                     "Application",
-                    vec!["General", "Appearance", "Terminal", "Dictation"]
+                    vec!["General", "Appearance", "Terminal", "Dictation", "Import"]
                 ),
                 (
                     "Agents",

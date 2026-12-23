@@ -38,6 +38,7 @@ mod project_context;
 mod run;
 mod scheduled_worktrees;
 mod scheduling;
+mod session_import;
 mod settings;
 mod skills;
 mod source_control;
@@ -188,6 +189,10 @@ pub use scheduling::{
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     schedule_runs_limit,
 };
+pub use session_import::{
+    SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
+    SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
+};
 pub use settings::{
     ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, RepositoryOverrides,
     SettingEntry, WorktreeSettingsState,
@@ -271,6 +276,35 @@ pub trait OtApi {
     /// applies at once: agents are looked up again on the new PATH. Local clients only.
     #[method(name = "path.set", param_kind = map)]
     async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo>;
+
+    /// Read the agents' session folders (Claude Code, Codex, Pi) and group what is there into the
+    /// import picker's rows, one per repository. Read-only, and only when a client asks: `otd`
+    /// never scans on its own. Local clients only.
+    #[method(name = "sessionImport.scan")]
+    async fn session_import_scan(&self) -> RpcResult<SessionImportScan>;
+
+    /// Start importing the chosen rows (or what the picker pre-selects) as a job; it returns at
+    /// once with the job's progress. `INVALID` when an import already runs. Local clients only.
+    #[method(name = "sessionImport.start", param_kind = map)]
+    async fn session_import_start(
+        &self,
+        request: SessionImportRequest,
+    ) -> RpcResult<SessionImportProgress>;
+
+    /// The import job's progress: sessions read of the total, chats written, sessions skipped
+    /// with reasons, and the chats still waiting for the search index.
+    #[method(name = "sessionImport.progress")]
+    async fn session_import_progress(&self) -> RpcResult<SessionImportProgress>;
+
+    /// Stop the import before its next session; what it wrote stays. Does nothing when none
+    /// runs. Local clients only.
+    #[method(name = "sessionImport.cancel")]
+    async fn session_import_cancel(&self) -> RpcResult<SessionImportProgress>;
+
+    /// Remember that the one-time "Found N sessions" card was dismissed, across restarts of
+    /// `otd`. Local clients only.
+    #[method(name = "sessionImport.dismissCard")]
+    async fn session_import_dismiss_card(&self) -> RpcResult<()>;
 
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     #[method(name = "wake.get")]

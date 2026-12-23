@@ -860,6 +860,25 @@ const SCENARIOS: &[Scenario] = &[
                  sleep:3000,shot:thread-draft-appended",
     },
     Scenario {
+        name: "session-import",
+        about: "importing past agent sessions (plan 01a29eb2): the one-time card, Settings › Import with its pre-selected rows, All with the folders that are gone, a search, an import running with Cancel and its toast once the page is left, then the imported threads with their badge and a history-only thread saying why it cannot be resumed",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:plans,sleep:2500,shot:card,\
+                 sessioncard,sleep:1500,shot:picker,\
+                 sessionmode:all,sleep:300,sessionmissing,sleep:300,shot:all-rows,\
+                 sessiontoggle:3,sessiontoggle:5,sleep:300,shot:ticked,\
+                 sessionsearch:fresh,sleep:300,shot:search,\
+                 sessionstart,sleep:1500,shot:progress,\
+                 tab:plans,sleep:1500,shot:toast,\
+                 sleep:9000,tab:settings,sleep:800,shot:done,\
+                 tab:chats,sleep:1500,settledsection,sleep:800,shot:imported-rows,\
+                 chat:Port the old parser,sleep:1500,chatdrawer,sleep:800,shot:history-only",
+    },
+    Scenario {
         name: "prompt-link-pr",
         about: "prompt links with `pr` on the fake forge (plan 01a29e9e): a new draft's chip naming pull request 15's head branch, which the thread would start on, then pull request 11 from a fork and 99 the forge does not have, each keeping the default target; nothing is sent",
         open_task: false,

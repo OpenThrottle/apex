@@ -237,12 +237,16 @@ pub(crate) fn ThreadFoot(
         if let Some(bar) = &view.snoozed {
             SnoozedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         }
-        if let Some(goal) = &view.goal && view.native_subagent.is_none() && view.archived.is_none() {
+        if let Some(goal) = &view.goal && view.native_subagent.is_none() && view.archived.is_none() && view.history_only.is_none() {
             GoalStrip { goal: goal.clone() }
         }
         // Keyed by chat, so switching chats starts the composer's typing state afresh.
         if let Some(bar) = &view.native_subagent {
             NativeSubagentBar { bar: bar.clone() }
+        } else if let Some(bar) = &view.history_only {
+            div { class: "archived-bar history-only-bar", role: "status",
+                span { class: "archived-bar-text", "{bar.message}" }
+            }
         } else if let Some(bar) = &view.archived {
             ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
         } else {

@@ -1,0 +1,269 @@
+//! `sessionImport.*` (plan 01a29eb2): the scan, the import job with its progress, cancelling it
+//! part-way, and the saved dismissal of the one-time card.
+
+use std::path::Path;
+use std::time::Duration;
+
+use jsonrpsee::RpcModule;
+use jsonrpsee::core::params::ObjectParams;
+use ot_api::OtApiServer as _;
+use ot_api::{SessionImportProgress, SessionImportRowKind, SessionImportScan, SessionImportState};
+use ot_service::{Config, Service};
+use serde_json::json;
+
+fn params(value: serde_json::Value) -> anyhow::Result<ObjectParams> {
+    let mut object = ObjectParams::new();
+    if let serde_json::Value::Object(map) = value {
+        for (name, value) in map {
+            object.insert(&name, value)?;
+        }
+    }
+    Ok(object)
+}
+
+/// A Claude Code session of one prompt in `folder`, under `home/.claude/projects/p`.
+fn claude_session(home: &Path, folder: &Path, n: usize) -> anyhow::Result<()> {
+    let dir = home.join(".claude/projects/p");
+    std::fs::create_dir_all(&dir)?;
+    let id = format!("00000000-0000-4000-8000-{n:012}");
+    let lines = [
+        json!({"type":"user","sessionId":id,"cwd":folder,"timestamp":"2026-08-24T05:53:40.000Z",
+            "message":{"role":"user","content":format!("Question {n}")}}),
+        json!({"type":"assistant","sessionId":id,"cwd":folder,"timestamp":"2026-08-24T05:53:41.000Z",
+            "message":{"model":"claude-opus-5","content":[{"type":"text","text":"An answer."}]}}),
+    ];
+    let text = lines.map(|l| l.to_string()).join("\n");
+    std::fs::write(dir.join(format!("{id}.jsonl")), text)?;
+    Ok(())
+}
+
+fn git_init(path: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(path)?;
+    let status = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(path)
+        .status()?;
+    anyhow::ensure!(status.success(), "git init failed");
+    Ok(())
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    db: std::path::PathBuf,
+    home: std::path::PathBuf,
+    repo: std::path::PathBuf,
+}
+
+/// Three sessions in a Git folder, one in a folder that is gone.
+fn fixture(repo_sessions: usize) -> anyhow::Result<Fixture> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let repo = dir.path().join("repo");
+    git_init(&repo)?;
+    let repo = repo.canonicalize()?;
+    for n in 0..repo_sessions {
+        claude_session(&home, &repo, n)?;
+    }
+    claude_session(&home, &dir.path().join("gone"), 900)?;
+    Ok(Fixture {
+        db: dir.path().join("otd.db"),
+        home,
+        repo,
+        _dir: dir,
+    })
+}
+
+async fn open(fixture: &Fixture, pause: Duration) -> anyhow::Result<(Service, RpcModule<Service>)> {
+    let config = Config {
+        model_dir: fixture.db.with_file_name("no-model"),
+        session_import_home: Some(fixture.home.clone()),
+        session_import_pause: pause,
+        ..Config::default()
+    };
+    let service = Service::open(&fixture.db, config).await?;
+    let module: RpcModule<Service> = service.clone().into_rpc();
+    Ok((service, module))
+}
+
+async fn chats(service: &Service) -> anyhow::Result<i64> {
+    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM chats")
+        .fetch_one(service.store().pool())
+        .await?)
+}
+
+async fn progress(module: &RpcModule<Service>) -> anyhow::Result<SessionImportProgress> {
+    Ok(module
+        .call("sessionImport.progress", ObjectParams::new())
+        .await?)
+}
+
+async fn wait_for(
+    module: &RpcModule<Service>,
+    done: impl Fn(&SessionImportProgress) -> bool,
+) -> anyhow::Result<SessionImportProgress> {
+    for _ in 0..400 {
+        let now = progress(module).await?;
+        if done(&now) {
+            return Ok(now);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("the import did not get there")
+}
+
+#[tokio::test]
+async fn nothing_is_scanned_or_imported_until_a_client_asks() -> anyhow::Result<()> {
+    let fixture = fixture(3)?;
+    let (service, module) = open(&fixture, Duration::ZERO).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(chats(&service).await?, 0);
+    assert_eq!(progress(&module).await?.state, SessionImportState::Idle);
+
+    let scan: SessionImportScan = module
+        .call("sessionImport.scan", ObjectParams::new())
+        .await?;
+    // Scanning reads only.
+    assert_eq!(chats(&service).await?, 0);
+    assert!(scan.has_unimported);
+    assert_eq!(scan.unimported, 4);
+    assert!(!scan.card_dismissed);
+    assert_eq!(scan.rows.len(), 1);
+    let row = &scan.rows[0];
+    assert_eq!(row.kind, SessionImportRowKind::Repository);
+    assert_eq!(row.path, fixture.repo.to_string_lossy());
+    assert_eq!(row.sessions, 3);
+    assert!(row.preselected, "3 sessions in the last 30 days");
+    assert_eq!(row.sources[0].source, "claude");
+    assert_eq!(scan.missing.len(), 1);
+    assert_eq!(scan.missing[0].kind, SessionImportRowKind::Missing);
+    assert!(!scan.missing[0].preselected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn start_imports_the_preselected_rows_and_reports_progress() -> anyhow::Result<()> {
+    let fixture = fixture(3)?;
+    let (service, module) = open(&fixture, Duration::ZERO).await?;
+    let started: SessionImportProgress = module
+        .call("sessionImport.start", params(json!({"request": {}}))?)
+        .await?;
+    assert_eq!(started.state, SessionImportState::Running);
+    let done = wait_for(&module, |p| p.state != SessionImportState::Running).await?;
+    assert_eq!(done.state, SessionImportState::Done, "{done:?}");
+    assert_eq!((done.total, done.read, done.imported), (3, 3, 3));
+    assert!(done.started_at.is_some() && done.finished_at.is_some());
+    // The chats wait for the search index, which the progress reports.
+    assert_eq!(chats(&service).await?, 3);
+    assert_eq!(
+        i64::try_from(done.indexing)?,
+        service.store().search_dirty_count().await?
+    );
+    assert!(done.indexing >= 3);
+
+    // The folder that is gone is still to import, by choosing it or `all`.
+    let scan: SessionImportScan = module
+        .call("sessionImport.scan", ObjectParams::new())
+        .await?;
+    assert_eq!(scan.unimported, 1);
+    let again: SessionImportProgress = module
+        .call(
+            "sessionImport.start",
+            params(json!({"request": {"all": true}}))?,
+        )
+        .await?;
+    assert_eq!(again.state, SessionImportState::Running);
+    let all = wait_for(&module, |p| p.state != SessionImportState::Running).await?;
+    assert_eq!((all.total, all.imported), (4, 1), "{all:?}");
+    assert_eq!(all.history_only, 1);
+    assert!(
+        all.skipped
+            .iter()
+            .any(|s| s.reason == "already imported" && s.sessions == 3)
+    );
+    assert_eq!(chats(&service).await?, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_keeps_the_chats_written_and_stops_before_the_next_session() -> anyhow::Result<()>
+{
+    let fixture = fixture(6)?;
+    let (service, module) = open(&fixture, Duration::from_millis(400)).await?;
+    module
+        .call::<_, SessionImportProgress>("sessionImport.start", params(json!({"request": {}}))?)
+        .await?;
+    let part = wait_for(&module, |p| p.read >= 1).await?;
+    assert_eq!(part.total, 6);
+    let cancelling: SessionImportProgress = module
+        .call("sessionImport.cancel", ObjectParams::new())
+        .await?;
+    assert_eq!(cancelling.state, SessionImportState::Cancelling);
+    let end = wait_for(&module, |p| p.state != SessionImportState::Cancelling).await?;
+    assert_eq!(end.state, SessionImportState::Cancelled, "{end:?}");
+    assert!(end.read >= 1 && end.read < 6, "stopped part-way: {end:?}");
+    // What was written stays, and nothing after the cancel was started.
+    assert_eq!(chats(&service).await?, i64::from(end.read));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(chats(&service).await?, i64::from(end.read));
+    assert_eq!(
+        progress(&module).await?.state,
+        SessionImportState::Cancelled
+    );
+
+    // A new import picks up the rest and skips what is there.
+    module
+        .call::<_, SessionImportProgress>("sessionImport.start", params(json!({"request": {}}))?)
+        .await?;
+    module
+        .call::<_, SessionImportProgress>("sessionImport.cancel", ObjectParams::new())
+        .await?;
+    wait_for(&module, |p| {
+        !matches!(
+            p.state,
+            SessionImportState::Running | SessionImportState::Cancelling
+        )
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_start_while_one_runs_is_refused() -> anyhow::Result<()> {
+    let fixture = fixture(4)?;
+    let (_service, module) = open(&fixture, Duration::from_millis(300)).await?;
+    module
+        .call::<_, SessionImportProgress>("sessionImport.start", params(json!({"request": {}}))?)
+        .await?;
+    let second = module
+        .call::<_, SessionImportProgress>("sessionImport.start", params(json!({"request": {}}))?)
+        .await;
+    assert!(second.is_err());
+    module
+        .call::<_, SessionImportProgress>("sessionImport.cancel", ObjectParams::new())
+        .await?;
+    wait_for(&module, |p| p.state == SessionImportState::Cancelled).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dismissing_the_card_is_remembered_across_restarts() -> anyhow::Result<()> {
+    let fixture = fixture(3)?;
+    {
+        let (_service, module) = open(&fixture, Duration::ZERO).await?;
+        module
+            .call::<_, ()>("sessionImport.dismissCard", ObjectParams::new())
+            .await?;
+        let scan: SessionImportScan = module
+            .call("sessionImport.scan", ObjectParams::new())
+            .await?;
+        assert!(scan.card_dismissed);
+    }
+    let (_service, module) = open(&fixture, Duration::ZERO).await?;
+    let scan: SessionImportScan = module
+        .call("sessionImport.scan", ObjectParams::new())
+        .await?;
+    assert!(scan.card_dismissed);
+    assert!(scan.has_unimported);
+    Ok(())
+}

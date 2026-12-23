@@ -138,6 +138,14 @@ struct Args {
     /// user's home. For `cargo xtask verify-app`'s sandbox, whose seeded browsers live there.
     #[arg(long, hide = true)]
     cookie_import_home: Option<PathBuf>,
+    /// Read the agents' past sessions (`.claude`, `.codex`, `.pi`) from under this folder instead
+    /// of the user's home. For `cargo xtask verify-app`'s sandbox, whose seeded sessions live there.
+    #[arg(long, hide = true)]
+    session_import_home: Option<PathBuf>,
+    /// Wait this long after each imported session, so a screenshot can catch the import running.
+    /// For `cargo xtask verify-app`'s sandbox.
+    #[arg(long, hide = true, default_value_t = 0)]
+    session_import_pause_ms: u64,
 }
 
 /// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
@@ -484,6 +492,11 @@ async fn run(
     let config = match args.cookie_import_home {
         Some(home) => config.with_cookie_import_home(home),
         None => config,
+    };
+    let config = Config {
+        session_import_home: args.session_import_home,
+        session_import_pause: std::time::Duration::from_millis(args.session_import_pause_ms),
+        ..config
     };
     let config = Config {
         model_source: ModelSource::pinned(args.model_url.as_deref()),

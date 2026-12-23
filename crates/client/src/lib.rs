@@ -96,6 +96,10 @@ pub use ot_api::{
     id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
     schedule_runs_limit, skill_calls_limit, summarize_scheduled_worktrees,
 };
+pub use ot_api::{
+    SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
+    SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
+};
 pub use tunnel::{PreviewTunnel, TunnelEndpoint, open_preview_tunnel};
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 

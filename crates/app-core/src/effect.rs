@@ -661,6 +661,20 @@ pub enum Effect {
     SaveIssuesPrefs {
         prefs: crate::issues_prefs::IssuesPrefs,
     },
+    /// `sessionImport.scan`: the import picker's rows, answered as `session_import::Event::Scanned`.
+    LoadSessionImportScan,
+    /// `sessionImport.start` for these rows' paths.
+    StartSessionImport {
+        folders: Vec<String>,
+    },
+    /// `sessionImport.progress`, after `delay`: how far the import is.
+    PollSessionImport {
+        delay: std::time::Duration,
+    },
+    /// `sessionImport.cancel`.
+    CancelSessionImport,
+    /// `sessionImport.dismissCard`: the one-time card never shows again.
+    DismissSessionImportCard,
     /// Read Settings > Threads' `chat.autoResume` (global): answered as
     /// `thread_settings::Event::Loaded`.
     LoadThreadSettings,

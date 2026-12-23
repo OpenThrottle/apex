@@ -75,6 +75,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
         "ot-import",
         &["ot-store", "ot-search", "ot-schedule", "ot-git"],
     ),
+    // Past sessions of the user's agents as chats (plan 01a29eb2): one reader per agent behind a
+    // trait, one shared writer. Read-only on the agents' files; `service` uses it.
+    ("ot-session-import", &["ot-store", "ot-git"]),
     // `ot-schedule` for the allowed-command rules a driver's widened native form must pass too
     // (plan 01a2804e).
     // `ot-guard` for each driver's form of the guard's rules (plan 01a28f12).
@@ -131,6 +134,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-browser",
             "ot-cookie-import",
             "ot-issues",
+            "ot-session-import",
         ],
     ),
     ("otd", &["ot-service"]),
@@ -162,7 +166,13 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // `ot doctor` names the same Screen Recording fix as the loop's refusal (plan 01a26879).
     (
         "ot",
-        &["ot-client", "ot-import", "ot-permissions", "ot-guard"],
+        &[
+            "ot-client",
+            "ot-import",
+            "ot-session-import",
+            "ot-permissions",
+            "ot-guard",
+        ],
     ),
     ("xtask", &["ot-design-tokens"]),
 ];

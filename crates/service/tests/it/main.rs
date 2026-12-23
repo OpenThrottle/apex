@@ -38,6 +38,7 @@ mod permissions;
 mod repository_rules;
 mod scheduler;
 mod scheduling;
+mod session_import;
 mod task_status_stream;
 mod terminals_stop;
 mod usage_summary;

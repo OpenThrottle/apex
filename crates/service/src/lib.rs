@@ -63,6 +63,7 @@ mod scheduler;
 mod scheduling;
 mod screenshots;
 mod serve;
+mod session_import;
 mod settings_file;
 mod sign_in;
 mod skill_copies;
@@ -276,6 +277,12 @@ pub struct Config {
     /// How often the chain runner looks for the attempts it watches to settle, besides at once
     /// on every chain or loop change.
     pub loop_poll: Duration,
+    /// The home folder whose `.claude`, `.codex` and `.pi` the session import reads; `None` is
+    /// `$HOME`. Tests point it at a folder of seeded sessions.
+    pub session_import_home: Option<PathBuf>,
+    /// A wait after each imported session, so a test can cancel an import part-way; zero by
+    /// default.
+    pub session_import_pause: Duration,
 }
 
 /// Which transcripts the usage scan reads.
@@ -372,6 +379,8 @@ impl Default for Config {
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
             loop_poll: Duration::from_secs(2),
+            session_import_home: None,
+            session_import_pause: Duration::ZERO,
         }
     }
 }
@@ -526,6 +535,9 @@ pub struct Service {
     agent_tabs: Arc<agent_tabs::AgentTabs>,
     /// The thread tabs being recorded (`browser.tabs.recordStart`, plan 01a27bad).
     recordings: Arc<browser_record::Recordings>,
+    /// The session import job, its progress and the saved dismissal of its one-time card (plan
+    /// 01a29eb2).
+    session_imports: Arc<session_import::SessionImports>,
 }
 
 impl Service {
@@ -690,6 +702,9 @@ impl Service {
             user_tabs: Arc::default(),
             agent_tabs: Arc::default(),
             recordings: Arc::default(),
+            session_imports: Arc::new(session_import::SessionImports::load(
+                path.with_file_name(session_import::FILE),
+            )),
         })
     }
 

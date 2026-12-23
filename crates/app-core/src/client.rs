@@ -811,6 +811,25 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         change: BrowserProfileChange,
     ) -> impl Future<Output = Fallible<Vec<ot_client::BrowserProfile>>> + Send;
+    /// `sessionImport.scan`: the picker's rows (plan 01a29eb2).
+    fn session_import_scan(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::SessionImportScan>> + Send;
+    /// `sessionImport.start`.
+    fn session_import_start(
+        &self,
+        request: ot_client::SessionImportRequest,
+    ) -> impl Future<Output = Fallible<ot_client::SessionImportProgress>> + Send;
+    /// `sessionImport.progress`.
+    fn session_import_progress(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::SessionImportProgress>> + Send;
+    /// `sessionImport.cancel`.
+    fn session_import_cancel(
+        &self,
+    ) -> impl Future<Output = Fallible<ot_client::SessionImportProgress>> + Send;
+    /// `sessionImport.dismissCard`.
+    fn session_import_dismiss_card(&self) -> impl Future<Output = Fallible<()>> + Send;
     /// `browser.importSources`: the browsers sign-ins can be imported from (plan 01a27bad-f70c).
     fn browser_import_sources(
         &self,
@@ -3081,6 +3100,39 @@ impl AppClient for ot_client::Client {
         }
         .map_err(failure)?;
         OtApiClient::browser_profiles_list(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn session_import_scan(&self) -> Fallible<ot_client::SessionImportScan> {
+        OtApiClient::session_import_scan(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn session_import_start(
+        &self,
+        request: ot_client::SessionImportRequest,
+    ) -> Fallible<ot_client::SessionImportProgress> {
+        OtApiClient::session_import_start(self, request)
+            .await
+            .map_err(failure)
+    }
+
+    async fn session_import_progress(&self) -> Fallible<ot_client::SessionImportProgress> {
+        OtApiClient::session_import_progress(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn session_import_cancel(&self) -> Fallible<ot_client::SessionImportProgress> {
+        OtApiClient::session_import_cancel(self)
+            .await
+            .map_err(failure)
+    }
+
+    async fn session_import_dismiss_card(&self) -> Fallible<()> {
+        OtApiClient::session_import_dismiss_card(self)
             .await
             .map_err(failure)
     }

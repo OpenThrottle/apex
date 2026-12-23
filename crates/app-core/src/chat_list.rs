@@ -984,6 +984,11 @@ pub struct ChatRowView {
     /// The schedule's name, for the marker's hover text and secondary line. `None` until the
     /// schedules list has loaded: say just "Scheduled".
     pub schedule_name: Option<String>,
+    /// The agent whose session files this chat was imported from (plan 01a29eb2): its driver id.
+    /// [`details::apply`] turns it into [`Self::imported_label`].
+    pub imported_driver: Option<String>,
+    /// "Imported from Claude Code", named from the driver list; `None` for a chat made in apex.
+    pub imported_label: Option<String>,
     /// The plan whose chat this is (plan 43854e09): draw its title as a marker, the way a
     /// scheduled chat is marked. Open the plan with `Intent::OpenPlan`.
     pub plan_id: Option<String>,
@@ -1738,6 +1743,8 @@ pub(crate) fn read_only_row(item: &ChatListItem, now: i64, zone: &TimeZone) -> C
         scheduled: item.chat.schedule_id.is_some(),
         schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
         schedule_name: None,
+        imported_driver: item.chat.imported.as_ref().map(|i| i.driver.clone()),
+        imported_label: None,
         plan_id: item.chat.plan_id.map(|id| id.to_string()),
         plan_title: None,
         snippet: None,
@@ -4319,6 +4326,8 @@ impl ChatListScreen {
                             scheduled: false,
                             schedule_id: None,
                             schedule_name: None,
+                            imported_driver: None,
+                            imported_label: None,
                             plan_id: None,
                             plan_title: None,
                             snippet: None,
@@ -4378,6 +4387,13 @@ impl ChatListScreen {
         let presets = snooze::presets(now, &self.zone);
         let row_view = |item: &ChatListItem| -> ChatRowView {
             ChatRowView {
+                imported_label: item.chat.imported.as_ref().map(|imported| {
+                    let name = self
+                        .agent_names
+                        .get(&imported.driver)
+                        .unwrap_or(&imported.driver);
+                    format!("Imported from {name}")
+                }),
                 sync_label: self.sync_label(item.chat.id),
                 selected: selected == Some(item.chat.id),
                 picked: self.is_picked(item.chat.id),
@@ -4798,6 +4814,7 @@ pub(crate) mod tests {
             forked_from_chat_id: None,
             parent_chat_id: None,
             native_subagent: false,
+            imported: None,
             plan_id: None,
             pull_requests: Vec::new(),
             pending_repository_ids: Vec::new(),

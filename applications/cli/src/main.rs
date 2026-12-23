@@ -10,6 +10,7 @@ mod cli_tools;
 mod context;
 mod daemon;
 mod doctor;
+mod import_sessions;
 mod loop_cmd;
 mod mcp;
 mod mcp_register;
@@ -239,31 +240,9 @@ enum ImportFrom {
     /// Import a Vibe Kanban export zip: each project becomes a project and a plan, each issue a task.
     #[command(after_long_help = VK_RULES)]
     VibeKanban(VibeKanbanArgs),
-    /// Import Claude Code's session history (~/.claude/projects) as read-only chats, so it is searchable.
-    #[command(after_long_help = CLAUDE_HISTORY_RULES)]
-    ClaudeHistory(ClaudeHistoryArgs),
-}
-
-/// Printed by `ot import claude-history --help`.
-const CLAUDE_HISTORY_RULES: &str = "\
-Reads the session files under ~/.claude/projects (never writes them). Only runs when you run it.
-  * Each session becomes one chat (driver claude, no resume id: it is history, not a live session),
-    titled by the session's name or its first prompt. Prompts and replies are searchable.
-  * Tool calls and their results are kept (results cut at 8000 characters); thinking, hooks and
-    sub-agent transcripts are not.
-  * Safe to re-run: a session whose chat already exists is skipped.";
-
-#[derive(Debug, clap::Args)]
-struct ClaudeHistoryArgs {
-    /// Claude Code's projects folder; defaults to ~/.claude/projects.
-    #[arg(long, value_name = "DIR")]
-    projects_dir: Option<PathBuf>,
-    /// Only the project folders whose name contains this text (a path with `/` and `.` as `-`).
-    #[arg(long, value_name = "TEXT")]
-    project: Option<String>,
-    /// The apex SQLite file to write; created and migrated if missing.
-    #[arg(long, value_name = "PATH")]
-    db: Option<PathBuf>,
+    /// Import past Claude Code, Codex and Pi sessions as searchable chats that can be resumed.
+    #[command(after_long_help = import_sessions::RULES)]
+    Sessions(import_sessions::Args),
 }
 
 /// Printed by `ot import vibe-kanban --help`.
@@ -385,8 +364,8 @@ fn main() -> anyhow::Result<()> {
             from: ImportFrom::VibeKanban(args),
         } => import_vibe_kanban(&args),
         Command::Import {
-            from: ImportFrom::ClaudeHistory(args),
-        } => import_claude_history(&args),
+            from: ImportFrom::Sessions(args),
+        } => import_sessions::run(&args),
     }
 }
 
@@ -419,30 +398,6 @@ fn import_v1(args: &V1Args) -> anyhow::Result<()> {
         .build()?;
     let summary = runtime.block_on(ot_import::import_v1(&db, options))?;
     println!("{summary}");
-    Ok(())
-}
-
-/// `ot import claude-history`: read the session files, write chats, print the counts.
-fn import_claude_history(args: &ClaudeHistoryArgs) -> anyhow::Result<()> {
-    let home = home()?;
-    let db = match &args.db {
-        Some(db) => db.clone(),
-        None => ot_client::domain::data_dir(&home).join("otd.db"),
-    };
-    let root = args
-        .projects_dir
-        .clone()
-        .unwrap_or_else(|| home.join(".claude/projects"));
-    println!("importing {} into {}", root.display(), db.display());
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let report = runtime.block_on(ot_import::claude_history::import_into(
-        &db,
-        &root,
-        args.project.as_deref(),
-    ))?;
-    println!("{report}");
     Ok(())
 }
 

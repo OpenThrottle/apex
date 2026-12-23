@@ -1,0 +1,23 @@
+[package]
+name = "ot-session-import"
+description = "Reads past sessions of the user's agents (Claude Code first) into apex chats; read-only on the agents' files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ot-git.workspace = true
+ot-store.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

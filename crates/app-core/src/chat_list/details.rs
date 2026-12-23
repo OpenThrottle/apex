@@ -185,6 +185,13 @@ pub(crate) fn apply(row: &mut ChatRowView, on: &RowDetails, capabilities: &[Driv
         row.scheduled = false;
         row.schedule_name = None;
     }
+    row.imported_label = row.imported_driver.as_deref().map(|id| {
+        let name = capabilities
+            .iter()
+            .find(|driver| driver.id == id)
+            .map_or(id, |driver| driver.name.as_str());
+        format!("Imported from {name}")
+    });
     let agent = on.agent.then(|| agent_label(row, capabilities)).flatten();
     let activity = on
         .activity

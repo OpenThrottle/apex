@@ -38,6 +38,8 @@ const fn page_icon(page: SettingsPage) -> &'static str {
         SettingsPage::Dictation => {
             "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM19 11a7 7 0 0 1-14 0M12 18v3"
         }
+        // A tray with an arrow into it: sessions brought in.
+        SettingsPage::Import => "M12 3v12M7 10l5 5 5-5M4 17v3h16v-3",
         // A prompt: the CLIs are run from one.
         SettingsPage::AgentClis => "M4 7l5 5-5 5M12 17h8",
         // A chip.

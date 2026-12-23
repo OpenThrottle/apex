@@ -77,6 +77,7 @@ mod schedule_editor;
 mod scheduled;
 mod script;
 mod search;
+mod session_import;
 mod settings;
 mod settings_nav;
 mod settings_rows;

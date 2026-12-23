@@ -181,6 +181,7 @@ pub mod scoped_chats;
 pub mod script;
 pub mod search;
 pub mod session_commands;
+pub mod session_import;
 pub mod settings;
 mod settings_scope;
 pub mod settings_search;
@@ -313,12 +314,13 @@ pub use conversation::{
     ActivityFilterView, ActivityGroupView, ActivityKind, ActivityLiveView, ActivityState,
     ActivityStepView, ActivityVisibility, AlwaysInRepositoryView, AnnouncementLevel, AnswerRowView,
     AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, CardDiffLine, ChatPhase, ChatView,
-    EditUndoView, GoalView, HiddenView, LinkedIssueChipView, NativeSubagentBarView, OpenLinkView,
-    PermissionCardView, PermissionOutcome, QuestionCardView, QuestionOptionView, QuestionOutcome,
-    QuestionReply, QuestionView, QueueHeaderView, QueuedTurnView, REPOSITORY_KEY, RuleScopeView,
-    SCHEDULE_KEY, ScheduleChoiceView, ScheduleGrantedView, ScheduleScopeView, StatusStripView,
-    SteeredView, StepFileView, StripState, ToolCallView, ToolCategory, TurnItemView, TurnView,
-    UsageView, WorktreePromptView, app_ask_card, permission_card,
+    EditUndoView, GoalView, HiddenView, HistoryOnlyBarView, LinkedIssueChipView,
+    NativeSubagentBarView, OpenLinkView, PermissionCardView, PermissionOutcome, QuestionCardView,
+    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueueHeaderView,
+    QueuedTurnView, REPOSITORY_KEY, RuleScopeView, SCHEDULE_KEY, ScheduleChoiceView,
+    ScheduleGrantedView, ScheduleScopeView, StatusStripView, SteeredView, StepFileView, StripState,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView, WorktreePromptView,
+    app_ask_card, permission_card,
 };
 pub use detail::{
     PlanDetailView, PlanIssueView, PlanProjectEditView, PlanTaskRowView, ProjectChoiceView,
@@ -520,6 +522,10 @@ pub use scoped_chats::ScopedChatsView;
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
+};
+pub use session_import::{
+    SessionImportCardView, SessionImportInput, SessionImportProgressView, SessionImportRowView,
+    SessionImportSourceView, SessionImportView,
 };
 pub use settings::{
     DeviceRowView, ExtraPathView, NotificationsView, PairingView, PermissionRowView,

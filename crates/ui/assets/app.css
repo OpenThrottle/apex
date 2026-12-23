@@ -3883,3 +3883,21 @@ button.skl-call:hover { background: var(--ot-color-surface-raised); }
 .markup-marks svg { display: block; width: 100%; height: 100%; }
 .markup-layer { touch-action: none; cursor: crosshair; }
 .markup-text { position: absolute; min-width: calc(180px * var(--ot-text-scale)); }
+/* Settings › Import: the picker for past agent sessions (plan 01a29eb2). */
+.import-page { display: flex; flex-direction: column; gap: var(--ot-space-md); padding: var(--ot-space-md); }
+.import-head { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); }
+.import-header { font-weight: var(--ot-font-weight-semibold, 600); }
+.import-tools { display: flex; align-items: center; gap: var(--ot-space-md); }
+.import-tools .import-search { flex: 1; min-width: 0; }
+.import-row { align-items: flex-start; gap: var(--ot-space-md); padding: var(--ot-space-sm); }
+.import-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.import-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ot-color-text-muted); }
+.import-row-history { color: var(--ot-color-warning, var(--ot-color-text-muted)); }
+.import-row-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--ot-space-xs); color: var(--ot-color-text-muted); }
+.import-row-note { font-weight: var(--ot-font-weight-semibold, 600); }
+.import-progress { display: flex; flex-direction: column; gap: var(--ot-space-sm); padding: var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); align-items: flex-start; }
+.import-progress .progress { align-self: stretch; }
+.import-missing-head { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm); background: none; border: 0; color: var(--ot-color-text-muted); cursor: pointer; text-align: left; }
+.import-card .conn-banner-text { color: var(--ot-color-text); }
+.chat-imported-badge { color: var(--ot-color-text-muted); }

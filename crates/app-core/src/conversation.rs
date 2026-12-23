@@ -911,6 +911,9 @@ pub struct ChatView {
     /// The read-only bar, in place of the composer, on a subagent's thread (OT plan 95d8cd91):
     /// `composer` cannot send then. `None` on every other chat.
     pub native_subagent: Option<NativeSubagentBarView>,
+    /// The bar that says why an imported session cannot be resumed (plan 01a29eb2), in place of
+    /// the composer: `composer` cannot send then. `None` on every other chat.
+    pub history_only: Option<HistoryOnlyBarView>,
     /// The line above the composer of a snoozed chat, with a Wake button; its composer works, and
     /// a send wakes it. Filled in by the app, which knows the time zone.
     pub snoozed: Option<crate::snooze::SnoozedBarView>,
@@ -1033,6 +1036,40 @@ pub const NATIVE_SUBAGENT_BAR_TEXT: &str =
 pub struct ArchivedBarView {
     pub message: String,
     pub action_label: String,
+}
+
+/// What replaces the composer on an imported chat that cannot be resumed in place: why. The chat
+/// stays searchable and readable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryOnlyBarView {
+    pub message: String,
+}
+
+impl HistoryOnlyBarView {
+    fn of(reason: ot_client::domain::ImportHistoryReason) -> Self {
+        Self {
+            message: format!(
+                "History only \u{b7} {}, so it cannot be resumed here",
+                Self::why(reason)
+            ),
+        }
+    }
+
+    fn why(reason: ot_client::domain::ImportHistoryReason) -> &'static str {
+        use ot_client::domain::ImportHistoryReason as Reason;
+        match reason {
+            Reason::FolderGone => "its folder is no longer on this Mac",
+            Reason::Subfolder => "it ran in a subfolder of a checkout",
+            Reason::NotGit => "its folder is not a Git repository",
+            Reason::NoFolder => "the session recorded no folder",
+        }
+    }
+
+    /// The details column's value: "History only: its folder is no longer on this Mac".
+    #[must_use]
+    pub fn reason_label(reason: ot_client::domain::ImportHistoryReason) -> String {
+        format!("History only: {}", Self::why(reason))
+    }
 }
 
 /// The composer's reason it cannot send on an archived chat, and the bar's text.
@@ -4960,7 +4997,19 @@ impl ConversationScreen {
             message: ARCHIVED_BAR_TEXT.to_owned(),
             action_label: "Unarchive".to_owned(),
         });
-        if native_subagent.is_some() {
+        let history_only = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.imported.as_ref())
+            .and_then(|imported| imported.history_reason)
+            .map(HistoryOnlyBarView::of)
+            .filter(|_| native_subagent.is_none() && archived.is_none());
+        if let Some(bar) = &history_only {
+            composer.can_send = false;
+            composer.can_edit = false;
+            composer.send_disabled_reason = Some(bar.message.clone());
+            composer.error = None;
+        } else if native_subagent.is_some() {
             composer.can_send = false;
             composer.can_edit = false;
             composer.send_disabled_reason = Some(NATIVE_SUBAGENT_BAR_TEXT.to_owned());
@@ -5090,6 +5139,7 @@ impl ConversationScreen {
             add_to_chat: None,
             archived,
             native_subagent,
+            history_only,
             snoozed: None,
             chat_id: self.chat_id.map(|id| id.to_string()),
             title,

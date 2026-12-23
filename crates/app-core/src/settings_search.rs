@@ -566,6 +566,18 @@ const INDEX: &[Indexed] = &[
         "Scheduled runs",
         "The worktrees scheduled runs left behind, and pruning their branches.",
     ),
+    // Import
+    card(
+        P::Import,
+        "Past sessions",
+        "Bring Claude Code, Codex and Pi sessions in as chats you can search and resume.",
+    ),
+    row(
+        P::Import,
+        "Past sessions",
+        "Import past sessions",
+        "Pick the repositories whose sessions to import; busy ones are pre-selected.",
+    ),
     // Threads
     card(
         P::Threads,

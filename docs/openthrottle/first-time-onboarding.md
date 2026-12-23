@@ -23,21 +23,25 @@ ot import vibe-kanban path/to/vibe-kanban-export.zip     # or a folder with issu
 - The command prints counts for projects, plans, tasks by status, parent links and skipped issues.
 - A project whose plan already exists is skipped, so a second run adds nothing.
 
-### Claude Code session history
+### Agent session history
 
-Past Claude Code sessions in `~/.claude/projects` become read-only chats, so their prompts and replies
-are searchable with the rest of your knowledge base:
+Past Claude Code, Codex and Pi sessions become chats that are searchable with the rest of your
+knowledge base and can be resumed in their own agent. The command asks the running `otd`, which reads
+the agents' folders (`~/.claude`, `~/.codex`, `~/.pi`):
 
 ```bash
-ot import claude-history                      # every project folder
-ot import claude-history --project my-repo    # only folders whose name contains the text
+ot import sessions --dry-run                  # the rows the picker would show; imports nothing
+ot import sessions                            # the pre-selected repositories (3+ sessions in 30 days)
+ot import sessions --source codex             # only one source (repeatable)
+ot import sessions --folder ~/code/my-repo    # a row by path (repeatable)
+ot import sessions --all                      # every row except folders no longer on this Mac
 ```
 
 - The session files are only read, never written.
-- Each session becomes one chat, titled by the session's name or its first prompt. It is history, not
-  a live session: it cannot be resumed.
+- Each session becomes one Settled, Supervised chat, titled by the session's name or its first prompt.
+  When its folder is a Git checkout it resumes there; otherwise it is history only, with the reason.
 - Tool calls and their results are kept (results cut at 8000 characters). Thinking, hooks and
   sub-agent transcripts are not.
-- A session whose chat already exists is skipped.
+- Safe to re-run: new turns are appended to a session not continued in apex, and the rest is skipped.
 
-Both commands take `--db PATH` to write a different apex SQLite file, and `--help` prints the rules.
+The v1 and Vibe Kanban commands take `--db PATH` to write a different apex SQLite file; `--help` prints the rules.
