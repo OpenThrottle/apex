@@ -1931,6 +1931,7 @@ fn ContextChip(chip: ContextChipView) -> Element {
     };
     let title = chip.title.clone();
     let id = chip.id.clone();
+    let open = chip.open.clone();
     rsx! {
         div {
             class: "{class}",
@@ -1944,12 +1945,33 @@ fn ContextChip(chip: ContextChipView) -> Element {
                     span { class: "attachment-thumb page-chip-icon", aria_hidden: "true", Icon { d: icon } }
                 },
             }
-            div { class: "attachment-text",
+            div {
+                class: if open.is_some() { "attachment-text openable" } else { "attachment-text" },
+                role: if open.is_some() { "link" } else { "" },
+                "data-tip": if open.is_some() { "Open this pull request" } else { "" },
+                onclick: {
+                    let open = open.clone();
+                    move |_| {
+                        if let Some(intent) = &open {
+                            send(intent.clone());
+                        }
+                    }
+                },
                 span { class: "attachment-name", "{title}" }
                 span { class: "attachment-status", "{status}" }
             }
             if chip.state == AttachmentState::Uploading {
                 div { class: "attachment-progress", role: "progressbar", aria_label: "Uploading the screenshot of {title}" }
+            }
+            if let Some(work) = chip.work.clone() {
+                button {
+                    r#type: "button",
+                    class: "attachment-work",
+                    aria_label: "Work on {title}",
+                    "data-tip": "Work on PR: a new thread on its branch",
+                    onclick: move |_| send(work.clone()),
+                    "Work on PR"
+                }
             }
             button {
                 class: "attachment-remove",

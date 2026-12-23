@@ -5402,6 +5402,7 @@ dependencies = [
  "libsqlite3-sys",
  "ot-api",
  "ot-schedule",
+ "serde",
  "serde_json",
  "sqlite-vec",
  "sqlx",

@@ -40,6 +40,11 @@ pub struct TextGenConfig {
     /// number" (at most `MAX_TITLE_STYLE` characters). A project's own style replaces
     /// it for that project's threads.
     pub title_style: Option<String>,
+    /// What the user wants in generated commit messages and pull request text, such as "mention
+    /// the ticket in the body" (at most `MAX_COMMIT_INSTRUCTIONS` characters). A project's own
+    /// instructions replace it. The repository's commit style and commit-msg hook still apply.
+    #[serde(default)]
+    pub commit_instructions: Option<String>,
 }
 
 /// One HTTP provider, as settings lists it.

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO chat_pull_request_unlinks (chat_id, url, created_at)\n             VALUES (?1, ?2, ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "058996c33b601eff96627802dc1d273adc1b81e47f719eb529c1f1fff6ec6784"
+}

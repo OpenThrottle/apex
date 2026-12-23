@@ -3,8 +3,9 @@
 //! merged and closed ones included.
 
 use ot_store::domain::{
-    ForgeKind, PULL_REQUEST_LIST_LIMIT, PullRequestQuery, RepositoryPullRequest,
-    RepositoryPullRequestState, newest_first, pull_request_rank,
+    ForgeKind, PULL_REQUEST_LIST_LIMIT, PullRequestChecksState, PullRequestQuery,
+    PullRequestVerdict, RepositoryPullRequest, RepositoryPullRequestState, newest_first,
+    pull_request_rank,
 };
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -14,7 +15,8 @@ use super::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::{BoxFuture, IssueError};
 
 /// The fields `gh` is asked for.
-const GH_FIELDS: &str = "number,title,state,author,headRefName,url,createdAt,isCrossRepository";
+const GH_FIELDS: &str = "number,title,state,author,headRefName,baseRefName,url,createdAt,isCrossRepository,isDraft,labels,\
+     reviewRequests,updatedAt,reviewDecision,statusCheckRollup";
 
 /// Gitea's and Forgejo's default cap on a page, and how many pages a search reads.
 const TEA_PAGE: usize = 50;
@@ -32,6 +34,23 @@ pub trait PullRequestSource: Send + Sync {
         query: &'a str,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>>;
+
+    /// Every pull request, whatever its state, newest first, at most
+    /// [`PULL_REQUEST_LIST_LIMIT`]: what a search across repositories filters.
+    fn all_pull_requests<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>>;
+}
+
+/// A name a forge lists: a label.
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: Option<String>,
+}
+
+fn names(items: Vec<Named>) -> Vec<String> {
+    items.into_iter().filter_map(|n| n.name).collect()
 }
 
 /// `found` as a listing returns it: without repeats, best first, capped.
@@ -43,7 +62,7 @@ pub(crate) fn listed(
     newest_first(&mut found);
     found.dedup_by_key(|pull| pull.number);
     // A forge's own search matched the title its way: keep all of it.
-    if !matches!(query, PullRequestQuery::Text(_)) {
+    if !matches!(query, PullRequestQuery::Text(_) | PullRequestQuery::All) {
         found.retain(|pull| pull_request_rank(pull, query_text).is_some());
     }
     found.sort_by_key(|pull| pull_request_rank(pull, query_text).unwrap_or(u8::MAX));
@@ -52,7 +71,7 @@ pub(crate) fn listed(
 }
 
 /// A failure to list `forge`'s pull requests, saying how to sign in when that is what is wrong.
-fn how_to_fix(forge: ForgeKind, err: IssueError) -> IssueError {
+pub(super) fn how_to_fix(forge: ForgeKind, err: IssueError) -> IssueError {
     let (login, cli) = match forge {
         ForgeKind::GitHub => ("gh auth login", "gh"),
         ForgeKind::GitLab => ("glab auth login", "glab"),
@@ -107,6 +126,19 @@ macro_rules! source {
                     Ok(listed(found, &asked, query))
                 })
             }
+
+            fn all_pull_requests<'a>(
+                &'a self,
+                cancel: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+                Box::pin(async move {
+                    let found = self
+                        .fetch(&PullRequestQuery::All, cancel)
+                        .await
+                        .map_err(|err| how_to_fix($forge, err))?;
+                    Ok(listed(found, &PullRequestQuery::All, ""))
+                })
+            }
         }
     };
 }
@@ -139,11 +171,72 @@ struct GhPull {
     author: Option<Login>,
     #[serde(default)]
     head_ref_name: String,
+    base_ref_name: Option<String>,
     #[serde(default)]
     url: String,
     created_at: Option<String>,
     #[serde(default)]
     is_cross_repository: bool,
+    is_draft: Option<bool>,
+    #[serde(default)]
+    labels: Vec<Named>,
+    #[serde(default)]
+    review_requests: Vec<GhReviewRequest>,
+    updated_at: Option<String>,
+    review_decision: Option<String>,
+    #[serde(default)]
+    status_check_rollup: Vec<GhCheck>,
+}
+
+/// One entry of `statusCheckRollup`: a check run (status, conclusion) or a commit status (state).
+#[derive(Debug, Deserialize)]
+struct GhCheck {
+    status: Option<String>,
+    conclusion: Option<String>,
+    state: Option<String>,
+}
+
+/// The checks as one state: any failure fails, else any still running is pending, else passing.
+fn gh_checks(checks: &[GhCheck]) -> Option<PullRequestChecksState> {
+    if checks.is_empty() {
+        return None;
+    }
+    let outcome = |c: &GhCheck| {
+        c.conclusion
+            .as_deref()
+            .or(c.state.as_deref())
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+    };
+    let failed = checks.iter().any(|c| {
+        matches!(
+            outcome(c).as_str(),
+            "FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED"
+        )
+    });
+    if failed {
+        return Some(PullRequestChecksState::Failing);
+    }
+    let pending = checks.iter().any(|c| {
+        let status = c.status.as_deref().unwrap_or_default().to_ascii_uppercase();
+        matches!(
+            status.as_str(),
+            "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING"
+        ) || matches!(outcome(c).as_str(), "PENDING" | "EXPECTED")
+    });
+    Some(if pending {
+        PullRequestChecksState::Pending
+    } else {
+        PullRequestChecksState::Passing
+    })
+}
+
+/// A user or a team a review was asked of.
+#[derive(Debug, Deserialize)]
+struct GhReviewRequest {
+    login: Option<String>,
+    slug: Option<String>,
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,9 +256,26 @@ impl From<GhPull> for RepositoryPullRequest {
             },
             author: raw.author.and_then(|a| a.login),
             branch: raw.head_ref_name,
+            base: raw.base_ref_name.filter(|b| !b.is_empty()),
             url: raw.url,
             created_at: raw.created_at,
             from_fork: raw.is_cross_repository,
+            repository_id: None,
+            draft: raw.is_draft,
+            labels: names(raw.labels),
+            review_requested: raw
+                .review_requests
+                .into_iter()
+                .filter_map(|r| r.login.or(r.slug).or(r.name))
+                .collect(),
+            updated_at: raw.updated_at,
+            checks: gh_checks(&raw.status_check_rollup),
+            review: match raw.review_decision.as_deref() {
+                Some("APPROVED") => Some(PullRequestVerdict::Approved),
+                Some("CHANGES_REQUESTED") => Some(PullRequestVerdict::ChangesRequested),
+                Some("REVIEW_REQUIRED") => Some(PullRequestVerdict::ReviewRequired),
+                _ => None,
+            },
         }
     }
 }
@@ -174,10 +284,15 @@ impl GhTracker {
     async fn gh_list(
         &self,
         search: Option<&str>,
+        all: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
         let limit = PULL_REQUEST_LIST_LIMIT.to_string();
-        let state = if search.is_some() { "all" } else { "open" };
+        let state = if search.is_some() || all {
+            "all"
+        } else {
+            "open"
+        };
         let mut args = vec![
             "pr", "list", "--state", state, "--limit", &limit, "--json", GH_FIELDS,
         ];
@@ -196,13 +311,14 @@ impl GhTracker {
         cancel: &CancellationToken,
     ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
         match query {
-            PullRequestQuery::Open => self.gh_list(None, cancel).await,
-            PullRequestQuery::Text(words) => self.gh_list(Some(words), cancel).await,
+            PullRequestQuery::Open => self.gh_list(None, false, cancel).await,
+            PullRequestQuery::All => self.gh_list(None, true, cancel).await,
+            PullRequestQuery::Text(words) => self.gh_list(Some(words), false, cancel).await,
             PullRequestQuery::Number(number) => {
                 let number = number.to_string();
                 let args = ["pr", "view", &number, "--json", GH_FIELDS];
                 let one = async { if_found(self.gh(&args, None, cancel).await) };
-                let (mut found, one) = tokio::try_join!(self.gh_list(None, cancel), one)?;
+                let (mut found, one) = tokio::try_join!(self.gh_list(None, false, cancel), one)?;
                 if let Some(out) = one {
                     found.push(parse_json::<GhPull>("gh", &out)?.into());
                 }
@@ -222,11 +338,18 @@ struct GlabPull {
     author: Option<Username>,
     #[serde(default)]
     source_branch: String,
+    target_branch: Option<String>,
     #[serde(default)]
     web_url: String,
     created_at: Option<String>,
     source_project_id: Option<u64>,
     target_project_id: Option<u64>,
+    draft: Option<bool>,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    reviewers: Vec<Username>,
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,12 +369,24 @@ impl From<GlabPull> for RepositoryPullRequest {
             },
             author: raw.author.and_then(|a| a.username),
             branch: raw.source_branch,
+            base: raw.target_branch.filter(|b| !b.is_empty()),
             url: raw.web_url,
             created_at: raw.created_at,
             from_fork: matches!(
                 (raw.source_project_id, raw.target_project_id),
                 (Some(source), Some(target)) if source != target
             ),
+            repository_id: None,
+            draft: raw.draft,
+            labels: raw.labels,
+            review_requested: raw
+                .reviewers
+                .into_iter()
+                .filter_map(|r| r.username)
+                .collect(),
+            updated_at: raw.updated_at,
+            checks: None,
+            review: None,
         }
     }
 }
@@ -260,9 +395,14 @@ impl GlabTracker {
     async fn glab_list(
         &self,
         search: Option<&str>,
+        all: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
-        let state = if search.is_some() { "all" } else { "opened" };
+        let state = if search.is_some() || all {
+            "all"
+        } else {
+            "opened"
+        };
         let mut endpoint = format!(
             "projects/:fullpath/merge_requests?state={state}&per_page={PULL_REQUEST_LIST_LIMIT}\
              &order_by=created_at&sort=desc"
@@ -282,12 +422,13 @@ impl GlabTracker {
         cancel: &CancellationToken,
     ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
         match query {
-            PullRequestQuery::Open => self.glab_list(None, cancel).await,
-            PullRequestQuery::Text(words) => self.glab_list(Some(words), cancel).await,
+            PullRequestQuery::Open => self.glab_list(None, false, cancel).await,
+            PullRequestQuery::All => self.glab_list(None, true, cancel).await,
+            PullRequestQuery::Text(words) => self.glab_list(Some(words), false, cancel).await,
             PullRequestQuery::Number(number) => {
                 let endpoint = format!("projects/:fullpath/merge_requests/{number}");
                 let one = async { if_found(self.get_json(&endpoint, cancel).await) };
-                let (mut found, one) = tokio::try_join!(self.glab_list(None, cancel), one)?;
+                let (mut found, one) = tokio::try_join!(self.glab_list(None, false, cancel), one)?;
                 if let Some(out) = one {
                     found.push(parse_json::<GlabPull>("glab", &out)?.into());
                 }
@@ -312,6 +453,11 @@ struct TeaPull {
     #[serde(default)]
     html_url: String,
     created_at: Option<String>,
+    updated_at: Option<String>,
+    #[serde(default)]
+    labels: Vec<Named>,
+    #[serde(default)]
+    requested_reviewers: Vec<Login>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -331,6 +477,11 @@ impl From<TeaPull> for RepositoryPullRequest {
         );
         // Once the branch is deleted the ref is the forge's own (`refs/pull/9/head`); the label
         // still names the branch.
+        let base = raw
+            .base
+            .as_ref()
+            .map(|b| b.name.clone())
+            .filter(|b| !b.is_empty());
         let branch = raw.head.map_or_else(String::new, |head| {
             if head.name.starts_with("refs/pull/") && !head.label.is_empty() {
                 head.label
@@ -350,9 +501,21 @@ impl From<TeaPull> for RepositoryPullRequest {
             },
             author: raw.user.and_then(|u| u.login),
             branch,
+            base,
             url: raw.html_url,
             created_at: raw.created_at,
             from_fork,
+            repository_id: None,
+            draft: None,
+            labels: names(raw.labels),
+            review_requested: raw
+                .requested_reviewers
+                .into_iter()
+                .filter_map(|r| r.login)
+                .collect(),
+            updated_at: raw.updated_at,
+            checks: None,
+            review: None,
         }
     }
 }
@@ -394,6 +557,7 @@ impl ForgejoTracker {
         let login = self.login(cancel).await?;
         match query {
             PullRequestQuery::Open => self.tea_list(&login, "open", 1, cancel).await,
+            PullRequestQuery::All => self.tea_list(&login, "all", TEA_SEARCH_PAGES, cancel).await,
             PullRequestQuery::Text(words) => {
                 let mut found = self
                     .tea_list(&login, "all", TEA_SEARCH_PAGES, cancel)
@@ -430,10 +594,16 @@ struct AzPull {
     created_by: Option<AzUser>,
     #[serde(default)]
     source_ref_name: String,
+    target_ref_name: Option<String>,
     creation_date: Option<String>,
     repository: Option<AzRepository>,
     /// Set when the source branch is in a fork.
     fork_source: Option<serde_json::Value>,
+    is_draft: Option<bool>,
+    #[serde(default)]
+    labels: Vec<Named>,
+    #[serde(default)]
+    reviewers: Vec<AzUser>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -467,9 +637,24 @@ impl AzureTracker {
                 .strip_prefix("refs/heads/")
                 .unwrap_or(&raw.source_ref_name)
                 .to_owned(),
+            base: raw
+                .target_ref_name
+                .map(|b| b.strip_prefix("refs/heads/").unwrap_or(&b).to_owned())
+                .filter(|b| !b.is_empty()),
             url: format!("{}/pullrequest/{}", self.web_url, raw.pull_request_id),
             created_at: raw.creation_date,
             from_fork: raw.fork_source.is_some_and(|fork| !fork.is_null()),
+            repository_id: None,
+            draft: raw.is_draft,
+            labels: names(raw.labels),
+            review_requested: raw
+                .reviewers
+                .into_iter()
+                .filter_map(|user| user.unique_name.or(user.display_name))
+                .collect(),
+            updated_at: None,
+            checks: None,
+            review: None,
         }
     }
 
@@ -507,6 +692,7 @@ impl AzureTracker {
     ) -> Result<Vec<RepositoryPullRequest>, IssueError> {
         match query {
             PullRequestQuery::Open => self.az_list("active", cancel).await,
+            PullRequestQuery::All => self.az_list("all", cancel).await,
             PullRequestQuery::Text(words) => {
                 // `az` searches no titles.
                 let mut found = self.az_list("all", cancel).await?;

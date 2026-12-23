@@ -29,7 +29,11 @@ pub use credentials::{
 };
 pub use fake::{FAKE_TEAM, FakeTracker, FakeTrackerCall, all_capabilities, all_permissions};
 pub use feedback::file_feedback;
-pub use forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker, PullRequestSource};
+pub use forge::{
+    AzureTracker, ForgejoTracker, GhTracker, GlabTracker, LOG_TAIL_BYTES, PullRequestDetailSource,
+    PullRequestForge, PullRequestSource, PullRequestWriter, RemoteViewedFile,
+    pull_request_capabilities, unsupported_pull_request_detail,
+};
 pub use jira::JiraTracker;
 pub use linear::{LINEAR_API_URL, LinearTracker};
 pub use registry::TrackerRegistry;
@@ -53,6 +57,12 @@ pub enum IssueError {
     /// The tracker refused or failed.
     #[error("{0}")]
     Failed(String),
+    /// The forge has no such thing, or this build cannot reach it there.
+    #[error("{} does not support {what}", .forge.display_name())]
+    Unsupported {
+        forge: ot_store::domain::ForgeKind,
+        what: String,
+    },
     #[error("cancelled")]
     Cancelled,
 }

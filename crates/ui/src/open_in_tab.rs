@@ -148,6 +148,7 @@ fn section_name(tab: Tab) -> &'static str {
         Tab::Repositories => "repositories",
         Tab::Skills => "skills",
         Tab::Issues => "issues",
+        Tab::PullRequests => "pull-requests",
         Tab::Search => "search",
         Tab::Usage => "usage",
         Tab::Settings => "settings",
@@ -155,6 +156,10 @@ fn section_name(tab: Tab) -> &'static str {
 }
 
 fn encode(target: &TabTarget) -> String {
+    let number_text = match target {
+        TabTarget::PullRequest { number, .. } => number.to_string(),
+        _ => String::new(),
+    };
     let parts: Vec<&str> = match target {
         TabTarget::Section { tab } => vec!["section", section_name(*tab)],
         TabTarget::Plan { plan_id } => vec!["plan", plan_id],
@@ -175,6 +180,9 @@ fn encode(target: &TabTarget) -> String {
         TabTarget::Repository { repository_id } => vec!["repository", repository_id],
         TabTarget::Skill { name } => vec!["skill", name],
         TabTarget::Issue { repository_id, key } => vec!["issue", repository_id, key],
+        TabTarget::PullRequest { repository_id, .. } => {
+            vec!["pull-request", repository_id, number_text.as_str()]
+        }
         TabTarget::ListedIssue { key } => vec!["listed-issue", key],
         TabTarget::Reference { id } => vec!["reference", id],
         TabTarget::Link { url } => vec!["link", url],
@@ -221,6 +229,10 @@ fn decode(text: &str) -> Option<TabTarget> {
             repository_id: next()?,
             key: next()?,
         },
+        "pull-request" => TabTarget::PullRequest {
+            repository_id: next()?,
+            number: next()?.parse().ok()?,
+        },
         "listed-issue" => TabTarget::ListedIssue { key: next()? },
         "reference" => TabTarget::Reference { id: next()? },
         "link" => TabTarget::Link { url: next()? },
@@ -248,6 +260,13 @@ fn open_here(target: &TabTarget) -> Option<Intent> {
             input: SkillLibraryInput::Open { name },
         },
         TabTarget::Issue { repository_id, key } => Intent::OpenLinkedIssue { repository_id, key },
+        TabTarget::PullRequest {
+            repository_id,
+            number,
+        } => Intent::OpenPullRequest {
+            repository_id,
+            number,
+        },
         TabTarget::ListedIssue { key } => Intent::Issues {
             input: IssuesInput::OpenIssue { key },
         },

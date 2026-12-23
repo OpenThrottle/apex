@@ -15,7 +15,7 @@ use ot_app_core::{
     SplitRow, StepDirection, ThreadPane, Tone, UnderlineTabView, split_rows,
 };
 
-use crate::common::{Banner, Icon, now_ms, open_url, relative_time, send};
+use crate::common::{Banner, Icon, now_ms, relative_time, send};
 use crate::popover_list::UnderlineTabs;
 
 const ICON_TICK: &str = "M5 12l5 5 9-10";
@@ -268,12 +268,12 @@ fn CommitControls(group: ChangeGroupView, several: bool) -> Element {
         }
         if let Some(pr) = &group.pull_request {
             {
-                let url = pr.url.clone();
+                let open = pr.open.clone();
                 rsx! {
                     button {
                         class: "link",
                         "data-tip": "{pr.url}",
-                        onclick: move |_| open_url(&url),
+                        onclick: move |_| send(open.clone()),
                         "{pr.label}"
                     }
                 }
@@ -524,6 +524,19 @@ pub(crate) fn Hunk(
     let split = layout == DiffLayout::Split;
     rsx! {
         div { class: "diff-hunk", "{hunk.header}" }
+        if let Some(guide) = hunk.guide.clone() {
+            div {
+                id: guide.current.then_some("guide-current"),
+                class: if guide.current { "diff-guide current" } else { "diff-guide" },
+                "data-look-closely": "{guide.look_closely.is_some()}",
+                role: "note",
+                span { class: "diff-guide-step", "{guide.step_label}" }
+                span { class: "diff-guide-why", "{guide.why}" }
+                if let Some(look) = &guide.look_closely {
+                    span { class: "diff-guide-look", "Look closely: {look}" }
+                }
+            }
+        }
         if split {
             div { class: "diff-split", aria_label: "Side by side",
                 SplitHunk { hunk: hunk.clone(), index, on, drafts }
@@ -814,6 +827,44 @@ pub(crate) fn TaskReview(
     }
 }
 
+/// A pull request's files: the same panes as a task's review (the file list and the selected
+/// file's diff, with the diff options in the header's menu and the draft line comments under their
+/// lines), with no marks or keys.
+#[component]
+pub(crate) fn PullRequestReview(
+    review: ChangesReviewView,
+    on: Callback<ChangesInput>,
+    drafts: DraftActions,
+) -> Element {
+    rsx! {
+        div {
+            class: "review-panes",
+            "data-find-scope": "pull-request",
+            "data-pr-review-keys": "",
+            "data-can-mark": "{review.selected.as_ref().is_some_and(|s| s.can_mark)}",
+            nav { class: "review-files", aria_label: "Changed files",
+                div { class: "review-progress", aria_label: "Viewed {review.progress.count_label}",
+                    div { class: "review-progress-row",
+                        span { class: "caption", "{review.progress.label} {review.progress.count_label}" }
+                    }
+                    div { class: "review-progress-bar",
+                        div {
+                            class: "review-progress-fill",
+                            style: "width: {review.progress.percent}%",
+                        }
+                    }
+                }
+                div { class: "review-files-list",
+                    for repository in review.repositories.iter().cloned() {
+                        Repository { key: "{repository.key}", group: None, repository, on }
+                    }
+                }
+            }
+            Diff { review: review.clone(), groups: 1, on, drafts }
+        }
+    }
+}
+
 #[component]
 fn FileList(view: ChangesView, review: ChangesReviewView) -> Element {
     let tabs: Vec<UnderlineTabView> = review
@@ -1061,9 +1112,12 @@ fn Diff(
     on: Callback<ChangesInput>,
     drafts: Option<DraftActions>,
 ) -> Element {
-    // The chat's review has the marks and the window's keys; a task's has the drafts.
+    // The chat's review has the marks and the window's keys; a task's and a pull request's have
+    // the drafts.
     let chat = drafts.is_none();
     let options = review.options;
+    let viewed_fold = !chat && review.selected.as_ref().is_some_and(|s| s.looked_at);
+    let fold = options.collapsed || viewed_fold;
     // With "Collapse files by default" a file's diff opens on a click, or all of them on Expand
     // all. Which are open is this view's own, forgotten with it.
     let mut unfolded = use_signal(HashSet::<String>::new);
@@ -1121,12 +1175,21 @@ fn Diff(
                             }
                         }
                     }
-                    if chat && review.commits.is_none() {
+                    if (chat || file.can_mark) && review.commits.is_none() {
                         button {
                             class: if file.looked_at { "btn toolbar-btn review-mark looked" } else { "btn toolbar-btn review-mark" },
                             "data-tip": "{file.mark_label} ({file.mark_shortcut})",
                             disabled: !file.can_mark,
-                            onclick: move |_| on.call(ChangesInput::ToggleSelectedLookedAt),
+                            onclick: {
+                                let id = format!("{}/{}", file.key, file.path);
+                                move |_| {
+                                    // Marking a pull request's file viewed folds its diff again,
+                                    // even if it was opened to look at.
+                                    unfolded.write().remove(&id);
+                                    all_open.set(false);
+                                    on.call(ChangesInput::ToggleSelectedLookedAt);
+                                }
+                            },
                             if file.looked_at {
                                 Icon { d: ICON_TICK }
                             }
@@ -1152,7 +1215,8 @@ fn Diff(
                 }
                 // Keyed by file, so the next file's diff starts at its top.
                 for id in [format!("{}/{}", file.key, file.path)] {
-                    if options.collapsed {
+                    // A pull request's viewed file folds like "Collapse files by default" does.
+                    if fold {
                         div { class: "diff-fold",
                             {
                                 let shown = all_open() || unfolded().contains(&id) || file.find_opened;
@@ -1172,6 +1236,9 @@ fn Diff(
                                     }
                                 }
                             }
+                            if viewed_fold {
+                                span { class: "caption", "Viewed: its diff is folded until the file changes" }
+                            }
                             span { class: "spacer" }
                             button {
                                 class: "btn toolbar-btn",
@@ -1188,7 +1255,7 @@ fn Diff(
                             }
                         }
                     }
-                    if !options.collapsed || all_open() || unfolded().contains(&id) || file.find_opened {
+                    if !fold || all_open() || unfolded().contains(&id) || file.find_opened {
                     div {
                         key: "{id}",
                         class: "diff review-diff-body",

@@ -105,6 +105,10 @@ pub struct ContextChipView {
     pub turn_id: Option<String>,
     /// Give this chip's comment field the keyboard, then send `Intent::QuoteCommentFocused`.
     pub focus_comment: bool,
+    /// What pressing a pull request's chip does: open its page.
+    pub open: Option<crate::app::Intent>,
+    /// A pull request's chip: start a thread on its branch ("Work on PR").
+    pub work: Option<crate::app::Intent>,
 }
 
 impl PageContext {

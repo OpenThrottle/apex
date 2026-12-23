@@ -367,7 +367,7 @@ mod tests {
             );
         }
         assert!(text.contains(
-            "`none,issues,projects,chats,delegation,scheduling,notes,terminals,activity`"
+            "`none,issues,projects,chats,delegation,scheduling,notes,terminals,activity,pullrequests`"
         ));
         assert!(text.contains("`mcpToolsets` in its run config"));
         assert!(text.contains("give a child chat sets with `toolsets`"));

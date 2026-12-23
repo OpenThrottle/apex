@@ -33,7 +33,8 @@ use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::domain::{
     ChatAccess, ChatSort, Destination, DevicePreset, FeedbackKind, FindPieceKind, HideReason,
     IntervalUnit, IssuePriorityRank, IssueSort, IssueStateFilter, MisfirePolicy, PermissionChoice,
-    PlanSort, UsageRange, Weekday,
+    PlanSort, PullRequestChecksState, PullRequestSort, PullRequestSortOrder,
+    PullRequestStateFilter, UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::feedback::{FeedbackInput, FeedbackSheetView};
@@ -209,7 +210,7 @@ use ot_app_core::{
     DiffLineKindView, DiffLineView, DiffOptions, DiffPalette, EditUndoView, FindHighlightView,
     FindLocationView, FindRangeView, FindSpan, FolderInput, FolderRefusalView,
     FolderRemoveConfirmView, FolderResultView, FolderRowView, GoalView, GroupResultView,
-    LineCommentView, McpSkippedLineView, McpSkippedServerView, PickedCommitView,
+    HunkGuideView, LineCommentView, McpSkippedLineView, McpSkippedServerView, PickedCommitView,
     ProjectFoldersView, PullRequestLinkView, PushConfirmView, ReviewCommentView, ReviewDirView,
     ReviewFileView, ReviewProgressView, ReviewRepositoryView, ReviewSelectedView, ReviewTabView,
     RewindEditView, RewindInput, RewindRepoView, RewindResultView, RewindScopeView, RewindStage,
@@ -274,10 +275,26 @@ use ot_app_core::{
     Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
     Platform as CorePlatform,
 };
+use ot_app_core::{
+    OutdatedDraftView, PullRequestActionView, PullRequestCheckView, PullRequestChecksView,
+    PullRequestCiJobView, PullRequestCiLogView, PullRequestCiStageView, PullRequestCiView,
+    PullRequestCommentView, PullRequestCommitView, PullRequestConversationView,
+    PullRequestDetailView, PullRequestFactView, PullRequestFilesView, PullRequestGuideStepView,
+    PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView,
+    PullRequestNewCommentView, PullRequestOverviewView, PullRequestReplyView,
+    PullRequestReviewBarView, PullRequestReviewChoiceView, PullRequestReviewKind,
+    PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
+    PullRequestThreadItemView,
+};
 use ot_app_core::{PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
+};
+use ot_app_core::{
+    PullRequestBadgeView, PullRequestMenuOption, PullRequestMenuView, PullRequestNameFormView,
+    PullRequestRowView, PullRequestSaveView, PullRequestThreadView, PullRequestsInput,
+    PullRequestsView,
 };
 use ot_app_core::{ThreadDetail, ThreadDetailOptionView, ThreadDetailsMenuView};
 use ot_client::MarkColor;
@@ -716,6 +733,7 @@ pub enum Tab {
     Repositories,
     Skills,
     Issues,
+    PullRequests,
     Search,
     Usage,
     Settings,
@@ -1340,6 +1358,42 @@ pub struct ChangedFileView {
 pub struct DiffHunkView {
     pub header: String,
     pub lines: Vec<DiffLineView>,
+    pub guide: Option<HunkGuideView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct HunkGuideView {
+    pub step_label: String,
+    pub why: String,
+    pub look_closely: Option<String>,
+    pub current: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestGuideStepView {
+    pub label: String,
+    pub why: String,
+    pub look_closely: Option<String>,
+    pub current: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestGuideView {
+    pub summary: Option<String>,
+    pub status: String,
+    pub stale: bool,
+    pub writing: bool,
+    pub error: Option<String>,
+    pub generate_label: String,
+    pub can_generate: bool,
+    pub generate_disabled: Option<String>,
+    pub can_follow: bool,
+    pub following: bool,
+    pub step_label: String,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub steps: Vec<PullRequestGuideStepView>,
+    pub header_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -1374,6 +1428,7 @@ pub struct PullRequestLinkView {
     pub url: String,
     pub label: String,
     pub number: Option<i64>,
+    pub open: Intent,
 }
 
 #[uniffi::remote(Record)]
@@ -1763,6 +1818,9 @@ pub enum Intent {
     SetAutoOpenChanges {
         on: bool,
     },
+    SetStripAgentCredits {
+        on: bool,
+    },
     OpenFilePath {
         path: String,
     },
@@ -1807,6 +1865,9 @@ pub enum Intent {
     Issues {
         input: IssuesInput,
     },
+    PullRequests {
+        input: PullRequestsInput,
+    },
     IssueSettings {
         input: IssueSettingsInput,
     },
@@ -1833,6 +1894,23 @@ pub enum Intent {
     OpenLinkedIssue {
         repository_id: String,
         key: String,
+    },
+    OpenPullRequest {
+        repository_id: String,
+        number: u64,
+    },
+    WorkOnPullRequest {
+        repository_id: String,
+        number: u64,
+    },
+    WorkOnPullRequestUrl {
+        url: String,
+    },
+    OpenPullRequestUrl {
+        url: String,
+    },
+    PullRequest {
+        input: PullRequestInput,
     },
     OpenPlan {
         plan_id: String,
@@ -1971,6 +2049,9 @@ pub enum Intent {
     },
     SetProjectAbbreviation {
         abbreviation: String,
+    },
+    SetProjectCommitInstructions {
+        text: String,
     },
     SetProjectTitleStyle {
         style: String,
@@ -2285,6 +2366,9 @@ pub enum Intent {
     PinChat {
         chat_id: String,
         pinned: bool,
+    },
+    UnlinkPullRequest {
+        url: String,
     },
     DeleteChat {
         chat_id: String,
@@ -6004,6 +6088,8 @@ pub struct ContextChipView {
     pub error: Option<String>,
     pub turn_id: Option<String>,
     pub focus_comment: bool,
+    pub open: Option<Intent>,
+    pub work: Option<Intent>,
 }
 
 #[uniffi::remote(Record)]
@@ -6544,6 +6630,7 @@ pub struct PropertyRowView {
     pub muted: bool,
     pub at_ms: Option<i64>,
     pub link: Option<Intent>,
+    pub unlink: Option<Intent>,
     pub picker: Option<PropertyPickerView>,
 }
 
@@ -7164,6 +7251,8 @@ pub struct ProjectEditorView {
     pub title_style: String,
     pub title_style_max: u32,
     pub show_title_style: bool,
+    pub commit_instructions: String,
+    pub commit_instructions_max: u32,
     pub abbreviation: String,
     pub abbreviation_placeholder: String,
     pub color_hex: String,
@@ -7509,6 +7598,10 @@ pub enum TabTarget {
     Issue {
         repository_id: String,
         key: String,
+    },
+    PullRequest {
+        repository_id: String,
+        number: u64,
     },
     ListedIssue {
         key: String,
@@ -9415,6 +9508,473 @@ pub struct SearchView {
 // The usage screen (plan ed3dae8b) and the chart models it carries (`ot-charts`). The charts are
 // unit-viewport geometry: both UIs draw the same `PathCommand`s.
 
+#[uniffi::remote(Enum)]
+pub enum PullRequestStateFilter {
+    Open,
+    Merged,
+    Closed,
+    All,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestChecksState {
+    Passing,
+    Failing,
+    Pending,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestSort {
+    Updated,
+    Created,
+    Number,
+    Title,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestSortOrder {
+    Descending,
+    Ascending,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestsInput {
+    Refresh,
+    SetState {
+        state: PullRequestStateFilter,
+    },
+    SetAuthor {
+        login: Option<String>,
+    },
+    SetReviewRequested {
+        login: Option<String>,
+    },
+    ToggleRepository {
+        repository_id: String,
+    },
+    ClearRepositories,
+    SetChecks {
+        checks: Option<PullRequestChecksState>,
+    },
+    SetSort {
+        sort: PullRequestSort,
+    },
+    SetOrder {
+        order: PullRequestSortOrder,
+    },
+    QueryCommitted {
+        text: String,
+    },
+    ClearFilters,
+    PickView {
+        id: Option<String>,
+    },
+    StartSave,
+    StartRename {
+        id: String,
+    },
+    NameChanged {
+        text: String,
+    },
+    CommitName,
+    CancelName,
+    UpdateView,
+    DeleteView {
+        id: String,
+    },
+    MoveView {
+        id: String,
+        later: bool,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestMenuOption {
+    pub label: String,
+    pub selected: bool,
+    pub input: PullRequestsInput,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestMenuView {
+    pub id: String,
+    pub label: String,
+    pub options: Vec<PullRequestMenuOption>,
+    pub active: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestThreadView {
+    pub title: String,
+    pub open: Intent,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestBadgeView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestSaveView {
+    pub label: String,
+    pub input: PullRequestsInput,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestNameFormView {
+    pub title: String,
+    pub text: String,
+    pub confirm_label: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestRowView {
+    pub key: String,
+    pub number_label: String,
+    pub title: String,
+    pub repository: String,
+    pub author: Option<String>,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub draft: bool,
+    pub review: Option<PullRequestBadgeView>,
+    pub checks: Option<PullRequestBadgeView>,
+    pub updated_label: Option<String>,
+    pub threads: Vec<PullRequestThreadView>,
+    pub open: Intent,
+    pub work: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestsView {
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub failures: Vec<String>,
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab_picks: Vec<PullRequestsInput>,
+    pub menus: Vec<PullRequestMenuView>,
+    pub view_menu: Option<PullRequestMenuView>,
+    pub query: String,
+    pub rows: Vec<PullRequestRowView>,
+    pub total: u32,
+    pub count_label: String,
+    pub empty_message: Option<String>,
+    pub can_clear: bool,
+    pub offline: bool,
+    pub fetched_label: Option<String>,
+    pub save: Option<PullRequestSaveView>,
+    pub name_form: Option<PullRequestNameFormView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestTab {
+    Overview,
+    Conversation,
+    Checks,
+    Commits,
+    Files,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestInput {
+    Refresh,
+    SelectTab { tab: PullRequestTab },
+    Review { input: ChangesInput },
+    CommentText { text: String },
+    SubmitComment,
+    SendReview { kind: PullRequestReviewKind },
+    StartReply { thread_id: String },
+    ReplyText { text: String },
+    SubmitReply,
+    CancelReply,
+    SetResolved { thread_id: String, resolved: bool },
+    EditDraft { id: String },
+    DeleteDraft { id: String },
+    CancelDraftEdit,
+    SetReviewKind { kind: PullRequestReviewKind },
+    SummaryText { text: String },
+    SubmitReview,
+    SetMergeMethod { id: String },
+    MergeTitleText { text: String },
+    MergeBodyText { text: String },
+    SubmitMerge,
+    SetAutoMerge { on: bool },
+    Revert,
+    ApproveRuns,
+    OpenCiLog { job_id: String },
+    CloseCiLog,
+    RetryCiJob { job_id: String },
+    MergeStack,
+    RebaseStack,
+    GenerateGuide,
+    FollowGuide,
+    StopGuide,
+    GuideStep { next: bool },
+    GuideGoto { index: u32 },
+}
+
+#[uniffi::remote(Enum)]
+pub enum PullRequestReviewKind {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestReviewChoiceView {
+    pub kind: PullRequestReviewKind,
+    pub label: String,
+    pub selected: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct OutdatedDraftView {
+    pub id: String,
+    pub location: String,
+    pub body: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestReviewBarView {
+    pub count_label: String,
+    pub choices: Vec<PullRequestReviewChoiceView>,
+    pub summary: String,
+    pub can_submit: bool,
+    pub disabled_reason: Option<String>,
+    pub outdated_note: Option<String>,
+    pub outdated: Vec<OutdatedDraftView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestReviewerView {
+    pub login: String,
+    pub state_label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestFactView {
+    pub label: String,
+    pub value: String,
+    pub tone: Option<Tone>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCommentView {
+    pub key: String,
+    pub author: String,
+    pub when: Option<String>,
+    pub body: Document,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestReplyView {
+    pub text: String,
+    pub can_send: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestThreadItemView {
+    pub id: String,
+    pub location: String,
+    pub resolved: bool,
+    pub comments: Vec<PullRequestCommentView>,
+    pub reply_disabled: Option<String>,
+    pub resolve_label: Option<String>,
+    pub resolve_disabled: Option<String>,
+    pub reply: Option<PullRequestReplyView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestNewCommentView {
+    pub text: String,
+    pub reviews: Vec<PullRequestReviewChoiceView>,
+    pub can_send: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCheckView {
+    pub name: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub open: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCommitView {
+    pub sha: String,
+    pub short_sha: String,
+    pub headline: String,
+    pub author: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestMergeChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestMergeView {
+    pub choices: Vec<PullRequestMergeChoiceView>,
+    pub methods_note: Option<String>,
+    pub show_message: bool,
+    pub title: String,
+    pub body: String,
+    pub credits_note: Option<String>,
+    pub merge_label: String,
+    pub can_merge: bool,
+    pub merge_disabled: Option<String>,
+    pub auto_merge_label: String,
+    pub auto_merge: bool,
+    pub can_auto_merge: bool,
+    pub auto_merge_disabled: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestOverviewView {
+    pub description: Option<Document>,
+    pub facts: Vec<PullRequestFactView>,
+    pub reviewers: Vec<PullRequestReviewerView>,
+    pub labels: Vec<String>,
+    pub merge: Option<PullRequestMergeView>,
+    pub stack: Option<PullRequestStackView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestStackLayerView {
+    pub number_label: String,
+    pub title: String,
+    pub branches: String,
+    pub current: bool,
+    pub status_label: Option<String>,
+    pub status_tone: Tone,
+    pub detail: Option<String>,
+    pub open: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestStackView {
+    pub base_label: String,
+    pub layers: Vec<PullRequestStackLayerView>,
+    pub merge_label: String,
+    pub can_merge: bool,
+    pub merge_disabled: Option<String>,
+    pub rebase_label: String,
+    pub can_rebase: bool,
+    pub rebase_disabled: Option<String>,
+    pub running: Option<String>,
+    pub summary: Option<String>,
+    pub summary_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestConversationView {
+    pub comments: Vec<PullRequestCommentView>,
+    pub threads: Vec<PullRequestThreadItemView>,
+    pub threads_note: Option<String>,
+    pub new_comment: PullRequestNewCommentView,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestActionView {
+    pub label: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub busy: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCiJobView {
+    pub id: String,
+    pub name: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub duration: Option<String>,
+    pub open: bool,
+    pub can_retry: bool,
+    pub retrying: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCiStageView {
+    pub name: String,
+    pub jobs: Vec<PullRequestCiJobView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCiLogView {
+    pub job_name: String,
+    pub text: String,
+    pub note: Option<String>,
+    pub live: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestCiView {
+    pub summary: String,
+    pub stages: Vec<PullRequestCiStageView>,
+    pub log: Option<PullRequestCiLogView>,
+    pub open: Option<Intent>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestChecksView {
+    pub ci: Option<PullRequestCiView>,
+    pub approve_runs: Option<PullRequestActionView>,
+    pub summary: String,
+    pub checks: Vec<PullRequestCheckView>,
+    pub note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestFilesView {
+    pub review: Option<ChangesReviewView>,
+    pub message: Option<String>,
+    pub bar: Option<PullRequestReviewBarView>,
+    pub guide: PullRequestGuideView,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestDetailView {
+    pub loading: bool,
+    pub error: Option<String>,
+    pub number_label: String,
+    pub title: String,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub draft: bool,
+    pub repository: String,
+    pub branches: Option<String>,
+    pub byline: Option<String>,
+    pub open_on_forge: Option<Intent>,
+    pub work_on: Option<Intent>,
+    pub revert: Option<PullRequestActionView>,
+    pub tabs: Vec<UnderlineTabView>,
+    pub tab_picks: Vec<PullRequestTab>,
+    pub tab: PullRequestTab,
+    pub overview: PullRequestOverviewView,
+    pub conversation: PullRequestConversationView,
+    pub checks: PullRequestChecksView,
+    pub commits: Vec<PullRequestCommitView>,
+    pub files: PullRequestFilesView,
+    pub busy: bool,
+    pub offline: bool,
+    pub fetched_label: Option<String>,
+    pub via_label: Option<String>,
+    pub signed_out: Option<String>,
+    pub pending: Vec<String>,
+}
+
 /// The window the usage screen summarises.
 #[uniffi::remote(Enum)]
 pub enum UsageRange {
@@ -11182,6 +11742,9 @@ pub struct ThreadSettingsView {
     pub auto_open_changes_label: String,
     pub auto_open_changes_description: String,
     pub auto_open_changes: bool,
+    pub strip_agent_credits_label: String,
+    pub strip_agent_credits_description: String,
+    pub strip_agent_credits: bool,
     pub enabled: bool,
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
@@ -11462,6 +12025,7 @@ pub enum TextGenInput {
     SetBaseUrl { text: String },
     SetModel { text: String },
     SetTitleStyle { text: String },
+    SetCommitInstructions { text: String },
     SetKey { text: String },
     Save,
     Revert,
@@ -11511,6 +12075,8 @@ pub struct TextGenSettingsView {
     pub model_placeholder: String,
     pub title_style: String,
     pub title_style_max: u32,
+    pub commit_instructions: String,
+    pub commit_instructions_max: u32,
     pub key: String,
     pub key_status: String,
     pub can_save_key: bool,
@@ -12633,6 +13199,12 @@ pub enum ScreenView {
     },
     Issues {
         view: IssuesView,
+    },
+    PullRequests {
+        view: PullRequestsView,
+    },
+    PullRequest {
+        view: PullRequestDetailView,
     },
     Search {
         view: SearchView,

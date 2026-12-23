@@ -13,29 +13,33 @@ use ot_api::domain::{
     ChatRuleId, ChatSettledBy, ChatSort, ChatState, ChatSubject, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus, ContextCreator, ContextItem,
     ContextItemId, ContextItemPatch, ContextOverrideMode, CreatedRepository, DEFAULT_GOAL_TURNS,
-    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DriverCapabilities,
-    FiledFeedback, ForgeKind, GoalAction, HideReason, IdQuery, Issue, IssueComment, IssueCounts,
-    IssueFilter, IssueLabel, IssueMilestone, IssuePriority, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, LinkedWork, Loop, LoopCommands, LoopCommandsSetting, LoopId, LoopListKind,
-    LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS, McpField, McpScope, McpToolsets,
-    McpTransport, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
-    NewContextItem, NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
-    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft,
-    PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    Device, DeviceId, DeviceScope, DeviceScopes, DiscoveryReport, DraftReviewComment,
+    DraftReviewCommentId, DriverCapabilities, FiledFeedback, ForgeKind, GoalAction, HideReason,
+    IdQuery, Issue, IssueComment, IssueCounts, IssueFilter, IssueLabel, IssueMilestone,
+    IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType,
+    IssueUser, JiraProject, JobId, LastActivity, LinearTeam, LinkedWork, Loop, LoopCommands,
+    LoopCommandsSetting, LoopId, LoopListKind, LoopOverrides, MAX_GOAL_TURNS, MAX_TURN_ATTACHMENTS,
+    McpField, McpScope, McpToolsets, McpTransport, MergeMethod, MessageKind, MessageStatus,
+    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewContextItem, NewDraftReviewComment,
+    NewFeedback, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
+    PermissionChoice, PermissionRequest, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, QuestionAttachments,
-    RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout,
-    ResolvedLoopCommands, ResolvedSetting, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
-    Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone, prompt_length_refusal,
+    ProjectId, ProjectPatch, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
+    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
+    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
+    RepositoryRule, RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands,
+    ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
+    RunStatus, SavedPullRequestView, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillUsageFilter,
+    SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId,
+    TaskOutcomeSummary, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, ViewedFile,
+    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    prompt_length_refusal,
 };
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData, Base64Bytes,
@@ -4214,6 +4218,18 @@ impl OtApiServer for Service {
         self.store.pin_chat(id, pinned).await.map_err(store_error)
     }
 
+    async fn chat_unlink_pull_request(&self, id: ChatId, url: String) -> RpcResult<Chat> {
+        self.store
+            .unlink_chat_pull_request(id, &url)
+            .await
+            .map_err(store_error)?;
+        self.store
+            .get_chat(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound(format!("chat {id}")).into())
+    }
+
     async fn chat_groups(&self) -> RpcResult<Vec<ChatGroup>> {
         self.store.list_chat_groups().await.map_err(store_error)
     }
@@ -4425,6 +4441,18 @@ impl OtApiServer for Service {
             .set_chat_auto_settle(id, auto_settle)
             .await
             .map_err(store_error)
+    }
+
+    async fn chat_set_wake_on_pr(&self, id: ChatId, wake_on_pr: bool) -> RpcResult<bool> {
+        self.store
+            .set_chat_wake_on_pr(id, wake_on_pr)
+            .await
+            .map_err(store_error)?;
+        Ok(wake_on_pr)
+    }
+
+    async fn chat_wake_on_pr(&self, id: ChatId) -> RpcResult<bool> {
+        self.store.chat_wake_on_pr(id).await.map_err(store_error)
     }
 
     async fn chat_set_browser(&self, id: ChatId, browser: bool) -> RpcResult<Chat> {
@@ -4867,6 +4895,11 @@ impl OtApiServer for Service {
             switch_to: switching.then_some(driver.as_str()),
             browser_off,
         };
+        // A worktree started on a pull request's head links that pull request to the thread.
+        let pull_link = worktree.as_ref().and_then(|request| {
+            let number = ot_chat::worktrees::pull_request_ref_number(request.base.as_deref()?)?;
+            Some((request.repository_id, number))
+        });
         let sent = match worktree {
             // Only a new chat starts in a new worktree (checked above).
             None if !created => {
@@ -4910,6 +4943,10 @@ impl OtApiServer for Service {
                 return Err(store_error(err));
             }
         };
+        if let Some((repository_id, number)) = pull_link {
+            self.link_worktree_pull_request(chat_key, repository_id, number)
+                .await;
+        }
         if let Some(message) = replaced {
             self.chat_warning(&turn, message).await;
         }
@@ -6184,6 +6221,212 @@ impl OtApiServer for Service {
         query: Option<String>,
     ) -> RpcResult<Vec<RepositoryPullRequest>> {
         Self::pull_requests_list(self, repository_id, query).await
+    }
+
+    async fn pull_requests_search(
+        &self,
+        filter: Option<PullRequestFilter>,
+        sort: Option<PullRequestSort>,
+        order: Option<PullRequestSortOrder>,
+    ) -> RpcResult<PullRequestSearch> {
+        Self::pull_requests_search(self, filter, sort, order).await
+    }
+
+    async fn pull_requests_get(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<PullRequestDetail> {
+        Self::pull_requests_get(self, repository_id, number).await
+    }
+
+    async fn pull_requests_capabilities(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<PullRequestCapabilities> {
+        Self::pull_requests_capabilities(self, repository_id).await
+    }
+
+    async fn pull_requests_access(
+        &self,
+        repository_id: RepositoryId,
+    ) -> RpcResult<ot_api::domain::ForgeAccess> {
+        Self::pull_requests_access(self, repository_id).await
+    }
+
+    async fn pull_requests_revert(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<ot_api::domain::RevertedPullRequest> {
+        Self::pull_requests_revert(self, repository_id, number).await
+    }
+
+    async fn pull_requests_ci(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        action: ot_api::domain::CiAction,
+    ) -> RpcResult<ot_api::domain::CiOutcome> {
+        Self::pull_requests_ci(self, repository_id, number, action).await
+    }
+
+    async fn pull_requests_write(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> RpcResult<()> {
+        Self::pull_requests_write(self, repository_id, number, write).await
+    }
+
+    async fn pull_requests_agent_write(
+        &self,
+        chat_id: Option<ChatId>,
+        repository_id: RepositoryId,
+        number: u64,
+        write: PullRequestWrite,
+    ) -> RpcResult<ot_api::AgentPullRequestWrite> {
+        Self::pull_requests_agent_write(self, chat_id, repository_id, number, write).await
+    }
+
+    async fn pull_requests_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Option<PullRequestStack>> {
+        Self::pull_requests_stack(self, repository_id, number).await
+    }
+
+    async fn pull_requests_merge_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        method: Option<MergeMethod>,
+        strip_credits: Option<bool>,
+    ) -> RpcResult<StackActionResult> {
+        Self::pull_requests_merge_stack(
+            self,
+            repository_id,
+            number,
+            method,
+            strip_credits.unwrap_or(true),
+        )
+        .await
+    }
+
+    async fn pull_requests_rebase_stack(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<StackActionResult> {
+        Self::pull_requests_rebase_stack(self, repository_id, number).await
+    }
+
+    async fn pull_requests_submit_review(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        verdict: ReviewVerdict,
+        body: Option<String>,
+    ) -> RpcResult<()> {
+        Self::pull_requests_submit_review(self, repository_id, number, verdict, body).await
+    }
+
+    async fn pull_requests_views(&self) -> RpcResult<Vec<SavedPullRequestView>> {
+        Self::pull_requests_views(self).await
+    }
+
+    async fn pull_requests_save_view(
+        &self,
+        id: Option<PullRequestViewId>,
+        name: String,
+        filter: PullRequestFilter,
+        sort: Option<PullRequestSort>,
+        order: Option<PullRequestSortOrder>,
+    ) -> RpcResult<SavedPullRequestView> {
+        Self::pull_requests_save_view(self, id, name, filter, sort, order).await
+    }
+
+    async fn pull_requests_delete_view(&self, id: PullRequestViewId) -> RpcResult<()> {
+        Self::pull_requests_delete_view(self, id).await
+    }
+
+    async fn pull_requests_reorder_views(
+        &self,
+        ids: Vec<PullRequestViewId>,
+    ) -> RpcResult<Vec<SavedPullRequestView>> {
+        Self::pull_requests_reorder_views(self, ids).await
+    }
+
+    async fn pull_requests_drafts(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Vec<DraftReviewComment>> {
+        Self::pull_requests_drafts(self, repository_id, number).await
+    }
+
+    async fn pull_requests_add_draft(
+        &self,
+        draft: NewDraftReviewComment,
+    ) -> RpcResult<DraftReviewComment> {
+        Self::pull_requests_add_draft(self, draft).await
+    }
+
+    async fn pull_requests_edit_draft(
+        &self,
+        id: DraftReviewCommentId,
+        body: String,
+    ) -> RpcResult<()> {
+        Self::pull_requests_edit_draft(self, id, body).await
+    }
+
+    async fn pull_requests_delete_draft(&self, id: DraftReviewCommentId) -> RpcResult<()> {
+        Self::pull_requests_delete_draft(self, id).await
+    }
+
+    async fn pull_requests_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Option<ReviewGuide>> {
+        Self::pull_requests_guide(self, repository_id, number).await
+    }
+
+    async fn pull_requests_generate_guide(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<ReviewGuide> {
+        Self::pull_requests_generate_guide(self, repository_id, number).await
+    }
+
+    async fn pull_requests_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<Vec<ViewedFile>> {
+        Self::pull_requests_viewed(self, repository_id, number).await
+    }
+
+    async fn pull_requests_mark_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+        hash: String,
+    ) -> RpcResult<ViewedFile> {
+        Self::pull_requests_mark_viewed(self, repository_id, number, path, hash).await
+    }
+
+    async fn pull_requests_unmark_viewed(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        path: String,
+    ) -> RpcResult<bool> {
+        Self::pull_requests_unmark_viewed(self, repository_id, number, path).await
     }
 
     async fn issues_list(

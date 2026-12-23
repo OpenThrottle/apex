@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO chat_pr_wake_off (chat_id) VALUES (?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "a6f61aab79aebdbe594c91362c58bee93203fa47079e722c18ecb03d28be6fd4"
+}

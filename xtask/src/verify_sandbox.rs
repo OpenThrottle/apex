@@ -30,6 +30,8 @@ use crate::workspace;
 
 /// Short on purpose: a Unix socket path holds about 100 bytes.
 const SANDBOX: &str = "/tmp/ot-verify";
+/// The linked machine's sandbox, apart from [`SANDBOX`] (a socket path holds about 100 bytes).
+const STUDIO: &str = "/tmp/ot-verify-studio";
 /// Where a commit of the fixture repository is dated, so its sha is the same on every run.
 const FIXTURE_DATE: &str = "2026-01-01T00:00:00+00:00";
 /// The fixture's remote: a host the forge table knows, never contacted (the forge is fake).
@@ -53,12 +55,20 @@ pub(crate) struct Sandbox {
     otd: PathBuf,
     /// None while a scenario has it stopped.
     daemon: Option<Child>,
+    /// The daemon comes back from a stop with no forge sign-in (the fake forge answers as a
+    /// signed-out one), as when a Mac was never logged in to GitHub.
+    pub(crate) signed_out_on_restart: bool,
+    /// A second daemon linked as the machine `studio`, with a sign-in.
+    studio: Option<Child>,
 }
 
 impl Sandbox {
     /// Stop the daemon. The sandbox's files stay.
     pub(crate) fn stop(mut self) {
         self.stop_daemon();
+        if let Some(mut studio) = self.studio.take() {
+            crate::process_group::kill_group(&mut studio);
+        }
     }
 
     /// Take the daemon away, as when it crashes: the app goes offline.
@@ -68,10 +78,56 @@ impl Sandbox {
         }
     }
 
+    /// Start a second daemon in a sandbox of its own, seeded with the same fixture repository
+    /// (so the same remote), and link it to the app as the machine `studio`: its credentials go in
+    /// `machines/studio.json`.
+    pub(crate) fn link_studio(&mut self, binaries: &Binaries) -> anyhow::Result<()> {
+        let dir = PathBuf::from(STUDIO);
+        if dir.exists() {
+            fs::remove_dir_all(&dir).context("clearing the studio sandbox")?;
+        }
+        fs::create_dir_all(dir.join("data")).context("creating the studio sandbox")?;
+        let socket = dir.join("data/otd.sock");
+        let mut daemon = launch(&binaries.otd, &dir, &socket, false)?;
+        let linked = (|| -> anyhow::Result<()> {
+            {
+                let output = Command::new(&binaries.ot)
+                    .args(["verify-link", "--name", "studio", "--socket"])
+                    .arg(&socket)
+                    .arg("--dir")
+                    .arg(self.dir.join("machines"))
+                    .output()
+                    .context("running ot verify-link")?;
+                if output.status.success() {
+                    Ok(())
+                } else {
+                    bail!(
+                        "ot verify-link failed: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )
+                }
+            }
+        })();
+        if let Err(err) = linked {
+            crate::process_group::kill_group(&mut daemon);
+            return Err(err.context(format!(
+                "linking studio; see {}",
+                dir.join("otd.log").display()
+            )));
+        }
+        self.studio = Some(daemon);
+        Ok(())
+    }
+
     /// Bring it back on the same data and socket.
     pub(crate) fn start_daemon(&mut self) -> anyhow::Result<()> {
         if self.daemon.is_none() {
-            self.daemon = Some(launch(&self.otd, &self.dir, &self.socket)?);
+            self.daemon = Some(launch(
+                &self.otd,
+                &self.dir,
+                &self.socket,
+                self.signed_out_on_restart,
+            )?);
         }
         Ok(())
     }
@@ -122,7 +178,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
     // The agents' past sessions Settings › Import lists: seeded in the same home, never the user's
     // own (plan 01a29eb2).
     session_sources(&dir.join("import-home"), &dir, &repo)?;
-    let mut daemon = launch(&binaries.otd, &dir, &socket)?;
+    let mut daemon = launch(&binaries.otd, &dir, &socket, false)?;
     match seed(&binaries.ot, &socket, &repo, &dir.join("browser"), queued) {
         Ok(seeded) => Ok(Sandbox {
             dir,
@@ -130,6 +186,8 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
             seeded,
             otd: binaries.otd.clone(),
             daemon: Some(daemon),
+            signed_out_on_restart: false,
+            studio: None,
         }),
         Err(err) => {
             crate::process_group::kill_group(&mut daemon);
@@ -140,7 +198,7 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, queued: bool) -> anyhow::R
 }
 
 /// Start the sandbox's daemon and wait until its socket answers.
-fn launch(otd: &Path, dir: &Path, socket: &Path) -> anyhow::Result<Child> {
+fn launch(otd: &Path, dir: &Path, socket: &Path, signed_out: bool) -> anyhow::Result<Child> {
     let model_dir = dir.join("data/model");
     let model_dir = model_dir.to_string_lossy();
     let import_home = dir.join("import-home");
@@ -167,6 +225,12 @@ fn launch(otd: &Path, dir: &Path, socket: &Path) -> anyhow::Result<Child> {
             "--session-import-pause-ms",
             "700",
         ],
+        // The fake forge answers every pull request call as "not signed in".
+        if signed_out {
+            &[("OT_FAKE_ISSUES_UNREACHABLE", "1")]
+        } else {
+            &[]
+        },
         true,
     )
 }

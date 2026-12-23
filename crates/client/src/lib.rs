@@ -43,9 +43,9 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AGENT_PATH, AGENT_TOKEN_ENV, AccessOutcome, AccessRequest, AccessTicket, AgentSessionChange,
-    AgentWork, AllowedCommandGrant, AttachmentData, BROWSER_GRANT_ENV, Base64Bytes,
-    BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport,
+    AGENT_PATH, AGENT_TOKEN_ENV, AccessOutcome, AccessRequest, AccessTicket, AgentPullRequestWrite,
+    AgentSessionChange, AgentWork, AllowedCommandGrant, AttachmentData, BROWSER_GRANT_ENV,
+    Base64Bytes, BrowserAgentOwner, BrowserAgentPresence, BrowserAgentTab, BrowserAgentTabReport,
     BrowserAgentTabs, BrowserCaptured, BrowserColorScheme, BrowserFound, BrowserImportSite,
     BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserInstall,
     BrowserKeyKind, BrowserLocation, BrowserMouseButton, BrowserMouseKind, BrowserOpened,

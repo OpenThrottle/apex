@@ -159,6 +159,19 @@ const SETS: &[(&str, &[&str])] = &[
             "get_task_outcomes",
         ],
     ),
+    (
+        "pullrequests",
+        &[
+            "comment_on_pull_request",
+            "get_pull_request",
+            "get_pull_request_diff",
+            "get_pull_request_threads",
+            "list_pull_requests",
+            "merge_pull_request",
+            "open_pull_request",
+            "review_pull_request",
+        ],
+    ),
 ];
 
 fn command(dir: &Path, toolsets: Option<&str>) -> Command {
@@ -289,7 +302,7 @@ async fn an_unknown_toolset_fails_the_start_and_lists_the_valid_names() -> anyho
     assert!(stderr.contains("unknown toolset \"blog\""), "{stderr}");
     assert!(
         stderr.contains(
-            "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, all, none"
+            "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, all, none"
         ),
         "{stderr}"
     );

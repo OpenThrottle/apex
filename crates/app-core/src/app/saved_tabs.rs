@@ -49,6 +49,14 @@ fn save_route(route: &Route) -> Option<SavedRoute> {
         Route::Skills => SavedRoute::Skills,
         Route::SkillPage(name) => SavedRoute::SkillPage { name: name.clone() },
         Route::Issues => SavedRoute::Issues,
+        Route::PullRequests => SavedRoute::PullRequests,
+        Route::PullRequest {
+            repository_id,
+            number,
+        } => SavedRoute::PullRequest {
+            repository_id: repository_id.to_string(),
+            number: *number,
+        },
         Route::Issue { repository_id, key } => SavedRoute::Issue {
             repository_id: repository_id.to_string(),
             key: key.clone(),
@@ -107,6 +115,14 @@ fn load_route(saved: &SavedRoute) -> Option<Route> {
         SavedRoute::Skills => Route::Skills,
         SavedRoute::SkillPage { name } => Route::SkillPage(name.clone()),
         SavedRoute::Issues => Route::Issues,
+        SavedRoute::PullRequests => Route::PullRequests,
+        SavedRoute::PullRequest {
+            repository_id,
+            number,
+        } => Route::PullRequest {
+            repository_id: parse(repository_id)?,
+            number: *number,
+        },
         SavedRoute::Issue { repository_id, key } => Route::Issue {
             repository_id: parse(repository_id)?,
             key: key.clone(),
@@ -398,6 +414,9 @@ impl App {
                 repository_id: id, ..
             }
             | Route::Issue {
+                repository_id: id, ..
+            }
+            | Route::PullRequest {
                 repository_id: id, ..
             } => catalog_says && self.catalog.repository(*id).is_none(),
             Route::Schedule(id) => self

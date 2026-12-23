@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", filter AS \"filter!\", sort AS \"sort!\",\n                      sort_order AS \"sort_order!\", created_at AS \"created_at!\",\n                      updated_at AS \"updated_at!\"\n               FROM pull_request_views WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "filter!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "filter"
+          }
+        }
+      },
+      {
+        "name": "sort!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "sort"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_views",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "20bc98bf9c117ffa006da2b9390475c8f71b0dfb33f8e1a5ace82bff1813c0fe"
+}

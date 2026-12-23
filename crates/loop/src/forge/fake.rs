@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::remote;
 use super::{
-    BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
-    PullRequestStatus,
+    BoxFuture, Forge, ForgeError, PullRequest, PullRequestActivity, PullRequestRequest,
+    PullRequestState, PullRequestStatus,
 };
 
 /// With this set, a created repository's SSH clone URL is `<value>/<owner>/<name>.git`, so a test
@@ -61,6 +61,8 @@ pub struct FakeForge {
     statuses: Mutex<BTreeMap<String, PullRequestStatus>>,
     /// What `pull_request` answers, by number; a number not here is an open pull request.
     numbered: Mutex<BTreeMap<i64, PullRequest>>,
+    /// What `pull_request_activity` answers, by number; a number not here has none.
+    activity: Mutex<BTreeMap<i64, PullRequestActivity>>,
     /// Every number `pull_request` was asked about, in order.
     asked: Mutex<Vec<i64>>,
     /// The error `pull_request` fails with, by number; checked before `numbered`.
@@ -93,6 +95,7 @@ impl FakeForge {
             opened: Mutex::default(),
             statuses: Mutex::default(),
             numbered: Mutex::default(),
+            activity: Mutex::default(),
             asked: Mutex::default(),
             failures: Mutex::default(),
             unreachable: false,
@@ -152,6 +155,13 @@ impl FakeForge {
                     url: url.into(),
                 },
             );
+        }
+    }
+
+    /// Make `pull_request_activity` answer `activity` for pull request `number`.
+    pub fn set_activity(&self, number: i64, activity: PullRequestActivity) {
+        if let Ok(mut all) = self.activity.lock() {
+            all.insert(number, activity);
         }
     }
 
@@ -338,6 +348,27 @@ impl Forge for FakeForge {
                 merge_sha: None,
                 url: format!("https://fake.invalid/pull/{number}"),
             }))
+        })
+    }
+
+    fn pull_request_activity<'a>(
+        &'a self,
+        _dir: &'a Path,
+        number: i64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestActivity, ForgeError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(ForgeError::Failed(
+                    "the fake forge is unreachable".to_owned(),
+                ));
+            }
+            Ok(self
+                .activity
+                .lock()
+                .ok()
+                .and_then(|all| all.get(&number).cloned())
+                .unwrap_or_default())
         })
     }
 

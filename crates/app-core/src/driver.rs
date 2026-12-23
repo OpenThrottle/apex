@@ -466,6 +466,8 @@ fn now_ms() -> i64 {
 
 /// What the driver shares with the tasks it spawns.
 struct Shared<K: Connector> {
+    /// Which daemon this is (`AppConfig::daemon_key`), for the files kept apart for each.
+    daemon_key: String,
     connector: Arc<K>,
     options: Options,
     out: Out,
@@ -784,6 +786,21 @@ impl<K: Connector> Shared<K> {
             }
             Effect::ChangeOfflineQueue(change) => {
                 self.outbox.change(self.window(), &change);
+            }
+            Effect::SavePullRequestQueue(entries) => {
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    let key = self.daemon_key.clone();
+                    if let Err(error) = crate::pull_request_offline::save(&dir, &key, &entries) {
+                        tracing::warn!(%error, "the pull request queue could not be written");
+                    }
+                }
+            }
+            Effect::SendPullRequestQueue(entries) => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    crate::pull_request_offline::send(&*client, entries, &out).await;
+                });
             }
             Effect::SendOfflineQueue { token } => {
                 let Some(client) = self.client() else { return };
@@ -2383,6 +2400,11 @@ async fn run<K: Connector>(
         options.window.as_ref().map_or(0, WindowSeat::window),
         tx.clone(),
     );
+    config.pull_request_queue = cache_dir
+        .as_deref()
+        .map(|dir| crate::pull_request_offline::load(dir, &config.daemon_key))
+        .unwrap_or_default();
+    let daemon_key = config.daemon_key.clone();
     let mut app = App::new(config, cached, now_ms());
     if let Some(seat) = &options.window {
         seat.publish_tabs(app.saved_window());
@@ -2394,6 +2416,7 @@ async fn run<K: Connector>(
     let (browser_calls, browser_queue) = mpsc::unbounded_channel();
     let (agent_tab_calls, agent_tab_queue) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
+        daemon_key,
         connector,
         options,
         out: Out(tx),

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ot_loop::{
-    FakeForge, ForgeRegistry, PrWatchConfig, PullRequestState, PullRequestWatcher, WatchReport,
+    BoxFuture, FailedCheck, FakeForge, ForgeRegistry, PrWatchConfig, PrWatchEvent, PrWatchSink,
+    PrWatchSubject, PullRequestActivity, PullRequestReviewNote, PullRequestState,
+    PullRequestWatcher, WatchReport,
 };
 use ot_store::domain::{
     ChatAccess, ChatId, CheckoutKind, NewChat, NewCheckout, NewPlan, NewRepository, PlanId,
@@ -278,5 +280,185 @@ async fn a_cancelled_watch_stops() -> anyhow::Result<()> {
     cancel.cancel();
     let stopped = fx.watcher(PrWatchConfig::default()).watch(&cancel).await;
     assert!(matches!(stopped, Err(ot_loop::WatchError::Cancelled)));
+    Ok(())
+}
+
+/// Records what the watch sends: the messages that woke a thread and every notification.
+#[derive(Debug, Default)]
+struct Recorder {
+    woken: std::sync::Mutex<Vec<(ChatId, String)>>,
+    notified: std::sync::Mutex<Vec<(PrWatchSubject, String, bool)>>,
+}
+
+impl PrWatchSink for Recorder {
+    fn wake(&self, chat_id: ChatId, message: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.woken
+                .lock()
+                .map_err(|e| e.to_string())?
+                .push((chat_id, message));
+            Ok(())
+        })
+    }
+
+    fn notify<'a>(
+        &'a self,
+        subject: PrWatchSubject,
+        event: &'a PrWatchEvent,
+        woke: bool,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Ok(mut notified) = self.notified.lock() {
+                notified.push((subject, event.key.clone(), woke));
+            }
+        })
+    }
+}
+
+impl Recorder {
+    fn woken(&self) -> Vec<(ChatId, String)> {
+        self.woken.lock().map(|w| w.clone()).unwrap_or_default()
+    }
+
+    fn notified(&self) -> Vec<(PrWatchSubject, String, bool)> {
+        self.notified.lock().map(|n| n.clone()).unwrap_or_default()
+    }
+}
+
+impl Fixture {
+    async fn watch_with(&self, sink: &Arc<Recorder>) -> anyhow::Result<WatchReport> {
+        let watcher = self
+            .watcher(PrWatchConfig::default())
+            .with_sink(sink.clone());
+        Ok(watcher.watch(&CancellationToken::new()).await?)
+    }
+}
+
+fn activity(head: &str) -> PullRequestActivity {
+    PullRequestActivity {
+        head_sha: head.to_owned(),
+        viewer: Some("agent-user".to_owned()),
+        ..PullRequestActivity::default()
+    }
+}
+
+fn red(name: &str) -> FailedCheck {
+    FailedCheck {
+        name: name.to_owned(),
+        summary: Some("failure".to_owned()),
+        url: Some("https://ci.invalid/run/1".to_owned()),
+    }
+}
+
+fn note(id: &str, author: &str) -> PullRequestReviewNote {
+    PullRequestReviewNote {
+        id: id.to_owned(),
+        author: author.to_owned(),
+        verdict: Some("CHANGES_REQUESTED".to_owned()),
+        body: "please rename this".to_owned(),
+        url: Some("https://github.com/acme/app/pull/4#r1".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn each_failed_check_review_and_conflict_wakes_the_thread_once() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let chat = fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    fx.forge
+        .set_numbered_pull_request(4, PullRequestState::Open, CHAT_PR);
+    let sink = Arc::new(Recorder::default());
+
+    // First look: a red check and a review already there are not news.
+    let mut before = activity("aaa");
+    before.failed_checks.push(red("old"));
+    before.reviews.push(note("review:0", "bob"));
+    fx.forge.set_activity(4, before.clone());
+    let first = fx.watch_with(&sink).await?;
+    assert_eq!((first.events, first.woken), (0, 0));
+
+    // Second cycle: a new failure, a review from someone else, the agent's own comment, a
+    // conflict.
+    let mut after = before;
+    after.failed_checks.push(red("tests"));
+    after.reviews.push(note("review:1", "alice"));
+    after.reviews.push(note("comment:2", "agent-user"));
+    after.conflicting = true;
+    fx.forge.set_activity(4, after);
+    let second = fx.watch_with(&sink).await?;
+    assert_eq!((second.events, second.woken), (3, 3));
+    let woken = sink.woken();
+    assert_eq!(woken.len(), 3);
+    assert!(woken.iter().all(|(id, _)| *id == chat));
+    assert!(woken[0].1.contains("tests") && woken[0].1.contains("https://ci.invalid/run/1"));
+    assert!(woken[1].1.contains("alice") && woken[1].1.contains("please rename this"));
+    assert!(woken[2].1.contains("conflicts"));
+
+    // Third cycle, nothing changed: no event twice.
+    let third = fx.watch_with(&sink).await?;
+    assert_eq!((third.events, third.woken), (0, 0));
+    assert_eq!(sink.woken().len(), 3);
+    assert_eq!(sink.notified().len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_thread_with_the_switch_off_is_told_but_not_woken() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let chat = fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    fx.store.set_chat_wake_on_pr(chat, false).await?;
+    fx.forge
+        .set_numbered_pull_request(4, PullRequestState::Open, CHAT_PR);
+    let sink = Arc::new(Recorder::default());
+    fx.forge.set_activity(4, activity("aaa"));
+    fx.watch_with(&sink).await?;
+
+    let mut next = activity("aaa");
+    next.failed_checks.push(red("tests"));
+    fx.forge.set_activity(4, next);
+    let report = fx.watch_with(&sink).await?;
+    assert_eq!((report.events, report.woken), (1, 0));
+    assert!(sink.woken().is_empty());
+    assert_eq!(
+        sink.notified(),
+        [(
+            PrWatchSubject::Chat(chat),
+            "check:tests@aaa".to_owned(),
+            false
+        )]
+    );
+
+    // Turning it back on does not replay what was already told.
+    fx.store.set_chat_wake_on_pr(chat, true).await?;
+    let again = fx.watch_with(&sink).await?;
+    assert_eq!(again.events, 0);
+    assert!(sink.woken().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_run_pull_request_never_starts_a_turn() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let (_, run) = fx.settled_run(7).await?;
+    fx.forge
+        .set_numbered_pull_request(7, PullRequestState::Open, RUN_PR);
+    let sink = Arc::new(Recorder::default());
+    fx.forge.set_activity(7, activity("aaa"));
+    fx.watch_with(&sink).await?;
+
+    let mut next = activity("aaa");
+    next.failed_checks.push(red("tests"));
+    next.reviews.push(note("review:1", "alice"));
+    next.conflicting = true;
+    fx.forge.set_activity(7, next);
+    let report = fx.watch_with(&sink).await?;
+    assert_eq!((report.events, report.woken), (3, 0));
+    assert!(sink.woken().is_empty());
+    let notified = sink.notified();
+    assert_eq!(notified.len(), 3);
+    assert!(
+        notified
+            .iter()
+            .all(|(subject, _, woke)| *subject == PrWatchSubject::Run(run) && !woke)
+    );
     Ok(())
 }

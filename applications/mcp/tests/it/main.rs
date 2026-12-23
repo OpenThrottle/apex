@@ -5,6 +5,8 @@ mod bins;
 mod browser;
 mod http;
 mod machine;
+mod pr_sharing;
+mod pull_requests;
 mod scheduling;
 mod session;
 mod task_outcomes;

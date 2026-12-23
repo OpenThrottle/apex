@@ -784,6 +784,20 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                         span { class: "caption", "How generated titles of this project's threads read. Replaces the global style; clear it to go back." }
                     }
                 }
+                if view.show_title_style {
+                    label { class: "form-field",
+                        span { class: "field-label", "Commit and pull request instructions" }
+                        textarea {
+                            class: "field area",
+                            rows: "3",
+                            placeholder: "Use the global instructions",
+                            maxlength: "{view.commit_instructions_max}",
+                            initial_value: "{view.commit_instructions}",
+                            oninput: move |e| send(Intent::SetProjectCommitInstructions { text: e.value() }),
+                        }
+                        span { class: "caption", "What generated commit messages and pull request text in this project follow, in threads and loop runs. Replaces the global instructions; clear it to go back. The repository's commit style and commit-msg hook still apply." }
+                    }
+                }
                 label { class: "form-field",
                     span { class: "field-label", "Abbreviation" }
                     input {

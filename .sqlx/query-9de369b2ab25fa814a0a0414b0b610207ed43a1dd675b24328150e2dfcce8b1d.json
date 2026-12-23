@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_pr_wake_off WHERE chat_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9de369b2ab25fa814a0a0414b0b610207ed43a1dd675b24328150e2dfcce8b1d"
+}

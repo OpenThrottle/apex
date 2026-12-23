@@ -153,7 +153,7 @@ subdomains.
 
 ## Toolsets
 
-The tools are grouped into a core that is always on and eight optional toolsets (plan 01a28f12). Every
+The tools are grouped into a core that is always on and nine optional toolsets (plan 01a28f12). Every
 optional set is on by default, so a client that starts `ot-mcp` with no `--toolsets` sees every tool. The
 value of `--toolsets` (or `OPENTHROTTLE_MCP_TOOLSETS`) is a comma-separated list applied to the defaults,
 left to right: a name or `all` turns a toolset on, `-name` turns it off, `none` turns every optional set off
@@ -171,6 +171,7 @@ lists the valid ones. When a set is off, the server's instructions name it and s
 | `notes` (5) | `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note` |
 | `terminals` (2) | `list_terminals`, `read_terminal` |
 | `activity` (5) | `get_activity_by_date`, `get_last_activity`, `get_events`, `get_task_outcomes`, `get_skill_usage` |
+| `pullrequests` (8) | `list_pull_requests`, `get_pull_request`, `get_pull_request_diff`, `get_pull_request_threads`, `open_pull_request`, `comment_on_pull_request`, `review_pull_request`, `merge_pull_request` |
 
 The groups are `MODULES` in `src/tools/mod.rs`; `tests/it/toolsets.rs` pins each one's tools. The sets and
 their grammar are `McpToolsets` in `ot-domain`, which otd reads too.
@@ -184,6 +185,28 @@ sets the parent has. A loop run's output says which it got (`[mcp] OpenThrottle 
 An interactive session is not started by otd: its registration (`openthrottle-apex` at user scope) passes no
 `--toolsets`, so it keeps every tool. Add `"args": ["--toolsets", "-issues,-terminals"]` (or any list above)
 to that registration to show it fewer.
+
+**`pullrequests`** (plan 01a2a1b0): list and read pull requests, their diffs and review threads, open a
+thread's pull request, comment, submit a review with line comments, and merge, on every forge `ot-issues`
+drives (GitHub, GitLab, Forgejo/Gitea, Azure DevOps). Name it in `--toolsets` to turn it on, `-pullrequests` to
+turn it off (`none,pullrequests` for a loop run via `run.mcpToolsets`). Every call goes through `otd`, which
+acts with the forge sign-in it holds: the agent never sees a token.
+
+- Reads are `pullRequests.search`, `get` and `capabilities` (`AGENT_READ`, every tier). `get_pull_request`
+  leaves out patches and threads; `get_pull_request_diff` and `get_pull_request_threads` return them.
+  `repositoryId` comes from `list_pull_requests` or `list_repositories`.
+- `open_pull_request` is `chat.openPullRequest` on the agent's own thread (`OT_CHAT_ID`, or `chatId`), at the
+  launch tier. A push that would run Git hooks below full access is not made; the result names them.
+- Comments, replies, resolving a thread and reviews are `pullRequests.agentWrite` (launch tier), which accepts
+  only those and a merge. Close, reopen, auto-merge, stacks, saved views and drafts stay the user's
+  (`AGENT_DENIED`).
+- **`merge_pull_request` respects the thread's access level.** At full access it merges. Below it, `otd` puts a
+  permission card (`merge_pull_request`, with the pull request, method and commit message) in the thread's
+  running turn and waits for the user's answer; a decline, no answer in 30 minutes, no running turn to ask in,
+  or no thread at all merges nothing, and the tool says `merged: false` and why. It works the same for every
+  driver, since the card is `otd`'s, not the agent CLI's.
+
+`tests/it/pull_requests.rs` runs every tool against `otd --forge fake`.
 
 **`scheduling`** (plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
 `delete_scheduled_job`, `run_scheduled_job_now`, each a call on `scheduling.*`. The guardrails are `otd`'s, not

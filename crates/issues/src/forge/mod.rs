@@ -10,11 +10,26 @@ mod cli;
 mod forgejo;
 mod github;
 mod gitlab;
+mod pull_ci;
+mod pull_detail;
+mod pull_write;
 mod pulls;
 
 pub use azure::AzureTracker;
 pub use forgejo::ForgejoTracker;
 pub use github::GhTracker;
 pub use gitlab::GlabTracker;
+pub use pull_ci::LOG_TAIL_BYTES;
+pub use pull_detail::{PullRequestDetailSource, unsupported_pull_request_detail};
+pub(crate) use pull_write::check_write;
+pub use pull_write::{PullRequestWriter, RemoteViewedFile, pull_request_capabilities};
 pub use pulls::PullRequestSource;
 pub(crate) use pulls::listed;
+
+/// Everything a forge does with a pull request: list, read in full, write.
+pub trait PullRequestForge:
+    PullRequestSource + PullRequestDetailSource + PullRequestWriter
+{
+}
+
+impl<T: PullRequestSource + PullRequestDetailSource + PullRequestWriter> PullRequestForge for T {}

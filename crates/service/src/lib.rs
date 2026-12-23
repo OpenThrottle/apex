@@ -63,8 +63,10 @@ mod pr_watch;
 mod preview_tunnel;
 mod project_context;
 mod publish;
+mod pull_request_agent;
 mod pull_requests;
 mod relay;
+mod review_guide;
 mod review_watch;
 mod rpc;
 mod scheduler;
@@ -474,6 +476,7 @@ pub struct Service {
     /// The pickers' label, user, milestone and type lists, kept five minutes per repository.
     issue_candidates: Arc<issues::CandidateCache>,
     pull_requests: Arc<pull_requests::PullRequestCache>,
+    pull_request_details: Arc<pull_requests::PullRequestDetailCache>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     reaper: Reaper,
     config: Config,
@@ -672,6 +675,7 @@ impl Service {
             issues,
             issue_candidates: Arc::default(),
             pull_requests: Arc::default(),
+            pull_request_details: Arc::default(),
             reaper,
             usage,
             usage_queue,
@@ -1089,7 +1093,10 @@ impl Service {
                 PrWatchConfig {
                     max_age: self.config.pr_watch_max_age,
                 },
-            ),
+            )
+            .with_sink(Arc::new(pr_watch::ThreadWake {
+                service: self.clone(),
+            })),
             reaper: self.reaper.clone(),
             search: self.search.clone(),
             usage: self.usage.clone().stop_on(usage_stop.clone()),

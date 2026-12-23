@@ -38,7 +38,9 @@ fn mentions_label(err: &IssueError) -> bool {
         IssueError::NotFound(why) | IssueError::Invalid(why) | IssueError::Failed(why) => {
             why.to_lowercase().contains("label")
         }
-        IssueError::Unavailable(_) | IssueError::Cancelled => false,
+        IssueError::Unavailable(_) | IssueError::Unsupported { .. } | IssueError::Cancelled => {
+            false
+        }
     }
 }
 

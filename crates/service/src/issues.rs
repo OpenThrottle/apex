@@ -129,6 +129,9 @@ pub(crate) fn issue_error(err: IssueError) -> jsonrpsee::types::ErrorObjectOwned
         IssueError::Unavailable(why) | IssueError::Invalid(why) | IssueError::Failed(why) => {
             ApiError::Invalid(why).into()
         }
+        unsupported @ IssueError::Unsupported { .. } => {
+            ApiError::Invalid(unsupported.to_string()).into()
+        }
     }
 }
 

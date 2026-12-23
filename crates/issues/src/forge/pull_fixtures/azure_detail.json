@@ -1,0 +1,185 @@
+{
+ "show": {
+  "pullRequestId": 22,
+  "status": "active",
+  "isDraft": false,
+  "title": "Guard the launch",
+  "description": "Adds a guard.",
+  "sourceRefName": "refs/heads/fix/launch",
+  "targetRefName": "refs/heads/main",
+  "mergeStatus": "conflicts",
+  "lastMergeSourceCommit": {
+   "commitId": "s1"
+  },
+  "lastMergeTargetCommit": {
+   "commitId": "t1"
+  },
+  "creationDate": "2026-12-02T10:00:00.1234567+00:00",
+  "createdBy": {
+   "displayName": "Alice",
+   "uniqueName": "alice@example.com"
+  },
+  "repository": {
+   "name": "app"
+  },
+  "reviewers": [
+   {
+    "displayName": "Bob",
+    "vote": 10
+   },
+   {
+    "displayName": "Cy",
+    "vote": -5
+   },
+   {
+    "displayName": "Di",
+    "vote": 0
+   }
+  ]
+ },
+ "threads": {
+  "count": 3,
+  "value": [
+   {
+    "id": 1,
+    "status": "active",
+    "threadContext": {
+     "filePath": "/src/main.rs",
+     "rightFileStart": {
+      "line": 5,
+      "offset": 1
+     }
+    },
+    "comments": [
+     {
+      "id": 1,
+      "content": "Rename this.",
+      "commentType": "text",
+      "publishedDate": "2026-12-02T11:00:00Z",
+      "author": {
+       "displayName": "Bob"
+      }
+     }
+    ]
+   },
+   {
+    "id": 2,
+    "status": "closed",
+    "threadContext": {
+     "filePath": "/src/lib.rs",
+     "rightFileStart": {
+      "line": 9,
+      "offset": 1
+     }
+    },
+    "comments": [
+     {
+      "id": 1,
+      "content": "Nit.",
+      "commentType": "text",
+      "publishedDate": "2026-12-02T11:05:00Z",
+      "author": {
+       "displayName": "Cy"
+      }
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "status": "active",
+    "threadContext": null,
+    "comments": [
+     {
+      "id": 1,
+      "content": "Overall ok.",
+      "commentType": "text",
+      "publishedDate": "2026-12-02T11:10:00Z",
+      "author": {
+       "displayName": "Di"
+      }
+     },
+     {
+      "id": 2,
+      "content": "Di voted 10",
+      "commentType": "system",
+      "publishedDate": "2026-12-02T11:11:00Z",
+      "author": {
+       "displayName": "Di"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "commits": {
+  "count": 1,
+  "value": [
+   {
+    "commitId": "s1",
+    "comment": "Guard the launch\n\nMore.",
+    "author": {
+     "name": "Alice"
+    }
+   }
+  ]
+ },
+ "iterations": {
+  "count": 2,
+  "value": [
+   {
+    "id": 1
+   },
+   {
+    "id": 2
+   }
+  ]
+ },
+ "changes": {
+  "changeEntries": [
+   {
+    "changeType": "edit",
+    "item": {
+     "path": "/src/main.rs"
+    }
+   },
+   {
+    "changeType": "rename",
+    "item": {
+     "path": "/src/new.rs"
+    },
+    "originalPath": "/src/old.rs"
+   }
+  ]
+ },
+ "policies": [
+  {
+   "status": "rejected",
+   "configuration": {
+    "type": {
+     "displayName": "Build"
+    },
+    "settings": {
+     "displayName": "CI build"
+    }
+   }
+  },
+  {
+   "status": "approved",
+   "configuration": {
+    "type": {
+     "displayName": "Minimum number of reviewers"
+    },
+    "settings": {}
+   }
+  },
+  {
+   "status": "queued",
+   "configuration": {
+    "type": {
+     "displayName": "Required reviewers"
+    },
+    "settings": {}
+   }
+  }
+ ]
+}

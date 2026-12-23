@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job, Jobs, JobsError};
-use ot_store::domain::{CheckoutKind, RepositoryId, UnixMillis, pr_number};
+use ot_store::domain::{ChatId, CheckoutKind, RepositoryId, RunId, UnixMillis, pr_number};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
-use crate::forge::{Forge, ForgeError, ForgeRegistry, PullRequest, PullRequestState};
+use crate::forge::{
+    BoxFuture, Forge, ForgeError, ForgeRegistry, PullRequest, PullRequestActivity, PullRequestState,
+};
 use crate::restack::Restacker;
 
 /// The job kind of a pull request watch.
@@ -43,6 +45,65 @@ impl Default for PrWatchConfig {
         }
     }
 }
+
+/// What kind of activity a watched pull request showed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrWatchEventKind {
+    /// A check newly failed.
+    FailedCheck,
+    /// A review or comment from someone other than the agent.
+    Review,
+    /// The pull request newly conflicts with its base.
+    Conflict,
+}
+
+impl PrWatchEventKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::FailedCheck => "check",
+            Self::Review => "review",
+            Self::Conflict => "conflict",
+        }
+    }
+}
+
+/// One piece of activity on a watched pull request, seen once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrWatchEvent {
+    pub kind: PrWatchEventKind,
+    /// What makes it one event: the same key is never reported twice.
+    pub key: String,
+    /// The pull request's address.
+    pub url: String,
+    /// What to tell the agent: the event with its links and, for a check, its summary.
+    pub message: String,
+}
+
+/// Whose pull request an event is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrWatchSubject {
+    /// A thread's pull request.
+    Chat(ChatId),
+    /// A plan run's pull request. Runs are only told about, never woken.
+    Run(RunId),
+}
+
+/// Where the watch sends what it finds. otd's sends a thread a message.
+pub trait PrWatchSink: Send + Sync + std::fmt::Debug {
+    /// Send the thread `message` as a new turn, queued behind a running one.
+    fn wake(&self, chat_id: ChatId, message: String) -> BoxFuture<'_, Result<(), String>>;
+
+    /// Tell the user about an event, whether or not it woke anything.
+    fn notify<'a>(
+        &'a self,
+        subject: PrWatchSubject,
+        event: &'a PrWatchEvent,
+        woke: bool,
+    ) -> BoxFuture<'a, ()>;
+}
+
+/// The most of a review's text a wake message carries.
+const BODY_LIMIT: usize = 1500;
 
 /// Queueing pull request watches.
 #[derive(Clone, Debug)]
@@ -79,6 +140,10 @@ pub struct WatchReport {
     pub asked: usize,
     /// Merges recorded.
     pub merged: usize,
+    /// New activity events recorded on open pull requests.
+    pub events: usize,
+    /// Wake messages sent to threads.
+    pub woken: usize,
     /// Open pull requests stacked on a merged one that were moved onto the default branch.
     pub restacked: usize,
     /// Stacked pull requests left as they were, with the reason on the run.
@@ -105,6 +170,7 @@ pub struct PullRequestWatcher {
     forges: Arc<ForgeRegistry>,
     config: PrWatchConfig,
     restacker: Restacker,
+    sink: Option<Arc<dyn PrWatchSink>>,
 }
 
 impl PullRequestWatcher {
@@ -116,7 +182,16 @@ impl PullRequestWatcher {
             forges,
             config,
             restacker,
+            sink: None,
         }
+    }
+
+    /// Send what the watch finds on open pull requests (failed checks, reviews, conflicts) to
+    /// `sink`. Without one the watch only records merges.
+    #[must_use]
+    pub fn with_sink(mut self, sink: Arc<dyn PrWatchSink>) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Ask the forge about every unmerged pull request inside the watch's age, and record the
@@ -135,7 +210,7 @@ impl PullRequestWatcher {
                 report.skipped += 1;
                 continue;
             };
-            let Some(answer) = self
+            let Some((answer, forge, dir)) = self
                 .ask(chat.repository_id, number, cancel, &mut report)
                 .await?
             else {
@@ -164,6 +239,20 @@ impl PullRequestWatcher {
                     .await?
             {
                 report.merged += 1;
+            } else if answer.state == PullRequestState::Open {
+                let subject = PrWatchSubject::Chat(chat.chat_id);
+                let key = format!("chat:{}:{}", chat.chat_id, chat.url);
+                self.activity(
+                    &forge,
+                    &dir,
+                    number,
+                    &answer.url,
+                    subject,
+                    &key,
+                    cancel,
+                    &mut report,
+                )
+                .await?;
             }
         }
 
@@ -176,12 +265,27 @@ impl PullRequestWatcher {
                 report.skipped += 1;
                 continue;
             };
-            let Some(answer) = self
+            let Some((answer, forge, dir)) = self
                 .ask(repository_id, run.pr_number, cancel, &mut report)
                 .await?
             else {
                 continue;
             };
+            if answer.state == PullRequestState::Open {
+                let subject = PrWatchSubject::Run(run.run_id);
+                let key = format!("run:{}", run.run_id);
+                self.activity(
+                    &forge,
+                    &dir,
+                    run.pr_number,
+                    &answer.url,
+                    subject,
+                    &key,
+                    cancel,
+                    &mut report,
+                )
+                .await?;
+            }
             if answer.state == PullRequestState::Merged
                 && let Some(merged) = self
                     .store
@@ -208,14 +312,14 @@ impl PullRequestWatcher {
         number: i64,
         cancel: &CancellationToken,
         report: &mut WatchReport,
-    ) -> Result<Option<PullRequest>, WatchError> {
+    ) -> Result<Option<(PullRequest, Arc<dyn Forge>, PathBuf)>, WatchError> {
         let Some((forge, dir)) = self.forge_and_folder(repository_id).await? else {
             report.skipped += 1;
             return Ok(None);
         };
         report.asked += 1;
         match forge.pull_request(&dir, number, cancel).await {
-            Ok(answer) => Ok(Some(answer)),
+            Ok(answer) => Ok(Some((answer, forge, dir))),
             Err(ForgeError::Cancelled) => Err(WatchError::Cancelled),
             Err(ForgeError::Failed(why)) => {
                 tracing::debug!(%repository_id, number, %why, "pr_watch: the forge could not answer");
@@ -223,6 +327,88 @@ impl PullRequestWatcher {
                 Ok(None)
             }
         }
+    }
+
+    /// Look at an open pull request's activity and act on what is new since the last pass: a
+    /// failed check, a review or comment from someone else, a new conflict. The first look only
+    /// records what is already there. Each event is recorded before it is acted on, so it is
+    /// acted on once. A chat with its switch on gets a message; a run, and a chat with it off,
+    /// only a notification.
+    #[allow(clippy::too_many_arguments)]
+    async fn activity(
+        &self,
+        forge: &Arc<dyn Forge>,
+        dir: &std::path::Path,
+        number: i64,
+        url: &str,
+        subject: PrWatchSubject,
+        key: &str,
+        cancel: &CancellationToken,
+        report: &mut WatchReport,
+    ) -> Result<(), WatchError> {
+        let Some(sink) = self.sink.as_ref() else {
+            return Ok(());
+        };
+        let activity = match forge.pull_request_activity(dir, number, cancel).await {
+            Ok(activity) => activity,
+            Err(ForgeError::Cancelled) => return Err(WatchError::Cancelled),
+            Err(ForgeError::Failed(why)) => {
+                tracing::debug!(number, %why, "pr_watch: the forge could not give activity");
+                return Ok(());
+            }
+        };
+        let events = events_of(&activity, url);
+        let now = UnixMillis::now();
+        let first = !self.store.pr_watch_seen(key).await?;
+        if first {
+            self.store
+                .record_pr_watch_event(key, ot_store::PR_WATCH_BASELINE_KEY, "baseline", true, now)
+                .await?;
+            for event in &events {
+                self.store
+                    .record_pr_watch_event(key, &event.key, event.kind.as_str(), true, now)
+                    .await?;
+            }
+            return Ok(());
+        }
+        for event in events {
+            if !self
+                .store
+                .record_pr_watch_event(key, &event.key, event.kind.as_str(), false, now)
+                .await?
+            {
+                continue;
+            }
+            report.events += 1;
+            let mut woke = false;
+            if let PrWatchSubject::Chat(chat_id) = subject
+                && self.chat_can_wake(chat_id).await?
+            {
+                match sink.wake(chat_id, event.message.clone()).await {
+                    Ok(()) => {
+                        woke = true;
+                        report.woken += 1;
+                        self.store.mark_pr_watch_woke(key, &event.key).await?;
+                    }
+                    Err(why) => {
+                        tracing::warn!(%chat_id, %why, "pr_watch: could not wake the thread");
+                    }
+                }
+            }
+            sink.notify(subject, &event, woke).await;
+        }
+        Ok(())
+    }
+
+    /// Whether a thread takes a wake message: it is there, not archived, and its switch is on.
+    async fn chat_can_wake(&self, chat_id: ChatId) -> Result<bool, WatchError> {
+        let Some(chat) = self.store.get_chat(chat_id).await? else {
+            return Ok(false);
+        };
+        if chat.deleted_at.is_some() || chat.archived_at.is_some() {
+            return Ok(false);
+        }
+        Ok(self.store.chat_wake_on_pr(chat_id).await?)
     }
 
     async fn forge_and_folder(
@@ -252,6 +438,70 @@ impl PullRequestWatcher {
         }
         Ok(Some((forge, dir)))
     }
+}
+
+/// The events `activity` shows, each with its message. A review or comment by the signed-in
+/// user is the agent's own and not news.
+fn events_of(activity: &PullRequestActivity, url: &str) -> Vec<PrWatchEvent> {
+    let mut events = Vec::new();
+    for check in &activity.failed_checks {
+        let mut message = format!("A check failed on pull request {url}: {}", check.name);
+        if let Some(summary) = &check.summary {
+            message.push_str(&format!(" ({summary})"));
+        }
+        message.push('.');
+        if let Some(link) = &check.url {
+            message.push_str(&format!(" Details: {link}"));
+        }
+        message.push_str("\n\nLook at why it failed, fix it and push.");
+        events.push(PrWatchEvent {
+            kind: PrWatchEventKind::FailedCheck,
+            key: format!("check:{}@{}", check.name, activity.head_sha),
+            url: url.to_owned(),
+            message,
+        });
+    }
+    for note in &activity.reviews {
+        if activity
+            .viewer
+            .as_deref()
+            .is_some_and(|viewer| viewer.eq_ignore_ascii_case(&note.author))
+        {
+            continue;
+        }
+        let what = match note.verdict.as_deref() {
+            Some("APPROVED") => "approved",
+            Some("CHANGES_REQUESTED") => "requested changes on",
+            Some(_) => "reviewed",
+            None => "commented on",
+        };
+        let mut message = format!("{} {what} pull request {url}.", note.author);
+        if !note.body.trim().is_empty() {
+            let body: String = note.body.trim().chars().take(BODY_LIMIT).collect();
+            message.push_str(&format!("\n\n{body}"));
+        }
+        if let Some(link) = &note.url {
+            message.push_str(&format!("\n\n{link}"));
+        }
+        events.push(PrWatchEvent {
+            kind: PrWatchEventKind::Review,
+            key: note.id.clone(),
+            url: url.to_owned(),
+            message,
+        });
+    }
+    if activity.conflicting {
+        events.push(PrWatchEvent {
+            kind: PrWatchEventKind::Conflict,
+            key: format!("conflict:{}", activity.head_sha),
+            url: url.to_owned(),
+            message: format!(
+                "Pull request {url} now conflicts with its base branch. Bring the base in, \
+                 resolve the conflicts and push."
+            ),
+        });
+    }
+    events
 }
 
 /// Whether two pull request addresses are the same, ignoring case and a trailing slash.

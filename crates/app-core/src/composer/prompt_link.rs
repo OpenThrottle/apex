@@ -13,10 +13,11 @@
 //! * A new thread's link with a `pr` shows a chip for it ([`LinkPullView`]). Opening the draft
 //!   only reads the pull request from the repository's forge (`pullRequests.list`); nothing is
 //!   created, fetched or checked out. Sending the draft with the chip still there starts the
-//!   thread in a new worktree on the pull request's head branch, fetched from `origin` first
-//!   ([`ComposerScreen::link_pull_worktree`]). A pull request from a fork, or one that cannot be
-//!   read, keeps the draft on its default target and says why on the chip. Removing the chip
-//!   drops the pull request.
+//!   thread in a new worktree on the pull request's head commit, fetched from the forge's own
+//!   `refs/pull/<n>/head` first ([`ComposerScreen::link_pull_worktree`]), and otd links the pull
+//!   request to the thread. A fork's pull request needs no remote added; its branch is `pr-<n>`.
+//!   One that cannot be read keeps the draft on its default target and says why on the chip.
+//!   Removing the chip drops the pull request. "Work on PR" opens exactly such a draft.
 
 use ot_client::ComposerDraftTarget;
 use ot_client::NewWorktree;
@@ -62,7 +63,7 @@ pub(crate) enum LinkPullState {
     Loading,
     /// Found, in this repository: the thread starts on `branch`.
     Ready { branch: String },
-    /// Its branch is in a fork: the draft keeps its default target.
+    /// Its branch is in a fork: the thread starts on `pr-<n>`, fetched from the forge's ref.
     Fork,
     /// It could not be read, for this reason: the draft keeps its default target.
     Failed(String),
@@ -245,8 +246,8 @@ impl ComposerScreen {
                 (format!("PR #{n} · branch `{branch}`"), LinkPullTone::Ready)
             }
             LinkPullState::Fork => (
-                format!("PR #{n} is from a fork: starting on the default branch"),
-                LinkPullTone::Warning,
+                format!("PR #{n} · from a fork: starting on branch `pr-{n}`"),
+                LinkPullTone::Ready,
             ),
             LinkPullState::Failed(why) => (
                 format!("PR #{n} could not be read: {why}. Starting on the default branch"),
@@ -277,16 +278,20 @@ impl ComposerScreen {
             return None;
         }
         let pull = self.shown_link_pull()?;
-        let LinkPullState::Ready { branch } = &pull.state else {
-            return None;
+        // The forge's own ref for the pull request's head serves a fork's branch too, so no
+        // remote is added; it also tells otd which pull request to link to the thread.
+        let branch = match &pull.state {
+            LinkPullState::Ready { branch } => branch.clone(),
+            LinkPullState::Fork => format!("pr-{}", pull.number),
+            _ => return None,
         };
         if self.worktree_unavailable(pull.repository_id) {
             return None;
         }
         Some(NewWorktree {
             repository_id: pull.repository_id,
-            base: Some(format!("origin/{branch}")),
-            branch: Some(branch.clone()),
+            base: Some(format!("refs/pull/{}/head", pull.number)),
+            branch: Some(branch),
             additional_repositories: Vec::new(),
         })
     }

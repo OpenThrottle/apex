@@ -2375,6 +2375,236 @@ impl AppClient for MemoryDaemon {
         self.pull_requests_now(repository_id, &query)
     }
 
+    async fn pull_request_search(
+        &self,
+        _filter: ot_client::domain::PullRequestFilter,
+        _sort: ot_client::domain::PullRequestSort,
+        _order: ot_client::domain::PullRequestSortOrder,
+    ) -> Fallible<ot_client::domain::PullRequestSearch> {
+        self.reach()?;
+        Ok(ot_client::domain::PullRequestSearch::default())
+    }
+
+    async fn pull_request_detail(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<ot_client::domain::PullRequestDetail> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_access(
+        &self,
+        _repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::ForgeAccess> {
+        self.reach()?;
+        Ok(ot_client::domain::ForgeAccess {
+            signed_in: true,
+            hint: None,
+        })
+    }
+
+    async fn linked_pull_request(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<Option<crate::pull_request_route::LinkedPullRequest>> {
+        Ok(None)
+    }
+
+    async fn linked_pull_request_write(
+        &self,
+        _machine: String,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _write: ot_client::domain::PullRequestWrite,
+    ) -> Fallible<()> {
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_capabilities(
+        &self,
+        _repository_id: RepositoryId,
+    ) -> Fallible<ot_client::domain::PullRequestCapabilities> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_ci(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _action: ot_client::domain::CiAction,
+    ) -> Fallible<ot_client::domain::CiOutcome> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_revert(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<ot_client::domain::RevertedPullRequest> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_write(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _write: ot_client::domain::PullRequestWrite,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_guide(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<Option<ot_client::domain::ReviewGuide>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    async fn generate_pull_request_guide(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<ot_client::domain::ReviewGuide> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_stack(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<Option<ot_client::domain::PullRequestStack>> {
+        self.reach()?;
+        Ok(None)
+    }
+
+    async fn pull_request_stack_action(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _action: crate::client::StackActionKind,
+    ) -> Fallible<ot_client::domain::StackActionResult> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_submit_review(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _verdict: ot_client::domain::ReviewVerdict,
+        _body: Option<String>,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_views(&self) -> Fallible<Vec<ot_client::domain::SavedPullRequestView>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn save_pull_request_view(
+        &self,
+        _id: Option<ot_client::domain::PullRequestViewId>,
+        _name: String,
+        _filter: ot_client::domain::PullRequestFilter,
+        _sort: ot_client::domain::PullRequestSort,
+        _order: ot_client::domain::PullRequestSortOrder,
+    ) -> Fallible<ot_client::domain::SavedPullRequestView> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn delete_pull_request_view(
+        &self,
+        _id: ot_client::domain::PullRequestViewId,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn reorder_pull_request_views(
+        &self,
+        _ids: Vec<ot_client::domain::PullRequestViewId>,
+    ) -> Fallible<Vec<ot_client::domain::SavedPullRequestView>> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_drafts(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<Vec<ot_client::domain::DraftReviewComment>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn add_pull_request_draft(
+        &self,
+        _draft: ot_client::domain::NewDraftReviewComment,
+    ) -> Fallible<ot_client::domain::DraftReviewComment> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn edit_pull_request_draft(
+        &self,
+        _id: ot_client::domain::DraftReviewCommentId,
+        _body: String,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn delete_pull_request_draft(
+        &self,
+        _id: ot_client::domain::DraftReviewCommentId,
+    ) -> Fallible<()> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn pull_request_viewed(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+    ) -> Fallible<Vec<ot_client::domain::ViewedFile>> {
+        self.reach()?;
+        Ok(Vec::new())
+    }
+
+    async fn mark_pull_request_viewed(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _path: String,
+        _hash: String,
+    ) -> Fallible<ot_client::domain::ViewedFile> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn unmark_pull_request_viewed(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _path: String,
+    ) -> Fallible<bool> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
     async fn issues_list(
         &self,
         repository_id: RepositoryId,
@@ -4094,6 +4324,11 @@ impl AppClient for MemoryDaemon {
             Patch::Clear => project.title_style = None,
             Patch::Set(style) => project.title_style = Some(style),
         }
+        match patch.commit_instructions {
+            Patch::Keep => {}
+            Patch::Clear => project.commit_instructions = None,
+            Patch::Set(text) => project.commit_instructions = Some(text),
+        }
         project.updated_at = UnixMillis::now();
         Self::publish(&mut state, Change::ProjectChanged(id));
         let state = &*state;
@@ -5046,6 +5281,14 @@ impl AppClient for MemoryDaemon {
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         self.reach()?;
         self.chat_pin_now(id, pinned)
+    }
+
+    async fn chat_unlink_pull_request(&self, id: ChatId, url: String) -> Fallible<Chat> {
+        self.reach()?;
+        self.edit_chat(id, |chat, _| {
+            chat.pull_requests.retain(|pr| pr.url != url);
+            Ok(())
+        })
     }
 
     async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> Fallible<Vec<ChatId>> {
@@ -6517,6 +6760,7 @@ fn new_project(new: NewProject, id: ProjectId) -> Project {
             .unwrap_or_else(|| project_color_for(&id.to_string())),
         avatar_version: None,
         title_style: None,
+        commit_instructions: None,
         created_at: now,
         updated_at: now,
     }
@@ -6948,4 +7192,13 @@ fn demo_textgen() -> ot_client::TextGenState {
             error: None,
         }],
     }
+}
+
+/// What the in-memory daemon answers to a pull request write or detail: the Pull requests page is
+/// driven against a real daemon (and its fake forge), not modelled here.
+fn pull_pages_not_modelled() -> ClientFailure {
+    ClientFailure::new(
+        FailureKind::Invalid,
+        "pull request pages are not modelled by the in-memory daemon",
+    )
 }

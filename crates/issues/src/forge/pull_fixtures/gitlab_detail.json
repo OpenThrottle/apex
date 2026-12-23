@@ -1,0 +1,174 @@
+{
+ "mr": {
+  "iid": 4817,
+  "title": "Draft: update keyring",
+  "state": "opened",
+  "draft": true,
+  "labels": ["dependencies"],
+  "source_branch": "renovate/keyring",
+  "target_branch": "main",
+  "sha": "ccc333",
+  "diff_refs": {
+   "base_sha": "a0",
+   "head_sha": "ccc333",
+   "start_sha": "ddd444"
+  },
+  "author": {
+   "username": "bot"
+  },
+  "description": "Bumps it.",
+  "web_url": "https://gitlab.com/gitlab-org/cli/-/merge_requests/4817",
+  "created_at": "2026-12-21T12:28:53.039Z",
+  "updated_at": "2026-12-21T13:00:00.000Z",
+  "detailed_merge_status": "conflict",
+  "has_conflicts": true,
+  "reviewers": [
+   {
+    "username": "dana"
+   },
+   {
+    "username": "erin"
+   }
+  ],
+  "head_pipeline": {
+   "id": 99,
+   "status": "failed",
+   "web_url": "https://gitlab.com/gitlab-org/cli/-/pipelines/99"
+  }
+ },
+ "approvals": {
+  "approved_by": [
+   {
+    "user": {
+     "username": "erin"
+    }
+   },
+   {
+    "user": {
+     "username": "frank"
+    }
+   }
+  ]
+ },
+ "discussions": [
+  {
+   "id": "d1",
+   "individual_note": false,
+   "notes": [
+    {
+     "id": 11,
+     "type": "DiffNote",
+     "system": false,
+     "body": "Pin this.",
+     "created_at": "2026-12-21T13:01:00Z",
+     "author": {
+      "username": "dana"
+     },
+     "position": {
+      "new_path": "go.mod",
+      "old_path": "go.mod",
+      "new_line": 7,
+      "old_line": null
+     },
+     "resolvable": true,
+     "resolved": true
+    },
+    {
+     "id": 12,
+     "type": "DiffNote",
+     "system": false,
+     "body": "Done.",
+     "created_at": "2026-12-21T13:02:00Z",
+     "author": {
+      "username": "bot"
+     },
+     "position": {
+      "new_path": "go.mod",
+      "old_path": "go.mod",
+      "new_line": 7,
+      "old_line": null
+     },
+     "resolvable": true,
+     "resolved": true
+    }
+   ]
+  },
+  {
+   "id": "d2",
+   "individual_note": true,
+   "notes": [
+    {
+     "id": 13,
+     "type": null,
+     "system": false,
+     "body": "Looks fine overall.",
+     "created_at": "2026-12-21T13:03:00Z",
+     "author": {
+      "username": "erin"
+     },
+     "resolvable": false
+    }
+   ]
+  },
+  {
+   "id": "d3",
+   "individual_note": true,
+   "notes": [
+    {
+     "id": 14,
+     "type": null,
+     "system": true,
+     "body": "added 1 commit",
+     "created_at": "2026-12-21T13:04:00Z",
+     "author": {
+      "username": "bot"
+     }
+    }
+   ]
+  }
+ ],
+ "commits": [
+  {
+   "id": "ccc333",
+   "title": "chore(deps): update keyring",
+   "author_name": "Renovate Bot"
+  }
+ ],
+ "changes": {
+  "changes": [
+   {
+    "old_path": "go.mod",
+    "new_path": "go.mod",
+    "new_file": false,
+    "renamed_file": false,
+    "deleted_file": false,
+    "diff": "@@ -5,3 +5,3 @@\n-old\n+new\n keep\n"
+   },
+   {
+    "old_path": "a.txt",
+    "new_path": "b.txt",
+    "new_file": false,
+    "renamed_file": true,
+    "deleted_file": false,
+    "diff": ""
+   }
+  ]
+ },
+ "jobs": [
+  {
+   "name": "test",
+   "status": "failed",
+   "web_url": "https://gitlab.com/j/1"
+  },
+  {
+   "name": "lint",
+   "status": "success",
+   "web_url": "https://gitlab.com/j/2"
+  },
+  {
+   "name": "deploy",
+   "status": "manual",
+   "web_url": "https://gitlab.com/j/3"
+  }
+ ]
+}

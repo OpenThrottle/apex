@@ -83,7 +83,7 @@ impl ForgejoTracker {
         }
     }
 
-    async fn tea(
+    pub(super) async fn tea(
         &self,
         args: &[&str],
         stdin: Option<&str>,

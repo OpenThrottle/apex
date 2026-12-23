@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT url FROM chat_pull_requests WHERE chat_id = ?1 AND repository_id = ?2",
+  "query": "SELECT url FROM chat_pull_requests\n         WHERE chat_id = ?1 AND repository_id = ?2 AND branch = ''",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "b5670f1e130a007d9d7c2bd5a055a12573b9c34c1486ad2ca3fae89e92178f88"
+  "hash": "6ddfa5dc240db08a1ab4f5b682ff6693b13782efe817a601ab9877138df9adda"
 }

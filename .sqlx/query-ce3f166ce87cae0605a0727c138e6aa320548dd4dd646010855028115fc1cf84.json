@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pull_request_views\n                       (id, name, filter, sort, sort_order, created_at, updated_at, position)\n                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6,\n                             (SELECT coalesce(max(position) + 1, 0) FROM pull_request_views))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ce3f166ce87cae0605a0727c138e6aa320548dd4dd646010855028115fc1cf84"
+}

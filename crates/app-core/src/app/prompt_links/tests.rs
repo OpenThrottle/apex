@@ -537,6 +537,7 @@ fn forge_pull(number: u64, branch: &str, from_fork: bool) -> RepositoryPullReque
         url: format!("https://github.com/OpenThrottle/apex/pull/{number}"),
         created_at: Some("2026-12-15T09:00:00Z".to_owned()),
         from_fork,
+        ..RepositoryPullRequest::default()
     }
 }
 
@@ -642,7 +643,7 @@ fn sending_a_pr_draft_starts_the_thread_in_a_worktree_on_its_head_branch() {
         settings.worktree,
         Some(NewWorktree {
             repository_id: apex_id(&app),
-            base: Some("origin/fix/launch-crash".to_owned()),
+            base: Some("refs/pull/15/head".to_owned()),
             branch: Some("fix/launch-crash".to_owned()),
             additional_repositories: Vec::new(),
         })
@@ -651,22 +652,63 @@ fn sending_a_pr_draft_starts_the_thread_in_a_worktree_on_its_head_branch() {
 }
 
 #[test]
-fn a_fork_pr_says_so_and_the_draft_keeps_its_default_target() {
-    let Setup {
-        mut app, primary, ..
-    } = setup();
+fn a_fork_pr_starts_on_the_forges_pull_ref_without_a_remote_of_its_own() {
+    let Setup { mut app, .. } = setup();
     intent(&mut app, Intent::OpenOpenedLink { url: pr_link(11) });
     forge_answers(&mut app, 11, Ok(vec![forge_pull(11, "patch-1", true)]));
     assert_eq!(
         chip(&app),
         Some((
-            "PR #11 is from a fork: starting on the default branch".to_owned(),
-            LinkPullTone::Warning
+            "PR #11 · from a fork: starting on branch `pr-11`".to_owned(),
+            LinkPullTone::Ready
         ))
     );
     let settings = sent_settings(&intent(&mut app, Intent::SendChat));
-    assert_eq!(settings.worktree, None);
-    assert_eq!(settings.targets, Some(vec![primary]));
+    assert_eq!(
+        settings.worktree,
+        Some(NewWorktree {
+            repository_id: apex_id(&app),
+            base: Some("refs/pull/11/head".to_owned()),
+            branch: Some("pr-11".to_owned()),
+            additional_repositories: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn work_on_pr_opens_a_draft_that_starts_on_the_pull_requests_head() {
+    let Setup { mut app, .. } = setup();
+    let repository_id = apex_id(&app).to_string();
+    intent(
+        &mut app,
+        Intent::WorkOnPullRequest {
+            repository_id,
+            number: 15,
+        },
+    );
+    forge_answers(
+        &mut app,
+        15,
+        Ok(vec![forge_pull(15, "fix/launch-crash", false)]),
+    );
+    assert_eq!(
+        chip(&app),
+        Some((
+            "PR #15 · branch `fix/launch-crash`".to_owned(),
+            LinkPullTone::Ready
+        ))
+    );
+    intent(
+        &mut app,
+        Intent::SetChatDraft {
+            text: "Fix the crash".to_owned(),
+        },
+    );
+    let settings = sent_settings(&intent(&mut app, Intent::SendChat));
+    assert_eq!(
+        settings.worktree.and_then(|w| w.base),
+        Some("refs/pull/15/head".to_owned())
+    );
 }
 
 #[test]

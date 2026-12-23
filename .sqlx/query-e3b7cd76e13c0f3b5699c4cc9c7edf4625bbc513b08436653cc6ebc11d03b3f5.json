@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_pull_request_unlinks WHERE chat_id = ?1 AND url = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e3b7cd76e13c0f3b5699c4cc9c7edf4625bbc513b08436653cc6ebc11d03b3f5"
+}

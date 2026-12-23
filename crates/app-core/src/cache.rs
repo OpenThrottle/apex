@@ -66,6 +66,10 @@ pub struct CacheData {
     /// read beside it.
     #[serde(default)]
     pub issues: IssuesSnapshot,
+    /// The Pull requests list as last fetched and the pull requests opened (mobile review, plan
+    /// 01a2a1b0), each with the time it was fetched.
+    #[serde(default)]
+    pub pull_requests: crate::pull_request_offline::PullRequestsSnapshot,
 }
 
 impl CacheData {

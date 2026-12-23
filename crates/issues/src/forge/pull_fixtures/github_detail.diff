@@ -1,0 +1,17 @@
+diff --git a/README.md b/README.md
+index 1..2 100644
+--- a/README.md
++++ b/README.md
+@@ -1,2 +1,3 @@
+ # apex
++More.
+ end
+diff --git a/src/lib.rs b/src/lib.rs
+index 3..4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,3 +10,4 @@
+-old
++new
++newer
+ keep

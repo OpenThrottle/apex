@@ -150,6 +150,7 @@ async fn update_patches_fields_and_unpins_the_abbreviation() -> anyhow::Result<(
                 abbreviation: Patch::Set("qq".parse()?),
                 color: Some("#abcdef".parse()?),
                 title_style: Patch::Set("  sentence case  ".to_owned()),
+                commit_instructions: Patch::Set("  name the ticket  ".to_owned()),
             },
         )
         .await?
@@ -159,6 +160,10 @@ async fn update_patches_fields_and_unpins_the_abbreviation() -> anyhow::Result<(
     assert_eq!(updated.effective_abbreviation().as_str(), "QQ");
     assert_eq!(updated.color.as_str(), "#ABCDEF");
     assert_eq!(updated.title_style.as_deref(), Some("sentence case"));
+    assert_eq!(
+        updated.commit_instructions.as_deref(),
+        Some("name the ticket")
+    );
     assert!(updated.updated_at >= made.updated_at);
 
     let cleared = store
@@ -899,5 +904,47 @@ async fn lists_carry_open_plan_activity_and_checkout_counts() -> anyhow::Result<
     assert_eq!(row.plans.blocked, 1);
     assert_eq!(activity[0].checkout_count, 0);
     assert_eq!(activity[0].plans.open, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_instructions_are_set_cleared_and_bounded() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let made = project(&store, "Rules").await?;
+    let set = store
+        .update_project(
+            made.id,
+            ProjectPatch {
+                commit_instructions: Patch::Set(" body in two lines ".to_owned()),
+                ..ProjectPatch::default()
+            },
+        )
+        .await?
+        .project;
+    assert_eq!(
+        set.commit_instructions.as_deref(),
+        Some("body in two lines")
+    );
+    let too_long = store
+        .update_project(
+            made.id,
+            ProjectPatch {
+                commit_instructions: Patch::Set("x".repeat(1001)),
+                ..ProjectPatch::default()
+            },
+        )
+        .await;
+    assert!(too_long.is_err());
+    let cleared = store
+        .update_project(
+            made.id,
+            ProjectPatch {
+                commit_instructions: Patch::Clear,
+                ..ProjectPatch::default()
+            },
+        )
+        .await?
+        .project;
+    assert_eq!(cleared.commit_instructions, None);
     Ok(())
 }

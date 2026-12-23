@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pull_request_review_guides\n                 (repository_id, number, head_sha, generator, summary, steps, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n             ON CONFLICT (repository_id, number, head_sha)\n             DO UPDATE SET generator = excluded.generator, summary = excluded.summary,\n                           steps = excluded.steps, created_at = excluded.created_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "cf11a0c1561a4df2e8c7594c7ab542036e95eb56d362946f6c93fb47a04e233b"
+}

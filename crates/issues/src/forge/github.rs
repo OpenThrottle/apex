@@ -322,7 +322,7 @@ impl GhTracker {
     }
 
     /// [`Self::graphql`] with more string variables, each a `-f name=value`.
-    async fn graphql_with(
+    pub(super) async fn graphql_with(
         &self,
         query: &str,
         number: Option<u64>,
@@ -603,7 +603,7 @@ impl GhTracker {
 
     /// `repos/owner/name`, or with the `{owner}`/`{repo}` placeholders `gh api` fills from the
     /// checkout's remote when the tracker has no repository name.
-    fn repo_path(&self) -> String {
+    pub(super) fn repo_path(&self) -> String {
         match self.repo.as_deref().and_then(|repo| repo.split_once('/')) {
             Some((owner, name)) => format!("repos/{owner}/{name}"),
             None => "repos/{owner}/{repo}".to_owned(),
@@ -612,7 +612,7 @@ impl GhTracker {
 
     /// One `gh api` call with a JSON body on stdin (`--input -`), so nothing a person wrote is
     /// ever an argument.
-    async fn api(
+    pub(super) async fn api(
         &self,
         args: &[&str],
         body: Option<&Value>,
@@ -639,7 +639,7 @@ impl GhTracker {
 
     /// A REST call under the repository: `PATCH`/`DELETE` of `tail` (for example `issues/7`),
     /// carrying `body` as JSON on stdin.
-    async fn rest(
+    pub(super) async fn rest(
         &self,
         method: &str,
         tail: &str,
@@ -651,7 +651,7 @@ impl GhTracker {
     }
 
     /// A GraphQL mutation, its query and variables as JSON on stdin.
-    async fn mutate(
+    pub(super) async fn mutate(
         &self,
         query: &str,
         variables: Value,

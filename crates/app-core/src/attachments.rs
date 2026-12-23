@@ -205,6 +205,22 @@ impl DraftAttachment {
                 _ => None,
             },
             focus_comment: false,
+            open: match context {
+                ContextChip::PullRequest { pull, .. } if !pull.url.is_empty() => {
+                    Some(crate::app::Intent::OpenPullRequestUrl {
+                        url: pull.url.clone(),
+                    })
+                }
+                _ => None,
+            },
+            work: match context {
+                ContextChip::PullRequest { pull, .. } if !pull.url.is_empty() => {
+                    Some(crate::app::Intent::WorkOnPullRequestUrl {
+                        url: pull.url.clone(),
+                    })
+                }
+                _ => None,
+            },
         })
     }
 

@@ -3,9 +3,43 @@
 
 use std::time::Duration;
 
+use ot_api::OtApiServer as _;
+use ot_api::domain::ChatId;
+use ot_loop::{BoxFuture, PrWatchEvent, PrWatchSink, PrWatchSubject};
 use tokio::sync::watch;
 
 use crate::Service;
+
+/// Sends a watched pull request's activity to its thread as a message (OT plan 01a2a1b0).
+#[derive(Clone, Debug)]
+pub(crate) struct ThreadWake {
+    pub(crate) service: Service,
+}
+
+impl PrWatchSink for ThreadWake {
+    fn wake(&self, chat_id: ChatId, message: String) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            // `chat.send` queues the message behind a turn that is running.
+            self.service
+                .chat_send(Some(chat_id), message, None, None, None)
+                .await
+                .map(|_| ())
+                .map_err(|err| err.message().to_owned())
+        })
+    }
+
+    fn notify<'a>(
+        &'a self,
+        subject: PrWatchSubject,
+        event: &'a PrWatchEvent,
+        woke: bool,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // The event is stored (`pr_watch_events`) either way.
+            tracing::info!(?subject, url = %event.url, kind = ?event.kind, woke, "pull request activity");
+        })
+    }
+}
 
 impl Service {
     /// Queue a pull request watch every `pr_watch_every`, unless one is already waiting; startup
@@ -17,9 +51,11 @@ impl Service {
         let mut tick = tokio::time::interval(every.max(Duration::from_millis(1)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await; // the first tick is immediate; startup already queued a watch
+        self.link_branch_pull_requests().await;
         while !*shutdown.borrow() {
             tokio::select! {
                 _ = tick.tick() => {
+                    self.link_branch_pull_requests().await;
                     if let Err(err) = self.pr_watches.enqueue_if_idle().await {
                         tracing::warn!(%err, "could not queue a pull request watch");
                     }

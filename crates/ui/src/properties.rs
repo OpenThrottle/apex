@@ -82,6 +82,15 @@ fn PropertyRow(row: PropertyRowView) -> Element {
             } else if !value.is_empty() {
                 span { class: "{class}", "{value}" }
             }
+            if let Some(unlink) = row.unlink.clone() {
+                button {
+                    class: "link props-link",
+                    r#type: "button",
+                    "data-tip": "Unlink this pull request from the thread",
+                    onclick: move |_| send(Intent::clone(&unlink)),
+                    "Unlink"
+                }
+            }
             if let Some(key) = &row.key {
                 kbd { class: "keycap", "{key}" }
             }

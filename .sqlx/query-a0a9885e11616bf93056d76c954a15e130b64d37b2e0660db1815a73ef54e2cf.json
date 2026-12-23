@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT head_sha AS \"head_sha!\", generator AS \"generator!\", summary AS \"summary!\",\n                      steps AS \"steps!\", created_at AS \"created_at!\"\n               FROM pull_request_review_guides\n               WHERE repository_id = ?1 AND number = ?2\n               ORDER BY created_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "head_sha!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_review_guides",
+            "name": "head_sha"
+          }
+        }
+      },
+      {
+        "name": "generator!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_review_guides",
+            "name": "generator"
+          }
+        }
+      },
+      {
+        "name": "summary!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_review_guides",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "steps!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_review_guides",
+            "name": "steps"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_review_guides",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a0a9885e11616bf93056d76c954a15e130b64d37b2e0660db1815a73ef54e2cf"
+}

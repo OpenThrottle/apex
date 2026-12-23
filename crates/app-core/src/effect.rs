@@ -1041,6 +1041,145 @@ pub enum Effect {
     /// The state worth keeping offline changed: write the cache soon (coalesced).
     Persist,
 
+    // ----- pull requests page (plan 01a2a1b0) -----
+    /// `pullRequests.get` and `pullRequests.capabilities` for one pull request's page, answered
+    /// as `pull_request_detail::Event::Loaded`; `generation` is echoed back.
+    LoadPullRequestDetail {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        generation: u64,
+    },
+    /// `pullRequests.write` from the pull request's page, answered as
+    /// `pull_request_detail::Event::Written`.
+    WritePullRequest {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        write: ot_client::domain::PullRequestWrite,
+        /// The linked machine the page goes through (no sign-in on this one): a review action
+        /// is done there.
+        via: Option<String>,
+    },
+    /// `pullRequests.ci` for the newest pipeline's jobs, answered as
+    /// `pull_request_detail::Event::CiLoaded`.
+    LoadPullRequestCi {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.ci` for the tail of one job's log, after `after_ms` (a running job is read
+    /// again as it grows), answered as `pull_request_detail::Event::CiLogLoaded`.
+    LoadPullRequestCiLog {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        job_id: String,
+        after_ms: u64,
+    },
+    /// `pullRequests.ci` to retry one job, answered as `pull_request_detail::Event::CiRetried`.
+    RetryPullRequestCiJob {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        job_id: String,
+    },
+    /// `pullRequests.revert` from a merged pull request's page, answered as
+    /// `pull_request_detail::Event::Reverted`.
+    RevertPullRequest {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.mergeStack` or `pullRequests.rebaseStack` for the stack a pull request is in,
+    /// answered as `pull_request_detail::Event::StackDone`.
+    RunPullRequestStack {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        action: crate::client::StackActionKind,
+    },
+    /// `pullRequests.guide`, answered as `pull_request_detail::Event::GuideLoaded`.
+    LoadPullRequestGuide {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.generateGuide`: the agent writes the review guide, answered as
+    /// `pull_request_detail::Event::GuideWritten`.
+    GeneratePullRequestGuide {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.drafts`, answered as `pull_request_detail::Event::DraftsLoaded`.
+    LoadPullRequestDrafts {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.viewed`, answered as `pull_request_detail::Event::ViewedLoaded`.
+    LoadPullRequestViewed {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+    },
+    /// `pullRequests.markViewed` (otd tells the forge too), then the marks read again.
+    MarkPullRequestViewed {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        path: String,
+        hash: String,
+    },
+    /// `pullRequests.unmarkViewed`, then the marks read again.
+    UnmarkPullRequestViewed {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        path: String,
+    },
+    /// `pullRequests.addDraft`, then the drafts read again (`DraftsLoaded`).
+    AddPullRequestDraft {
+        draft: ot_client::domain::NewDraftReviewComment,
+    },
+    /// `pullRequests.editDraft`, then the drafts read again.
+    EditPullRequestDraft {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        id: ot_client::domain::DraftReviewCommentId,
+        body: String,
+    },
+    /// `pullRequests.deleteDraft`, then the drafts read again.
+    DeletePullRequestDraft {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        id: ot_client::domain::DraftReviewCommentId,
+    },
+    /// `pullRequests.submitReview`: every current draft as one review, answered as
+    /// `pull_request_detail::Event::Written`.
+    SubmitPullRequestReview {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        verdict: ot_client::domain::ReviewVerdict,
+        body: Option<String>,
+    },
+    /// `pullRequests.search` over every repository and state, answered as
+    /// `pull_requests_page::Event::Loaded`; `generation` is echoed back.
+    LoadPullRequestsPage {
+        generation: u64,
+    },
+    /// Write the pull request writes that wait for the daemon to the queue file.
+    SavePullRequestQueue(Vec<crate::pull_request_offline::QueuedWrite>),
+    /// Send the pull request writes that waited. Each answer comes back as
+    /// `pull_request_detail::Event::QueueAnswered`, the end as `QueueSent`.
+    SendPullRequestQueue(Vec<crate::pull_request_offline::QueuedWrite>),
+    /// `pullRequests.views`.
+    LoadPullRequestViews,
+    /// `pullRequests.saveView`: a new view (`id` none) or a replacement of one.
+    SavePullRequestView {
+        id: Option<ot_client::domain::PullRequestViewId>,
+        name: String,
+        filter: ot_client::domain::PullRequestFilter,
+        sort: ot_client::domain::PullRequestSort,
+        order: ot_client::domain::PullRequestSortOrder,
+    },
+    /// `pullRequests.deleteView`.
+    DeletePullRequestView {
+        id: ot_client::domain::PullRequestViewId,
+    },
+    /// `pullRequests.reorderViews`.
+    ReorderPullRequestViews {
+        ids: Vec<ot_client::domain::PullRequestViewId>,
+    },
+
     // ----- usage (plan ed3dae8b) -----
     /// `usage.summary` for a range and provider. `generation` is echoed back, so an answer to an
     /// older ask is dropped.
@@ -1110,6 +1249,11 @@ pub enum Effect {
     PinChat {
         chat_id: ChatId,
         pinned: bool,
+    },
+    /// Unlink a pull request from a thread for good (`chat.unlinkPullRequest`).
+    UnlinkPullRequest {
+        chat_id: ChatId,
+        url: String,
     },
     /// Put the pinned chats in the order of `ids`, pinning `pin` first when it is not pinned yet.
     /// `token` names the optimistic change `chat_list::Event::GroupFailed` rolls back.

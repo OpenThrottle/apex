@@ -1,0 +1,4 @@
+[
+  {"id": 501, "iid": 12, "status": "failed", "ref": "feature", "web_url": "https://gitlab.com/acme/app/-/pipelines/501"},
+  {"id": 488, "iid": 11, "status": "success", "ref": "feature", "web_url": "https://gitlab.com/acme/app/-/pipelines/488"}
+]

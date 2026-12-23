@@ -425,6 +425,20 @@ pub struct DiffHunkView {
     /// The whole `@@ -a,b +c,d @@ section` line.
     pub header: String,
     pub lines: Vec<DiffLineView>,
+    /// The review guide's stop on this hunk (a pull request's Files tab).
+    pub guide: Option<HunkGuideView>,
+}
+
+/// A review guide's stop on a hunk: why to read it, and what to look at closely.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HunkGuideView {
+    /// `Step 2 of 5`.
+    pub step_label: String,
+    pub why: String,
+    /// The risky spot the guide flags, if it does.
+    pub look_closely: Option<String>,
+    /// The stop being followed now.
+    pub current: bool,
 }
 
 /// One changed file.
@@ -457,6 +471,8 @@ pub struct PullRequestLinkView {
     /// `owner/repo#12`, or the address.
     pub label: String,
     pub number: Option<i64>,
+    /// What pressing the link does: the pull request's page, or its address.
+    pub open: crate::app::Intent,
 }
 
 /// What a repository's last action did, in plain words.
@@ -900,6 +916,7 @@ pub(crate) fn hunk_views(hunks: &[DiffHunk], picked: Option<(usize, usize)>) -> 
                         }
                     })
                     .collect(),
+                guide: None,
             }
         })
         .collect()
@@ -2825,6 +2842,11 @@ impl ChatChangesModel {
                 url: pr.url.clone(),
                 label: pr_label(&pr.url),
                 number: pr.number,
+                open: crate::pull_request_detail::open_intent(
+                    Some(pr.repository_id),
+                    pr.number.and_then(|n| u64::try_from(n).ok()),
+                    &pr.url,
+                ),
             }),
             result: self.results.get(&key).cloned(),
             key,

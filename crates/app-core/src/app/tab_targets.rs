@@ -59,6 +59,11 @@ pub enum TabTarget {
     Skill {
         name: String,
     },
+    /// A pull request's page, by its repository and number.
+    PullRequest {
+        repository_id: String,
+        number: u64,
+    },
     Issue {
         repository_id: String,
         key: String,
@@ -125,6 +130,13 @@ impl Intent {
             Self::OpenLinkedIssue { repository_id, key } => TabTarget::Issue {
                 repository_id: repository_id.clone(),
                 key: key.clone(),
+            },
+            Self::OpenPullRequest {
+                repository_id,
+                number,
+            } => TabTarget::PullRequest {
+                repository_id: repository_id.clone(),
+                number: *number,
             },
             Self::Issues {
                 input: IssuesInput::OpenIssue { key },
@@ -228,6 +240,16 @@ impl App {
             TabTarget::Skill { name } => {
                 Place::on(vec![Route::Skills, Route::SkillPage(name.clone())])
             }
+            TabTarget::PullRequest {
+                repository_id,
+                number,
+            } => Place::on(vec![
+                Route::PullRequests,
+                Route::PullRequest {
+                    repository_id: parse(repository_id)?,
+                    number: *number,
+                },
+            ]),
             TabTarget::Issue { repository_id, key } => Place::on(vec![
                 Route::Issues,
                 Route::Issue {

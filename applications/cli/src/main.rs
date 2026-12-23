@@ -182,6 +182,9 @@ enum Command {
     /// Seed a sandbox daemon with known data for `cargo xtask verify-app`.
     #[command(hide = true)]
     VerifySeed(verify_seed::Args),
+    /// Link a sandbox daemon as a machine, for `cargo xtask verify-app`.
+    #[command(hide = true)]
+    VerifyLink(verify_seed::LinkArgs),
     /// The dedicated browser profile agents read signed-in pages with: show it, or open it in a
     /// visible window to sign in to a site (OT plan 01a25310).
     Browser {
@@ -350,6 +353,7 @@ fn main() -> anyhow::Result<()> {
         Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::VerifySeed(args) => verify_seed::run(&args),
+        Command::VerifyLink(args) => verify_seed::link(&args),
         Command::Browser { action } => browser::run(action),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),

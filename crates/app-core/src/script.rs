@@ -696,6 +696,37 @@ enum Step {
     ScheduleEditor,
     StartRun,
     Provider(String),
+    /// Pick the nth option (from 1) of a Pull requests menu (`state`, `author`, `reviewer`,
+    /// `repository`, `checks`, `sort`, `order`).
+    PullRequestsMenu {
+        menu: String,
+        n: usize,
+    },
+    /// Pick the nth action (from 1) of the chosen saved view's menu.
+    PullRequestsViewMenu(usize),
+    /// Pick the nth tab (from 1: the default view) of the Pull requests page.
+    PullRequestsTab(usize),
+    /// Press the page's Save view or Save changes button.
+    PullRequestsSave,
+    /// Press the nth row (from 1) of the Pull requests list: its page opens.
+    PullRequestsOpen(usize),
+    /// Choose Work on PR from the nth row's menu (from 1) of the Pull requests list.
+    PullRequestsRowWork(usize),
+    /// Pick the nth tab (from 1) of a pull request's page.
+    PullRequestPageTab(usize),
+    /// Show the nth file (from 1, in the list's order) of a pull request's Files tab.
+    PullRequestPageFile(usize),
+    /// Something on the first review thread of a pull request's page: `reply` (opens the box and
+    /// types the text), `send`, `resolve` (or open again).
+    PullRequestPageThread {
+        action: String,
+        text: String,
+    },
+    /// The Files tab's draft line comments and review (`prdcomment`, `prdreview`, `prdsubmit`,
+    /// `prdpush`, `prdrefresh`): the inputs are sent in order.
+    PullRequestPageInputs(Vec<crate::pull_request_detail::PullRequestInput>),
+    /// Inputs sent as they are (the filter box, the name form).
+    PullRequestsInputs(Vec<crate::pull_requests_page::PullRequestsInput>),
     /// Show a file's diff in the task's review.
     ReviewFile(String),
     /// Pick the diff line with this number in the file shown.
@@ -2122,6 +2153,13 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             }])),
             _ => Err(format!("`{raw}`: use on or off")),
         },
+        // `stripcredits:<on|off>`: Settings › Threads' "Leave agent credits out of merge messages".
+        "stripcredits" => match arg {
+            "on" | "off" => one(Step::Model(vec![Intent::SetStripAgentCredits {
+                on: arg == "on",
+            }])),
+            _ => Err(format!("`{raw}`: use on or off")),
+        },
         "turnchanges" => match arg.parse::<usize>() {
             Ok(n) if n > 0 => one(Step::Gesture(
                 ".turn-changes .btn".to_owned(),
@@ -2368,6 +2406,276 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "schedit" => one(Step::ScheduleEditor),
         "startrun" => one(Step::StartRun),
         "provider" if !arg.is_empty() => one(Step::Provider(arg.to_owned())),
+        "prmenu" => {
+            let bad = || format!("`{raw}`: prmenu is <menu>:<n>");
+            let (menu, n) = arg.split_once(':').ok_or_else(bad)?;
+            match n.parse::<usize>() {
+                Ok(n) if n > 0 => one(Step::PullRequestsMenu {
+                    menu: menu.to_owned(),
+                    n,
+                }),
+                _ => Err(bad()),
+            }
+        }
+        "prviewmenu" | "prtab" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(if verb == "prtab" {
+                Step::PullRequestsTab(n)
+            } else {
+                Step::PullRequestsViewMenu(n)
+            }),
+            _ => Err(format!("`{raw}` takes a number from 1")),
+        },
+        "prsave" => one(Step::PullRequestsSave),
+        "propen" | "prrowwork" | "prdtab" | "prdfile" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(match verb {
+                "propen" => Step::PullRequestsOpen(n),
+                "prrowwork" => Step::PullRequestsRowWork(n),
+                "prdtab" => Step::PullRequestPageTab(n),
+                _ => Step::PullRequestPageFile(n),
+            }),
+            _ => Err(format!("`{raw}` takes a number from 1")),
+        },
+        "prdthread" => {
+            let (action, text) = arg.split_once(':').unwrap_or((arg, ""));
+            match action {
+                "reply" | "send" | "resolve" => one(Step::PullRequestPageThread {
+                    action: action.to_owned(),
+                    text: text.to_owned(),
+                }),
+                _ => Err(format!("`{raw}`: prdthread is reply:<text>, send or resolve")),
+            }
+        }
+        // `prdcomment:<hunk>:<line>:<text>` drafts a comment on that line (both from 1) of the
+        // Files tab's file on show.
+        "prdcomment" => {
+            use crate::chat_changes::ChangesInput as C;
+            use crate::pull_request_detail::PullRequestInput as I;
+            let mut parts = arg.splitn(3, ':');
+            let (hunk, line, text) = (parts.next(), parts.next(), parts.next());
+            match (
+                hunk.and_then(|h| h.parse::<u32>().ok()).filter(|n| *n > 0),
+                line.and_then(|l| l.parse::<u32>().ok()).filter(|n| *n > 0),
+                text.filter(|t| !t.is_empty()),
+            ) {
+                (Some(hunk), Some(line), Some(text)) => one(Step::PullRequestPageInputs(vec![
+                    I::Review {
+                        input: C::PickCommentLine {
+                            hunk: hunk - 1,
+                            line: line - 1,
+                        },
+                    },
+                    I::Review {
+                        input: C::SetCommentText {
+                            text: text.to_owned(),
+                        },
+                    },
+                    I::Review {
+                        input: C::SubmitComment,
+                    },
+                ])),
+                _ => Err(format!("`{raw}` is prdcomment:<hunk>:<line>:<text>")),
+            }
+        }
+        // `prdreview:<comment|approve|changes>[:<summary>]` sets the verdict and the summary.
+        "prdreview" => {
+            use crate::pull_request_detail::{PullRequestInput as I, PullRequestReviewKind as K};
+            let (kind, summary) = arg.split_once(':').unwrap_or((arg, ""));
+            let kind = match kind {
+                "comment" => K::Comment,
+                "approve" => K::Approve,
+                "changes" => K::RequestChanges,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: prdreview is comment, approve or changes, then :<summary>"
+                    ));
+                }
+            };
+            one(Step::PullRequestPageInputs(vec![
+                I::SetReviewKind { kind },
+                I::SummaryText {
+                    text: summary.to_owned(),
+                },
+            ]))
+        }
+        // A comment typed in the Conversation tab's box and sent (`prdnote:<text>`), and the same
+        // text sent as a review (`prdsendreview:<approve|changes|comment>:<text>`). With the
+        // daemon away both wait in the offline queue.
+        "prdnote" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::CommentText {
+                text: arg.to_owned(),
+            },
+            crate::pull_request_detail::PullRequestInput::SubmitComment,
+        ])),
+        "prdsendreview" => {
+            use crate::pull_request_detail::{PullRequestInput as I, PullRequestReviewKind as K};
+            let (kind, text) = arg.split_once(':').unwrap_or((arg, ""));
+            let kind = match kind {
+                "comment" => K::Comment,
+                "approve" => K::Approve,
+                "changes" => K::RequestChanges,
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: prdsendreview is comment, approve or changes, then :<text>"
+                    ));
+                }
+            };
+            one(Step::PullRequestPageInputs(vec![
+                I::CommentText {
+                    text: text.to_owned(),
+                },
+                I::SendReview { kind },
+            ]))
+        }
+        // `prdviewed` marks the Files tab's file on show viewed, or takes the mark off (key V).
+        "prdviewed" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::Review {
+                input: crate::chat_changes::ChangesInput::ToggleSelectedLookedAt,
+            },
+        ])),
+        // The Overview tab's merge control: `prdmerge:<merge|squash|rebase>` picks the method,
+        // `prdmergetitle:<text>` edits the commit title, `prdmergesubmit` merges and
+        // `prdautomerge:<on|off>` turns auto-merge on or off.
+        "prdmerge" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::SetMergeMethod {
+                id: arg.to_owned(),
+            },
+        ])),
+        "prdmergetitle" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::MergeTitleText {
+                text: arg.to_owned(),
+            },
+        ])),
+        "prdmergesubmit" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::SubmitMerge,
+        ])),
+        "prdrevert" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::Revert,
+        ])),
+        "prdcilog" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::OpenCiLog {
+                job_id: arg.to_owned(),
+            },
+        ])),
+        "prdciretry" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::RetryCiJob {
+                job_id: arg.to_owned(),
+            },
+        ])),
+        "prdapproveruns" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::ApproveRuns,
+        ])),
+        "prdautomerge" => match arg {
+            "on" | "off" => one(Step::PullRequestPageInputs(vec![
+                crate::pull_request_detail::PullRequestInput::SetAutoMerge { on: arg == "on" },
+            ])),
+            _ => Err(format!("`{raw}` is prdautomerge:<on|off>")),
+        },
+        // The stack control: `prdstack:<merge|rebase>`; `prdconflict` makes the fake forge's pull
+        // request conflict with its base.
+        "prdstack" => match arg {
+            "merge" => one(Step::PullRequestPageInputs(vec![
+                crate::pull_request_detail::PullRequestInput::MergeStack,
+            ])),
+            "rebase" => one(Step::PullRequestPageInputs(vec![
+                crate::pull_request_detail::PullRequestInput::RebaseStack,
+            ])),
+            _ => Err(format!("`{raw}` is prdstack:<merge|rebase>")),
+        },
+        "prdconflict" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::CommentText {
+                text: "/fake-conflict".to_owned(),
+            },
+            crate::pull_request_detail::PullRequestInput::SubmitComment,
+        ])),
+        // The review guide's buttons, clicked as a person would: `prdguide` generates (or
+        // regenerates) it, `prdguidefollow` starts following it, `prdguidenext` and `prdguideprev`
+        // step, and `prdguidegoto:<n>` picks the nth stop of its list.
+        "prdguide" => one(Step::Gesture(
+            "[data-action=guide-generate]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguideheader" => one(Step::Gesture(
+            "[data-action=review-guide]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguidefollow" => one(Step::Gesture(
+            "[data-action=guide-follow]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguidenext" => one(Step::Gesture(
+            "[data-action=guide-next]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguideprev" => one(Step::Gesture(
+            "[data-action=guide-previous]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguidestop" => one(Step::Gesture(
+            "[data-action=guide-stop]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "prdguidegoto" => one(Step::Gesture(
+            "[data-action=guide-goto]".to_owned(),
+            arg.parse().unwrap_or(1),
+            Gesture::Click,
+        )),
+        "prdsubmit" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::SubmitReview,
+        ])),
+        "prdrefresh" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::Refresh,
+        ])),
+        // A push to the fake forge's branch, which the fake takes as a comment of this text.
+        "prdpush" => one(Step::PullRequestPageInputs(vec![
+            crate::pull_request_detail::PullRequestInput::CommentText {
+                text: "/fake-push".to_owned(),
+            },
+            crate::pull_request_detail::PullRequestInput::SubmitComment,
+        ])),
+        // Work on PR: the page's button, and the composer's pull request chip.
+        "prwork" => one(Step::Gesture(
+            "[data-action=work-on-pr]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "chipwork" => one(Step::Gesture(
+            ".attachment-work".to_owned(),
+            arg.parse().unwrap_or(1),
+            Gesture::Click,
+        )),
+        // The nth pull request chip of the composer opens its page.
+        "chipopen" => one(Step::Gesture(
+            ".attachment-text.openable".to_owned(),
+            arg.parse().unwrap_or(1),
+            Gesture::Click,
+        )),
+        // The thread toolbar's primary button (Open pull request), or a details-column link.
+        "proplink" => one(Step::Gesture(
+            ".split-btn.single .btn.primary".to_owned(),
+            arg.parse().unwrap_or(1),
+            Gesture::Click,
+        )),
+        "prquery" => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::QueryCommitted {
+                text: arg.to_owned(),
+            },
+        ])),
+        // The name form's text, then its confirm.
+        "prname" if !arg.is_empty() => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::NameChanged {
+                text: arg.to_owned(),
+            },
+            crate::pull_requests_page::PullRequestsInput::CommitName,
+        ])),
+        "prrefresh" => one(Step::PullRequestsInputs(vec![
+            crate::pull_requests_page::PullRequestsInput::Refresh,
+        ])),
         "comment" => {
             let bad = || format!("`{raw}`: comment is <file>:<line>:<text>");
             let mut parts = arg.splitn(3, ':');
@@ -2591,6 +2899,7 @@ fn tab_named(name: &str) -> Option<Tab> {
         "repositories" => Tab::Repositories,
         "skills" => Tab::Skills,
         "issues" => Tab::Issues,
+        "pullrequests" | "prs" => Tab::PullRequests,
         "search" => Tab::Search,
         "usage" => Tab::Usage,
         "settings" => Tab::Settings,
@@ -4186,6 +4495,173 @@ impl Step {
                     Some(Check::ScheduleEditorOpen),
                 ),
                 _ => not_yet("no schedule on screen"),
+            },
+            Self::PullRequestsInputs(inputs) => match &view.screen {
+                ScreenView::PullRequests { .. } => Act::Send(
+                    inputs
+                        .iter()
+                        .map(|input| Intent::PullRequests {
+                            input: input.clone(),
+                        })
+                        .collect(),
+                    None,
+                ),
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestsMenu { menu, n } => match &view.screen {
+                ScreenView::PullRequests { view } => {
+                    match view
+                        .menus
+                        .iter()
+                        .find(|m| m.id == *menu)
+                        .and_then(|m| m.options.get(n - 1))
+                    {
+                        Some(option) => Act::Send(
+                            vec![Intent::PullRequests {
+                                input: option.input.clone(),
+                            }],
+                            None,
+                        ),
+                        None => not_yet("that menu option is not there yet"),
+                    }
+                }
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestsViewMenu(n) => match &view.screen {
+                ScreenView::PullRequests { view } => {
+                    match view.view_menu.as_ref().and_then(|m| m.options.get(n - 1)) {
+                        Some(option) => Act::Send(
+                            vec![Intent::PullRequests {
+                                input: option.input.clone(),
+                            }],
+                            None,
+                        ),
+                        None => not_yet("no saved view is chosen"),
+                    }
+                }
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestsTab(n) => match &view.screen {
+                ScreenView::PullRequests { view } => match view.tab_picks.get(n - 1) {
+                    Some(input) => Act::Send(
+                        vec![Intent::PullRequests {
+                            input: input.clone(),
+                        }],
+                        None,
+                    ),
+                    None => not_yet("that tab is not there yet"),
+                },
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestsOpen(n) => match &view.screen {
+                ScreenView::PullRequests { view } => match view.rows.get(n - 1) {
+                    Some(row) => Act::Send(vec![row.open.clone()], None),
+                    None => not_yet("that row is not there yet"),
+                },
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestsRowWork(n) => match &view.screen {
+                ScreenView::PullRequests { view } => {
+                    match view.rows.get(n - 1).and_then(|row| row.work.clone()) {
+                        Some(work) => Act::Send(vec![work], None),
+                        None => not_yet("that row is not there yet"),
+                    }
+                }
+                _ => not_yet("Pull requests is not on screen"),
+            },
+            Self::PullRequestPageTab(n) => match &view.screen {
+                ScreenView::PullRequest { view } => match view.tab_picks.get(n - 1) {
+                    Some(tab) => Act::Send(
+                        vec![Intent::PullRequest {
+                            input: crate::pull_request_detail::PullRequestInput::SelectTab {
+                                tab: *tab,
+                            },
+                        }],
+                        None,
+                    ),
+                    None => not_yet("that tab is not there"),
+                },
+                _ => not_yet("a pull request is not on screen"),
+            },
+            Self::PullRequestPageFile(n) => match &view.screen {
+                ScreenView::PullRequest { view } => {
+                    let file = view.files.review.as_ref().and_then(|review| {
+                        review
+                            .repositories
+                            .iter()
+                            .flat_map(|r| &r.dirs)
+                            .flat_map(|d| &d.files)
+                            .nth(n - 1)
+                    });
+                    match file {
+                        Some(file) => Act::Send(
+                            vec![Intent::PullRequest {
+                                input: crate::pull_request_detail::PullRequestInput::Review {
+                                    input: crate::chat_changes::ChangesInput::SelectFile {
+                                        key: file.key.clone(),
+                                        path: file.path.clone(),
+                                    },
+                                },
+                            }],
+                            None,
+                        ),
+                        None => not_yet("that file is not listed yet"),
+                    }
+                }
+                _ => not_yet("a pull request is not on screen"),
+            },
+            Self::PullRequestPageThread { action, text } => match &view.screen {
+                ScreenView::PullRequest { view } => {
+                    use crate::pull_request_detail::PullRequestInput as I;
+                    match view.conversation.threads.first() {
+                        Some(thread) => {
+                            let thread_id = thread.id.clone();
+                            let inputs = match action.as_str() {
+                                "reply" => vec![
+                                    I::StartReply { thread_id },
+                                    I::ReplyText { text: text.clone() },
+                                ],
+                                "send" => vec![I::SubmitReply],
+                                _ => vec![I::SetResolved {
+                                    thread_id,
+                                    resolved: !thread.resolved,
+                                }],
+                            };
+                            Act::Send(
+                                inputs
+                                    .into_iter()
+                                    .map(|input| Intent::PullRequest { input })
+                                    .collect(),
+                                None,
+                            )
+                        }
+                        None => not_yet("the pull request has no review thread yet"),
+                    }
+                }
+                _ => not_yet("a pull request is not on screen"),
+            },
+            Self::PullRequestPageInputs(inputs) => match &view.screen {
+                ScreenView::PullRequest { .. } => Act::Send(
+                    inputs
+                        .iter()
+                        .cloned()
+                        .map(|input| Intent::PullRequest { input })
+                        .collect(),
+                    None,
+                ),
+                _ => not_yet("a pull request is not on screen"),
+            },
+            Self::PullRequestsSave => match &view.screen {
+                ScreenView::PullRequests { view } => match &view.save {
+                    Some(save) => Act::Send(
+                        vec![Intent::PullRequests {
+                            input: save.input.clone(),
+                        }],
+                        None,
+                    ),
+                    None => not_yet("there is nothing to save"),
+                },
+                _ => not_yet("Pull requests is not on screen"),
             },
             Self::Provider(provider) => match &view.screen {
                 ScreenView::Usage { .. } => Act::Send(

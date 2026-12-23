@@ -600,9 +600,237 @@ impl Restacker {
     }
 }
 
+/// One layer of a stack to rebase, bottom layer first (plan 01a2a1b0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackRebaseLayer {
+    pub number: u64,
+    /// The layer's branch, on the remote.
+    pub branch: String,
+    /// The layer's own base: the branch under it, or the stack's base for the bottom one.
+    pub base: String,
+}
+
+/// What rebasing one layer came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayerRebase {
+    /// Rebased and pushed: the branch was at `old` and is now at `new`.
+    Rebased { old: String, new: String },
+    /// Already on its base: nothing was pushed.
+    UpToDate,
+    /// It conflicts with its base; nothing of it was pushed, and the layers above were not tried.
+    Conflict { files: Vec<String>, output: String },
+    /// Git or the remote refused it: left as it was, and the layers above were not tried.
+    Failed(String),
+    /// A layer under it stopped the rebase.
+    NotAttempted,
+}
+
+/// Rebase every layer of a stack onto its base now, bottom first, each onto the layer under it
+/// as it is after its own rebase, and push each with `--force-with-lease` against the commit it
+/// was fetched at. It works in a throwaway worktree of `primary`, so no checkout of the user's is
+/// touched, and it is the same for a stack the loop made and for one made by hand: only the
+/// branches on `remote` matter. The first layer that conflicts (or whose push is refused) stops
+/// the rest, and the layers above it are not touched. One answer per layer.
+pub async fn rebase_stack(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    layers: &[StackRebaseLayer],
+    cancel: &CancellationToken,
+) -> Vec<LayerRebase> {
+    let mut out: Vec<LayerRebase> = Vec::with_capacity(layers.len());
+    match rebase_stack_in(git, primary, remote, layers, &mut out, cancel).await {
+        Ok(()) | Err(GitError::Cancelled) => {}
+        Err(err) => {
+            // Whatever layer was next could not even start.
+            if out.len() < layers.len() {
+                out.push(LayerRebase::Failed(err.to_string()));
+            }
+        }
+    }
+    while out.len() < layers.len() {
+        out.push(LayerRebase::NotAttempted);
+    }
+    out
+}
+
+async fn rebase_stack_in(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    layers: &[StackRebaseLayer],
+    out: &mut Vec<LayerRebase>,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    let Some(bottom) = layers.first() else {
+        return Ok(());
+    };
+    let _locked = ot_git::lock_repository(primary, cancel).await?;
+    // Every branch of the stack and the one under it, as the remote has them now.
+    let mut refspecs: Vec<String> = layers
+        .iter()
+        .map(|l| format!("+refs/heads/{0}:refs/remotes/{remote}/{0}", l.branch))
+        .collect();
+    refspecs.push(format!(
+        "+refs/heads/{0}:refs/remotes/{remote}/{0}",
+        bottom.base
+    ));
+    let mut fetch = vec!["fetch", "--", remote];
+    fetch.extend(refspecs.iter().map(String::as_str));
+    git.run(primary, &fetch, cancel).await?;
+
+    let parent = tempfile::Builder::new()
+        .prefix("ot-stack-rebase-")
+        .tempdir()
+        .map_err(|err| GitError::Failed(format!("could not make a worktree folder: {err}")))?;
+    let dir = parent.path().join("wt");
+    let dir_text = dir.to_string_lossy().into_owned();
+    let start = format!("{remote}/{}", bottom.base);
+    git.run(
+        primary,
+        &["worktree", "add", "--detach", "--", &dir_text, &start],
+        cancel,
+    )
+    .await?;
+    let done = rebase_layers(git, &dir, remote, layers, out, cancel).await;
+    // Take the throwaway worktree away whatever happened.
+    let gone = CancellationToken::new();
+    let _ = git.output(&dir, &["rebase", "--abort"], &gone).await;
+    let _ = git
+        .output(
+            primary,
+            &["worktree", "remove", "--force", "--", &dir_text],
+            &gone,
+        )
+        .await;
+    done
+}
+
+async fn rev(
+    git: &Git,
+    dir: &Path,
+    rev: &str,
+    cancel: &CancellationToken,
+) -> Result<String, GitError> {
+    let object = format!("{rev}^{{commit}}");
+    Ok(git
+        .run(
+            dir,
+            &["rev-parse", "--verify", "--end-of-options", &object],
+            cancel,
+        )
+        .await?
+        .trim()
+        .to_owned())
+}
+
+async fn rebase_layers(
+    git: &Git,
+    dir: &Path,
+    remote: &str,
+    layers: &[StackRebaseLayer],
+    out: &mut Vec<LayerRebase>,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    // The tip of the layer under, before and after its own rebase.
+    let mut below: Option<(String, String)> = None;
+    for layer in layers {
+        let branch = layer.branch.as_str();
+        let old_tip = match rev(git, dir, &format!("{remote}/{branch}"), cancel).await {
+            Ok(sha) => sha,
+            Err(GitError::Cancelled) => return Err(GitError::Cancelled),
+            Err(_) => {
+                out.push(LayerRebase::Failed(format!(
+                    "{branch} is not on {remote}, so it cannot be rebased"
+                )));
+                return Ok(());
+            }
+        };
+        let (old_base, new_base) = match &below {
+            Some((old, new)) => (Some(old.clone()), new.clone()),
+            None => (
+                None,
+                rev(git, dir, &format!("{remote}/{}", layer.base), cancel).await?,
+            ),
+        };
+        // Already on its base: nothing to replay.
+        let on_base = git
+            .output(
+                dir,
+                &["merge-base", "--is-ancestor", &new_base, &old_tip],
+                cancel,
+            )
+            .await?
+            .success;
+        if on_base {
+            out.push(LayerRebase::UpToDate);
+            below = Some((old_tip.clone(), old_tip));
+            continue;
+        }
+        git.run(dir, &["checkout", "--detach", "--force", &old_tip], cancel)
+            .await?;
+        // Replay only the layer's own commits: those after the old tip of the layer under it,
+        // when that is in its history, else after the point it forked from its base.
+        let own_base = match &old_base {
+            Some(old)
+                if git
+                    .output(dir, &["merge-base", "--is-ancestor", old, &old_tip], cancel)
+                    .await?
+                    .success =>
+            {
+                Some(old.clone())
+            }
+            _ => None,
+        };
+        let rebase = match &own_base {
+            Some(old) => {
+                git.output(dir, &["rebase", "--onto", &new_base, old, &old_tip], cancel)
+                    .await?
+            }
+            None => {
+                git.output(dir, &["rebase", &new_base, &old_tip], cancel)
+                    .await?
+            }
+        };
+        if !rebase.success {
+            let files = git
+                .output(dir, &["diff", "--name-only", "--diff-filter=U"], cancel)
+                .await
+                .map(|o| o.stdout.lines().map(str::to_owned).collect::<Vec<_>>())
+                .unwrap_or_default();
+            git.output(dir, &["rebase", "--abort"], cancel).await?;
+            out.push(LayerRebase::Conflict {
+                files,
+                output: rebase.combined.trim().to_owned(),
+            });
+            return Ok(());
+        }
+        let new_tip = rev(git, dir, "HEAD", cancel).await?;
+        let branch_ref = format!("refs/heads/{branch}");
+        let lease = format!("--force-with-lease={branch_ref}:{old_tip}");
+        let refspec = format!("HEAD:{branch_ref}");
+        let pushed = git
+            .output(dir, &["push", &lease, "--", remote, &refspec], cancel)
+            .await?;
+        if !pushed.success {
+            out.push(LayerRebase::Failed(format!(
+                "pushing {branch} was refused, so nothing of it changed: {}",
+                pushed.combined.trim()
+            )));
+            return Ok(());
+        }
+        out.push(LayerRebase::Rebased {
+            old: short(&old_tip).to_owned(),
+            new: short(&new_tip).to_owned(),
+        });
+        below = Some((old_tip, new_tip));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::base_names;
+    use super::*;
 
     #[test]
     fn a_base_names_its_branch_with_or_without_a_remote() {
@@ -611,5 +839,138 @@ mod tests {
         assert!(base_names("origin/ot/feat", "ot/feat"));
         assert!(!base_names("origin/xfeat", "feat"));
         assert!(!base_names("main", "feat"));
+    }
+
+    async fn sh(dir: &Path, args: &[&str]) -> String {
+        Git::new("git")
+            .run(dir, args, &CancellationToken::new())
+            .await
+            .unwrap_or_else(|err| panic!("git {args:?}: {err}"))
+    }
+
+    async fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        sh(dir, &["add", "."]).await;
+        sh(
+            dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-m",
+                file,
+            ],
+        )
+        .await;
+    }
+
+    /// A remote with `main` and the stack `a` ← `b` ← `c`, one file each, and a clone of it.
+    async fn stack_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let remote = root.path().join("remote.git");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&remote).unwrap();
+        sh(&remote, &["init", "--bare", "-b", "main"]).await;
+        sh(root.path(), &["clone", remote.to_str().unwrap(), "work"]).await;
+        sh(&work, &["checkout", "-b", "main"]).await;
+        commit(&work, "base.txt", "base\n").await;
+        sh(&work, &["push", "origin", "main"]).await;
+        for (branch, from) in [("a", "main"), ("b", "a"), ("c", "b")] {
+            sh(&work, &["checkout", "-b", branch, from]).await;
+            commit(&work, &format!("{branch}.txt"), branch).await;
+            sh(&work, &["push", "origin", branch]).await;
+        }
+        (root, work, remote)
+    }
+
+    fn layers() -> Vec<StackRebaseLayer> {
+        [("a", "main"), ("b", "a"), ("c", "b")]
+            .iter()
+            .enumerate()
+            .map(|(i, (branch, base))| StackRebaseLayer {
+                number: i as u64 + 1,
+                branch: (*branch).to_owned(),
+                base: (*base).to_owned(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_stack_rebases_bottom_up_and_pushes_with_a_lease() {
+        let (_root, work, remote) = stack_fixture().await;
+        // main moves on, in a file the stack does not touch.
+        sh(&work, &["checkout", "main"]).await;
+        commit(&work, "more.txt", "more\n").await;
+        sh(&work, &["push", "origin", "main"]).await;
+        let git = Git::new("git");
+        let out = rebase_stack(&git, &work, "origin", &layers(), &CancellationToken::new()).await;
+        assert!(
+            out.iter().all(|l| matches!(l, LayerRebase::Rebased { .. })),
+            "{out:?}"
+        );
+        // Each branch is now on main's new tip, one commit apiece.
+        let main = sh(&remote, &["rev-parse", "main"]).await;
+        for (branch, ahead) in [("a", "1"), ("b", "2"), ("c", "3")] {
+            let count = sh(
+                &remote,
+                &["rev-list", "--count", &format!("main..{branch}")],
+            )
+            .await;
+            assert_eq!(count.trim(), ahead, "{branch}");
+            let base = sh(&remote, &["merge-base", "main", branch]).await;
+            assert_eq!(base, main, "{branch} is on main's tip");
+        }
+        // A second time there is nothing to do.
+        let again = rebase_stack(&git, &work, "origin", &layers(), &CancellationToken::new()).await;
+        assert_eq!(again, vec![LayerRebase::UpToDate; 3]);
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_layer_stops_the_ones_above_it_untouched() {
+        let (_root, work, remote) = stack_fixture().await;
+        // main changes b's file, so layer b conflicts; a does not.
+        sh(&work, &["checkout", "main"]).await;
+        commit(&work, "b.txt", "main wrote this\n").await;
+        sh(&work, &["push", "origin", "main"]).await;
+        let c_before = sh(&remote, &["rev-parse", "c"]).await;
+        let b_before = sh(&remote, &["rev-parse", "b"]).await;
+        let git = Git::new("git");
+        let out = rebase_stack(&git, &work, "origin", &layers(), &CancellationToken::new()).await;
+        assert!(matches!(out[0], LayerRebase::Rebased { .. }), "{out:?}");
+        match &out[1] {
+            LayerRebase::Conflict { files, .. } => assert_eq!(files, &["b.txt"]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(out[2], LayerRebase::NotAttempted);
+        // b and c are exactly as they were on the remote.
+        assert_eq!(sh(&remote, &["rev-parse", "b"]).await, b_before);
+        assert_eq!(sh(&remote, &["rev-parse", "c"]).await, c_before);
+    }
+
+    #[tokio::test]
+    async fn a_refused_push_leaves_the_branch_and_stops_the_rest() {
+        let (_root, work, remote) = stack_fixture().await;
+        sh(&work, &["checkout", "main"]).await;
+        commit(&work, "more.txt", "more\n").await;
+        sh(&work, &["push", "origin", "main"]).await;
+        // The remote refuses every push.
+        let hook = remote.join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\necho nope >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let a_before = sh(&remote, &["rev-parse", "a"]).await;
+        let git = Git::new("git");
+        let out = rebase_stack(&git, &work, "origin", &layers(), &CancellationToken::new()).await;
+        assert!(
+            matches!(&out[0], LayerRebase::Failed(why) if why.contains("refused")),
+            "{out:?}"
+        );
+        assert_eq!(out[1], LayerRebase::NotAttempted);
+        assert_eq!(sh(&remote, &["rev-parse", "a"]).await, a_before);
     }
 }

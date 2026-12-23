@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE pr_watch_events SET woke = 1 WHERE subject = ?1 AND key = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0981bec9ea3f35e9cca6a307a51ddabf721af0ed6da18c3dec63c13bae6a6aab"
+}

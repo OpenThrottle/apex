@@ -1,0 +1,6 @@
+[
+  {"id": 903, "name": "review-app", "stage": "deploy", "status": "manual", "duration": null, "web_url": "https://gitlab.com/acme/app/-/jobs/903", "allow_failure": true},
+  {"id": 902, "name": "lint", "stage": "test", "status": "success", "duration": 12.4, "web_url": "https://gitlab.com/acme/app/-/jobs/902"},
+  {"id": 901, "name": "unit", "stage": "test", "status": "failed", "duration": 40.6, "web_url": "https://gitlab.com/acme/app/-/jobs/901"},
+  {"id": 900, "name": "compile", "stage": "build", "status": "success", "duration": 93.9, "web_url": "https://gitlab.com/acme/app/-/jobs/900"}
+]

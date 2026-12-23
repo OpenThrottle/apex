@@ -29,11 +29,13 @@ pub enum McpToolset {
     Terminals,
     /// What happened: activity by date, the event log, task outcomes, skill usage.
     Activity,
+    /// Pull requests on the user's forge: list, read, comment, review, open and merge.
+    PullRequests,
 }
 
 impl McpToolset {
     /// Every optional set, in the order the instructions name them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Issues,
         Self::Projects,
         Self::Chats,
@@ -42,6 +44,7 @@ impl McpToolset {
         Self::Notes,
         Self::Terminals,
         Self::Activity,
+        Self::PullRequests,
     ];
 
     /// The name `--toolsets` takes.
@@ -56,6 +59,7 @@ impl McpToolset {
             Self::Notes => "notes",
             Self::Terminals => "terminals",
             Self::Activity => "activity",
+            Self::PullRequests => "pullrequests",
         }
     }
 
@@ -75,6 +79,9 @@ impl McpToolset {
             Self::Notes => "notes",
             Self::Terminals => "project terminals: list, read",
             Self::Activity => "activity by date, events, task outcomes, skill usage",
+            Self::PullRequests => {
+                "pull requests: list, read, diffs, threads, comment, review, open, merge"
+            }
         }
     }
 
@@ -82,20 +89,20 @@ impl McpToolset {
         Self::ALL.into_iter().find(|set| set.name() == name)
     }
 
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         1 << self as u8
     }
 }
 
 /// Which optional toolsets are on. The core tools are always on.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct McpToolsets(u8);
+pub struct McpToolsets(u16);
 
 impl McpToolsets {
     /// Every optional set on: `ot-mcp`'s default.
     #[must_use]
     pub const fn all() -> Self {
-        Self(u8::MAX >> (8 - McpToolset::ALL.len()))
+        Self(u16::MAX >> (16 - McpToolset::ALL.len()))
     }
 
     /// Core only.
@@ -276,6 +283,7 @@ mod tests {
                 McpToolset::Scheduling,
                 McpToolset::Terminals,
                 McpToolset::Activity,
+                McpToolset::PullRequests,
             ]
         );
     }
@@ -328,7 +336,7 @@ mod tests {
             let err = text.parse::<McpToolsets>().unwrap_err();
             assert!(
                 err.contains(
-                    "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, all, none"
+                    "known: issues, projects, chats, delegation, scheduling, notes, terminals, activity, pullrequests, all, none"
                 ),
                 "{text}: {err}"
             );

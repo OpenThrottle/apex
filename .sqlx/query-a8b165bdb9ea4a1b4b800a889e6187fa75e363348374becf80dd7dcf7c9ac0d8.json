@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO pr_watch_events (subject, key, kind, silent, at)\n             VALUES (?1, ?2, ?3, ?4, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a8b165bdb9ea4a1b4b800a889e6187fa75e363348374becf80dd7dcf7c9ac0d8"
+}

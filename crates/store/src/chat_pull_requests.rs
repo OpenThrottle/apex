@@ -1,7 +1,9 @@
-//! A chat's pull requests (`chat_pull_requests`, migration 0049): at most one per repository
-//! (OT plan a2a61f62, decision 12).
+//! A chat's pull requests (`chat_pull_requests`, migrations 0049 and 0137): one per repository and
+//! branch (OT plan a2a61f62, decision 12; plan 01a2a1b0). A link made by hand or by the agent has
+//! branch `''`; one the pull request watch found for a checkout's branch carries that branch. An
+//! address the user unlinked stays unlinked (`chat_pull_request_unlinks`).
 //!
-//! Two writers: the changes view opens one per repository through
+//! Three writers: the changes view opens one per repository through
 //! [`Store::upsert_chat_pull_request`], and a turn whose agent opened one leaves it through
 //! [`Store::set_chat_pr_url`], which finds the repository from the URL. Every change publishes the
 //! chat as changed and, when the address is new, records a `prOpened` feed event.
@@ -42,7 +44,7 @@ pub(crate) async fn pull_requests_in(
         PullRequestRow,
         r#"SELECT repository_id AS "repository_id!", url AS "url!", number, merged_at
            FROM chat_pull_requests WHERE chat_id = ?1
-           ORDER BY created_at, repository_id"#,
+           ORDER BY created_at, repository_id, branch"#,
         chat_id,
     )
     .fetch_all(conn)
@@ -62,7 +64,7 @@ pub(crate) async fn pull_requests_of(
                   merged_at
            FROM chat_pull_requests
            WHERE chat_id IN (SELECT value FROM json_each(?1))
-           ORDER BY created_at, repository_id"#,
+           ORDER BY created_at, repository_id, branch"#,
         chat_ids_json,
     )
     .fetch_all(conn)
@@ -80,8 +82,10 @@ pub(crate) async fn pull_requests_of(
         .collect()
 }
 
-/// Insert or replace the row for `(chat, repository)`; true when it is new or its address changed.
-/// A new address is a new pull request, so it clears the recorded merge.
+/// Insert or replace the by-hand row (branch `''`) for `(chat, repository)`; true when it is new or
+/// its address changed. A new address is a new pull request, so it clears the recorded merge. An
+/// address the chat already holds (found by its branch) is kept as it is. Linking an address by
+/// hand lifts an earlier unlink of it.
 async fn upsert_in(
     conn: &mut SqliteConnection,
     chat_id: &str,
@@ -90,17 +94,35 @@ async fn upsert_in(
     number: Option<i64>,
 ) -> Result<bool, StoreError> {
     let now = UnixMillis::now().0;
+    sqlx::query!(
+        "DELETE FROM chat_pull_request_unlinks WHERE chat_id = ?1 AND url = ?2",
+        chat_id,
+        url,
+    )
+    .execute(&mut *conn)
+    .await?;
+    let held = sqlx::query_scalar!(
+        "SELECT 1 FROM chat_pull_requests WHERE chat_id = ?1 AND url = ?2",
+        chat_id,
+        url,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if held.is_some() {
+        return Ok(false);
+    }
     let before = sqlx::query_scalar!(
-        "SELECT url FROM chat_pull_requests WHERE chat_id = ?1 AND repository_id = ?2",
+        "SELECT url FROM chat_pull_requests
+         WHERE chat_id = ?1 AND repository_id = ?2 AND branch = ''",
         chat_id,
         repository_id,
     )
     .fetch_optional(&mut *conn)
     .await?;
     sqlx::query!(
-        "INSERT INTO chat_pull_requests (chat_id, repository_id, url, number, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-         ON CONFLICT (chat_id, repository_id) DO UPDATE SET
+        "INSERT INTO chat_pull_requests (chat_id, repository_id, branch, url, number, created_at, updated_at)
+         VALUES (?1, ?2, '', ?3, ?4, ?5, ?5)
+         ON CONFLICT (chat_id, repository_id, branch) DO UPDATE SET
              merged_at = CASE WHEN url = excluded.url THEN merged_at END,
              url = excluded.url,
              number = excluded.number,
@@ -185,7 +207,7 @@ impl Store {
         let stored = pull_requests_in(&mut tx, &chat)
             .await?
             .into_iter()
-            .find(|pull_request| pull_request.repository_id == repository_id)
+            .find(|pull_request| pull_request.url == url)
             .ok_or(StoreError::NotFound("pull request"))?;
         if changed {
             crate::events::record_feed(
@@ -238,6 +260,133 @@ impl Store {
             self.publish_chat_changed(id).await;
         }
         Ok(chat)
+    }
+
+    /// The branches the chats' checkouts are on, for the watch to look up pull requests of: one
+    /// entry per chat, repository and branch, leaving out deleted and archived chats.
+    pub async fn chat_branches(&self) -> Result<Vec<ChatBranch>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT chats.id AS "chat_id!", repository_checkouts.repository_id AS "repository_id!",
+                      repository_checkouts.branch AS "branch!"
+               FROM chats
+               JOIN json_each(chats.targets) AS target
+               JOIN repository_checkouts ON repository_checkouts.id = target.value
+               WHERE chats.deleted_at IS NULL AND chats.archived_at IS NULL
+                 AND repository_checkouts.branch IS NOT NULL
+                 AND repository_checkouts.branch <> ''
+               GROUP BY chats.id, repository_checkouts.repository_id, repository_checkouts.branch
+               ORDER BY chats.id, repository_checkouts.repository_id"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ChatBranch {
+                    chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
+                    repository_id: row.repository_id.parse().map_err(StoreError::corrupt)?,
+                    branch: row.branch,
+                })
+            })
+            .collect()
+    }
+
+    /// Link the open pull request `url` found for `branch` of the chat's checkout in
+    /// `repository_id`. Does nothing, and returns false, when the user unlinked that address or
+    /// the chat already holds it. A branch whose pull request changed (the old one closed, a new
+    /// one opened) moves to the new address. Records a `prOpened` feed event and publishes the
+    /// chat as changed when it linked.
+    pub async fn link_branch_pull_request(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        branch: &str,
+        url: &str,
+        number: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let (chat, repository) = (chat_id.to_string(), repository_id.to_string());
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let unlinked = sqlx::query_scalar!(
+            "SELECT 1 FROM chat_pull_request_unlinks WHERE chat_id = ?1 AND url = ?2",
+            chat,
+            url,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let held = sqlx::query_scalar!(
+            "SELECT 1 FROM chat_pull_requests WHERE chat_id = ?1 AND url = ?2",
+            chat,
+            url,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if unlinked.is_some() || held.is_some() || get_chat_in(&mut tx, &chat).await?.is_none() {
+            return Ok(false);
+        }
+        sqlx::query!(
+            "INSERT INTO chat_pull_requests
+                 (chat_id, repository_id, branch, url, number, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT (chat_id, repository_id, branch) DO UPDATE SET
+                 url = excluded.url, number = excluded.number, merged_at = NULL,
+                 updated_at = excluded.updated_at",
+            chat,
+            repository,
+            branch,
+            url,
+            number,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        crate::events::record_feed(
+            &mut tx,
+            &FeedItem::PrOpened {
+                chat_id,
+                url: url.to_owned(),
+            },
+            UnixMillis::now(),
+        )
+        .await?;
+        tx.commit().await?;
+        self.publish_chat_changed(chat_id).await;
+        Ok(true)
+    }
+
+    /// Unlink the pull request at `url` from the chat, and keep it unlinked: the watch does not
+    /// link it again. Returns whether the chat held it.
+    pub async fn unlink_chat_pull_request(
+        &self,
+        chat_id: ChatId,
+        url: &str,
+    ) -> Result<bool, StoreError> {
+        let chat = chat_id.to_string();
+        let mut tx = self.begin().await?;
+        if get_chat_in(&mut tx, &chat).await?.is_none() {
+            return Err(StoreError::NotFound("chat"));
+        }
+        let removed = sqlx::query!(
+            "DELETE FROM chat_pull_requests WHERE chat_id = ?1 AND url = ?2",
+            chat,
+            url,
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        sqlx::query!(
+            "INSERT OR IGNORE INTO chat_pull_request_unlinks (chat_id, url, created_at)
+             VALUES (?1, ?2, ?3)",
+            chat,
+            url,
+            UnixMillis::now().0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if removed > 0 {
+            self.publish_chat_changed(chat_id).await;
+        }
+        Ok(removed > 0)
     }
 
     /// Chats' pull requests with no recorded merge, last updated at or after `since`, oldest
@@ -304,6 +453,14 @@ impl Store {
     }
 }
 
+/// A branch a chat's checkout is on, in a repository (the watch looks up its pull request).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatBranch {
+    pub chat_id: ChatId,
+    pub repository_id: RepositoryId,
+    pub branch: String,
+}
+
 /// A chat's pull request the forge has not yet been seen to merge (OT plan 700f39eb).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnmergedChatPullRequest {
@@ -322,9 +479,17 @@ pub(crate) async fn copy_pull_requests_in(
 ) -> Result<(), StoreError> {
     sqlx::query!(
         "INSERT INTO chat_pull_requests
-             (chat_id, repository_id, url, number, merged_at, created_at, updated_at)
-         SELECT ?2, repository_id, url, number, merged_at, created_at, updated_at
+             (chat_id, repository_id, branch, url, number, merged_at, created_at, updated_at)
+         SELECT ?2, repository_id, branch, url, number, merged_at, created_at, updated_at
          FROM chat_pull_requests WHERE chat_id = ?1",
+        source,
+        target,
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO chat_pull_request_unlinks (chat_id, url, created_at)
+         SELECT ?2, url, created_at FROM chat_pull_request_unlinks WHERE chat_id = ?1",
         source,
         target,
     )

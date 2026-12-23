@@ -1,25 +1,28 @@
 //! The fake tracker: keeps issues in memory and files nothing anywhere.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use ot_store::domain::{
-    HideReason, Issue, IssueActivity, IssueCapabilities, IssueChange, IssueComment, IssueCount,
-    IssueCounts, IssueFilter, IssueLabel, IssueMilestone, IssuePermissions, IssuePriority,
-    IssuePriorityRank, IssueSort, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    NewIssue, PullRequestQuery, RepositoryPullRequest, RepositoryPullRequestState,
-    pull_request_rank,
+    CiJob, CiJobLog, CiJobStatus, CiPipeline, CiStage, HideReason, Issue, IssueActivity,
+    IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts, IssueFilter, IssueLabel,
+    IssueMilestone, IssuePermissions, IssuePriority, IssuePriorityRank, IssueSort, IssueState,
+    IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, MergeMethod, NewIssue, PullRequestCapabilities,
+    PullRequestCheck, PullRequestCheckState, PullRequestComment, PullRequestCommit,
+    PullRequestDetail, PullRequestFile, PullRequestMergeability, PullRequestQuery, PullRequestRef,
+    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer, PullRequestWrite,
+    RepositoryPullRequest, RepositoryPullRequestState, pull_request_rank,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::forge::listed;
+use crate::forge::{check_write, listed, pull_request_capabilities};
 use crate::{
-    BoxFuture, IssueError, IssueTracker, PullRequestSource, checked_assignees,
-    checked_comment_edit, checked_issue_update, checked_labels, checked_new_issue, comment_body,
-    unsupported,
+    BoxFuture, IssueError, IssueTracker, PullRequestDetailSource, PullRequestSource,
+    PullRequestWriter, checked_assignees, checked_comment_edit, checked_issue_update,
+    checked_labels, checked_new_issue, comment_body, unsupported,
 };
 
 /// The workflow a fake Linear or Jira tracker moves issues through. A transition's id is the
@@ -164,8 +167,34 @@ pub struct FakeTracker {
     clock: AtomicU64,
     issues: Mutex<BTreeMap<u64, Issue>>,
     calls: Mutex<Vec<FakeTrackerCall>>,
-    pull_requests: Vec<RepositoryPullRequest>,
+    pull_requests: Mutex<Vec<RepositoryPullRequest>>,
+    /// What writes to pull requests added: conversation comments, and the state of auto-merge.
+    pull_request_extras: Mutex<BTreeMap<u64, PullRequestExtras>>,
+    pull_request_writes: Mutex<Vec<(u64, PullRequestWrite)>>,
+    /// The CI jobs a retry restarted, by the id they had.
+    ci_retried: Mutex<BTreeSet<u64>>,
 }
+
+/// What the writes to a fake pull request left on it.
+#[derive(Debug, Default)]
+struct PullRequestExtras {
+    comments: Vec<PullRequestComment>,
+    reviewers: Vec<PullRequestReviewer>,
+    resolved: BTreeMap<String, bool>,
+    auto_merge: bool,
+    /// How many times the branch was "pushed" (a comment of [`FAKE_PUSH`]): each moves the head.
+    pushes: u64,
+    /// A comment of [`FAKE_CONFLICT`] made the pull request conflict with its base.
+    conflicting: bool,
+    /// The fork pull request's waiting workflow runs were approved.
+    runs_approved: bool,
+}
+
+/// A comment with exactly this text does not comment: it moves the fake pull request's head
+/// commit, as a push to its branch does (for the app's outdated draft comments).
+const FAKE_PUSH: &str = "/fake-push";
+/// A comment of exactly this makes the fake pull request conflict with its base (a test hook).
+const FAKE_CONFLICT: &str = "/fake-conflict";
 
 impl FakeTracker {
     #[must_use]
@@ -184,7 +213,10 @@ impl FakeTracker {
             clock: AtomicU64::new(0),
             issues: Mutex::default(),
             calls: Mutex::default(),
-            pull_requests: seed_pull_requests(),
+            pull_requests: Mutex::new(seed_pull_requests()),
+            pull_request_extras: Mutex::default(),
+            pull_request_writes: Mutex::default(),
+            ci_retried: Mutex::default(),
         }
     }
 
@@ -1234,9 +1266,11 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         state: Open,
         author: Some("bob".to_owned()),
         branch: "patch-1".to_owned(),
+        base: Some("main".to_owned()),
         url: "https://github.com/acme/fixture/pull/11".to_owned(),
         created_at: Some("2026-12-11T09:00:00Z".to_owned()),
         from_fork: true,
+        ..RepositoryPullRequest::default()
     };
     [
         (15, "Fix the crash on launch", Open, "fix/launch-crash"),
@@ -1256,9 +1290,44 @@ fn seed_pull_requests() -> Vec<RepositoryPullRequest> {
         state,
         author: Some("alice".to_owned()),
         branch: branch.to_owned(),
+        // The dark mode toggle is stacked on the crash fix: a two-layer stack to merge and rebase.
+        base: Some(
+            if number == 14 {
+                "fix/launch-crash"
+            } else {
+                "main"
+            }
+            .to_owned(),
+        ),
         url: format!("https://github.com/acme/fixture/pull/{number}"),
         created_at: Some(format!("2026-12-{number:02}T09:00:00Z")),
         from_fork: false,
+        draft: Some(false),
+        labels: if number == 15 {
+            vec!["bug".to_owned()]
+        } else {
+            Vec::new()
+        },
+        review_requested: if number == 14 {
+            vec!["bob".to_owned()]
+        } else {
+            Vec::new()
+        },
+        // What a forge's listing says of review and checks, so the Pull requests page has every
+        // state to draw.
+        checks: match number {
+            15 => Some(ot_store::domain::PullRequestChecksState::Failing),
+            14 => Some(ot_store::domain::PullRequestChecksState::Pending),
+            12 => Some(ot_store::domain::PullRequestChecksState::Passing),
+            _ => None,
+        },
+        review: match number {
+            15 => Some(ot_store::domain::PullRequestVerdict::ReviewRequired),
+            14 => Some(ot_store::domain::PullRequestVerdict::ChangesRequested),
+            12 => Some(ot_store::domain::PullRequestVerdict::Approved),
+            _ => None,
+        },
+        ..RepositoryPullRequest::default()
     })
     .chain([fork])
     .collect()
@@ -1277,11 +1346,459 @@ impl PullRequestSource for FakeTracker {
                 ));
             }
             let asked = PullRequestQuery::parse(query);
-            let mut found = self.pull_requests.clone();
+            let mut found = lock(&self.pull_requests).clone();
             if matches!(asked, PullRequestQuery::Text(_)) {
                 found.retain(|pull| pull_request_rank(pull, query).is_some());
             }
             Ok(listed(found, &asked, query))
+        })
+    }
+
+    fn all_pull_requests<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RepositoryPullRequest>, IssueError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(IssueError::Unavailable(
+                    "GitHub is not signed in: run `gh auth login`".to_owned(),
+                ));
+            }
+            let found = lock(&self.pull_requests).clone();
+            Ok(listed(found, &PullRequestQuery::All, ""))
+        })
+    }
+}
+
+impl FakeTracker {
+    /// The writes made to pull requests, in order, by number.
+    #[must_use]
+    pub fn pull_request_writes(&self) -> Vec<(u64, PullRequestWrite)> {
+        lock(&self.pull_request_writes).clone()
+    }
+
+    fn fake_detail(&self, number: u64) -> Result<PullRequestDetail, IssueError> {
+        let listed = lock(&self.pull_requests)
+            .iter()
+            .find(|pull| pull.number == number)
+            .cloned()
+            .ok_or_else(|| IssueError::NotFound(format!("pull request #{number}")))?;
+        let extras = lock(&self.pull_request_extras);
+        let extra = extras.get(&number);
+        let patch = format!(
+            "@@ -1,2 +1,3 @@\n fn main() {{\n+    // {}\n }}\n",
+            listed.title
+        );
+        let guide = concat!(
+            "@@ -3,6 +3,7 @@ Install\n",
+            " Run `cargo build`.\n",
+            " \n",
+            "-Then start the daemon.\n",
+            "+Then start the daemon with `otd`.\n",
+            "+Open the app with `ot-app`.\n",
+            " \n",
+            " ## Notes\n",
+            "@@ -20,3 +21,4 @@ Notes\n",
+            " Keep it small.\n",
+            " \n",
+            "-Done.\n",
+            "+Done.\n",
+            "+Thanks.\n"
+        );
+        // A push to the branch touches the guide: its patch, and so its viewed mark, changes.
+        let guide = if extra.is_some_and(|e| e.pushes > 0) {
+            format!("{guide}+Pushed after review.\n")
+                .replace("@@ -20,3 +21,4 @@", "@@ -20,3 +21,5 @@")
+        } else {
+            guide.to_owned()
+        };
+        let mut reviewers: Vec<PullRequestReviewer> = listed
+            .review_requested
+            .iter()
+            .map(|login| PullRequestReviewer {
+                login: login.clone(),
+                state: PullRequestReviewState::Requested,
+            })
+            .collect();
+        for reviewer in extra.map(|e| e.reviewers.clone()).unwrap_or_default() {
+            reviewers.retain(|r| r.login != reviewer.login);
+            reviewers.push(reviewer);
+        }
+        let resolved = |id: &str| {
+            extra
+                .and_then(|e| e.resolved.get(id).copied())
+                .unwrap_or(false)
+        };
+        Ok(PullRequestDetail {
+            number,
+            title: listed.title.clone(),
+            url: listed.url.clone(),
+            state: listed.state,
+            draft: listed.draft,
+            base: Some(PullRequestRef {
+                name: listed.base.clone().unwrap_or_else(|| "main".to_owned()),
+                sha: Some("b".repeat(40)),
+            }),
+            head: Some(PullRequestRef {
+                name: listed.branch.clone(),
+                sha: Some(format!(
+                    "{:040x}",
+                    number + extra.map_or(0, |e| e.pushes) * 0x1_0000
+                )),
+            }),
+            author: listed.author.clone(),
+            description: Some(format!(
+                "Fixes the problem behind #{number}.\n\n## What changed\n\n- The launch path no longer panics\n- A test keeps it that way\n\nSee [the notes](https://example.com/notes)."
+            )),
+            created_at: listed.created_at.clone(),
+            updated_at: Some(format!("2026-12-{:02}T18:00:00Z", number.min(28))),
+            mergeability: Some(if extra.is_some_and(|e| e.conflicting) {
+                PullRequestMergeability::Conflicting
+            } else {
+                PullRequestMergeability::Mergeable
+            }),
+            merge_status: extra
+                .is_some_and(|e| e.auto_merge)
+                .then(|| "auto-merge enabled".to_owned()),
+            allowed_merge_methods: Some(vec![MergeMethod::Merge, MergeMethod::Squash]),
+            auto_merge: Some(extra.is_some_and(|e| e.auto_merge)),
+            // A fork's pull request has its first workflow runs held until a maintainer approves.
+            awaiting_runs: Some(if listed.from_fork && !extra.is_some_and(|e| e.runs_approved) {
+                2
+            } else {
+                0
+            }),
+            reviewers,
+            labels: vec!["enhancement".to_owned(), "review".to_owned()],
+            review_threads: Some(vec![PullRequestReviewThread {
+                id: Some(format!("thread-{number}")),
+                path: Some("src/main.rs".to_owned()),
+                line: Some(2),
+                resolved: Some(resolved(&format!("thread-{number}"))),
+                comments: vec![PullRequestComment {
+                    id: Some(format!("c{number}")),
+                    author: Some("bob".to_owned()),
+                    body: "Why does this need a comment? The function is obvious.".to_owned(),
+                    created_at: Some("2026-12-10T11:00:00Z".to_owned()),
+                }],
+            }]),
+            comments: extra.map(|e| e.comments.clone()).unwrap_or_default(),
+            checks: Some(vec![
+                PullRequestCheck {
+                    name: "build (ubuntu-latest)".to_owned(),
+                    state: PullRequestCheckState::Passed,
+                    url: Some(format!("{}/checks/1", listed.url)),
+                },
+                PullRequestCheck {
+                    name: "clippy".to_owned(),
+                    state: PullRequestCheckState::Failed,
+                    url: Some(format!("{}/checks/2", listed.url)),
+                },
+                PullRequestCheck {
+                    name: "nextest".to_owned(),
+                    state: PullRequestCheckState::Running,
+                    url: None,
+                },
+            ]),
+            commits: vec![
+                PullRequestCommit {
+                    sha: format!("{number:07x}a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e"),
+                    headline: "fix: stop panicking on launch".to_owned(),
+                    body: "It stopped unwrapping the config.\n\nCo-authored-by: Claude <noreply@anthropic.com>\nCo-authored-by: Ada Lovelace <ada@example.com>\n🤖 Generated with Claude Code\nPlan-Id: 01a2a1b0-0000-4000-8000-000000000001\nTask-Id: 01a2a1b0-0000-4000-8000-000000000002".to_owned(),
+                    author: listed.author.clone(),
+                },
+                PullRequestCommit {
+                    sha: format!("{number:07x}f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b"),
+                    headline: "test: keep it from coming back".to_owned(),
+                    body: "Co-authored-by: Claude <noreply@anthropic.com>\nPlan-Id: 01a2a1b0-0000-4000-8000-000000000001".to_owned(),
+                    author: listed.author.clone(),
+                },
+            ],
+            files: vec![
+                PullRequestFile {
+                    path: "src/main.rs".to_owned(),
+                    additions: Some(1),
+                    deletions: Some(0),
+                    patch: Some(patch),
+                    ..PullRequestFile::default()
+                },
+                PullRequestFile {
+                    path: "docs/guide.md".to_owned(),
+                    additions: Some(3),
+                    deletions: Some(2),
+                    patch: Some(guide),
+                    ..PullRequestFile::default()
+                },
+            ],
+        })
+    }
+}
+
+impl PullRequestDetailSource for FakeTracker {
+    fn pull_request_detail<'a>(
+        &'a self,
+        number: u64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestDetail, IssueError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(IssueError::Unavailable(
+                    "GitHub is not signed in: run `gh auth login`".to_owned(),
+                ));
+            }
+            self.fake_detail(number)
+        })
+    }
+}
+
+/// The fake pipeline's jobs: id, stage, name, status, seconds.
+const FAKE_JOBS: [(u64, &str, &str, CiJobStatus, Option<u64>); 6] = [
+    (900, "build", "compile", CiJobStatus::Passed, Some(94)),
+    (901, "test", "unit", CiJobStatus::Failed, Some(41)),
+    (902, "test", "lint", CiJobStatus::Passed, Some(12)),
+    (903, "test", "integration", CiJobStatus::Running, Some(37)),
+    (904, "test", "e2e", CiJobStatus::Cancelled, Some(5)),
+    (905, "deploy", "review-app", CiJobStatus::Manual, None),
+];
+
+/// How many lines a fake job's log has once it is done.
+const FAKE_LOG_LINES: usize = 4000;
+
+impl FakeTracker {
+    fn fake_job(&self, id: u64) -> Option<CiJob> {
+        let retried = lock(&self.ci_retried).contains(&id);
+        FAKE_JOBS
+            .iter()
+            .find(|job| job.0 == id)
+            .map(|&(id, _, name, status, secs)| CiJob {
+                // A retry makes a new job, which is running.
+                id: if retried { id + 100 } else { id }.to_string(),
+                name: name.to_owned(),
+                status: if retried {
+                    CiJobStatus::Running
+                } else {
+                    status
+                },
+                duration_secs: if retried { None } else { secs },
+                url: Some(format!("https://gitlab.com/acme/app/-/jobs/{id}")),
+            })
+    }
+}
+
+impl PullRequestWriter for FakeTracker {
+    fn capabilities(&self) -> PullRequestCapabilities {
+        pull_request_capabilities(ot_store::domain::ForgeKind::GitHub)
+    }
+
+    fn ci_pipeline<'a>(
+        &'a self,
+        _number: u64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<CiPipeline>, IssueError>> {
+        Box::pin(async move {
+            let mut stages: Vec<CiStage> = Vec::new();
+            for &(id, stage, ..) in &FAKE_JOBS {
+                let Some(job) = self.fake_job(id) else {
+                    continue;
+                };
+                match stages.iter_mut().find(|s| s.name == stage) {
+                    Some(existing) => existing.jobs.push(job),
+                    None => stages.push(CiStage {
+                        name: stage.to_owned(),
+                        jobs: vec![job],
+                    }),
+                }
+            }
+            Ok(Some(CiPipeline {
+                url: Some("https://gitlab.com/acme/app/-/pipelines/501".to_owned()),
+                stages,
+            }))
+        })
+    }
+
+    fn ci_job_log<'a>(
+        &'a self,
+        job_id: &'a str,
+        tail_bytes: usize,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<CiJobLog, IssueError>> {
+        Box::pin(async move {
+            let id: u64 = job_id
+                .parse()
+                .map_err(|_| IssueError::Invalid(format!("`{job_id}` is not a CI job id")))?;
+            let job = self
+                .fake_job(id)
+                .or_else(|| self.fake_job(id.saturating_sub(100)))
+                .ok_or_else(|| IssueError::NotFound(format!("CI job {job_id}")))?;
+            let mut text = String::new();
+            for line in 1..=FAKE_LOG_LINES {
+                text.push_str(&format!("$ step {line} of {FAKE_LOG_LINES}: ok\n"));
+            }
+            if job.status == CiJobStatus::Failed {
+                text.push_str(
+                    "error: test `parses_the_header` failed\nERROR: Job failed: exit code 1\n",
+                );
+            }
+            let truncated = text.len() > tail_bytes;
+            if truncated {
+                let mut from = text.len() - tail_bytes;
+                while !text.is_char_boundary(from) {
+                    from += 1;
+                }
+                text.drain(..from);
+                if let Some(newline) = text.find('\n') {
+                    text.drain(..=newline);
+                }
+            }
+            Ok(CiJobLog {
+                job_id: job_id.to_owned(),
+                text: text.trim_end().to_owned(),
+                truncated,
+                active: job.status.is_active(),
+            })
+        })
+    }
+
+    fn retry_ci_job<'a>(
+        &'a self,
+        job_id: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<CiJob, IssueError>> {
+        Box::pin(async move {
+            let id: u64 = job_id
+                .parse()
+                .map_err(|_| IssueError::Invalid(format!("`{job_id}` is not a CI job id")))?;
+            let job = self
+                .fake_job(id)
+                .ok_or_else(|| IssueError::NotFound(format!("CI job {job_id}")))?;
+            if !job.status.can_retry() {
+                return Err(IssueError::Invalid(
+                    "only a failed or cancelled job can be retried".to_owned(),
+                ));
+            }
+            lock(&self.ci_retried).insert(id);
+            self.fake_job(id)
+                .ok_or_else(|| IssueError::NotFound(format!("CI job {job_id}")))
+        })
+    }
+
+    fn revert_pull_request<'a>(
+        &'a self,
+        number: u64,
+        title: &'a str,
+        _body: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ot_store::domain::RevertedPullRequest, IssueError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(IssueError::Unavailable(
+                    "GitHub is not signed in: run `gh auth login`".to_owned(),
+                ));
+            }
+            let mut pulls = lock(&self.pull_requests);
+            let merged = pulls
+                .iter()
+                .find(|pull| pull.number == number)
+                .ok_or_else(|| IssueError::NotFound(format!("pull request #{number}")))?;
+            if merged.state != RepositoryPullRequestState::Merged {
+                return Err(IssueError::Invalid(
+                    "only a merged pull request can be reverted".to_owned(),
+                ));
+            }
+            let made = pulls.iter().map(|pull| pull.number).max().unwrap_or(0) + 1;
+            let url = format!("https://github.com/acme/fixture/pull/{made}");
+            pulls.push(RepositoryPullRequest {
+                number: made,
+                title: title.to_owned(),
+                state: RepositoryPullRequestState::Open,
+                author: Some("me".to_owned()),
+                branch: format!("revert-{number}"),
+                base: Some("main".to_owned()),
+                url: url.clone(),
+                created_at: Some("2026-12-23T09:00:00Z".to_owned()),
+                draft: Some(false),
+                ..RepositoryPullRequest::default()
+            });
+            Ok(ot_store::domain::RevertedPullRequest { number: made, url })
+        })
+    }
+
+    fn write_pull_request<'a>(
+        &'a self,
+        number: u64,
+        write: &'a PullRequestWrite,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<(), IssueError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(IssueError::Unavailable(
+                    "GitHub is not signed in: run `gh auth login`".to_owned(),
+                ));
+            }
+            check_write(
+                &PullRequestWriter::capabilities(self),
+                ot_store::domain::ForgeKind::GitHub,
+                write,
+            )?;
+            self.fake_detail(number)?;
+            let set_state = |state| {
+                if let Some(pull) = lock(&self.pull_requests)
+                    .iter_mut()
+                    .find(|pull| pull.number == number)
+                {
+                    pull.state = state;
+                }
+            };
+            let mut extras = lock(&self.pull_request_extras);
+            let extra = extras.entry(number).or_default();
+            let comment = |body: &str| PullRequestComment {
+                id: None,
+                author: Some("me".to_owned()),
+                body: body.to_owned(),
+                created_at: None,
+            };
+            match write {
+                PullRequestWrite::Comment { body } if body == FAKE_PUSH => extra.pushes += 1,
+                PullRequestWrite::Comment { body } if body == FAKE_CONFLICT => {
+                    extra.conflicting = true;
+                }
+                PullRequestWrite::Comment { body } => extra.comments.push(comment(body)),
+                PullRequestWrite::Review(review) => {
+                    if !review.body.trim().is_empty() {
+                        extra.comments.push(comment(&review.body));
+                    }
+                    extra.reviewers.push(PullRequestReviewer {
+                        login: "me".to_owned(),
+                        state: match review.verdict {
+                            ot_store::domain::ReviewVerdict::Approve => {
+                                PullRequestReviewState::Approved
+                            }
+                            ot_store::domain::ReviewVerdict::RequestChanges => {
+                                PullRequestReviewState::ChangesRequested
+                            }
+                            ot_store::domain::ReviewVerdict::Comment => {
+                                PullRequestReviewState::Commented
+                            }
+                        },
+                    });
+                }
+                PullRequestWrite::ReplyToThread { body, .. } => extra.comments.push(comment(body)),
+                PullRequestWrite::ResolveThread { thread_id } => {
+                    extra.resolved.insert(thread_id.clone(), true);
+                }
+                PullRequestWrite::UnresolveThread { thread_id } => {
+                    extra.resolved.insert(thread_id.clone(), false);
+                }
+                PullRequestWrite::Merge(_) => set_state(RepositoryPullRequestState::Merged),
+                PullRequestWrite::EnableAutoMerge(_) => extra.auto_merge = true,
+                PullRequestWrite::DisableAutoMerge => extra.auto_merge = false,
+                PullRequestWrite::Close => set_state(RepositoryPullRequestState::Closed),
+                PullRequestWrite::Reopen => set_state(RepositoryPullRequestState::Open),
+                PullRequestWrite::ApproveWorkflowRuns { .. } => extra.runs_approved = true,
+            }
+            drop(extras);
+            lock(&self.pull_request_writes).push((number, write.clone()));
+            Ok(())
         })
     }
 }
@@ -1399,7 +1916,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let fake = FakeTracker::new(IssueTrackerKind::GitHub);
         let key = fake.seed(new("Old", &[]));
-        assert_eq!(fake.capabilities(), all_capabilities());
+        assert_eq!(IssueTracker::capabilities(&fake), all_capabilities());
         let got = fake.get(&key, &cancel).await?;
         assert_eq!(got.permissions, all_permissions());
         assert_eq!(got.capabilities, all_capabilities());

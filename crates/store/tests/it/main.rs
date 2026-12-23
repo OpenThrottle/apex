@@ -53,6 +53,7 @@ mod project_actions;
 mod project_context;
 mod project_folders;
 mod projects;
+mod pull_request_pages;
 mod schedules;
 mod search_marks;
 mod settings;

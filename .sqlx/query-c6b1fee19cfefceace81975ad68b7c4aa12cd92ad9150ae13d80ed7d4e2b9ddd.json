@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key AS \"key!\" FROM pr_watch_events\n               WHERE subject = ?1 AND woke = 1 ORDER BY at, key",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pr_watch_events",
+            "name": "key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c6b1fee19cfefceace81975ad68b7c4aa12cd92ad9150ae13d80ed7d4e2b9ddd"
+}

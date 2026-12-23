@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", repository_id AS \"repository_id!\", number AS \"number!\",\n                      head_sha AS \"head_sha!\", path AS \"path!\", line AS \"line!\", side AS \"side!\",\n                      body AS \"body!\", created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n               FROM pull_request_draft_comments\n               WHERE repository_id = ?1 AND number = ?2\n               ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "number!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "head_sha!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "head_sha"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "line!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "line"
+          }
+        }
+      },
+      {
+        "name": "side!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "side"
+          }
+        }
+      },
+      {
+        "name": "body!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pull_request_draft_comments",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b69ae1a477d6abc7e987ce972271887099145c65a2d0588f6ffbab2e797c4233"
+}

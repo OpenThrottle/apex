@@ -2691,7 +2691,9 @@ impl Inner {
             .textgen
             .generate(
                 TextKind::CommitMessage,
-                &TextContext::new(plan.title.clone()).with_details(details),
+                &TextContext::new(plan.title.clone())
+                    .with_details(details)
+                    .with_instructions(self.project_commit_instructions(plan).await),
             )
             .await?;
         // The type is the runner's (`run_type`); only the generated subject is kept.
@@ -2714,10 +2716,24 @@ impl Inner {
         }))
     }
 
+    /// The commit and pull request instructions of the plan's project, if it has its own; the
+    /// text generator falls back to the global ones.
+    async fn project_commit_instructions(&self, plan: &Plan) -> Option<String> {
+        let id = plan.project_id?;
+        match self.store.get_project(id).await {
+            Ok(summary) => summary?.project.commit_instructions,
+            Err(err) => {
+                tracing::warn!(%err, "could not read the project's commit instructions");
+                None
+            }
+        }
+    }
+
     /// A corrected header for a task-level `refused` message, from the generator: `None` with no
     /// generator or nothing usable. The refused message's body and footers are kept as they are.
     async fn corrected_message(
         &self,
+        plan: &Plan,
         conv: &CommitConventions,
         kind: &str,
         refused: &str,
@@ -2734,7 +2750,9 @@ impl Inner {
             .textgen
             .generate(
                 TextKind::CommitMessage,
-                &TextContext::new(first.to_owned()).with_details(details),
+                &TextContext::new(first.to_owned())
+                    .with_details(details)
+                    .with_instructions(self.project_commit_instructions(plan).await),
             )
             .await?;
         let generated = text.trim_start().lines().next()?;
@@ -2800,7 +2818,7 @@ impl Inner {
                 )
                 .await;
             if let Some(corrected) = self
-                .corrected_message(&ctx.conventions, kind, &message, &output)
+                .corrected_message(&ctx.plan, &ctx.conventions, kind, &message, &output)
                 .await
             {
                 message = corrected;
@@ -2979,7 +2997,9 @@ impl Inner {
             .textgen
             .generate(
                 TextKind::PullRequest,
-                &TextContext::new(plan.title.clone()).with_details(details),
+                &TextContext::new(plan.title.clone())
+                    .with_details(details)
+                    .with_instructions(self.project_commit_instructions(plan).await),
             )
             .await?;
         let pr = PullRequestText::split(&text);
